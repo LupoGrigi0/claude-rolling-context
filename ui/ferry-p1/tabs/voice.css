@@ -1,0 +1,32 @@
+/* tabs/voice.css: the Voice tab only. Type, seam and metric-line colours all come from common.js tokens
+   (metric lines: the validated SERIES palette, --ser-1..3). The detail pane, content parts, failure box and
+   phone chip rows are shared .co-* classes in the shell. */
+
+.vo-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 16px;margin:0 0 8px}
+.vo-head .vo-now{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.vo-head .vo-sub{color:var(--muted);font-size:13px;line-height:1.35}
+.vo-ctl{gap:6px;margin:0 0 6px}
+.vo-ctl .co-chip{white-space:nowrap;display:inline-flex;align-items:center}
+.vo-ctl .co-chip[aria-pressed="true"]{outline:1.5px solid var(--accent)}
+.vo-ctl button.vo-btn{min-width:44px;min-height:44px;padding:0 10px}
+.vo-ctl .vo-lbl{color:var(--faint);font-size:12px;margin:0 2px 0 2px}
+.vo-ln{display:inline-block;width:20px;height:0;border-top:2px solid;margin-right:6px;vertical-align:middle}
+.vo-chart{margin:2px 0 0}
+.vo-chart .co-svg{cursor:crosshair}
+.vo-chart:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:6px}
+.vo-hyp{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;font-size:12px;color:var(--muted);margin:0 0 4px}
+.vo-status{color:var(--muted);font-size:12.5px;margin:4px 0 2px;min-height:18px}
+.vo-legend{display:flex;flex-wrap:wrap;gap:4px 14px;margin:8px 0 2px;font-size:12.5px;color:var(--muted)}
+.vo-legend span{display:inline-flex;align-items:center}
+.vo-sc{display:inline}
+.vo-legend .vo-mk{display:inline-block;width:14px;height:12px;margin-right:6px;vertical-align:-1px}
+.vo-scales{font-size:12px;color:var(--muted);margin:4px 0 0;line-height:1.45}
+@media (max-width:600px){
+  .vo-head{margin-bottom:6px}
+  .vo-head .co-big{font-size:22px}
+  .vo-head .vo-now{font-size:14px;gap:6px}
+  .vo-head .vo-sub{font-size:12px;line-height:1.3}
+  .vo-hyp-long{display:none}
+  .vo-head .vo-sub{display:none}
+  .vo-scales{font-size:11.5px}
+}

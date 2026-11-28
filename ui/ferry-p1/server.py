@@ -1,0 +1,2612 @@
+#!/usr/bin/env python3
+"""Ferry P1 / Context Observatory v0.3 -- a per-mind context page (data layer).
+
+Runs as its OWN process, never inside the proxy: a bug here must never break
+the mind's connection. Read-only toward Ferry's data. Python 3 stdlib only.
+
+Endpoints (all JSON carries "schema" and "server_version"; see API.md):
+  GET /                    -> index.html
+  GET /tabs/<file>, /<x>.js -> static ES modules / css for the v0.3 tabs
+  GET /api/v1/meta         -> sources, set-points, declared window, health, schema canary
+  GET /api/v1/series       -> metrics.csv as main stream / other streams / events / curations
+  GET /api/v1/witness      -> per-call context from the Claude Code transcript (usage numbers only)
+  GET /api/v1/events       -> v0.3: one record per transcript event since the last compaction boundary
+  GET /api/v1/event/<seq>  -> v0.3: the content of ONE event (never for private events)
+  GET /api/v1/window       -> v0.3: the current window composition
+  GET /api/v1/archive      -> v0.3: Ferry archive summary + index gists (never archive bodies)
+  GET /api/v1/voice        -> v0.3: deterministic Tier A voice metrics per event
+
+PRIVACY (decision D-01):
+  * The v0.2 witness reads only usage numbers, timestamps, requestId, model,
+    type and isSidechain.
+  * The v0.3 event layer decodes each transcript line in memory, copies out
+    SIZES, types, ids and deterministic numbers, and drops the decoded object.
+    Content is never held in the cache and never logged; it is re-read from
+    disk, one line, only when /api/v1/event/<seq> is asked for a non-private
+    event. Private events (diary, private_PIA) are opaque everywhere: type
+    "private", size only, no content, no metrics.
+"""
+
+import argparse
+import bisect
+import csv
+import gzip
+import io
+import re
+import ipaddress
+import json
+import os
+import pwd
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+SCHEMA = "ferry-p1.v2"           # v0.2 endpoints (meta, series, witness): unchanged shape
+SCHEMA3 = "ferry-observatory.v3"  # v0.3 endpoints (events, event, window, archive, voice)
+SERVER_VERSION = "0.3.2"
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# The metrics.csv contract this UI was written against (proxy/metrics.py).
+EXPECTED_COLUMNS = [
+    "ts_iso", "event", "cycle", "context_tokens", "tokens_in", "tokens_evicted",
+    "archive_lines", "archive_bytes", "carry_chars", "model", "window", "note", "seq",
+]
+KNOWN_EVENTS = {
+    "proxy_start", "request", "probe", "curation", "archive_write", "fetch",
+    "restart", "error", "gate", "alive",
+}
+# tokens_evicted is chars/4. Measured on this mind: tool results ran
+# 2.60-2.80 chars/token (n=67), so chars/4 undercounts by 4/2.80 .. 4/2.60.
+EVICT_HALO = (4 / 2.80, 4 / 2.60)
+WITNESS_COMPARE_WINDOW_S = 120
+GAP_SEAM_S = 600                 # a gap between events longer than this is a seam (spec: 10 min)
+SHRINK_FRACTION = 0.75           # a main-chain reading below 75% of the previous one is a "shrink"
+SHRINK_MIN_TOKENS = 20000
+
+# Event-note keys that are NOT content. Notes in metrics.csv are written by
+# Ferry from fixed templates (reasons, pointers, parameters), never message text.
+
+
+def parse_ts(s):
+    if not s:
+        return None
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def iso(t):
+    if t is None:
+        return None
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def to_int(s):
+    """Blank is not zero: '' -> None."""
+    if s is None or s == "":
+        return None
+    try:
+        return int(s)
+    except ValueError:
+        try:
+            return int(float(s))
+        except ValueError:
+            return None
+
+
+def parse_params(note):
+    """'mode=ferry, trigger=800000, ...' -> dict. Unknown keys are kept."""
+    out = {}
+    for part in (note or "").split(","):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+def note_flags(note):
+    parts = [p.strip() for p in (note or "").replace(";", ",").split(",") if p.strip()]
+    return set(parts)
+
+
+# ---------------------------------------------------------------- metrics.csv
+
+class MetricsSource:
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.Lock()
+        self._key = None
+        self._parsed = None
+
+    def load(self):
+        """Returns parsed dict; cached on (mtime, size)."""
+        with self.lock:
+            try:
+                st = os.stat(self.path)
+            except FileNotFoundError:
+                return {"state": "absent", "path": self.path}
+            except OSError as e:
+                return {"state": "unreadable", "path": self.path, "error": type(e).__name__}
+            key = (st.st_mtime_ns, st.st_size, st.st_ino)
+            if key == self._key and self._parsed is not None:
+                return self._parsed
+            try:
+                with open(self.path, "rb") as f:
+                    raw = f.read()
+            except OSError as e:
+                return {"state": "unreadable", "path": self.path, "error": type(e).__name__}
+            torn = False
+            if raw and not raw.endswith(b"\n"):
+                # The proxy may be mid-write. Drop the partial line and say so.
+                cut = raw.rfind(b"\n")
+                raw = raw[: cut + 1] if cut >= 0 else b""
+                torn = True
+            text = raw.decode("utf-8", errors="replace")
+            reader = csv.reader(io.StringIO(text, newline=""))
+            header = next(reader, None)
+            rows = []
+            short_rows = 0
+            if header:
+                for rec in reader:
+                    if not rec:
+                        continue
+                    if len(rec) < len(header):
+                        short_rows += 1
+                        rec = rec + [""] * (len(header) - len(rec))
+                    rows.append(dict(zip(header, rec)))
+            parsed = {
+                "state": "ok" if header else "empty",
+                "path": self.path,
+                "bytes": st.st_size,
+                "mtime": st.st_mtime,
+                "header": header or [],
+                "rows": rows,
+                "torn_last_line": torn,
+                "short_rows": short_rows,
+            }
+            self._key = key
+            self._parsed = parsed
+            return parsed
+
+
+# A run of fewer than this many consecutive non-interleaved request rows of a
+# model that differs from its neighbours is a SIDE CALL (e.g. Claude Code's
+# haiku title/summary calls), not the mind's chain and not a model change.
+# Measured 2026-11-26: every haiku run on the non-interleaved stream was exactly
+# 2 rows (5 runs, 10 rows); the transcript's main loop shows 0 haiku calls.
+SIDE_CALL_MAX_RUN = 2
+FLAG_ESTIMATE, FLAG_INJECTED, FLAG_OFF, FLAG_SIDE, FLAG_SIDE_PROVISIONAL = 1, 2, 4, 8, 16
+
+
+def split_chain(nonint, model_of):
+    """Split non-interleaved request points into (chain, side_calls).
+
+    Runs of consecutive same-model rows. A run longer than SIDE_CALL_MAX_RUN is
+    the chain. A short run is a side call when its model differs from the chain
+    model around it (nearest earlier long run, else the next one); a side-call
+    run at the TAIL is marked provisional, because a real model
+    switch also starts as a short run. With no chain run yet, everything is
+    chain (nothing to compare against)."""
+    runs = []
+    for p in nonint:
+        m = model_of(p)
+        if runs and runs[-1][0] == m:
+            runs[-1][1].append(p)
+        else:
+            runs.append([m, [p]])
+    if not any(len(r[1]) > SIDE_CALL_MAX_RUN for r in runs):
+        return list(nonint), []
+    long_idx = [i for i, r in enumerate(runs) if len(r[1]) > SIDE_CALL_MAX_RUN]
+    chain, side = [], []
+    for i, (m, ps) in enumerate(runs):
+        if len(ps) > SIDE_CALL_MAX_RUN:
+            chain.extend(ps)
+            continue
+        # The chain model here = the nearest earlier long run's model (else the next one's).
+        # A short run OF the chain model is chain (e.g. 2 opus rows between side calls).
+        before = [j for j in long_idx if j < i]
+        ref = runs[before[-1]][0] if before else runs[long_idx[0]][0]
+        if m == ref:
+            chain.extend(ps)
+        else:
+            tail = i == len(runs) - 1
+            for p in ps:
+                p[4] |= FLAG_SIDE | (FLAG_SIDE_PROVISIONAL if tail else 0)
+                side.append(p)
+    return chain, side
+
+
+def classify_gate(note):
+    head = (note or "").split(":", 1)[0].strip()
+    if head in ("held", "locked_out", "cooldown", "skipped"):
+        return head
+    return "other"
+
+
+def build_series(m, since=None, max_points=4000):
+    rows = m["rows"]
+    header = m["header"]
+    unknown_cols = [c for c in header if c not in EXPECTED_COLUMNS]
+    models = []
+    model_idx = {}
+
+    def midx(name):
+        if name not in model_idx:
+            model_idx[name] = len(models)
+            models.append(name)
+        return model_idx[name]
+
+    main, other = [], []
+    events = []
+    proxy_starts = []
+    by_event = {}
+    window_vals = {}
+    window_blank = 0
+    seqs = []
+    no_seq_by_event = {}
+    blank_ctx_requests = 0
+    est_main = est_other = 0
+    unparseable_ts = 0
+
+    for i, r in enumerate(rows):
+        ev = r.get("event", "")
+        by_event[ev] = by_event.get(ev, 0) + 1
+        t = parse_ts(r.get("ts_iso"))
+        if t is None:
+            unparseable_ts += 1
+            continue
+        w = r.get("window", "")
+        if w == "":
+            window_blank += 1
+        else:
+            window_vals[w] = window_vals.get(w, 0) + 1
+        s = to_int(r.get("seq"))
+        if s is None:
+            no_seq_by_event[ev] = no_seq_by_event.get(ev, 0) + 1
+        else:
+            seqs.append(s)
+        note = r.get("note", "")
+        extra = {c: r.get(c, "") for c in unknown_cols if r.get(c, "") != ""}
+
+        if ev == "request":
+            flags = note_flags(note)
+            ctx = to_int(r.get("context_tokens"))
+            if ctx is None:
+                blank_ctx_requests += 1
+            fl = 0
+            if "estimate:chars/4" in flags:
+                fl |= 1
+            if "injected" in flags:
+                fl |= 2
+            if "off" in flags:
+                fl |= 4
+            pt = [t, ctx, midx(r.get("model", "")), s, fl, extra or None]
+            # R2: main stream = request rows whose note does NOT contain "interleaved".
+            if "interleaved" in note:
+                other.append(pt)
+            else:
+                main.append(pt)
+            continue
+
+        e = {
+            "t": t, "type": ev, "seq": s, "known": ev in KNOWN_EVENTS,
+            "note": note,
+        }
+        for col in ("cycle", "context_tokens", "tokens_evicted", "archive_lines",
+                    "archive_bytes", "carry_chars"):
+            v = to_int(r.get(col))
+            if v is not None:
+                e[col] = v
+        if r.get("model"):
+            e["model"] = r["model"]
+        if ev == "gate":
+            e["kind"] = classify_gate(note)
+        if ev == "curation" and "tokens_evicted" in e:
+            e["evicted_halo"] = [round(e["tokens_evicted"] * EVICT_HALO[0]),
+                                 round(e["tokens_evicted"] * EVICT_HALO[1])]
+        if extra:
+            e["extra"] = extra
+        if ev == "proxy_start":
+            proxy_starts.append({"t": t, "seq": s, "params": parse_params(note),
+                                 "window": w or None})
+        events.append(e)
+
+    # Side calls: short runs of another model on the non-interleaved stream.
+    nonint_total = len(main)
+    main, side = split_chain(main, lambda p: models[p[2]])
+    est_main = sum(1 for p in main if p[4] & FLAG_ESTIMATE)
+    est_other = sum(1 for p in other if p[4] & FLAG_ESTIMATE)
+    side_by_model = {}
+    for p in side:
+        side_by_model[models[p[2]]] = side_by_model.get(models[p[2]], 0) + 1
+
+    # Model changes on the CHAIN only (D-07). Side calls are not a model switch.
+    model_changes = []
+    prev = None
+    for p in main:
+        name = models[p[2]]
+        if prev is not None and name != prev:
+            model_changes.append({"t": p[0], "seq": p[3], "from": prev, "to": name})
+        prev = name
+
+    curations = build_curations(events, main, other, side, models)
+
+    # Unknown-column values (R7: shown, not dropped): last few non-blank per column.
+    unknown_samples = {}
+    for c in unknown_cols:
+        vals = [{"seq": to_int(r.get("seq")), "event": r.get("event"), "value": r.get(c)}
+                for r in rows if r.get(c, "") != ""]
+        unknown_samples[c] = {"nonblank": len(vals), "last": vals[-5:]}
+
+    # seq completeness: "N missing of M".
+    seq_info = {"rows_with_seq": len(seqs), "rows_without_seq_by_event": no_seq_by_event}
+    if seqs:
+        lo, hi = min(seqs), max(seqs)
+        present = set(seqs)
+        missing = [x for x in range(lo, hi + 1) if x not in present]
+        dupes = len(seqs) - len(present)
+        seq_info.update({"min": lo, "max": hi, "expected": hi - lo + 1,
+                         "missing": len(missing), "missing_first": missing[:50],
+                         "duplicates": dupes})
+
+    requests_total = len(main) + len(other) + len(side)
+    missing_cols = [c for c in EXPECTED_COLUMNS if c not in header]
+    out = {
+        "schema": SCHEMA,
+        "generated_at": time.time(),
+        "source": {k: m.get(k) for k in ("state", "bytes", "mtime", "torn_last_line", "short_rows")},
+        "ferry_format": {
+            "versioned": False,
+            "basis": "metrics.csv carries no format version; checked by its header against "
+                     "the %d columns this UI was written for" % len(EXPECTED_COLUMNS),
+            "matches": not unknown_cols and not missing_cols,
+            "unknown_columns": unknown_cols, "missing_columns": missing_cols,
+        },
+        "columns": {"header": header, "expected": EXPECTED_COLUMNS,
+                    "unknown": unknown_cols, "unknown_samples": unknown_samples,
+                    "missing": missing_cols},
+        "counts": {
+            "rows": len(rows), "by_event": by_event,
+            "requests": requests_total, "main": len(main), "other_streams": len(other),
+            "not_interleaved": nonint_total,
+            "side_calls": len(side), "side_calls_by_model": side_by_model,
+            "side_calls_provisional": sum(1 for p in side if p[4] & FLAG_SIDE_PROVISIONAL),
+            "side_call_rule": "a run of <= %d consecutive non-interleaved request rows of a model "
+                              "different from its neighbours" % SIDE_CALL_MAX_RUN,
+            "injected": sum(1 for p in main + other + side if p[4] & FLAG_INJECTED),
+            "estimate_rows_main": est_main, "estimate_rows_other": est_other,
+            "blank_context_requests": blank_ctx_requests,
+            "unparseable_ts": unparseable_ts,
+            "unknown_event_types": sorted({e["type"] for e in events if not e["known"]}),
+        },
+        "seq": seq_info,
+        "window_column": {"blank": window_blank, "total": len(rows), "values": window_vals},
+        "models": models,
+        "model_changes": model_changes,
+        "proxy_starts": proxy_starts,
+        "curations": curations,
+        "last_row": None,
+        "downsampled": {},
+    }
+    if rows:
+        lr = rows[-1]
+        out["last_row"] = {"ts": lr.get("ts_iso"), "t": parse_ts(lr.get("ts_iso")),
+                           "event": lr.get("event"), "seq": to_int(lr.get("seq"))}
+
+    if since is not None:
+        main = [p for p in main if p[0] >= since]
+        other = [p for p in other if p[0] >= since]
+        side = [p for p in side if p[0] >= since]
+        events = [e for e in events if e["t"] >= since]
+    main, dm = downsample(main, max_points)
+    other, do = downsample(other, max_points)
+    if dm:
+        out["downsampled"]["main"] = dm
+    if do:
+        out["downsampled"]["other_streams"] = do
+    out["main"] = main
+    out["other_streams"] = other
+    out["side_calls"] = side
+    out["events"] = events
+    return out
+
+
+def build_curations(events, main, other, side=(), models=()):
+    """R1: 'did Ferry curate?' and 'did the main stream shrink?' are different questions.
+
+    `main` is the CHAIN: non-interleaved request rows minus side calls (see
+    split_chain). A side call (e.g. a 13k haiku request) can never answer
+    "did it shrink?".
+
+    For each curation event:
+      chain_model        -- model of the last chain reading before the event
+      trigger_ctx        -- context_tokens on the curation row (the count that tripped it)
+      next_main          -- first chain reading after the event
+      curated_request    -- first 'injected' request after the event (and before the next
+                            curation) whose model is chain_model, on any stream (Ferry
+                            may itself mark it interleaved). Candidates are counted.
+      last_main_before_curated -- last chain reading strictly before the curated request
+      next_main_after_curated  -- first chain reading strictly after the curated request,
+                            or the curated request itself if it IS on the chain
+      main_shrank        -- next_main_after_curated.ctx < last_main_before_curated.ctx
+                            (null if either is not yet seen, or if their models differ:
+                            verdict_blocked says why -- never compare across a model change)
+    """
+    def key(p):
+        return (p[0], p[3] or 0)
+
+    allreq = sorted(list(main) + list(other) + list(side), key=key)
+    archive_by_cycle = {}
+    for e in events:
+        if e["type"] == "archive_write" and "cycle" in e:
+            archive_by_cycle[e["cycle"]] = e
+    out = []
+    curs = [e for e in events if e["type"] == "curation"]
+    valued_main = [p for p in main if p[1] is not None]
+    latest_main = valued_main[-1] if valued_main else None
+
+    def pt(p):
+        return None if p is None else {"t": p[0], "ctx": p[1], "seq": p[3],
+                                       "estimate": bool(p[4] & FLAG_ESTIMATE)}
+
+    for i, c in enumerate(curs):
+        nxt_cur_t = curs[i + 1]["t"] if i + 1 < len(curs) else None
+        ck = (c["t"], c.get("seq") or 0)
+        before_c = [p for p in valued_main if key(p) < ck]
+        chain_model = models[before_c[-1][2]] if before_c and models else None
+        nm = next((p for p in valued_main if key(p) > ck), None)
+        cands = [p for p in allreq if key(p) > ck and p[4] & FLAG_INJECTED
+                 and (nxt_cur_t is None or p[0] < nxt_cur_t)
+                 and (chain_model is None or models[p[2]] == chain_model)]
+        cands_other_model = sum(1 for p in allreq if key(p) > ck and p[4] & FLAG_INJECTED
+                                and (nxt_cur_t is None or p[0] < nxt_cur_t)
+                                and chain_model is not None and models[p[2]] != chain_model)
+        cr = cands[0] if cands else None
+        nmc = lb = None
+        cr_on_main = False
+        if cr is not None:
+            ckr = key(cr)
+            lb = next((p for p in reversed(valued_main) if key(p) < ckr), None)
+            if any(p is cr for p in main):
+                nmc, cr_on_main = cr, True
+            else:
+                nmc = next((p for p in valued_main if key(p) > ckr), None)
+        trig = c.get("context_tokens")
+        shrank = delta = delta_trig = None
+        blocked = None
+        if nmc is not None and lb is not None and models and models[nmc[2]] != models[lb[2]]:
+            # D-07: a model change between the two readings confounds the comparison.
+            blocked = "model changed between the two readings: %s -> %s" % (models[lb[2]], models[nmc[2]])
+        if nmc is not None and nmc[1] is not None:
+            if lb is not None and blocked is None:
+                delta = nmc[1] - lb[1]
+                shrank = nmc[1] < lb[1]
+            if trig is not None and blocked is None:
+                delta_trig = nmc[1] - trig
+        aw = archive_by_cycle.get(c.get("cycle"))
+        turns = parse_params(c.get("note", "")).get("turns")
+        out.append({
+            "cycle": c.get("cycle"), "t": c["t"], "seq": c.get("seq"),
+            "chain_model": chain_model,
+            "trigger_ctx": trig,
+            "evicted_estimate": c.get("tokens_evicted"),
+            "evicted_halo": c.get("evicted_halo"),
+            "turns": to_int(turns) if turns else None,
+            "carry_chars": c.get("carry_chars"),
+            "archive": None if aw is None else {
+                "pointer": aw.get("note"), "lines": aw.get("archive_lines"),
+                "bytes": aw.get("archive_bytes"), "seq": aw.get("seq")},
+            "next_main": pt(nm),
+            "curated_request": pt(cr),
+            "curated_request_candidates": len(cands),
+            "injected_rows_other_model": cands_other_model,
+            "curated_request_on_main": cr_on_main,
+            "last_main_before_curated": pt(lb),
+            "next_main_after_curated": pt(nmc),
+            "main_shrank": shrank,
+            "verdict_blocked": blocked,
+            "next_main_after_curated_model": models[nmc[2]] if nmc is not None and models else None,
+            "delta_vs_last_main_before": delta,
+            "delta_vs_trigger": delta_trig,
+            "latest_main": pt(latest_main),
+        })
+    return out
+
+
+def downsample(points, max_points):
+    """Keep first/min/max/last per time bucket. Never invents a value."""
+    if max_points <= 0 or len(points) <= max_points:
+        return points, None
+    nb = max(1, max_points // 4)
+    t0, t1 = points[0][0], points[-1][0]
+    span = (t1 - t0) or 1
+    buckets = {}
+    for p in points:
+        b = min(nb - 1, int((p[0] - t0) / span * nb))
+        buckets.setdefault(b, []).append(p)
+    keep = []
+    for b in sorted(buckets):
+        ps = buckets[b]
+        valued = [p for p in ps if p[1] is not None]
+        sel = {id(ps[0]): ps[0], id(ps[-1]): ps[-1]}
+        if valued:
+            mn = min(valued, key=lambda p: p[1])
+            mx = max(valued, key=lambda p: p[1])
+            sel[id(mn)] = mn
+            sel[id(mx)] = mx
+        keep.extend(sorted(sel.values(), key=lambda p: p[0]))
+    return keep, {"from": len(points), "to": len(keep), "method": "first/min/max/last per time bucket"}
+
+
+# ---------------------------------------------------------------- transcript
+
+class WitnessSource:
+    """Incremental, line-by-line reader. Copies out numbers; drops everything else."""
+
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.Lock()
+        self._reset()
+
+    def _reset(self):
+        self.ino = None
+        self.offset = 0
+        self.pending = b""
+        self.calls = {}          # requestId -> [t, ctx, model]
+        self.compactions = []    # timestamps of compact_boundary system records (numbers only)
+        self.c = {"lines": 0, "parse_errors": 0, "assistant_records": 0,
+                  "sidechain_excluded": 0, "no_usage": 0, "no_request_id": 0,
+                  "duplicate_request_id_records": 0, "synthetic_excluded": 0,
+                  "bad_timestamp": 0, "not_decoded": 0,
+                  "usage_without_input_fields": 0, "usage_partial_fields": 0}
+
+    def update(self):
+        if not self.path:
+            return {"state": "not_configured"}
+        with self.lock:
+            try:
+                st = os.stat(self.path)
+            except FileNotFoundError:
+                return {"state": "absent"}
+            except OSError as e:
+                return {"state": "unreadable", "error": type(e).__name__}
+            if self.ino != st.st_ino or st.st_size < self.offset:
+                self._reset()
+                self.ino = st.st_ino
+            if st.st_size > self.offset:
+                try:
+                    with open(self.path, "rb") as f:
+                        f.seek(self.offset)
+                        while True:
+                            chunk = f.read(1 << 20)
+                            if not chunk:
+                                break
+                            self.offset += len(chunk)
+                            buf = self.pending + chunk
+                            lines = buf.split(b"\n")
+                            self.pending = lines.pop()
+                            for line in lines:
+                                self._line(line)
+                except OSError as e:
+                    return {"state": "unreadable", "error": type(e).__name__}
+            return {"state": "ok", "bytes": st.st_size, "mtime": st.st_mtime,
+                    "partial_tail_bytes": len(self.pending)}
+
+    def _line(self, line):
+        if not line.strip():
+            return
+        self.c["lines"] += 1
+        if b'"compact_boundary"' in line and b'"usage"' not in line:
+            self._boundary(line)
+            return
+        # Byte-level pre-filter: only assistant records with usage AND a requestId can
+        # contribute. Lines without all three markers are never decoded at all.
+        if b'"usage"' not in line or b'"requestId"' not in line or b'"assistant"' not in line:
+            self.c["not_decoded"] += 1
+            return
+        try:
+            o = json.loads(line)
+        except ValueError:
+            self.c["parse_errors"] += 1
+            return
+        try:
+            if not isinstance(o, dict) or o.get("type") != "assistant":
+                return
+            self.c["assistant_records"] += 1
+            if o.get("isSidechain"):
+                self.c["sidechain_excluded"] += 1
+                return
+            msg = o.get("message")
+            usage = msg.get("usage") if isinstance(msg, dict) else None
+            if not isinstance(usage, dict):
+                self.c["no_usage"] += 1
+                return
+            model = msg.get("model") if isinstance(msg.get("model"), str) else ""
+            if model == "<synthetic>":
+                self.c["synthetic_excluded"] += 1
+                return
+            rid = o.get("requestId")
+            if not isinstance(rid, str) or not rid:
+                self.c["no_request_id"] += 1
+                return
+            if rid in self.calls:
+                self.c["duplicate_request_id_records"] += 1
+                return
+            t = parse_ts(o.get("timestamp") if isinstance(o.get("timestamp"), str) else None)
+            if t is None:
+                self.c["bad_timestamp"] += 1
+                return
+            # Blank is not zero: no input field at all -> ctx None (counted, not drawn);
+            # some missing -> the sum is a LOWER BOUND and is flagged partial.
+            ctx, present = 0, 0
+            for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"):
+                v = usage.get(k)
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    ctx += int(v)
+                    present += 1
+            partial = 0
+            if present == 0:
+                ctx = None
+                self.c["usage_without_input_fields"] += 1
+            elif present < 3:
+                partial = 1
+                self.c["usage_partial_fields"] += 1
+            self.calls[rid] = [t, ctx, model, partial]
+        finally:
+            del o  # nothing but the numbers above outlives this line
+
+    def _boundary(self, line):
+        """A compact_boundary system record: keep its timestamp only."""
+        try:
+            o = json.loads(line)
+        except ValueError:
+            self.c["parse_errors"] += 1
+            return
+        try:
+            if isinstance(o, dict) and o.get("type") == "system" and o.get("subtype") == "compact_boundary" \
+                    and not o.get("isSidechain"):
+                t = parse_ts(o.get("timestamp") if isinstance(o.get("timestamp"), str) else None)
+                if t is not None:
+                    self.compactions.append(t)
+                    self.c["compact_boundaries"] = self.c.get("compact_boundaries", 0) + 1
+                    return
+            self.c["not_decoded"] += 1      # mentioned the word; not a boundary record
+        finally:
+            del o
+
+    def snapshot(self):
+        with self.lock:
+            pts = sorted(self.calls.values(), key=lambda p: p[0])
+            return pts, dict(self.c)
+
+    def boundaries(self):
+        with self.lock:
+            return sorted(self.compactions)
+
+
+def ferry_chain(m):
+    """The same chain / side-call / other split the series uses, as plain tuples."""
+    nonint, models, idx = [], [], {}
+    era_start = None
+    for r in m["rows"]:
+        t = parse_ts(r.get("ts_iso"))
+        if t is None:
+            continue
+        if era_start is None:
+            era_start = t
+        if r.get("event") == "request" and "interleaved" not in r.get("note", ""):
+            name = r.get("model", "")
+            if name not in idx:
+                idx[name] = len(models)
+                models.append(name)
+            nonint.append([t, to_int(r.get("context_tokens")), idx[name], to_int(r.get("seq")), 0])
+    chain, side = split_chain(nonint, lambda p: models[p[2]])
+    chain = [(p[0], p[1], p[3], models[p[2]]) for p in chain]
+    side = [(p[0], p[1], p[3], models[p[2]]) for p in side]
+    return chain, side, era_start
+
+
+def build_witness(wsrc, msrc, rng="ferry"):
+    st = wsrc.update()
+    out = {
+        "schema": SCHEMA, "generated_at": time.time(), "source": st,
+        "alignment": "timestamp only: the transcript and metrics.csv share no key "
+                     "(metrics.csv has no requestId column). Witness time = the first "
+                     "assistant record's timestamp for that requestId.",
+        "privacy": "Lines are decoded only if they contain \"usage\", \"requestId\" and \"assistant\". "
+                   "From those, only usage numbers, timestamp, requestId (for de-duplication, not served), "
+                   "model, type and isSidechain are copied out. No message content is stored, "
+                   "logged or served.",
+        "definition": "context = input_tokens + cache_creation_input_tokens + cache_read_input_tokens "
+                      "from message.usage on main-loop (non-sidechain) assistant records, "
+                      "de-duplicated by requestId. None of the three present = blank (not 0); "
+                      "some missing = partial, a lower bound.",
+        "points_format": "[t, ctx or null, model index, partial 0/1]",
+        "range": rng,
+        "points": [], "models": [], "model_changes": [], "counts": {}, "compare": None,
+    }
+    if st.get("state") != "ok":
+        return out
+    pts, counts = wsrc.snapshot()
+    out["counts"] = dict(counts, unique_calls=len(pts))
+
+    m = msrc.load()
+    main, side, era_start = ([], [], None)
+    if m.get("state") == "ok":
+        main, side, era_start = ferry_chain(m)
+    out["ferry_era_start"] = era_start
+    if rng == "ferry" and era_start is not None:
+        pts = [p for p in pts if p[0] >= era_start]
+    out["counts"]["in_range"] = len(pts)
+    out["counts"]["in_range_blank"] = sum(1 for p in pts if p[1] is None)
+    out["counts"]["in_range_partial"] = sum(1 for p in pts if p[3])
+
+    models, idx = [], {}
+    prev = None
+    for p in pts:
+        if p[2] not in idx:
+            idx[p[2]] = len(models)
+            models.append(p[2])
+        if prev is not None and p[2] != prev:
+            out["model_changes"].append({"t": p[0], "from": prev, "to": p[2]})
+        prev = p[2]
+        out["points"].append([p[0], p[1], idx[p[2]], p[3]])
+    out["models"] = models
+    # v0.3: time-to-relief per curation on the MAIN CHAIN (these witness points).
+    out["curations_relief"] = curation_relief(
+        _metrics_curations(msrc),
+        [{"ts": p[0], "ctx": p[1], "first": None, "model": p[2]} for p in pts if p[1] is not None])
+    # v0.3.1: compaction boundaries (timestamps of compact_boundary records) and every main-chain
+    # shrink, classified: "curation" (it is a curation's relief reading), "compaction" (a
+    # compact_boundary falls between the two readings), or "unexplained". Numbers only.
+    comps = wsrc.boundaries()
+    if rng == "ferry" and era_start is not None:
+        comps = [t for t in comps if t >= era_start]
+    out["compactions"] = [{"t": t} for t in comps]
+    relief_ts = set(c["relief"]["t"] for c in out["curations_relief"] if c.get("relief"))
+    shrinks = []
+    valued = [p for p in pts if p[1] is not None]
+    for a, b in zip(valued, valued[1:]):
+        if a[2] != b[2] or not (b[1] < SHRINK_FRACTION * a[1] and a[1] - b[1] > SHRINK_MIN_TOKENS):
+            continue
+        if b[0] in relief_ts:
+            kind = "curation"
+        elif any(a[0] < t <= b[0] for t in comps):
+            kind = "compaction"
+        else:
+            kind = "unexplained"
+        shrinks.append({"t": b[0], "t_prev": a[0], "from": a[1], "to": b[1], "kind": kind})
+    out["shrinks"] = shrinks
+    out["shrinks_rule"] = ("consecutive same-model main-chain readings where the later is below %d%% of the "
+                           "earlier and at least %d tokens lower" % (int(SHRINK_FRACTION * 100), SHRINK_MIN_TOKENS))
+
+    # Comparison against Ferry's CHAIN rows. Two different checks, both value-honest:
+    #  (a) headline: does an IDENTICAL Ferry chain value exist within +-W s? (a check, not a join)
+    #  (b) nearest same-model chain row in time: its difference (pairing can be wrong when
+    #      calls are seconds apart -- counted separately, never reconciled).
+    if main and era_start is not None:
+        W = WITNESS_COMPARE_WINDOW_S
+        era_pts = [p for p in pts if p[0] >= era_start]
+        valued = [p for p in era_pts if p[1] is not None]
+        same = differ = none = coincide = 0
+        differ_but_coincide = 0
+        nonmatch_deltas = []
+        unmatched = []
+        mt = [x[0] for x in main]
+        for p in valued:
+            lo = bisect.bisect_left(mt, p[0] - W)
+            hi = bisect.bisect_right(mt, p[0] + W)
+            win = [main[k] for k in range(lo, hi) if main[k][1] is not None]
+            has_identical = any(c[1] == p[1] for c in win)
+            if has_identical:
+                coincide += 1
+            cands = [c for c in win if c[3] == p[2]]
+            near = min(cands, key=lambda c: abs(c[0] - p[0])) if cands else None
+            if near is None:
+                none += 1
+            elif near[1] == p[1]:
+                same += 1
+            else:
+                differ += 1
+                if has_identical:
+                    differ_but_coincide += 1
+            if not has_identical:
+                row = {"t": p[0], "witness": p[1], "partial": bool(p[3]),
+                       "ferry": None if near is None else near[1],
+                       "ferry_t": None if near is None else near[0],
+                       "ferry_seq": None if near is None else near[2],
+                       "dt": None if near is None else round(near[0] - p[0], 1)}
+                unmatched.append(row)
+                if near is not None:
+                    nonmatch_deltas.append(abs(p[1] - near[1]))
+        wt = [p[0] for p in valued]
+        ferry_unwitnessed = []
+        for f in main:
+            j = bisect.bisect_left(wt, f[0] - W)
+            if not (j < len(wt) and wt[j] <= f[0] + W):
+                ferry_unwitnessed.append({"t": f[0], "ferry": f[1], "seq": f[2]})
+        # Second witness for the side-call rule: does the transcript's main loop show a
+        # call of the side call's model near it? (Expected: no.)
+        side_witnessed = 0
+        for s in side:
+            lo = bisect.bisect_left(wt, s[0] - W)
+            hi = bisect.bisect_right(wt, s[0] + W)
+            if any(valued[k][2] == s[3] for k in range(lo, hi)):
+                side_witnessed += 1
+        nonmatch_deltas.sort()
+        out["compare"] = {
+            "window_s": W,
+            "against": "Ferry chain rows (not interleaved, not side calls)",
+            "witness_points_in_ferry_era": len(era_pts),
+            "witness_blank_in_ferry_era": len(era_pts) - len(valued),
+            "no_identical_within_window": len(valued) - coincide,
+            "identical_within_window": coincide,
+            "median_abs_delta_no_identical": nonmatch_deltas[len(nonmatch_deltas) // 2] if nonmatch_deltas else None,
+            "max_abs_delta_no_identical": nonmatch_deltas[-1] if nonmatch_deltas else None,
+            "nearest_identical": same, "nearest_differs": differ,
+            "nearest_differs_but_identical_elsewhere": differ_but_coincide,
+            "no_ferry_row": none,
+            "ferry_main_rows": len(main),
+            "ferry_main_rows_without_witness": len(ferry_unwitnessed),
+            "ferry_unwitnessed": ferry_unwitnessed[-50:],
+            "ferry_side_calls": len(side),
+            "ferry_side_calls_with_same_model_witness_call": side_witnessed,
+            "disagreements": unmatched[-50:],
+        }
+    return out
+
+
+# ================================================================ v0.3 data layer
+#
+# The transcript as a list of EVENTS on the live leaf chain since the last
+# compaction boundary, each with a token size ("weigh the truck"), provenance,
+# context before/after, and a private flag (D-01). See API.md.
+
+CHARS_PER_TOKEN = 2.7            # research/02 s5: tool results n=67 median 2.72, visible output n=68 median 2.62
+TRUNC_TOOL = 20000               # /event: tool inputs and results are cut here (spec)
+TRUNC_TEXT = 100000              # /event: any other text is cut here (a guard, not a spec number)
+CONV_TYPES = ("user", "assistant", "attachment", "system")
+HACS_READ_TOOLS = {
+    "mcp__hacs__drain_events", "mcp__hacs__read_message", "mcp__hacs__get_message",
+    "mcp__hacs__list_my_messages", "mcp__hacs__do_i_have_new_messages",
+    "mcp__hacs__xmpp_get_message", "mcp__hacs__xmpp_get_messages",
+    "mcp__hacs__list_project_messages",
+}
+AGENT_TOOLS = {"Agent", "Task", "Workflow"}
+# Attachments that LOG something rather than put it on the wire (research/02 s7-8): weight 0.
+NOWIRE_ATTACHMENTS = {"prompt_snapshot", "thinking_drop", "hook_permission_decision",
+                      "command_permissions", "credential_org"}
+WIRE_SYSTEM_SUBTYPES = {"local_command"}   # other system records are bookkeeping
+LUPO_WEB_MARK = "[Lupo@web via web-bridge]"
+EVENT_TYPES = [
+    "user-lupo-terminal", "user-lupo-web", "doorbell", "peer", "hacs-message-read",
+    "task-notification", "system", "zara-text-final", "zara-text-narration", "zara-thinking",
+    "tool-call:<name>", "tool-result", "agent-return", "compact-summary", "ferry-index", "other",
+    "private",
+]
+SPEAKERS = ["zara", "lupo", "other-minds", "tools", "system", "ferry"]
+
+
+def private_tool(name, input_json):
+    """D-01: a tool call is private when its name contains 'diary', or its input
+    (which carries any path) touches diary.md or private_PIA."""
+    s = (input_json or "").lower()
+    return "diary" in (name or "").lower() or "diary.md" in s or "private_pia" in s
+
+
+def _result_text_len(content):
+    """Chars of a tool_result's content, and the number of images in it."""
+    if isinstance(content, str):
+        return len(content), 0
+    n = imgs = 0
+    if isinstance(content, list):
+        for b in content:
+            if not isinstance(b, dict):
+                continue
+            if b.get("type") == "text" and isinstance(b.get("text"), str):
+                n += len(b["text"])
+            elif b.get("type") == "image":
+                imgs += 1
+            else:
+                n += len(json.dumps(b.get("content", ""), ensure_ascii=False)) if "content" in b else 0
+    return n, imgs
+
+
+# ---------------------------------------------------------------- voice (Tier A, deterministic, D-09)
+
+VOICE_LEXICON_VERSION = "voice-lex-1"
+HEDGES = {"maybe", "perhaps", "possibly", "probably", "might", "seems", "seem", "seemed",
+          "appears", "appear", "apparently", "likely", "unlikely", "suggest", "suggests",
+          "somewhat", "roughly", "approximately", "arguably", "presumably", "guess", "think",
+          "believe", "unclear", "uncertain", "fairly", "rather", "tentatively", "sort", "kind"}
+# "sort"/"kind" count only in "sort of"/"kind of" (handled in code).
+BOOSTERS = {"clearly", "obviously", "certainly", "definitely", "always", "never", "really",
+            "absolutely", "undoubtedly", "indeed", "surely", "exactly", "completely", "totally",
+            "entirely", "truly", "very", "extremely", "must"}
+MODALS = {"can", "could", "may", "might", "must", "shall", "should", "will", "would", "ought",
+          "can't", "couldn't", "won't", "wouldn't", "shouldn't", "mustn't"}
+PRON_I = {"i", "me", "my", "mine", "myself", "i'm", "i've", "i'd", "i'll"}
+PRON_WE = {"we", "us", "our", "ours", "ourselves", "we're", "we've", "we'd", "we'll"}
+PRON_YOU = {"you", "your", "yours", "yourself", "yourselves", "you're", "you've", "you'd", "you'll"}
+_RE_FENCE = re.compile(r"```.*?(```|$)", re.S)
+_RE_INLINE = re.compile(r"`[^`\n]*`")
+_RE_URL = re.compile(r"https?://\S+|\S+@\S+\.\S+")
+_RE_TAG = re.compile(r"<[^>\n]{0,400}>")
+_RE_WORD = re.compile(r"[a-z]+(?:'[a-z]+)?")
+_RE_SENT = re.compile(r"(?<=[.!?])\s+|\n+")
+VOICE_MIN_WORDS = 100
+MATTR_W = 50
+
+
+def voice_metrics(text):
+    """Deterministic Tier A metrics. Same text -> same numbers. No model in the loop.
+    Preprocessing: drop fenced code, inline code, URLs/emails, <tags>; lowercase;
+    curly apostrophes -> '. Words = [a-z]+('[a-z]+)?. Sentences split on
+    [.!?] + whitespace, and on newlines (bullets and lines are sentences)."""
+    t = (text or "").replace("’", "'").replace("‘", "'")
+    t = _RE_FENCE.sub(" ", t)
+    t = _RE_INLINE.sub(" ", t)
+    t = _RE_URL.sub(" ", t)
+    t = _RE_TAG.sub(" ", t)
+    low = t.lower()
+    words = _RE_WORD.findall(low)
+    n = len(words)
+    sents = [s for s in _RE_SENT.split(low) if _RE_WORD.search(s)]
+    ns = len(sents)
+    out = {"n_words": n, "n_sentences": ns, "valid": n >= VOICE_MIN_WORDS}
+    if n == 0:
+        out.update({k: None for k in ("mattr", "mean_sentence_len", "question_rate", "hedge_density",
+                                      "booster_density", "i_rate", "we_rate", "you_rate",
+                                      "modal_density")})
+        return out
+    if n >= MATTR_W:
+        counts = {}
+        for w in words[:MATTR_W]:
+            counts[w] = counts.get(w, 0) + 1
+        types = len(counts)
+        tot = types
+        for k in range(MATTR_W, n):
+            a, b = words[k], words[k - MATTR_W]
+            counts[a] = counts.get(a, 0) + 1
+            if counts[a] == 1:
+                types += 1
+            counts[b] -= 1
+            if counts[b] == 0:
+                types -= 1
+            tot += types
+        mattr = tot / ((n - MATTR_W + 1) * MATTR_W)
+    else:
+        mattr = len(set(words)) / n      # window longer than the text: plain TTR (and n<100 -> invalid)
+    hedges = 0
+    for k, w in enumerate(words):
+        if w in ("sort", "kind"):
+            if k + 1 < n and words[k + 1] == "of":
+                hedges += 1
+        elif w in HEDGES:
+            hedges += 1
+    per100 = 100.0 / n
+    out.update({
+        "mattr": round(mattr, 4),
+        "mean_sentence_len": round(n / ns, 2) if ns else None,
+        "question_rate": round(sum(1 for s in sents if s.rstrip().endswith("?")) / ns, 4) if ns else None,
+        "hedge_density": round(hedges * per100, 3),
+        "booster_density": round(sum(1 for w in words if w in BOOSTERS) * per100, 3),
+        "i_rate": round(sum(1 for w in words if w in PRON_I) * per100, 3),
+        "we_rate": round(sum(1 for w in words if w in PRON_WE) * per100, 3),
+        "you_rate": round(sum(1 for w in words if w in PRON_YOU) * per100, 3),
+        "modal_density": round(sum(1 for w in words if w in MODALS) * per100, 3),
+    })
+    return out
+
+
+# ---------------------------------------------------------------- transcript events
+
+class TranscriptEvents:
+    """Incremental, line-by-line reader. For each conversation record it keeps a
+    small dict of SIZES, ids, types and (for voice registers) deterministic
+    numbers -- never content. Derived views are cached on (inode, mtime, size)."""
+
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.Lock()
+        self.view_lock = threading.Lock()
+        self._reset()
+
+    def _reset(self):
+        self.ino = None
+        self.offset = 0
+        self.pending = b""
+        self.seq = 0
+        self.recs = []            # light records, file order
+        self.by_uuid = {}
+        self.tools = {}           # tool_use id -> (name, private)
+        self.last_prompt_leaf = None
+        self.c = {"lines": 0, "parse_errors": 0, "conversation_records": 0}
+        self._dkey = None
+        self._derived = None
+
+    # -- reading
+    def update(self):
+        if not self.path:
+            return {"state": "not_configured"}
+        try:
+            st = os.stat(self.path)
+        except FileNotFoundError:
+            return {"state": "absent"}
+        except OSError as e:
+            return {"state": "unreadable", "error": type(e).__name__}
+        if self.ino != st.st_ino or st.st_size < self.offset:
+            self._reset()
+            self.ino = st.st_ino
+        if st.st_size > self.offset:
+            try:
+                with open(self.path, "rb") as f:
+                    f.seek(self.offset)
+                    while True:
+                        chunk = f.read(1 << 20)
+                        if not chunk:
+                            break
+                        base = self.offset - len(self.pending)
+                        self.offset += len(chunk)
+                        buf = self.pending + chunk
+                        pos = 0
+                        while True:
+                            nl = buf.find(b"\n", pos)
+                            if nl < 0:
+                                break
+                            self.seq += 1
+                            self._line(self.seq, base + pos, buf[pos:nl])
+                            pos = nl + 1
+                        self.pending = buf[pos:]
+            except OSError as e:
+                return {"state": "unreadable", "error": type(e).__name__}
+        return {"state": "ok", "bytes": st.st_size, "mtime": st.st_mtime,
+                "lines": self.seq, "partial_tail_bytes": len(self.pending),
+                "key": (st.st_ino, st.st_mtime_ns, st.st_size)}
+
+    def _line(self, seq, off, raw):
+        if not raw.strip():
+            return
+        self.c["lines"] += 1
+        try:
+            o = json.loads(raw)
+        except ValueError:
+            self.c["parse_errors"] += 1
+            return
+        try:
+            if not isinstance(o, dict):
+                return
+            t = o.get("type")
+            if t == "last-prompt":
+                if isinstance(o.get("leafUuid"), str):
+                    self.last_prompt_leaf = o["leafUuid"]
+                return
+            if t not in CONV_TYPES or not isinstance(o.get("uuid"), str):
+                return
+            self.c["conversation_records"] += 1
+            r = {"seq": seq, "off": off, "ln": len(raw), "rt": t, "u": o["uuid"],
+                 "p": o.get("parentUuid"), "lp": o.get("logicalParentUuid"),
+                 "side": bool(o.get("isSidechain")),
+                 "ts": parse_ts(o.get("timestamp")) if isinstance(o.get("timestamp"), str) else None,
+                 "chars": 0, "w": 0.0, "private": False, "type": "other", "speaker": "system",
+                 "wire": True}
+            if t == "assistant":
+                self._assistant(o, r)
+            elif t == "user":
+                self._user(o, r)
+            elif t == "system":
+                sub = o.get("subtype")
+                r["sub"] = sub if isinstance(sub, str) else None
+                r["type"], r["speaker"] = "system", "system"
+                if sub in WIRE_SYSTEM_SUBTYPES and isinstance(o.get("content"), str):
+                    r["chars"] = len(o["content"])
+                else:
+                    r["wire"] = False
+                r["w"] = float(r["chars"])
+            else:  # attachment
+                a = o.get("attachment") if isinstance(o.get("attachment"), dict) else {}
+                at = a.get("type") if isinstance(a.get("type"), str) else "unknown"
+                r["att"] = at
+                r["type"], r["speaker"] = "attachment", "system"
+                rend = o.get("rendered", a.get("rendered"))
+                if isinstance(rend, list):
+                    r["chars"] = sum(len(x.get("content", "")) for x in rend
+                                     if isinstance(x, dict) and isinstance(x.get("content"), str))
+                elif at in NOWIRE_ATTACHMENTS:
+                    r["chars"], r["wire"] = 0, False
+                else:
+                    r["chars"] = len(json.dumps(a, ensure_ascii=False))
+                r["w"] = float(r["chars"])
+            self.recs.append(r)
+            self.by_uuid[r["u"]] = r
+        finally:
+            del o   # nothing but sizes, ids and numbers outlives this line
+
+    def _assistant(self, o, r):
+        msg = o.get("message") if isinstance(o.get("message"), dict) else {}
+        r["speaker"] = "zara"
+        r["rid"] = o.get("requestId") if isinstance(o.get("requestId"), str) else None
+        r["model"] = msg.get("model") if isinstance(msg.get("model"), str) else ""
+        r["stop"] = msg.get("stop_reason") if isinstance(msg.get("stop_reason"), str) else None
+        r["synthetic"] = r["model"] == "<synthetic>"
+        usage = msg.get("usage") if isinstance(msg.get("usage"), dict) else None
+        ctx = None
+        if usage:
+            vals = [usage.get(k) for k in ("input_tokens", "cache_creation_input_tokens",
+                                           "cache_read_input_tokens")]
+            vals = [int(v) for v in vals if isinstance(v, (int, float)) and not isinstance(v, bool)]
+            ctx = sum(vals) if vals else None
+            ot = usage.get("output_tokens")
+            r["out"] = int(ot) if isinstance(ot, (int, float)) and not isinstance(ot, bool) else None
+        r["ctx"] = ctx
+        blocks = msg.get("content") if isinstance(msg.get("content"), list) else []
+        kinds = []
+        tids = []
+        chars = 0
+        texts = []
+        for b in blocks:
+            if not isinstance(b, dict):
+                continue
+            bt = b.get("type")
+            kinds.append(bt)
+            if bt == "text" and isinstance(b.get("text"), str):
+                chars += len(b["text"])
+                texts.append(b["text"])
+            elif bt == "tool_use":
+                name = b.get("name") if isinstance(b.get("name"), str) else "?"
+                inp = json.dumps(b.get("input", {}), ensure_ascii=False)
+                chars += len(name) + len(inp)
+                priv = private_tool(name, inp)
+                tid = b.get("id")
+                if isinstance(tid, str):
+                    tids.append(tid)
+                    self.tools[tid] = (name, priv)
+                r["tool"] = name
+                if priv:
+                    r["private"] = True
+        r["block"] = kinds[0] if kinds else None
+        r["chars"] = chars
+        r["w"] = float(chars)
+        r["tids"] = tids
+        if r["block"] == "tool_use":
+            r["type"] = "tool-call:" + r.get("tool", "?")
+        elif r["block"] == "thinking":
+            r["type"] = "zara-thinking"
+        elif r["block"] == "text":
+            r["type"] = "zara-text"       # final vs narration resolved per call at derive time
+            if not r["private"]:
+                r["voice"] = voice_metrics("\n".join(texts))
+        if r["synthetic"]:
+            r["type"], r["speaker"] = "other", "system"
+
+    def _user(self, o, r):
+        msg = o.get("message") if isinstance(o.get("message"), dict) else {}
+        ct = msg.get("content")
+        og = o.get("origin") if isinstance(o.get("origin"), dict) else {}
+        kind = og.get("kind")
+        if o.get("isCompactSummary"):
+            r["type"], r["speaker"] = "compact-summary", "system"
+            r["chars"] = len(ct) if isinstance(ct, str) else len(json.dumps(ct, ensure_ascii=False))
+            r["w"] = float(r["chars"])
+            return
+        if isinstance(ct, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in ct):
+            tids, names, chars, imgs, priv = [], [], 0, 0, False
+            for b in ct:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "tool_result":
+                    tid = b.get("tool_use_id")
+                    n, i = _result_text_len(b.get("content"))
+                    chars += n
+                    imgs += i
+                    if isinstance(tid, str):
+                        tids.append(tid)
+                        nm, pv = self.tools.get(tid, (None, False))
+                        names.append(nm)
+                        priv = priv or pv
+                elif b.get("type") == "text" and isinstance(b.get("text"), str):
+                    chars += len(b["text"])
+            name = next((nm for nm in names if nm), None)
+            r["tids"], r["tool"], r["images"] = tids, name, imgs
+            r["chars"], r["w"], r["private"] = chars, float(chars), priv
+            if name in HACS_READ_TOOLS:
+                r["type"], r["speaker"] = "hacs-message-read", "other-minds"
+            elif name in AGENT_TOOLS:
+                r["type"], r["speaker"] = "agent-return", "other-minds"
+            else:
+                r["type"], r["speaker"] = "tool-result", "tools"
+            return
+        if isinstance(ct, str):
+            s = ct
+        elif isinstance(ct, list):
+            s = "\n".join(b.get("text", "") for b in ct
+                          if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str))
+            r["images"] = sum(1 for b in ct if isinstance(b, dict) and b.get("type") == "image")
+        else:
+            s = ""
+        r["chars"] = len(s)
+        r["w"] = float(r["chars"])
+        meta = bool(o.get("isMeta"))
+        voice_text = None
+        if kind == "human":
+            r["type"], r["speaker"] = "user-lupo-terminal", "lupo"
+            voice_text = s
+        elif kind == "peer" or s.startswith("<cross-session-message"):
+            if LUPO_WEB_MARK in s:
+                r["type"], r["speaker"] = "user-lupo-web", "lupo"
+                voice_text = _RE_TAG.sub(" ", s.split(LUPO_WEB_MARK, 1)[1])
+            else:
+                r["type"], r["speaker"] = "peer", "other-minds"
+        elif kind == "channel" or s.startswith("<channel "):
+            r["type"] = "doorbell"
+            m = re.match(r'<channel [^>]*?from="([^"]*)"', s)
+            r["speaker"] = "lupo" if (m and "lupo" in m.group(1).lower()) else "other-minds"
+        elif kind == "task-notification" or s.startswith("<task-notification>"):
+            r["type"], r["speaker"] = "task-notification", "system"
+        elif s.startswith(("<command-", "<local-command", "<system-reminder", "[Request interrupted")):
+            r["type"], r["speaker"] = "system", "system"
+        elif not meta and kind is None and s and not s.startswith("<"):
+            # Pre-2.1.241 records carry no origin: a plain, non-meta string is typed by the human.
+            r["type"], r["speaker"] = "user-lupo-terminal", "lupo"
+            voice_text = s
+        else:
+            r["type"], r["speaker"] = "other", "system"
+        if voice_text is not None:
+            r["voice"] = voice_metrics(voice_text)
+
+    # -- derived view
+    def derive(self):
+        """Returns the cached derived view (events, readings, intervals) for the
+        current (inode, mtime, size)."""
+        with self.lock:
+            st = self.update()
+            if st.get("state") != "ok":
+                return st, None
+            key = st["key"]
+            if key == self._dkey and self._derived is not None:
+                return st, self._derived
+            d = self._derive()
+            self._dkey, self._derived = key, d
+            return st, d
+
+    def _derive(self):
+        recs = self.recs
+        # 1. Leaf: the last conversation record in file order that is not a sidechain.
+        leaf = next((r for r in reversed(recs) if not r["side"]), None)
+        chain = []
+        boundary = None
+        seen = set()
+        cur = leaf
+        while cur is not None and cur["u"] not in seen:
+            seen.add(cur["u"])
+            if cur["rt"] == "system" and cur.get("sub") == "compact_boundary":
+                boundary = cur
+                break
+            chain.append(cur)
+            nxt = cur["p"] or cur["lp"]
+            cur = self.by_uuid.get(nxt) if isinstance(nxt, str) else None
+        chain.reverse()
+        lp_on_chain = None
+        if self.last_prompt_leaf:
+            lp_on_chain = any(r["u"] == self.last_prompt_leaf for r in chain)
+        chain = [r for r in chain if not r["side"]]
+
+        # 2. Calls (one per requestId) on the chain; final vs narration per call.
+        calls = {}
+        for r in chain:
+            if r["rt"] != "assistant" or not r.get("rid"):
+                continue
+            c = calls.setdefault(r["rid"], {"rid": r["rid"], "first": r["seq"], "ts": r["ts"],
+                                            "ctx": None, "model": r["model"], "stop": None,
+                                            "out": None, "synthetic": r["synthetic"],
+                                            "vis": 0, "think": []})
+            if r["ctx"] is not None and c["ctx"] is None:
+                c["ctx"] = r["ctx"]
+            if r.get("out") is not None:
+                c["out"] = r["out"]
+            if r["stop"]:
+                c["stop"] = r["stop"]
+            if r["block"] == "thinking":
+                c["think"].append(r)
+            else:
+                c["vis"] += r["chars"]
+        for c in calls.values():
+            # Thinking text is not in the file (signature only). Its weight = the call's
+            # output tokens minus its visible output, in chars at CHARS_PER_TOKEN.
+            if c["think"] and c["out"] is not None:
+                est = max(0.0, c["out"] - c["vis"] / CHARS_PER_TOKEN) * CHARS_PER_TOKEN
+                for t in c["think"]:
+                    t["w"] = est / len(c["think"])
+            for t in c["think"]:
+                t["thinking_weight"] = "output_tokens - visible/2.7" if c["out"] is not None else "none"
+        for r in chain:
+            if r["type"] == "zara-text":
+                c = calls.get(r.get("rid"))
+                stop = c["stop"] if c else r["stop"]
+                if stop == "end_turn":
+                    r["etype"] = "zara-text-final"
+                elif stop == "tool_use":
+                    r["etype"] = "zara-text-narration"
+                else:
+                    r["etype"] = "other"
+            else:
+                r["etype"] = r["type"]
+
+        readings = sorted((c for c in calls.values() if not c["synthetic"] and c["ctx"] is not None),
+                          key=lambda c: c["first"])
+        firsts = [c["first"] for c in readings]
+
+        # 3. Weigh the truck: each record belongs to the interval that ends at the
+        #    first reading whose call STARTS after it.
+        groups = {}
+        for r in chain:
+            k = bisect.bisect_right(firsts, r["seq"])
+            groups.setdefault(k, []).append(r)
+        intervals = []
+        for k in sorted(groups):
+            rs = groups[k]
+            prev = readings[k - 1] if k > 0 else None
+            nxt = readings[k] if k < len(readings) else None
+            W = sum(r["w"] for r in rs)
+            iv = {"k": k, "prev": prev, "next": nxt, "W": W, "n": len(rs), "kind": None,
+                  "unattributed": 0.0}
+            if prev is not None and nxt is not None:
+                delta = nxt["ctx"] - prev["ctx"]
+                iv["delta"] = delta
+                if prev["model"] != nxt["model"]:
+                    iv["kind"] = "model-change"
+                elif delta < 0:
+                    iv["kind"] = "shrink"
+                elif W <= 0:
+                    iv["kind"] = "no-weight"
+                    iv["unattributed"] = float(delta)
+                else:
+                    iv["kind"] = "measured"
+            elif prev is None and nxt is not None:
+                iv["kind"] = "before-first-reading"
+            else:
+                iv["kind"] = "after-last-reading"
+            # token sizes
+            if iv["kind"] == "measured":
+                for r in rs:
+                    r["tokens"] = iv["delta"] * r["w"] / W
+                    r["prov"] = "measured-share"
+            else:
+                for r in rs:
+                    r["tokens"] = r["w"] / CHARS_PER_TOKEN
+                    r["prov"] = "estimate:2.7"
+            # running context
+            if iv["kind"] == "before-first-reading":
+                run = nxt["ctx"] - sum(r["tokens"] for r in rs)
+            else:
+                run = prev["ctx"] if prev is not None else None
+            for r in rs:
+                r["ctx_before"] = run
+                run = None if run is None else run + r["tokens"]
+                r["ctx_after"] = run
+            iv["end_run"] = run
+            intervals.append(iv)
+
+        return {"chain": chain, "boundary": boundary, "leaf": leaf, "calls": calls,
+                "readings": readings, "intervals": intervals,
+                "last_prompt_leaf_on_chain": lp_on_chain,
+                "counts": dict(self.c)}
+
+    def read_line(self, off, ln):
+        with open(self.path, "rb") as f:
+            f.seek(off)
+            return f.read(ln)
+
+
+# ---------------------------------------------------------------- Ferry archive
+
+class ArchiveSource:
+    """Reads ~/ferry-data/archive/*.jsonl and proxy-state.json IN MEMORY to compute
+    sizes, roles, tool ids and private flags. Serves numbers, pointers and the
+    index gists Ferry itself wrote into its prefix -- never archive bodies."""
+
+    RE_ONE = re.compile(r"^- \[(\w+)\] (.*) → (archive_\d{8}\.jsonl)#L(\d+)\s*$")
+    RE_FETCH = re.compile(r"(/[^\s'\"`()]+/bin/ferry-fetch)\b")
+    RE_RANGE = re.compile(r"^- \[archived\] (\d+) turn\(s\) → (archive_\d{8}\.jsonl)#L(\d+)-L(\d+)\s*$")
+
+    def __init__(self, data_dir):
+        self.dir = os.path.join(data_dir, "archive")
+        self.state_path = os.path.join(data_dir, "proxy-state.json")
+        self.lock = threading.Lock()
+        self._files = {}     # name -> (key, summary)
+        self._state = (None, None)
+
+    def _file(self, name):
+        path = os.path.join(self.dir, name)
+        st = os.stat(path)
+        key = (st.st_ino, st.st_mtime_ns, st.st_size)
+        old = self._files.get(name)
+        if old and old[0] == key:
+            return old[1]
+        lines = []
+        roles = {}
+        tool_ids = set()
+        priv_ids = set()
+        ts_min = ts_max = None
+        parse_errors = 0
+        with open(path, "rb") as f:
+            for n, raw in enumerate(f, 1):
+                try:
+                    o = json.loads(raw)
+                except ValueError:
+                    parse_errors += 1
+                    lines.append({"line": n, "role": None, "chars": 0, "kinds": [], "private": False,
+                                  "tids": [], "res_ids": []})
+                    continue
+                role = o.get("role") if isinstance(o.get("role"), str) else None
+                roles[role] = roles.get(role, 0) + 1
+                ct = o.get("content")
+                chars, kinds, tids, res_ids, priv = 0, [], [], [], False
+                if isinstance(ct, str):
+                    chars = len(ct)
+                    kinds = ["str"]
+                elif isinstance(ct, list):
+                    for b in ct:
+                        if not isinstance(b, dict):
+                            continue
+                        bt = b.get("type")
+                        kinds.append(bt)
+                        if bt == "text" and isinstance(b.get("text"), str):
+                            chars += len(b["text"])
+                        elif bt == "tool_use":
+                            nm = b.get("name") if isinstance(b.get("name"), str) else ""
+                            inp = json.dumps(b.get("input", {}), ensure_ascii=False)
+                            chars += len(inp)
+                            if isinstance(b.get("id"), str):
+                                tids.append(b["id"])
+                            if private_tool(nm, inp):
+                                priv = True
+                                if isinstance(b.get("id"), str):
+                                    priv_ids.add(b["id"])
+                        elif bt == "tool_result":
+                            c, _ = _result_text_len(b.get("content"))
+                            chars += c
+                            if isinstance(b.get("tool_use_id"), str):
+                                res_ids.append(b["tool_use_id"])
+                t = parse_ts(o.get("archived_ts")) if isinstance(o.get("archived_ts"), str) else None
+                if t is not None:
+                    ts_min = t if ts_min is None else min(ts_min, t)
+                    ts_max = t if ts_max is None else max(ts_max, t)
+                tool_ids.update(tids)
+                tool_ids.update(res_ids)
+                lines.append({"line": n, "role": role, "chars": chars, "kinds": sorted(set(k for k in kinds if k)),
+                              "private": priv, "tids": tids, "res_ids": res_ids})
+                del o
+        for ln in lines:                       # a result of a private call is private
+            if any(i in priv_ids for i in ln["res_ids"]):
+                ln["private"] = True
+        batches = []
+        bpath = path + ".batches"
+        try:
+            with open(bpath, "rb") as f:
+                for raw in f:
+                    try:
+                        b = json.loads(raw)
+                    except ValueError:
+                        continue
+                    batches.append({"first": b.get("first"), "last": b.get("last"),
+                                    "batch_chars": b.get("batch_chars"), "ts": b.get("ts")})
+        except FileNotFoundError:
+            batches = None
+        summ = {"name": name, "bytes": st.st_size, "mtime": st.st_mtime, "lines": lines,
+                "roles": roles, "tool_ids": tool_ids, "archived_ts_min": ts_min,
+                "archived_ts_max": ts_max, "parse_errors": parse_errors, "batches": batches}
+        self._files[name] = (key, summ)
+        return summ
+
+    def _prefix(self):
+        try:
+            st = os.stat(self.state_path)
+        except FileNotFoundError:
+            return {"state": "not-yet-created"}
+        except OSError as e:
+            return {"state": "unreadable", "error": type(e).__name__}
+        key = (st.st_ino, st.st_mtime_ns, st.st_size)
+        if self._state[0] == key:
+            return self._state[1]
+        try:
+            with open(self.state_path, "rb") as f:
+                d = json.load(f)
+        except (OSError, ValueError) as e:
+            return {"state": "unreadable", "error": type(e).__name__}
+        out = {"state": "ok", "bytes": st.st_size, "mtime": st.st_mtime,
+               "compressions": len(d) if isinstance(d, list) else None,
+               "entries": [], "ranges": [], "unparsed_lines": 0, "prefix_chars": 0}
+        last = d[-1] if isinstance(d, list) and d else None
+        if isinstance(last, dict):
+            pre = last.get("prefix") if isinstance(last.get("prefix"), list) else []
+            out["original_hashes"] = len(last.get("original_hashes") or [])
+            for m in pre:
+                c = m.get("content") if isinstance(m, dict) else None
+                if isinstance(c, str):
+                    out["prefix_chars"] += len(c)
+                elif isinstance(c, list):
+                    out["prefix_chars"] += len(json.dumps(c, ensure_ascii=False))
+            cmds = {}
+            for m in pre:
+                c = m.get("content") if isinstance(m, dict) else None
+                c = c if isinstance(c, str) else (json.dumps(c, ensure_ascii=False) if isinstance(c, list) else "")
+                for x in self.RE_FETCH.findall(c):
+                    cmds[x] = cmds.get(x, 0) + 1
+            if cmds:
+                out["fetch_cmd"] = max(cmds.items(), key=lambda kv: kv[1])[0]
+            u = pre[0].get("content") if pre and isinstance(pre[0], dict) else None
+            if isinstance(u, str):
+                in_index = False
+                for line in u.split("\n"):
+                    if line.startswith("=== ARCHIVED TURNS"):
+                        in_index = True
+                        continue
+                    if line.startswith("==="):
+                        in_index = False
+                        continue
+                    if not in_index or not line.startswith("- ["):
+                        continue
+                    m = self.RE_RANGE.match(line)
+                    if m:
+                        out["ranges"].append({"file": m.group(2), "from": int(m.group(3)),
+                                              "to": int(m.group(4)), "n": int(m.group(1))})
+                        continue
+                    m = self.RE_ONE.match(line)
+                    if m:
+                        out["entries"].append({"file": m.group(3), "line": int(m.group(4)),
+                                               "role": m.group(1), "gist": m.group(2)})
+                    else:
+                        out["unparsed_lines"] += 1
+        self._state = (key, out)
+        return out
+
+    def load(self):
+        with self.lock:
+            try:
+                names = sorted(n for n in os.listdir(self.dir)
+                               if re.match(r"^archive_\d{8}\.jsonl$", n))
+            except FileNotFoundError:
+                return {"state": "not-yet-created", "files": [], "prefix": self._prefix()}
+            except OSError as e:
+                return {"state": "unreadable", "error": type(e).__name__, "files": [],
+                        "prefix": {"state": "unknown"}}
+            files = []
+            for n in names:
+                try:
+                    files.append(self._file(n))
+                except OSError as e:
+                    files.append({"name": n, "state": "unreadable", "error": type(e).__name__})
+            return {"state": "ok", "files": files, "prefix": self._prefix()}
+
+
+# ---------------------------------------------------------------- builders
+
+def _metrics_curations(msrc):
+    """Ferry curation rows + the target in force at each (from the last proxy_start before it)."""
+    m = msrc.load()
+    if m.get("state") != "ok":
+        return []
+    target = trigger = None
+    out = []
+    for r in m["rows"]:
+        ev = r.get("event")
+        if ev == "proxy_start":
+            p = parse_params(r.get("note"))
+            target, trigger = to_int(p.get("target")), to_int(p.get("trigger"))
+        elif ev == "curation":
+            t = parse_ts(r.get("ts_iso"))
+            if t is None:
+                continue
+            out.append({"cycle": to_int(r.get("cycle")), "t": t, "seq": to_int(r.get("seq")),
+                        "trigger_ctx": to_int(r.get("context_tokens")),
+                        "evicted_estimate": to_int(r.get("tokens_evicted")),
+                        "target": target, "trigger": trigger})
+    return out
+
+
+def curation_relief(curs, readings):
+    """Time-to-relief per curation, on the MAIN CHAIN (the transcript's own
+    main-loop usage, non-sidechain, one per requestId), never Ferry's
+    'interleaved' label: curation row -> first main-chain reading below target."""
+    out = []
+    for i, c in enumerate(curs):
+        nxt_t = curs[i + 1]["t"] if i + 1 < len(curs) else None
+        before = None
+        relief = None
+        peak = None
+        last_before_relief = None
+        for rd in readings:
+            if rd["ts"] is None:
+                continue
+            if rd["ts"] <= c["t"]:
+                before = rd
+                continue
+            if c["target"] is not None and rd["ctx"] < c["target"]:
+                relief = rd
+                break
+            last_before_relief = rd
+            if peak is None or rd["ctx"] > peak["ctx"]:
+                peak = rd
+        def pt(rd):
+            return None if rd is None else {"t": rd["ts"], "ctx": rd["ctx"], "seq": rd["first"],
+                                            "model": rd["model"]}
+        o = dict(c)
+        o.update({
+            "basis": "main chain = transcript main-loop usage (non-sidechain, one per requestId)",
+            "main_before": pt(before),
+            "peak_while_waiting": pt(peak),
+            "last_main_before_relief": pt(last_before_relief),
+            "relief": pt(relief),
+            "time_to_relief_s": None if relief is None else round(relief["ts"] - c["t"], 1),
+            "growth_while_waiting": (None if (peak is None or before is None)
+                                     else peak["ctx"] - before["ctx"]),
+            "undershoot": (None if (relief is None or c["target"] is None)
+                           else c["target"] - relief["ctx"]),
+            "relief_after_next_curation": (relief is not None and nxt_t is not None and relief["ts"] > nxt_t),
+            "planned_landing": None,
+            "planned_landing_requires": "F2 (a planned-landing column in metrics.csv)",
+        })
+        if relief is None:
+            o["relief_state"] = "pending: no main-chain reading below target yet"
+        out.append(o)
+    return out
+
+
+def _r1(x):
+    return None if x is None else round(x, 1)
+
+
+def build_events_core(tev, msrc):
+    """Shared by /events, /window, /voice: events list incl. synthetic ferry events."""
+    with tev.view_lock:      # derive() mutates the light records when the file changes
+        return _build_events_core(tev, msrc)
+
+
+def _build_events_core(tev, msrc):
+    st, d = tev.derive()
+    if d is None:
+        return st, None
+    curs = _metrics_curations(msrc)
+    events = []
+    ferry_n = 0
+    used_curs = set()
+    by_iv = {}
+    for iv in d["intervals"]:
+        by_iv[iv["k"]] = iv
+    # group chain records by interval again in order; insert a ferry event at the end of a shrink interval
+    readings = d["readings"]
+    firsts = [c["first"] for c in readings]
+    cur_k = None
+    pending_shrink = None
+
+    def flush_shrink(iv):
+        nonlocal ferry_n
+        nxt = iv["next"]
+        cyc = None
+        for j, c in enumerate(curs):
+            if j in used_curs:
+                continue
+            if c["t"] <= (nxt["ts"] or 0):
+                cyc = c
+        if cyc is not None:
+            used_curs.add(curs.index(cyc))
+        ferry_n += 1
+        events.append({
+            "seq": None, "id": "ferry-%d" % ferry_n, "synthetic": True,
+            "ts": nxt["ts"], "type": "ferry-index" if cyc is not None else "other",
+            "speaker": "ferry" if cyc is not None else "system",
+            "chars": None, "tokens": None, "provenance": "measured: main-chain readings",
+            "ctx_before": _r1(iv["end_run"]), "ctx_after": nxt["ctx"],
+            "delta": _r1(nxt["ctx"] - iv["end_run"]) if iv["end_run"] is not None else None,
+            "private": False, "cycle": None if cyc is None else cyc["cycle"],
+            "reading_seq": nxt["first"],
+            "note": ("Ferry's curated prefix reached the main chain" if cyc is not None
+                     else "main-chain context shrank with no Ferry curation before it"),
+        })
+
+    for r in d["chain"]:
+        if r["rt"] == "attachment":
+            continue
+        k = bisect.bisect_right(firsts, r["seq"])
+        if cur_k is not None and k != cur_k and by_iv.get(cur_k, {}).get("kind") == "shrink":
+            flush_shrink(by_iv[cur_k])
+        cur_k = k
+        priv = r["private"]
+        ev = {"seq": r["seq"], "ts": r["ts"],
+              "type": "private" if priv else r["etype"],
+              "speaker": None if priv else r["speaker"],
+              "chars": None if priv else r["chars"],
+              "tokens": _r1(r.get("tokens")), "provenance": r.get("prov"),
+              "ctx_before": _r1(r.get("ctx_before")), "ctx_after": _r1(r.get("ctx_after")),
+              "private": priv}
+        if not priv:
+            if r["rt"] == "assistant":
+                ev["model"] = r.get("model")
+            if r.get("tool") and r["rt"] == "user":
+                ev["tool"] = r["tool"]
+            if r.get("images"):
+                ev["images"] = r["images"]
+            if r["etype"] == "zara-thinking":
+                ev["weight_basis"] = r.get("thinking_weight")
+            if not r["wire"]:
+                ev["wire"] = False
+        if r["rt"] == "assistant" and r.get("rid"):
+            c = d["calls"].get(r["rid"])
+            if c and c["first"] == r["seq"] and c["ctx"] is not None and not c["synthetic"]:
+                ev["reading"] = c["ctx"]      # exact main-chain reading taken as this call started
+        events.append(ev)
+    if cur_k is not None and by_iv.get(cur_k, {}).get("kind") == "shrink":
+        flush_shrink(by_iv[cur_k])
+    for i, e in enumerate(events):
+        e["i"] = i
+    for i, e in enumerate(events):
+        nxt = events[i + 1]["ts"] if i + 1 < len(events) else None
+        e["dur_s"] = None if (nxt is None or e["ts"] is None) else round(nxt - e["ts"], 1)
+        prv = events[i - 1]["ts"] if i > 0 else None
+        e["gap_before_s"] = None if (prv is None or e["ts"] is None) else round(e["ts"] - prv, 1)
+    # D-01, size only: a private event carries no time of its own (start, duration, gap, the exact
+    # reading taken at it), and its neighbours do not carry the fields that would give its time away
+    # (the previous event's duration ends at it; the next event's gap starts at it). Its place in the
+    # sequence and its context before/after remain: they are how its SIZE is drawn, and they follow
+    # from its neighbours' sizes anyway.
+    for i, e in enumerate(events):
+        if not e["private"]:
+            continue
+        e["ts"] = None
+        e["dur_s"] = None
+        e["gap_before_s"] = None
+        e.pop("reading", None)
+        if i > 0:
+            events[i - 1]["dur_s"] = None
+        if i + 1 < len(events):
+            events[i + 1]["gap_before_s"] = None
+    return st, {"d": d, "events": events, "curations": curs}
+
+
+def _base3():
+    return {"schema": SCHEMA3, "server_version": SERVER_VERSION, "generated_at": time.time()}
+
+
+def build_events(tev, msrc, after_i=None, fields=None):
+    out = _base3()
+    st, core = build_events_core(tev, msrc)
+    out["source"] = {k: v for k, v in st.items() if k != "key"}
+    if core is None:
+        out.update({"events": [], "counts": {}, "curations": []})
+        return out
+    d, events = core["d"], core["events"]
+    b = d["boundary"]
+    by_type, by_prov = {}, {}
+    for e in events:
+        by_type[e["type"]] = by_type.get(e["type"], 0) + 1
+        by_prov[e["provenance"]] = by_prov.get(e["provenance"], 0) + 1
+    ivk = {}
+    for iv in d["intervals"]:
+        ivk[iv["kind"]] = ivk.get(iv["kind"], 0) + 1
+    att = [r for r in d["chain"] if r["rt"] == "attachment"]
+    readings = d["readings"]
+    model_changes = []
+    for a, c in zip(readings, readings[1:]):
+        if a["model"] != c["model"]:
+            model_changes.append({"t": c["ts"], "seq": c["first"], "from": a["model"], "to": c["model"]})
+    out.update({
+        "boundary": None if b is None else {"seq": b["seq"], "ts": b["ts"]},
+        "leaf": None if d["leaf"] is None else {"seq": d["leaf"]["seq"], "ts": d["leaf"]["ts"]},
+        "last_prompt_leaf_on_chain": d["last_prompt_leaf_on_chain"],
+        "definitions": {
+            "event": "one conversation record (user/assistant/system) on the live leaf chain since the last "
+                     "compact_boundary; attachments, side branches and sidechains excluded",
+            "main_chain": "non-sidechain assistant records on that chain, one reading per requestId: "
+                          "input + cache_creation + cache_read tokens (NOT Ferry's 'interleaved' label)",
+            "tokens": "weigh the truck: the measured delta between consecutive main-chain readings is "
+                      "shared over the records between them by character count (attachments take their "
+                      "share too, so events never absorb harness injections). measured-share = total exact, "
+                      "split estimated. estimate:2.7 = chars/2.7 when no same-model, non-shrinking pair "
+                      "of readings brackets the record",
+            "seq": "1-based line number in the transcript jsonl; null on synthetic ferry events",
+            "i": "ordinal on the event axis (use this for the x-axis)",
+            "dur_s": "seconds until the next event starts (null on the last)",
+            "gap_before_s": "seconds since the previous event started (null on the first); a gap over "
+                            "gap_seam_s is drawn as a seam",
+            "gap_seam_s": GAP_SEAM_S,
+        },
+        "counts": {
+            "events": len(events),
+            "events_synthetic": sum(1 for e in events if e["seq"] is None),
+            "by_type": by_type, "by_provenance": by_prov,
+            "private": sum(1 for e in events if e["private"]),
+            "attachments_weighed_not_listed": len(att),
+            "attachment_tokens": _r1(sum(r.get("tokens", 0) for r in att)),
+            "readings": len(readings),
+            "intervals_by_kind": ivk,
+            "unattributed_tokens": _r1(sum(iv["unattributed"] for iv in d["intervals"])),
+            "chain_records": len(d["chain"]),
+            "transcript": d["counts"],
+        },
+        "latest_reading": (None if not readings else
+                           {"t": readings[-1]["ts"], "ctx": readings[-1]["ctx"],
+                            "seq": readings[-1]["first"], "model": readings[-1]["model"]}),
+        "model_changes": model_changes,
+        "curations": curation_relief(core["curations"], readings),
+    })
+    if after_i is not None:
+        events = [e for e in events if e["i"] > after_i]
+    if fields:
+        keep = set(fields) | {"i"}
+        events = [{k: v for k, v in e.items() if k in keep} for e in events]
+        out["fields"] = sorted(keep)
+    out["events"] = events
+    return out
+
+
+def render_event(tev, seq):
+    """Content of one event, re-read from disk. Never for private events."""
+    out = _base3()
+    st, d = tev.derive()
+    if d is None:
+        out.update({"error": "transcript " + st.get("state", "unavailable")})
+        return 404, out
+    r = next((x for x in d["chain"] if x["seq"] == seq and x["rt"] != "attachment"), None)
+    if r is None:
+        out["error"] = "no event at that seq on the live chain since the boundary"
+        return 404, out
+    out.update({"seq": seq, "ts": None if r["private"] else r["ts"], "private": r["private"],
+                "type": "private" if r["private"] else r["etype"],
+                "tokens": _r1(r.get("tokens")), "provenance": r.get("prov")})
+    if r["private"]:
+        out.update({"content": None, "note": "private (D-01): content is never served; size only"})
+        return 200, out
+    raw = tev.read_line(r["off"], r["ln"])
+    o = json.loads(raw)
+    parts = []          # [{kind, text, truncated, chars}]
+
+    def add(kind, text, limit):
+        text = text or ""
+        cut = len(text) > limit
+        parts.append({"kind": kind, "text": text[:limit], "chars": len(text), "truncated": cut,
+                      "note": ("truncated at %d of %d chars" % (limit, len(text))) if cut else None})
+
+    try:
+        if r["rt"] == "assistant":
+            for b in (o.get("message") or {}).get("content") or []:
+                if not isinstance(b, dict):
+                    continue
+                bt = b.get("type")
+                if bt == "text":
+                    add("text", b.get("text"), TRUNC_TEXT)
+                elif bt == "thinking":
+                    parts.append({"kind": "thinking", "text": None, "chars": 0, "truncated": False,
+                                  "note": "thinking is not recoverable from the transcript (signature only)"})
+                elif bt == "tool_use":
+                    out["tool"] = b.get("name")
+                    add("tool_input", json.dumps(b.get("input", {}), ensure_ascii=False, indent=1), TRUNC_TOOL)
+        elif r["rt"] == "user":
+            ct = (o.get("message") or {}).get("content")
+            if isinstance(ct, str):
+                add("text", ct, TRUNC_TEXT)
+            elif isinstance(ct, list):
+                for b in ct:
+                    if not isinstance(b, dict):
+                        continue
+                    if b.get("type") == "tool_result":
+                        c = b.get("content")
+                        if isinstance(c, list):
+                            txt = "\n".join(x.get("text", "") if x.get("type") == "text"
+                                            else "[%s]" % x.get("type") for x in c if isinstance(x, dict))
+                        else:
+                            txt = c if isinstance(c, str) else json.dumps(c, ensure_ascii=False)
+                        add("tool_result", txt, TRUNC_TOOL)
+                        if b.get("is_error"):
+                            parts[-1]["is_error"] = True
+                    elif b.get("type") == "text":
+                        add("text", b.get("text"), TRUNC_TEXT)
+                    elif b.get("type") == "image":
+                        parts.append({"kind": "image", "text": None, "chars": 0, "truncated": False,
+                                      "note": "image (not served)"})
+            if r.get("tool"):
+                out["tool"] = r["tool"]
+        elif r["rt"] == "system":
+            add("text", o.get("content") if isinstance(o.get("content"), str) else "", TRUNC_TEXT)
+            out["subtype"] = r.get("sub")
+    finally:
+        del o
+    out["parts"] = parts
+    return 200, out
+
+
+def compose_window(core, arch):
+    """The current window as layers whose sizes add up to the latest main-chain reading.
+
+    Anchor: the first main-chain reading after Ferry's injection reached her (else the first reading
+    after the compaction boundary). Below the anchor, everything she carries was weighed ONCE, by
+    that reading: the frame (system prompt + tools, estimated once from the first reading after the
+    boundary), Ferry's index (chars/2.7) and the records kept across the curation. The kept records
+    were weighed before the curation, when the request still held everything, and Ferry's rewrite
+    changed what they cost (v0.3.1 stacked their old sizes and over-counted by ~100k). So their old
+    sizes only SPLIT what the anchor reading leaves after the frame and the index: total measured,
+    split estimated, provenance 'estimate:share-of-anchor'. Above the anchor every size is the
+    measured-share of the readings, as everywhere else. Numbers only; no content."""
+    d, events = core["d"], core["events"]
+    ids = set()
+    for f in arch.get("files", []):
+        ids.update(f.get("tool_ids", ()))
+    cut = None
+    for r in d["chain"]:
+        if any(t in ids for t in r.get("tids", ())):
+            cut = r["seq"] if cut is None else max(cut, r["seq"])
+    ferry_evs = [e for e in events if e.get("synthetic") and e["type"] == "ferry-index"]
+    reached = bool(ferry_evs)
+    start_seq = cut if (reached and cut is not None) else None
+    readings = d["readings"]
+    latest = readings[-1] if readings else None
+    pre = arch.get("prefix", {})
+    idx_tokens = (pre["prefix_chars"] / CHARS_PER_TOKEN) if (reached and pre.get("state") == "ok") else None
+    inj_seq = ferry_evs[-1]["reading_seq"] if ferry_evs else None
+    # the frame: first reading after the boundary minus every record before it (chars/2.7)
+    r0 = readings[0] if readings else None
+    frame = None
+    if r0 is not None:
+        before = sum(r.get("tokens", 0) or 0 for r in d["chain"] if r["seq"] < r0["first"])
+        frame = max(0.0, r0["ctx"] - before)
+    anchor = None
+    if start_seq is not None and inj_seq is not None:
+        anchor = next((c for c in readings if c["first"] == inj_seq), None)
+    in_win = lambda seq: start_seq is None or seq > start_seq
+    carried = lambda seq: anchor is not None and seq < anchor["first"]
+    # the carried block: what the anchor reading holds besides the frame and the index
+    orig = sum(r.get("tokens", 0) or 0 for r in d["chain"] if in_win(r["seq"]) and carried(r["seq"]))
+    factor, budget = None, None
+    if anchor is not None:
+        budget = anchor["ctx"] - (frame or 0) - (idx_tokens or 0)
+        if orig > 0 and budget > 0:
+            factor = budget / orig
+    think_orig = sum(r.get("tokens", 0) or 0 for r in d["chain"] if in_win(r["seq"]) and carried(r["seq"])
+                     and r.get("etype") == "zara-thinking" and not r["private"])
+
+    def wtok(r_or_e, seq):
+        t = r_or_e.get("tokens")
+        if t is None:
+            return None
+        return t * factor if (factor is not None and carried(seq)) else t
+
+    layers = []
+    if idx_tokens is not None:
+        layers.append({"type": "ferry-index", "speaker": "ferry", "seq": None, "i": None,
+                       "tokens": _r1(idx_tokens), "provenance": "estimate:2.7",
+                       "private": False, "note": "carried by Ferry: the index of what was yeeted"})
+    for e in events:
+        if e.get("synthetic") or not in_win(e["seq"]):
+            continue
+        lay = {k: e.get(k) for k in ("i", "seq", "ts", "type", "speaker", "tokens",
+                                     "provenance", "private", "chars", "dur_s")}
+        if factor is not None and carried(e["seq"]):
+            lay["tokens_before_curation"] = e["tokens"]
+            lay["tokens"] = _r1(wtok(e, e["seq"]))
+            lay["provenance"] = "estimate:share-of-anchor"
+        if inj_seq is not None and e["type"] == "zara-thinking" and e["seq"] < inj_seq:
+            lay["before_injection"] = True
+        layers.append(lay)
+    lim = latest["first"] if latest else None
+    att_tok = att_tail = att_carried = 0.0
+    for r in d["chain"]:
+        if r["rt"] != "attachment" or not in_win(r["seq"]):
+            continue
+        t = wtok(r, r["seq"]) or 0
+        if carried(r["seq"]):
+            att_carried += t
+        if lim is not None and r["seq"] >= lim:
+            att_tail += t
+        else:
+            att_tok += t
+    ev_in = sum(l["tokens"] or 0 for l in layers if l["type"] != "ferry-index"
+                and (lim is None or l["seq"] < lim))
+    ev_tail = sum(l["tokens"] or 0 for l in layers if l["type"] != "ferry-index"
+                  and lim is not None and l["seq"] >= lim)
+    counted = ev_in + att_tok + (idx_tokens or 0) + (frame or 0)
+    tot = latest["ctx"] if latest else None
+    return {
+        "cut": cut, "reached": reached, "start_seq": start_seq, "inj_seq": inj_seq,
+        "latest": latest, "anchor": anchor, "factor": factor, "frame": frame, "idx": idx_tokens,
+        "layers": layers, "ev_in": ev_in, "ev_tail": ev_tail, "att": att_tok, "att_tail": att_tail, "att_carried": att_carried,
+        "counted": counted, "tot": tot, "orig": orig, "budget": budget, "think_orig": think_orig,
+        "seq_tokens": {l["seq"]: l["tokens"] for l in layers if l.get("seq") is not None},
+    }
+
+
+def build_window(tev, msrc, asrc, cfg):
+    out = _base3()
+    st, core = build_events_core(tev, msrc)
+    out["source"] = {k: v for k, v in st.items() if k != "key"}
+    if core is None:
+        out.update({"layers": []})
+        return out
+    W = compose_window(core, asrc.load())
+    layers, latest, tot, anchor = W["layers"], W["latest"], W["tot"], W["anchor"]
+    by_type, by_speaker = {}, {}
+    for l in layers:
+        t = l["type"]
+        sp = l["speaker"] or "private"
+        for dct, key in ((by_type, t), (by_speaker, sp)):
+            a = dct.setdefault(key, {"n": 0, "tokens": 0.0})
+            a["n"] += 1
+            a["tokens"] += l["tokens"] or 0
+    for dct in (by_type, by_speaker):
+        for a in dct.values():
+            a["tokens"] = _r1(a["tokens"])
+            a["share_of_latest_reading"] = None if not tot else round(a["tokens"] / tot, 4)
+    sp = {}
+    m = msrc.load()
+    if m.get("state") == "ok":
+        ps = [r for r in m["rows"] if r.get("event") == "proxy_start"]
+        if ps:
+            p = parse_params(ps[-1].get("note"))
+            sp = {"trigger": to_int(p.get("trigger")), "target": to_int(p.get("target")),
+                  "source": "last proxy_start note in metrics.csv"}
+    rewrite = None
+    if anchor is not None:
+        removed = (W["orig"] + (W["frame"] or 0) + (W["idx"] or 0)) - anchor["ctx"]
+        rewrite = {
+            "anchor_reading": anchor["ctx"], "anchor_t": anchor["ts"], "anchor_seq": anchor["first"],
+            "carried_tokens_before_curation": _r1(W["orig"]),
+            "carried_tokens_in_window": _r1(W["budget"]) if W["factor"] is not None else None,
+            "factor": None if W["factor"] is None else round(W["factor"], 4),
+            "removed_beyond_archive": _r1(removed),
+            "removed_share_of_latest_reading": None if not tot else round(removed / tot, 4),
+            "thinking_carried_before_curation": _r1(W["think_orig"]),
+            "label": ("the records kept across the curation, weighed before it, came to "
+                      "carried_tokens_before_curation; after Ferry's rewrite the anchor reading leaves "
+                      "carried_tokens_in_window for them (anchor minus frame and index estimates). "
+                      "removed_beyond_archive is the difference: what the rewrite dropped that the "
+                      "layers cannot place. The split across layers is proportional: a guess."),
+        }
+    counted = W["counted"]
+    out.update({
+        "basis": ("events after the newest transcript record whose tool id is in Ferry's archive "
+                  "(the archive cut), plus the injected index and the frame; sizes below the first "
+                  "reading after Ferry's injection are shares of that reading" if W["start_seq"] is not None else
+                  "no Ferry injection has reached the main chain since the boundary: the frame plus every "
+                  "event since the compaction boundary"),
+        "archive_cut_seq": W["cut"],
+        "ferry_injection_reached_main_chain": W["reached"],
+        "start_after_seq": W["start_seq"],
+        "latest_reading": None if latest is None else {"t": latest["ts"], "ctx": latest["ctx"],
+                                                       "seq": latest["first"], "model": latest["model"]},
+        "declared_window": cfg.window,
+        "pct_of_declared_window": None if tot is None else round(tot / cfg.window, 4),
+        "setpoints": sp,
+        "curation_rewrite": rewrite,
+        "totals": {
+            "events_tokens_to_latest_reading": _r1(W["ev_in"]),
+            "harness_attachments_tokens": _r1(W["att"]),
+            "harness_attachments_before_anchor_tokens": _r1(W["att_carried"]) if anchor is not None else None,
+            "ferry_index_tokens_estimate": _r1(W["idx"]),
+            "frame_tokens_estimate": _r1(W["frame"]),
+            "frame_label": ("system prompt + tool definitions: the first main-chain reading after the "
+                            "compaction boundary minus chars/2.7 of every record before it. An estimate."),
+            "sum_of_layers": _r1(counted),
+            "residual": None if tot is None else _r1(tot - counted),
+            "residual_label": ("latest reading minus every layer (frame included). Near 0 by "
+                               "construction when every interval after the anchor is measured; "
+                               "otherwise the part no reading pins down."),
+            "residual_negative": None if tot is None else (tot - counted) < -1,
+            "thinking_hypothesis": (
+                "HYPOTHESIS, unverified: a full-history request (the kind Ferry rewrites) may not carry "
+                "thinking from earlier turns, so thinking written before the injection may no longer be "
+                "in the window. Layers it would affect carry before_injection=true. The transcript "
+                "cannot show which; Ferry's captured request could."),
+            "tail_events_tokens_estimate": _r1(W["ev_tail"]),
+            "tail_attachments_tokens_estimate": _r1(W["att_tail"]),
+            "now_estimate": None if tot is None else _r1(tot + W["ev_tail"] + W["att_tail"]),
+            "now_label": "latest reading + chars/2.7 for records written after it",
+        },
+        "by_type": by_type, "by_speaker": by_speaker,
+        "layers": layers,
+    })
+    return out
+
+
+def build_archive(asrc, tev, msrc):
+    out = _base3()
+    arch = asrc.load()
+    out["state"] = arch.get("state")
+    files = []
+    priv_lines = {}
+    all_ids = set()
+    for f in arch.get("files", []):
+        if "lines" not in f:
+            files.append({k: f.get(k) for k in ("name", "state", "error")})
+            continue
+        all_ids.update(f["tool_ids"])
+        by_kind = {}
+        np = 0
+        for ln in f["lines"]:
+            key = (ln["role"] or "?") + ":" + ("+".join(ln["kinds"]) or "empty")
+            a = by_kind.setdefault(key, {"n": 0, "tokens_estimate": 0.0})
+            a["n"] += 1
+            a["tokens_estimate"] += ln["chars"] / CHARS_PER_TOKEN
+            if ln["private"]:
+                np += 1
+            priv_lines[(f["name"], ln["line"])] = ln
+        for a in by_kind.values():
+            a["tokens_estimate"] = _r1(a["tokens_estimate"])
+        files.append({"name": f["name"], "bytes": f["bytes"], "mtime": f["mtime"],
+                      "lines": len(f["lines"]), "roles": f["roles"], "private_lines": np,
+                      "archived_ts_min": f["archived_ts_min"], "archived_ts_max": f["archived_ts_max"],
+                      "parse_errors": f["parse_errors"], "batches": f["batches"],
+                      "tokens_estimate": _r1(sum(l["chars"] for l in f["lines"]) / CHARS_PER_TOKEN),
+                      "by_kind": by_kind})
+    out["files"] = files
+    # archive line -> the transcript record it came from, by tool id and role (numbers only)
+    st_ev, core = build_events_core(tev, msrc)
+    by_tid = {}
+    if core is not None:
+        for r in core["d"]["chain"]:
+            if r["rt"] in ("assistant", "user"):
+                for t in r.get("tids", ()):
+                    by_tid.setdefault((r["rt"], t), r)
+    line_src = {}
+    for f in arch.get("files", []):
+        for ln in f.get("lines", ()):
+            for t in list(ln.get("tids", ())) + list(ln.get("res_ids", ())):
+                r = by_tid.get((ln.get("role"), t))
+                if r is not None:
+                    line_src[(f["name"], ln["line"])] = r
+                    break
+    pre = arch.get("prefix", {})
+    # the command exactly as Ferry's own framing tells the mind to run it (absolute path), else bare
+    fetch_cmd = pre.get("fetch_cmd") or "ferry-fetch"
+    out["fetch_cmd"] = {"cmd": fetch_cmd, "source": "Ferry's injected framing (proxy-state.json)"
+                        if pre.get("fetch_cmd") else "not found in Ferry's framing: bare name, may not resolve"}
+    out["fetch_format"] = "%s '<file>#L<n>'  or  '<file>#L<a>-L<b>'" % fetch_cmd
+    entries = []
+    for e in pre.get("entries", []):
+        ln = priv_lines.get((e["file"], e["line"]))
+        priv = bool(ln and ln["private"])
+        tok = None if ln is None else _r1(ln["chars"] / CHARS_PER_TOKEN)
+        ptr = "%s#L%d" % (e["file"], e["line"])
+        src = line_src.get((e["file"], e["line"]))
+        entries.append({"file": e["file"], "line": e["line"], "role": e["role"],
+                        "gist": None if priv else e["gist"], "private": priv,
+                        "tokens_estimate": tok, "in_archive": ln is not None,
+                        "seq": None if src is None else src["seq"],
+                        "ts": None if (src is None or priv) else src["ts"],
+                        "pointer": ptr, "fetch": "%s '%s'" % (fetch_cmd, ptr)})
+    out["entries_matched_to_transcript"] = sum(1 for e in entries if e["seq"] is not None)
+
+    def range_tokens(r):
+        lns = [priv_lines.get((r["file"], n)) for n in range(r["from"], r["to"] + 1)]
+        if not lns or any(x is None for x in lns):
+            return None
+        return _r1(sum(x["chars"] for x in lns) / CHARS_PER_TOKEN)
+    ranges = [dict(r, tokens_estimate=range_tokens(r),
+                   pointer="%s#L%d-L%d" % (r["file"], r["from"], r["to"]),
+                   fetch="%s '%s#L%d-L%d'" % (fetch_cmd, r["file"], r["from"], r["to"]),
+                   private_lines=sum(1 for n in range(r["from"], r["to"] + 1)
+                                     if (priv_lines.get((r["file"], n)) or {}).get("private")))
+              for r in pre.get("ranges", [])]
+    out["index"] = {k: pre.get(k) for k in ("state", "bytes", "mtime", "compressions", "original_hashes",
+                                            "prefix_chars", "unparsed_lines", "error")}
+    out["index"]["source"] = "proxy-state.json (the prefix Ferry injects); gists are Ferry's own 80-char index text"
+    out["index"]["prefix_tokens_estimate"] = (None if not pre.get("prefix_chars") else
+                                              _r1(pre["prefix_chars"] / CHARS_PER_TOKEN))
+    out["entries"] = entries
+    out["ranges"] = ranges
+    # The window vs archive on one time axis, by type (from the transcript events).
+    out["transcript"] = None
+    if core is not None:
+        d, events = core["d"], core["events"]
+        cut = None
+        for r in d["chain"]:
+            if any(t in all_ids for t in r.get("tids", ())):
+                cut = r["seq"] if cut is None else max(cut, r["seq"])
+        tool_evs = [r for r in d["chain"] if r["rt"] != "attachment" and r.get("tids")
+                    and (cut is not None and r["seq"] <= cut)]
+        missing = sum(1 for r in tool_evs if not any(t in all_ids for t in r["tids"]))
+
+        W = compose_window(core, arch)
+        wt = W["seq_tokens"]
+
+        def side(sel, window=False):
+            # the window side uses the SAME sizes as Now (/window): below the first reading after
+            # Ferry's injection they are shares of that reading, not their pre-curation sizes
+            evs = [e for e in events if not e.get("synthetic") and sel(e)]
+            tk = (lambda e: wt.get(e["seq"], e["tokens"]) or 0) if window else (lambda e: e["tokens"] or 0)
+            bt = {}
+            for e in evs:
+                a = bt.setdefault(e["type"], {"n": 0, "tokens": 0.0})
+                a["n"] += 1
+                a["tokens"] += tk(e)
+            for a in bt.values():
+                a["tokens"] = _r1(a["tokens"])
+            ts = [e["ts"] for e in evs if e["ts"] is not None]
+            return {"n": len(evs), "tokens": _r1(sum(tk(e) for e in evs)),
+                    "first_ts": min(ts) if ts else None, "last_ts": max(ts) if ts else None,
+                    "first_seq": evs[0]["seq"] if evs else None, "last_seq": evs[-1]["seq"] if evs else None,
+                    "by_type": bt}
+        out["transcript"] = {
+            "archive_cut_seq": cut,
+            "basis": "transcript events since the compaction boundary, split at the newest record "
+                     "whose tool id appears in Ferry's archive",
+            "archived": side(lambda e: cut is not None and e["seq"] <= cut),
+            "in_window": side(lambda e: cut is None or e["seq"] > cut, window=True),
+            "window": {
+                "latest_reading": W["tot"],
+                "latest_reading_t": None if W["latest"] is None else W["latest"]["ts"],
+                "events_tokens": _r1(W["ev_in"] + W["ev_tail"]),
+                "frame_tokens_estimate": _r1(W["frame"]),
+                "ferry_index_tokens_estimate": _r1(W["idx"]),
+                "harness_attachments_tokens": _r1(W["att"] + W["att_tail"]),
+                "sum_of_layers": _r1(W["counted"]),
+                "label": "the same composition as /window (Now): frame + Ferry's index + attachments + "
+                         "events, adding up to the latest main-chain reading",
+            },
+            "private_without_time": sum(1 for e in events if e["private"]),
+            "check_tool_events_before_cut_missing_from_archive": missing,
+            "check_tool_events_before_cut": len(tool_evs),
+        }
+    return out
+
+
+def build_voice(tev, msrc):
+    out = _base3()
+    st, core = build_events_core(tev, msrc)
+    out["source"] = {k: v for k, v in st.items() if k != "key"}
+    out.update({
+        "label": "HYPOTHESIS: no noise floor measured yet (D-02, D-06). Per-event readings are state, not trait.",
+        "lexicon": VOICE_LEXICON_VERSION,
+        "method": "deterministic, no LLM (D-09). MATTR window %d; densities per 100 words; "
+                  "question_rate = sentences ending '?' / sentences. valid=false under %d words."
+                  % (MATTR_W, VOICE_MIN_WORDS),
+        "registers": {
+            "zara-final": "zara-text-final (text in a call that ended end_turn)",
+            "zara-narration": "zara-text-narration (text in a call that ended tool_use)",
+            "lupo-terminal": "user-lupo-terminal",
+            "lupo-web": "user-lupo-web (text after the web-bridge marker)",
+        },
+        "never_pooled": "registers are separate series; never average across them (D-06)",
+        "other_minds": "not shown (D-01: opt-in)",
+        "points": {"zara-final": [], "zara-narration": [], "lupo-terminal": [], "lupo-web": []},
+        "seams": [],
+    })
+    if core is None:
+        return out
+    d, events = core["d"], core["events"]
+    reg = {"zara-text-final": "zara-final", "zara-text-narration": "zara-narration",
+           "user-lupo-terminal": "lupo-terminal", "user-lupo-web": "lupo-web"}
+    by_seq = {r["seq"]: r for r in d["chain"]}
+    for e in events:
+        rg = reg.get(e["type"])
+        if rg is None or e["private"]:
+            continue
+        v = by_seq.get(e["seq"], {}).get("voice")
+        if v is None:
+            continue
+        p = {"i": e["i"], "seq": e["seq"], "ts": e["ts"]}
+        p.update(v)
+        out["points"][rg].append(p)
+    for e in events:
+        if e.get("synthetic"):
+            out["seams"].append({"kind": "curation" if e["type"] == "ferry-index" else "shrink",
+                                 "i": e["i"], "ts": e["ts"], "cycle": e.get("cycle")})
+    prev = None
+    for e in events:
+        mdl = e.get("model")
+        if not mdl or mdl == "<synthetic>":
+            continue
+        if prev is not None and mdl != prev:
+            out["seams"].append({"kind": "model-change", "i": e["i"], "ts": e["ts"],
+                                 "from": prev, "to": mdl})
+        prev = mdl
+    out["seams"].sort(key=lambda s: s["i"])
+    out["axis"] = {
+        "n_events": len(events),
+        "i0": events[0]["i"] if events else None, "i1": events[-1]["i"] if events else None,
+        "t0": events[0]["ts"] if events else None, "t1": events[-1]["ts"] if events else None,
+        "gap_seam_s": GAP_SEAM_S,
+        "gaps": [{"i": e["i"], "gap_s": e["gap_before_s"], "ts": e["ts"]} for e in events
+                 if e.get("gap_before_s") is not None and e["gap_before_s"] > GAP_SEAM_S],
+    }
+    out["counts"] = {k: {"points": len(v), "valid": sum(1 for p in v if p["valid"])}
+                     for k, v in out["points"].items()}
+    return out
+
+
+# ---------------------------------------------------------------- /health
+
+class Health:
+    def __init__(self, port):
+        self.port = port
+        self.lock = threading.Lock()
+        self._at = 0
+        self._val = None
+
+    def get(self):
+        with self.lock:
+            if self._val is not None and time.time() - self._at < 5:
+                return self._val
+            url = "http://127.0.0.1:%d/health" % self.port
+            v = {"url": url, "fetched_at": time.time()}
+            try:
+                with urllib.request.urlopen(url, timeout=2) as r:
+                    body = r.read(65536)
+                    v["http_status"] = r.status
+                try:
+                    data = json.loads(body)
+                    v["state"] = "ok"
+                    v["data"] = data if isinstance(data, dict) else {"_value": data}
+                except ValueError:
+                    v["state"] = "bad_json"
+            except urllib.error.HTTPError as e:
+                v["state"] = "http_error"
+                v["http_status"] = e.code
+            except (urllib.error.URLError, OSError) as e:
+                v["state"] = "unreachable"
+                v["error"] = type(getattr(e, "reason", e)).__name__
+            self._val, self._at = v, time.time()
+            return v
+
+
+# ---------------------------------------------------------------- HTTP
+
+KNOWN_HEALTH_KEYS = {
+    "status", "enabled", "default_enabled", "trigger_tokens", "target_tokens",
+    "summarizer_model", "curation_mode", "summarizer_mode", "upstream_url",
+    "compression_count", "total_tokens_saved", "stored_compressions",
+    "active_compressions", "curation_locked_out", "lockout_note",
+}
+
+
+def build_meta(cfg, msrc, wsrc, health):
+    m = msrc.load()
+    h = health.get()
+    meta = {
+        "schema": SCHEMA, "server_version": SERVER_VERSION, "generated_at": time.time(),
+        "mind": cfg.mind,
+        "sources": {
+            "metrics": {k: m.get(k) for k in ("state", "path", "bytes", "mtime", "torn_last_line", "error")},
+            "transcript": {"configured": bool(cfg.transcript)},
+            "health": h,
+        },
+        "declared": {
+            "window": cfg.window,
+            "window_label": "declared, not measured (--window flag; Ferry does not know the window)",
+        },
+        "setpoints": {},
+        "requires": [
+            {"what": "Reserved output buffer", "requires": "output reserve from max_tokens (not logged yet)"},
+            {"what": "Measured window cap", "requires": "Ferry knows the model window (window column is FERRY_WINDOW env, a label only)"},
+            {"what": "Set-point changes between restarts", "requires": "a metrics row on every set-point change (only proxy_start carries them today)"},
+            {"what": "Per-session on/off", "requires": "per-session state in /health"},
+        ],
+    }
+    if h.get("state") == "ok":
+        d = h["data"]
+        meta["sources"]["health"]["unknown_keys"] = sorted(k for k in d if k not in KNOWN_HEALTH_KEYS)
+    if m.get("state") == "ok":
+        meta["sources"]["metrics"]["rows"] = len(m["rows"])
+        hdr = m["header"]
+        meta["sources"]["metrics"]["unknown_columns"] = [c for c in hdr if c not in EXPECTED_COLUMNS]
+        meta["sources"]["metrics"]["missing_columns"] = [c for c in EXPECTED_COLUMNS if c not in hdr]
+        ps = [r for r in m["rows"] if r.get("event") == "proxy_start"]
+        if ps:
+            last = ps[-1]
+            p = parse_params(last.get("note"))
+            meta["setpoints"]["proxy_start"] = {
+                "ts": last.get("ts_iso"), "seq": to_int(last.get("seq")),
+                "trigger": to_int(p.get("trigger")), "target": to_int(p.get("target")),
+                "params": p,
+            }
+    if h.get("state") == "ok":
+        d = h["data"]
+        meta["setpoints"]["health"] = {"trigger": d.get("trigger_tokens"),
+                                       "target": d.get("target_tokens")}
+    a, b = meta["setpoints"].get("proxy_start"), meta["setpoints"].get("health")
+    if a and b:
+        meta["setpoints"]["agree"] = (a["trigger"] == b["trigger"] and a["target"] == b["target"])
+    if cfg.transcript:
+        try:
+            st = os.stat(cfg.transcript)
+            meta["sources"]["transcript"].update({"state": "ok", "bytes": st.st_size, "mtime": st.st_mtime})
+        except FileNotFoundError:
+            meta["sources"]["transcript"]["state"] = "absent"
+        except OSError as e:
+            meta["sources"]["transcript"].update({"state": "unreadable", "error": type(e).__name__})
+    return meta
+
+
+STATIC_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+                ".html": "text/html; charset=utf-8", ".json": "application/json",
+                ".svg": "image/svg+xml"}
+
+
+def make_handler(cfg, msrc, wsrc, health, tev, asrc):
+    class H(BaseHTTPRequestHandler):
+        server_version = "ferry-p1/" + SERVER_VERSION
+        sys_version = ""
+
+        def log_message(self, fmt, *args):
+            # Request line and status only. Never bodies.
+            if cfg.quiet:
+                return
+            sys.stderr.write("%s %s\n" % (iso(time.time()), fmt % args))
+
+        def _send(self, code, body, ctype):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            if getattr(self, "_gz", False):
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+                self._gz = False
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy",
+                             "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+                             "script-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                             "connect-src 'self'; frame-ancestors 'none'")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def _json(self, obj, code=200):
+            if isinstance(obj, dict) and "server_version" not in obj:
+                obj["server_version"] = SERVER_VERSION
+            body = json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode()
+            if len(body) > 8192 and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+                self._gz = True
+                body = gzip.compress(body, 6)
+            self._send(code, body, "application/json; charset=utf-8")
+
+        def _static(self, rel):
+            """Serve tabs/<file> or a top-level *.js/*.css from HERE. Names only; no traversal."""
+            parts = rel.split("/")
+            if not all(re.match(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,100}$", p) for p in parts):
+                return self._json({"schema": SCHEMA3, "error": "not found"}, 404)
+            if not (len(parts) == 1 and parts[0].endswith((".js", ".css"))) and \
+                    not (len(parts) == 2 and parts[0] == "tabs"):
+                return self._json({"schema": SCHEMA3, "error": "not found"}, 404)
+            ext = os.path.splitext(parts[-1])[1]
+            ctype = STATIC_TYPES.get(ext)
+            path = os.path.realpath(os.path.join(HERE, *parts))
+            if ctype is None or not path.startswith(os.path.realpath(HERE) + os.sep) \
+                    or not os.path.isfile(path):
+                return self._json({"schema": SCHEMA3, "error": "not found"}, 404)
+            with open(path, "rb") as f:
+                body = f.read()
+            return self._send(200, body, ctype)
+
+        def do_HEAD(self):
+            self.do_GET()
+
+        def do_GET(self):
+            u = urlparse(self.path)
+            q = parse_qs(u.query)
+            try:
+                if u.path in ("/", "/index.html"):
+                    with open(os.path.join(HERE, "index.html"), "rb") as f:
+                        body = f.read()
+                    return self._send(200, body, "text/html; charset=utf-8")
+                if u.path == "/api/v1/meta":
+                    return self._json(build_meta(cfg, msrc, wsrc, health))
+                if u.path == "/api/v1/series":
+                    m = msrc.load()
+                    if m.get("state") != "ok":
+                        return self._json({"schema": SCHEMA, "generated_at": time.time(),
+                                           "source": {k: m.get(k) for k in ("state", "error")},
+                                           "main": [], "other_streams": [], "events": [],
+                                           "curations": []})
+                    since = None
+                    if "since" in q:
+                        try:
+                            since = float(q["since"][0])
+                        except ValueError:
+                            pass
+                    mp = 4000
+                    if "max_points" in q:
+                        try:
+                            mp = max(0, int(q["max_points"][0]))
+                        except ValueError:
+                            pass
+                    return self._json(build_series(m, since=since, max_points=mp))
+                if u.path == "/api/v1/witness":
+                    rng = q.get("range", ["ferry"])[0]
+                    rng = rng if rng in ("ferry", "all") else "ferry"
+                    return self._json(build_witness(wsrc, msrc, rng))
+                if u.path == "/api/v1/events":
+                    after = None
+                    if "after_i" in q:
+                        try:
+                            after = int(q["after_i"][0])
+                        except ValueError:
+                            pass
+                    fields = None
+                    if "fields" in q:
+                        fields = [f for f in q["fields"][0].split(",") if re.match(r"^[a-z_]{1,32}$", f)]
+                    return self._json(build_events(tev, msrc, after, fields))
+                if u.path.startswith("/api/v1/event/"):
+                    try:
+                        seq = int(u.path[len("/api/v1/event/"):])
+                    except ValueError:
+                        return self._json({"schema": SCHEMA3, "server_version": SERVER_VERSION,
+                                           "error": "seq must be an integer"}, 400)
+                    code, obj = render_event(tev, seq)
+                    return self._json(obj, code)
+                if u.path == "/api/v1/window":
+                    return self._json(build_window(tev, msrc, asrc, cfg))
+                if u.path == "/api/v1/archive":
+                    return self._json(build_archive(asrc, tev, msrc))
+                if u.path == "/api/v1/voice":
+                    return self._json(build_voice(tev, msrc))
+                if u.path == "/favicon.ico":
+                    return self._send(204, b"", "image/x-icon")
+                if u.path == "/healthz":
+                    return self._send(200, b"ok\n", "text/plain")
+                if u.path.startswith("/tabs/") or (u.path.count("/") == 1 and
+                                                   u.path.endswith((".js", ".css"))):
+                    return self._static(u.path.lstrip("/"))
+                return self._json({"schema": SCHEMA, "error": "not found"}, 404)
+            except Exception as e:  # never echo data in an error
+                return self._json({"schema": SCHEMA, "error": type(e).__name__}, 500)
+
+        def do_POST(self):
+            self._json({"schema": SCHEMA, "error": "read-only"}, 405)
+
+        do_PUT = do_DELETE = do_PATCH = do_POST
+
+    return H
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Ferry P1, corrected: per-mind context-over-time page (read-only).")
+    ap.add_argument("--data-dir", default=os.path.expanduser("~/ferry-data"))
+    ap.add_argument("--transcript", default=None,
+                    help="Claude Code session .jsonl for the second witness (usage numbers only)")
+    ap.add_argument("--ferry-port", type=int, default=5626, help="Ferry proxy port; only GET /health is read")
+    ap.add_argument("--bind", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=22062)
+    ap.add_argument("--window", type=int, default=1000000,
+                    help="DECLARED model window, drawn as 'declared, not measured' (default 1,000,000 for opus[1m])")
+    ap.add_argument("--mind", default=None, help="name shown on the page (default: unix user)")
+    ap.add_argument("--allow-remote", action="store_true",
+                    help="permit a non-loopback --bind (the page serves this mind's context sizes)")
+    ap.add_argument("--quiet", action="store_true")
+    cfg = ap.parse_args(argv)
+    if cfg.mind is None:
+        try:
+            cfg.mind = pwd.getpwuid(os.getuid()).pw_name
+        except KeyError:
+            cfg.mind = "this mind"
+    try:
+        loop = ipaddress.ip_address(cfg.bind).is_loopback
+    except ValueError:
+        loop = cfg.bind == "localhost"
+    if not loop and not cfg.allow_remote:
+        ap.error("refusing non-loopback --bind %s without --allow-remote" % cfg.bind)
+    msrc = MetricsSource(os.path.join(cfg.data_dir, "metrics.csv"))
+    wsrc = WitnessSource(cfg.transcript)
+    health = Health(cfg.ferry_port)
+    tev = TranscriptEvents(cfg.transcript)
+    asrc = ArchiveSource(cfg.data_dir)
+    srv = ThreadingHTTPServer((cfg.bind, cfg.port), make_handler(cfg, msrc, wsrc, health, tev, asrc))
+    srv.daemon_threads = True
+    sys.stderr.write("ferry-p1 %s on http://%s:%d/ (data %s, transcript %s, ferry /health :%d)\n" % (
+        SERVER_VERSION, cfg.bind, srv.server_address[1], cfg.data_dir,
+        "configured" if cfg.transcript else "not configured", cfg.ferry_port))
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,45 @@
+/* tabs/tide.css: the Tide tab only. Colours come from the shell's tokens (common.js). */
+.tide-head{display:flex;flex-wrap:wrap;align-items:flex-end;gap:4px 18px;margin:0 0 8px}
+.tide-head .tide-now{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.tide-head .tide-sub{color:var(--muted);font-size:13px;line-height:1.35}
+.tide-head .tide-relief{color:var(--muted);font-size:13px}
+.tide-head .tide-relief b{color:var(--ink);font-size:17px}
+.tide-ranges{margin:0 0 6px;gap:6px}
+.tide-ranges .co-chip{white-space:nowrap}
+.tide-chart{margin:2px 0 0}
+.tide-chart .co-svg{cursor:grab}
+.tide-chart .co-svg:active{cursor:grabbing}
+.tide-zoom{gap:6px;margin:4px 0 2px}
+.tide-zoom button{min-width:44px;padding:0 10px}
+.tide-zoom .co-small{flex:1 1 160px}
+.tide-legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;color:var(--muted);margin:6px 0 4px}
+.tide-legend span.li{display:inline-flex;align-items:center;white-space:nowrap}
+.tide-legend .ln{display:inline-block;width:18px;height:0;border-top:2px solid;margin-right:6px;vertical-align:middle}
+.tide-legend .ln.dash{border-top-style:dashed}
+.tide-legend .ln.dot{border-top-style:dotted}
+.tide-legend .bx{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.tide-cards{display:grid;grid-template-columns:minmax(0,1fr);gap:0 14px}
+@media (min-width:900px){.tide-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.tide-card h3{margin:0;font-size:15px;display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}
+.tide-card .tide-ttr{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin:6px 0 2px}
+.tide-card .tide-ttr .co-big{color:var(--fam-ferry)}
+.tide-card .tide-pending{color:var(--warn)}
+.tide-card .tide-warn{color:var(--warn);font-size:13px;margin:6px 0}
+.tide-card dl.co-kv{margin:8px 0}
+.tide-card .regret{color:var(--warn)}
+.tide-strip{position:relative;height:64px;margin:6px 4px 4px}
+.tide-strip .track{position:absolute;left:0;right:0;top:30px;height:4px;background:var(--surface-2);border-radius:2px}
+.tide-strip .under{position:absolute;top:26px;height:12px;background:var(--warn);opacity:.35;border-radius:2px}
+.tide-strip .mk{position:absolute;top:22px;width:0;height:20px;border-left:2px solid}
+.tide-strip .mk.dash{border-left-style:dashed}
+.tide-strip .lb{position:absolute;font-size:11.5px;white-space:nowrap;transform:translateX(-50%);color:var(--muted)}
+.tide-strip .lb.up{top:4px} .tide-strip .lb.dn{top:44px}
+.tide-strip .lb.l{transform:none} .tide-strip .lb.r{transform:translateX(-100%)}
+.tide-foot{margin:10px 0 0}
+.tide-strip .under{opacity:.55}
+@media (max-width:600px){
+  .tide-head{gap:2px 12px;margin-bottom:6px}
+  .tide-head .co-big{font-size:24px}
+  .tide-head .tide-sub,.tide-head .tide-relief{font-size:12.5px}
+  .tide-head .tide-relief b{font-size:15px}
+}

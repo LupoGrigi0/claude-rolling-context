@@ -1,0 +1,72 @@
+/* tabs/yeeted.css: the Yeeted tab only. Colours come from the shell's tokens (common.js). */
+.yt{min-width:0}
+.yt-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 18px;margin:0 0 4px}
+.yt-kpi{min-width:0}
+.yt-kpil{font-size:12.5px;font-weight:650;letter-spacing:.03em;text-transform:uppercase;color:var(--muted);display:flex;align-items:center;gap:6px}
+.yt-lane-dot{display:inline-block;width:10px;height:10px;border-radius:2px}
+.yt-kpi .co-big{line-height:1.1}
+.yt-unit{font-size:14px;font-weight:500;color:var(--muted)}
+.yt-sub{margin:6px 0 2px;font-size:13.5px;line-height:1.4;color:var(--muted)}
+.yt-sub b{color:var(--ink)}
+.yt-warn{color:var(--warn)}
+.yt-sec{margin:18px 0 0}
+.yt-sechead{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 12px;margin:0 0 6px}
+.yt-sechead h3{margin:0;font-size:16px}
+.yt-time{margin:0}
+.yt-time .yt-lanelabel{font-weight:700;letter-spacing:.04em}
+.yt-time .yt-seam{stroke:var(--faint)}
+.yt-time .yt-daytick{font-weight:650;fill:var(--ink)}
+.yt-legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;color:var(--muted);margin:6px 0 0}
+.yt-legend .li{display:inline-flex;align-items:center;white-space:nowrap}
+.yt-ln{display:inline-block;width:18px;height:0;border-top:2px dashed;margin-right:6px}
+/* butterfly */
+.yt-bhead{display:flex;justify-content:space-between;gap:8px;font-size:12.5px;color:var(--muted);margin:0 0 4px}
+.yt-bhead b{color:var(--ink)}
+.yt-brow{padding:3px 0 5px;border-top:1px solid var(--grid)}
+.yt-blabel{display:flex;align-items:center;gap:6px;font-size:13px;min-width:0}
+.yt-blabel .co-sw{flex:0 0 auto;margin-right:0}
+.yt-bname{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.yt-bars{display:grid;grid-template-columns:1fr 1fr;gap:2px;margin-top:3px}
+.yt-half{position:relative;height:16px;display:flex;align-items:center}
+.yt-half.l{justify-content:flex-end;border-right:1px solid var(--rule)}
+.yt-half i{display:block;height:100%;border-radius:2px;min-width:1px}
+.yt-half .yt-v{position:absolute;font-size:11.5px;color:var(--ink);text-shadow:0 0 3px var(--bg),0 0 3px var(--bg)}
+.yt-half.l .yt-v{left:2px}
+.yt-half.r .yt-v{right:2px}
+.yt-more{width:100%;margin:8px 0 4px}
+/* list */
+.yt-controls{margin:4px 0 8px;gap:6px 10px}
+.yt-seg{gap:6px}
+.yt-search{flex:1 1 180px;min-width:0;min-height:44px;border-radius:10px;border:1px solid var(--rule);background:var(--surface);color:var(--ink);font:inherit;font-size:14px;padding:0 12px}
+.yt-list{border-top:1px solid var(--rule)}
+.yt-row{display:grid;grid-template-columns:44px minmax(0,1fr);gap:8px;padding:8px 0;border-bottom:1px solid var(--rule)}
+.yt-row.on{background:var(--surface-2)}
+.yt-row.private .yt-gist{color:var(--muted)}
+.yt-pick{width:44px;height:44px;padding:0;font-size:18px;font-weight:700;color:var(--accent)}
+.yt-row.on .yt-pick{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.yt-main{min-width:0}
+.yt-meta{font-size:12.5px;color:var(--muted)}
+.yt-gist{font-size:14px;line-height:1.35;margin:2px 0 4px;overflow-wrap:anywhere}
+.yt-gist.priv{font-style:italic}
+.yt-ptr{display:flex;align-items:center;gap:8px;width:100%;min-height:44px;text-align:left;background:var(--surface-2);padding:4px 10px}
+.yt-ptr code{flex:1 1 auto;min-width:0;font:12px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere;color:var(--ink)}
+.yt-cp{flex:0 0 auto;font-size:12.5px;color:var(--accent)}
+/* proposal: sticks to the bottom of the screen while the list scrolls */
+.yt-propose{position:sticky;bottom:8px;z-index:3;background:var(--surface);border:1px solid var(--accent);border-radius:14px;padding:6px 8px;margin:10px 0 0;box-shadow:0 -6px 24px rgba(0,0,0,.35)}
+.yt-sheet textarea{width:100%;font:12.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--surface-2);color:var(--ink);border:1px solid var(--rule);border-radius:10px;padding:8px;margin:0 0 6px;resize:vertical;box-sizing:border-box}
+.yt-pcount{flex:1 1 160px}
+.yt-witness{margin:6px 0 0}
+@media (min-width:900px){
+  .yt-kpis{grid-template-columns:repeat(2,minmax(0,360px))}
+}
+@media (max-width:600px){
+  .yt-kpi .co-big{font-size:24px}
+  .yt-unit{font-size:12px}
+}
+.yt-ln.dot{border-top:2px dotted var(--faint)}
+/* groups (v0.3.2): one row per run of lines; its lines open inside it */
+.yt-grp .yt-gopen{margin:6px 0 0;text-align:left}
+.yt-grp .priv{font-style:italic}
+.yt-glines{margin:6px 0 0;border-top:1px solid var(--rule)}
+.yt-glines .yt-row:last-child{border-bottom:0}
+.yt-pick[aria-pressed="mixed"]{border-color:var(--accent)}
