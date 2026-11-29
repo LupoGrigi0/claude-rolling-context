@@ -875,6 +875,11 @@ def _metrics_off_reason():
 # turn every "% of context used" chart into fiction).
 _window = os.environ.get("FERRY_WINDOW") or None
 DEBUG_ENDPOINTS = os.environ.get("FERRY_DEBUG_ENDPOINTS") == "1"
+# F3: the largest tool set seen per session. The main loop carries the full set;
+# side calls (titles, post-turn calls) carry fewer or none (measured on Crossing,
+# 2026-11-29: main 187 tools streaming; side 0 tools, not streaming). A subagent
+# with the IDENTICAL tool set would read as main -- a known limit, not a claim.
+_session_tools = {}
 if _metrics and store.compressions:
     # Restored state, not a cold boot: the pointer index survived, so the
     # token curve continues rather than starting over.
@@ -1588,11 +1593,20 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 # the same fix: record it, never as a conversation turn.
                 _status = locals().get("_upstream_status")
                 if _status is not None and _status != 200:
-                    _metrics.row("error", model=model, window=_window,
+                    _metrics.row("error", session=session_id, model=model, window=_window,
                                  note=f"upstream {_status}; not a turn; "
+                                      f"path={urlparse(self.path).path}; "
+                                      f"messages={len(messages)}; "
                                       + ", ".join(marks))
                 elif _is_turn_path(self.path):
+                    _n_tools = len(payload.get("tools") or [])
+                    _top = _session_tools.get(session_id, 0)
+                    if _n_tools > _top:
+                        _session_tools[session_id] = _top = _n_tools
+                    _stream = "main" if (_n_tools and _n_tools == _top and is_streaming) else "side"
                     _metrics.row("request", session=session_id,
+                                 stream_key=f"{model}/{_n_tools}t/{'s' if is_streaming else 'n'}",
+                                 stream=_stream,
                                  context_tokens=total_input or None,
                                  model=model, window=_window,
                                  note=", ".join(marks))

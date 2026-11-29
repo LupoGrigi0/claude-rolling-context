@@ -50,7 +50,7 @@ from metrics import (EVENTS, HEADER, HEADER_LINE, ArchiveTotals,  # noqa: E402
 # Adjacency to ts_iso is a preference; not breaking them is not.
 CONTRACT_HEADER = ("ts_iso,event,cycle,context_tokens,tokens_in,tokens_evicted,"
                    "archive_lines,archive_bytes,carry_chars,model,window,note,"
-                   "seq")
+                   "seq,session,stream")   # session/stream appended 2026-11-29 (F3)
 
 passed = failed = 0
 
@@ -93,6 +93,9 @@ check("the contract events are the ones the module knows",
                       # positive trace a correct hold and a broken trigger
                       # are the same absence on the graph.
                       "gate",
+                      # "plan": the PLANNED landing of a curation (F2), set
+                      # against the next injected request's actual landing.
+                      "plan",
                       # "alive": a pulse on a timer, independent of traffic.
                       # Added 2026-09-04. ferry's trace held 10,944 request
                       # rows and ELEVEN probe rows, with its 7.6h and 3.2h
@@ -234,8 +237,11 @@ check("session B's delta ignores session A entirely",
       s[3]["tokens_in"] == "1000", s[3])
 check("no session's row was fabricated as 0",
       all(r["tokens_in"] != "0" for r in s), s)
-check("session id is NOT written into the CSV (it is not a column)",
-      all("sess-" not in ",".join(row) for row in read_rows(p3s)), read_rows(p3s))
+# Changed 2026-11-29 (F3, Zara): the session id IS a column now -- the UI must
+# tell streams apart. The August rule recorded an implementation, not a safety
+# property; ids are opaque and the file is owner-only.
+check("session id is written into its own column (F3)",
+      any("sess-A" in ",".join(row) for row in read_rows(p3s)), read_rows(p3s))
 ws.row("probe", note="non-turn POST /v1/messages/count_tokens")
 ws.row("request", session="sess-A", context_tokens=104500)
 s2 = [dict(zip(HEADER, row)) for row in read_rows(p3s)[1:]]

@@ -49,6 +49,11 @@ HEADER = [
     # than as zero. The cost is that seq is not adjacent to ts_iso. That is
     # a formatting preference; not breaking six live readers is not.
     "seq",
+    # F3 (Zara, 2026-11-28): WHICH stream a row belongs to. Appended, like seq.
+    # session = Claude Code's X-Claude-Code-Session-Id (an opaque id, no content).
+    # stream  = "main" (the session's full tool set, streaming) or "side"
+    #           (fewer tools / not streaming: titles, post-turn calls, probes).
+    "session", "stream",
 ]
 HEADER_LINE = ",".join(HEADER)
 
@@ -66,7 +71,7 @@ HEADER_LINE = ",".join(HEADER)
 # It carries context_tokens and note ONLY: no cycle, no tokens_evicted --
 # blank is not zero, and a 0 in tokens_evicted means something far worse.
 EVENTS = ("proxy_start", "request", "probe", "curation", "archive_write",
-          "fetch", "restart", "error", "gate", "alive")
+          "fetch", "restart", "error", "gate", "alive", "plan")
 
 # LIVENESS PULSE. Interval in seconds; 0 or negative disables it.
 #
@@ -175,12 +180,39 @@ class MetricsWriter:
         # Constructing the writer creates the file with its header, so a
         # session that never curates still leaves a readable (if empty) log.
         try:
+            self._upgrade_header()
             self._ensure_header()
             self._seed_counters()
         except Exception as err:          # unwritable path, bad dir, ...
             self._note_error(err)
 
     # ── internals ──────────────────────────────────────────────────────
+    def _upgrade_header(self):
+        """An existing file written under an OLDER header (a strict prefix of
+        HEADER) gets its header line rewritten, atomically, before any new row.
+        Otherwise rows carry columns the header does not name, and every
+        name-based reader drops them silently. Data rows are untouched; old rows
+        simply have the new columns blank. Never raises."""
+        try:
+            with open(self.path, encoding="utf-8", newline="") as f:
+                first = f.readline().rstrip("\r\n")
+                if not first:
+                    return
+                old = first.split(",")
+                if old == HEADER or old != HEADER[:len(old)]:
+                    return               # current, or not ours: leave it alone
+                rest = f.read()
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8", newline="") as f:
+                f.write(HEADER_LINE + "\n" + rest)
+            os.chmod(tmp, os.stat(self.path).st_mode & 0o777)
+            os.replace(tmp, self.path)
+            log.info(f"[FERRY] metrics: header upgraded ({len(old)} -> {len(HEADER)} columns)")
+        except FileNotFoundError:
+            pass
+        except Exception as err:
+            self._note_error(err)
+
     def _ensure_header(self):
         """Write the header iff the file is absent or empty.
 
@@ -240,7 +272,7 @@ class MetricsWriter:
             self._cycle += 1
             return self._cycle
 
-    def row(self, event, session=None, **fields):
+    def row(self, event, session=None, stream_key=None, **fields):
         """Append one row. Unknown fields stay blank. Never raises.
 
         `session` is the Claude Code session id (X-Claude-Code-Session-Id).
@@ -254,8 +286,14 @@ class MetricsWriter:
                 # Stamped for EVERY event, including the pulse's own row, so a
                 # healthy proxy emits at most one alive row per silent interval.
                 self._last_write = time.time()
+                if session:
+                    fields.setdefault("session", session)
                 if event == "request":
-                    self._apply_delta(fields, session)
+                    # Chains are per STREAM, not per session: a session's main
+                    # loop and its side calls share an id, and one poisoning the
+                    # other's baseline is what labelled curated main-loop
+                    # requests "interleaved" (Zara, 2026-11-28).
+                    self._apply_delta(fields, (session or "") + "|" + (stream_key or ""))
                 # SEQ: assigned inside the lock, immediately before the row
                 # is built, so it is monotonic and gap-free per writer. A gap
                 # in this column means a row was LOST -- the one thing a
@@ -325,7 +363,14 @@ class MetricsWriter:
 
         if previous is not None:
             prev_ctx, prev_cycle = previous
-            if ctx < prev_ctx and self._cycle == prev_cycle:
+            # A drop on a request the proxy itself INJECTED a curated prefix into
+            # is explained by definition -- whatever ran on this chain since the
+            # curation. The cycle test alone failed when the main loop kept
+            # growing on uncurated server-held state between a curation and its
+            # landing (Zara, 2026-11-26: 816k -> 837k, then the curated 390k
+            # read as "unexplained" and every landing was labelled interleaved).
+            injected = "injected" in (fields.get("note") or "")
+            if ctx < prev_ctx and self._cycle == prev_cycle and not injected:
                 # Unexplained shrink: an interleaved stream on a shared
                 # session id. Blank, say so, and leave the chain alone.
                 log.info(

@@ -48,7 +48,10 @@ def fresh():
 
 # ---- 1. the column exists, and is APPENDED ------------------------------
 check("seq is in the contract", "seq" in metrics.HEADER, True)
-check("seq is LAST (appended, not inserted)", metrics.HEADER[-1], "seq")
+# seq was appended after the original 12 columns; later columns (F3's
+# session, stream) are appended AFTER it. What must hold: nothing was
+# INSERTED before seq, so positional readers of the first 13 never shift.
+check("seq is column 13 (appended, never displaced)", metrics.HEADER.index("seq"), 12)
 check("ts_iso still index 0", metrics.HEADER[0], "ts_iso")
 check("event still index 1 — positional readers unbroken", metrics.HEADER[1], "event")
 check("cycle still index 2", metrics.HEADER[2], "cycle")

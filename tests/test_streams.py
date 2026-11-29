@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""F3: each request row says which STREAM it is, and streams never poison each
+other's delta chains (Zara-c207, 2026-11-28).
+
+Her case: a curation runs; a post-turn SIDE call (full history, 0 tools, not
+streaming) arrives first, then the MAIN loop's curated request. With one chain
+per session, the side call became the baseline and the main loop's real drop
+read as "unexplained" -> labelled interleaved. 36 of 36 of hers were.
+"""
+import csv
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "proxy"))
+os.environ.setdefault("ROLLING_CONTEXT_LOG", os.devnull)
+import metrics  # noqa: E402
+
+passed = failed = 0
+
+
+def check(desc, cond, ctx=None):
+    global passed, failed
+    if cond:
+        passed += 1
+        print(f"  ok   {desc}")
+    else:
+        failed += 1
+        print(f"  FAIL {desc}" + (f"  ({ctx})" if ctx else ""))
+
+
+d = tempfile.mkdtemp(prefix="ferry-streams-")
+path = os.path.join(d, "metrics.csv")
+w = metrics.MetricsWriter(path)
+MAIN, SIDE = "opus/187t/s", "opus/0t/n"
+w.row("request", session="S1", stream_key=MAIN, stream="main", context_tokens=800_000)
+w.row("curation", cycle=1)
+w._cycle = 1
+# her real timeline (21-forensics): side call first (curated), then the main
+# loop keeps growing on uncurated held state, THEN its curated request lands.
+w.row("request", session="S1", stream_key=SIDE, stream="side", context_tokens=363_000)
+w.row("request", session="S1", stream_key=MAIN, stream="main", context_tokens=837_000)
+w.row("request", session="S1", stream_key=MAIN, stream="main", context_tokens=390_000, note="injected")
+w.row("request", session="S1", stream_key=MAIN, stream="main", context_tokens=395_000)
+rows = list(csv.DictReader(open(path)))
+req = [r for r in rows if r["event"] == "request"]
+check("every request row carries its session", all(r["session"] == "S1" for r in req), [r["session"] for r in req])
+check("...and its stream label", [r["stream"] for r in req] == ["main", "side", "main", "main", "main"], [r["stream"] for r in req])
+check("Zara's case: the main loop's curated request (390k) is NOT 'interleaved'",
+      "interleaved" not in (req[3]["note"] or ""), req[3]["note"])
+check("the next main step chains on the MAIN baseline (+5000), not the side call's",
+      req[4]["tokens_in"] == "5000", req[4]["tokens_in"])
+
+# control: with ONE chain per session (the old behaviour) the same rows mislabel
+d2 = tempfile.mkdtemp(prefix="ferry-streams-old-")
+p2 = os.path.join(d2, "metrics.csv")
+w2 = metrics.MetricsWriter(p2)
+for ctx, cyc, note in ((800_000, 0, ""), (363_000, 1, "injected"), (837_000, 1, ""), (390_000, 1, "")):
+    w2._cycle = cyc
+    w2.row("request", session="S1", context_tokens=ctx, note=note)   # old keying, and no
+    # injected mark on the main landing: the information the old rule lacked
+old = [r for r in csv.DictReader(open(p2)) if r["event"] == "request"]
+check("control: without stream keys the main request IS mislabelled interleaved",
+      "interleaved" in (old[3]["note"] or ""), old[3]["note"])
+
+# header upgrade: a file written under the OLD header gets the new one, data intact
+d3 = tempfile.mkdtemp(prefix="ferry-streams-up-")
+p3 = os.path.join(d3, "metrics.csv")
+oldh = ",".join(metrics.HEADER[:metrics.HEADER.index("seq") + 1])
+with open(p3, "w") as f:
+    f.write(oldh + "\n2026-11-01T00:00:00Z,request,,1000,,,,,,opus,,,1\n")
+os.chmod(p3, 0o600)
+metrics.MetricsWriter(p3)
+lines = open(p3).read().splitlines()
+check("old header upgraded to the current one", lines[0] == metrics.HEADER_LINE, lines[0])
+check("...old data row intact", lines[1] == "2026-11-01T00:00:00Z,request,,1000,,,,,,opus,,,1", lines[1])
+check("...file mode kept (0600)", oct(os.stat(p3).st_mode & 0o777) == "0o600", oct(os.stat(p3).st_mode & 0o777))
+with open(p3 + ".foreign", "w") as f:
+    f.write("a,b,c\n1,2,3\n")
+metrics.MetricsWriter(p3 + ".foreign")
+check("control: a file that is not ours is left alone", open(p3 + ".foreign").read() == "a,b,c\n1,2,3\n")
+
+
+# control: a NON-injected drop with no curation is still interleaved (the
+# subagent/side-query guard must keep working)
+d4 = tempfile.mkdtemp(prefix="ferry-streams-sub-")
+w4 = metrics.MetricsWriter(os.path.join(d4, "metrics.csv"))
+w4.row("request", session="S9", stream_key=MAIN, context_tokens=120_000)
+w4.row("request", session="S9", stream_key=MAIN, context_tokens=4_000)
+r4 = [r for r in csv.DictReader(open(os.path.join(d4, "metrics.csv"))) if r["event"] == "request"]
+_ok = "interleaved" in (r4[1]["note"] or "") and r4[1]["tokens_in"] == ""
+print(("  ok   " if _ok else "  FAIL ") + "control: an un-injected, unexplained drop is still interleaved, delta blank")
+passed += _ok; failed += (not _ok)
+print(f"\n{passed} passed, {failed} failed")
+sys.exit(1 if failed else 0)
