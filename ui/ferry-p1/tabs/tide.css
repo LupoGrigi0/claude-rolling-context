@@ -1,0 +1,67 @@
+/* tabs/tide.css: the Tide tab only. Colours come from the shell's tokens (common.js); line weights from the
+   v0.4 chunky tokens (--w-*), so the legend follows the gear's line-weight setting like the chart does. */
+.tide-head{display:flex;flex-wrap:wrap;align-items:flex-end;gap:4px 18px;margin:0 0 8px}
+.tide-head .tide-now{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.tide-head .tide-sub{color:var(--muted);font-size:13px;line-height:1.35}
+.tide-head .tide-relief{color:var(--muted);font-size:13.5px;line-height:1.4}
+.tide-head .tide-relief b{color:var(--ink);font-size:15px}
+.tide-head .tide-relief .tide-later{color:var(--fam-ferry);font-weight:650}
+
+/* time ↔ sequence */
+.tide-mode{gap:6px 12px;margin:0 0 6px;align-items:center;flex-wrap:wrap}
+.tide-seg{display:inline-flex;border:1px solid var(--rule);border-radius:12px;overflow:hidden;flex:0 0 auto}
+.tide-seg button{min-height:44px;min-width:44px;padding:0 14px;border:0;border-radius:0;background:transparent;box-shadow:none;font-weight:500}
+.tide-seg button+button{border-left:1px solid var(--rule)}
+.tide-seg button[aria-pressed="true"]{background:var(--surface-2);box-shadow:inset 0 -3px 0 var(--accent);font-weight:650;border-color:var(--rule)}
+.tide-modecap{flex:1 1 180px;line-height:1.35}
+
+.tide-ranges{margin:0 0 6px;gap:6px}
+.tide-ranges .co-chip{white-space:nowrap}
+.tide-chart{margin:2px 0 0}
+.tide-chart .co-svg{cursor:grab}
+.tide-chart .co-svg:active{cursor:grabbing}
+.tide-zoom{gap:6px;margin:4px 0 2px}
+.tide-zoom button{min-width:44px;padding:0 10px}
+.tide-zoom .co-small{flex:1 1 160px}
+
+.tide-legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;color:var(--muted);margin:6px 0 4px}
+.tide-legend span.li{display:inline-flex;align-items:center;white-space:nowrap}
+.tide-legend .ln{display:inline-block;width:20px;height:0;border-top:var(--w-line,3.5px) solid;margin-right:6px;vertical-align:middle}
+.tide-legend .ln.dash{border-top-width:var(--w-seam,2.25px);border-top-style:dashed}
+.tide-legend .ln.dot{border-top-width:var(--w-seam,2.25px);border-top-style:dotted}
+.tide-legend .ln.seam{width:0;height:14px;border-top:0;border-left:var(--w-thin,2px) dashed;margin:0 9px 0 8px}
+.tide-legend .bx{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+
+/* curation cards: the plain line first, the measurements under a twisty */
+.tide-cards{display:grid;grid-template-columns:minmax(0,1fr);gap:0 14px}
+@media (min-width:900px){.tide-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.tide-card h3{margin:0;font-size:15px;display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}
+.tide-card .tide-plain{margin:8px 0 4px;font-size:17px;line-height:1.4;color:var(--ink)}
+.tide-card .tide-plain b{font-size:19px}
+.tide-card .tide-plain .tide-later{color:var(--fam-ferry);font-weight:650;white-space:nowrap}
+.tide-card .tide-why{margin:0 0 8px;line-height:1.45}
+.tide-card .tide-def{margin:4px 0 6px;line-height:1.4}
+.tide-card .tide-pending,.tide-head .tide-pending{color:var(--warn)}
+.tide-card .tide-warn{color:var(--warn);font-size:13px;margin:6px 0}
+.tide-card dl.co-kv{margin:8px 0}
+.tide-card .regret{color:var(--warn)}
+.tide-card details.tide-more{margin:8px 0 0}
+.tide-strip{position:relative;height:64px;margin:6px 4px 4px}
+.tide-strip .track{position:absolute;left:0;right:0;top:29px;height:6px;background:var(--surface-2);border-radius:3px}
+.tide-strip .under{position:absolute;top:25px;height:14px;background:var(--warn);opacity:.55;border-radius:2px}
+.tide-strip .mk{position:absolute;top:21px;width:0;height:22px;border-left:var(--w-outline,2.5px) solid}
+.tide-strip .mk.dash{border-left-style:dashed}
+.tide-strip .lb{position:absolute;font-size:11.5px;white-space:nowrap;transform:translateX(-50%);color:var(--muted)}
+.tide-strip .lb.up{top:4px} .tide-strip .lb.dn{top:46px}
+.tide-strip .lb.l{transform:none} .tide-strip .lb.r{transform:translateX(-100%)}
+.tide-foot{margin:10px 0 0}
+@media (max-width:600px){
+  .tide-head{gap:2px 12px;margin-bottom:6px}
+  .tide-head .co-big{font-size:24px}
+  .tide-head .tide-sub,.tide-head .tide-relief{font-size:12.5px}
+  .tide-head .tide-relief b{font-size:14px}
+  .tide-card .tide-plain{font-size:16px}
+  .tide-card .tide-plain b{font-size:17px}
+}
+/* fix round: a legend item may wrap on a phone rather than push the page sideways */
+@media (max-width:600px){ .tide-legend span.li{white-space:normal} }

@@ -1,0 +1,9 @@
+# L-07 (Lupo, 2026-11-28): "yank screenshots and anything that contains any of your data, my data".
+# Screenshots and their measurement dumps show context sizes, times, tool names and event numbers:
+# they stay on disk for review and never enter the repo. The scripts that take them are committed.
+shots-*/**/*.png
+shots-*/**/*.json
+review-shots/**/*.png
+# headless Chrome profiles left by the shot scripts
+shots-*/.gf-chrome-*/
+__pycache__/

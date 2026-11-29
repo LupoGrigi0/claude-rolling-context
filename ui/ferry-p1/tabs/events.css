@@ -1,0 +1,38 @@
+/* tabs/events.css: the Events tab only. Colours come from the shell's tokens (common.js).
+   The detail pane, content parts, failure box and phone chip rows are shared .co-* classes in the shell. */
+.ev-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 16px;margin:0 0 8px}
+.ev-head .ev-now{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.ev-head .ev-sub{color:var(--muted);font-size:13px;line-height:1.35}
+.ev-ctl{gap:6px;margin:0 0 6px}
+[data-zoom].ev-ctl{margin:6px 0 4px}
+.ev-ctl .co-chip{white-space:nowrap}
+.ev-ctl .ev-grp{display:inline-flex;align-items:center;gap:4px;flex-wrap:nowrap}
+.ev-ctl .ev-grp>span{color:var(--faint);font-size:12px;margin:0 2px 0 4px}
+.ev-ctl button.ev-btn{min-width:44px;min-height:44px;padding:0 10px}
+.ev-ctl .co-chip[aria-pressed="true"]{outline:1.5px solid var(--accent)}
+.ev-wrap{position:relative}
+.ev-chart .co-svg{cursor:crosshair}
+.ev-chart:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:6px}
+.ev-ygutter{position:absolute;left:0;top:0;cursor:ns-resize}
+.ev-status{color:var(--muted);font-size:12.5px;margin:4px 0 2px;min-height:18px}
+.ev-legend{display:flex;flex-wrap:wrap;gap:4px 6px;margin:8px 0 2px;font-size:12.5px}
+.ev-legend .co-chip{display:inline-flex;align-items:center}
+.ev-legend .ev-enc{display:flex;flex-wrap:wrap;gap:4px 14px;color:var(--muted);width:100%;margin-top:4px}
+.ev-legend .ev-enc span{display:inline-flex;align-items:center;white-space:nowrap}
+.ev-legend .ev-mk{display:inline-block;width:12px;height:12px;margin-right:6px;vertical-align:-1px}
+/* v0.4: a growth candle is a thick outline with a light tint (was hollow) */
+.ev-sw-grow{border-width:2.5px}
+:root[data-weight="normal"] .ev-sw-grow{border-width:1.5px}
+/* v0.4: the selection chip (L-08 "not sure what I selected? Or what that selection lets me do?") */
+.ev-sel{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin:4px 0 6px;padding:6px 10px;border:1.5px solid var(--accent);border-radius:12px;background:var(--surface)}
+.ev-sel[hidden]{display:none}
+.ev-sel .ev-sel-chip{font-size:14px}
+.ev-sel .ev-sel-chip b{font-size:16px}
+.ev-sel .co-chip{white-space:nowrap}
+.ev-sel .ev-sel-what{flex:1 1 100%;color:var(--muted);font-size:12.5px;line-height:1.35}
+@media (max-width:600px){
+  .ev-head{margin-bottom:6px}
+  .ev-head .co-big{font-size:22px}
+  .ev-head .ev-now{font-size:14px;gap:6px}
+  .ev-head .ev-sub{font-size:12px;line-height:1.3}
+}
