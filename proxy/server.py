@@ -105,12 +105,17 @@ _log_path = _log_filename()
 # there (Lodestone/Lantern, 2026-11-26 -- a mind lost its route for hours).
 # Windows privacy is the user profile's ACL, not mode bits.
 _POSIX_UID = os.getuid() if hasattr(os, "getuid") else None
-try:
-    if (_POSIX_UID is not None and os.path.exists(_log_path)
-            and os.stat(_log_path).st_uid == _POSIX_UID):
-        os.chmod(_log_path, 0o600)
-except OSError:
-    pass
+# Every Ferry debug log in this dir, not only the current one: old test-run logs
+# (rolling-context-debug-tmp*.log) were found 0644 on Den (Forge, 2026-11-29).
+import glob as _glob
+for _lp in set([_log_path] + _glob.glob(os.path.join(os.path.dirname(_log_path),
+                                                     "rolling-context-debug*.log*"))):
+    try:
+        if (_POSIX_UID is not None and not os.path.islink(_lp)
+                and os.stat(_lp).st_uid == _POSIX_UID and os.stat(_lp).st_mode & 0o077):
+            os.chmod(_lp, 0o600)
+    except OSError:
+        pass
 # encoding is explicit: without it Windows falls back to cp1252 and the em
 # dashes in these log messages land as mojibake.
 _log_handler = FlushFileHandler(_log_path, mode="a", encoding="utf-8",
@@ -892,13 +897,18 @@ def classify_stream(agent_id, n_tools, streaming, session_id, model):
     carry the main loop's tools. Each agent gets its own chain.
     Without it: "main" = the session's largest tool set AND streaming; "side"
     = fewer/no tools or not streaming (titles, post-turn calls)."""
-    if agent_id:
-        return f"agent:{agent_id[:12]}", f"agent:{agent_id}"
-    top = _session_tools.get(session_id, 0)
+    # A subagent has side calls too (Forge, Den: 0- and 1-tool requests carry
+    # the agent id), so the main/side rule applies INSIDE each agent as well --
+    # one chain per agent would mix them, the poisoning F3 exists to stop.
+    owner = f"agent:{agent_id}" if agent_id else session_id
+    top = _session_tools.get(owner, 0)
     if n_tools > top:
-        _session_tools[session_id] = top = n_tools
-    stream = "main" if (n_tools and n_tools == top and streaming) else "side"
-    return stream, f"{model}/{n_tools}t/{'s' if streaming else 'n'}"
+        _session_tools[owner] = top = n_tools
+    kind = "main" if (n_tools and n_tools == top and streaming) else "side"
+    shape = f"{model}/{n_tools}t/{'s' if streaming else 'n'}"
+    if agent_id:
+        return f"agent:{agent_id[:12]}:{kind}", f"agent:{agent_id}|{shape}"
+    return kind, shape
 if _metrics and store.compressions:
     # Restored state, not a cold boot: the pointer index survived, so the
     # token curve continues rather than starting over.

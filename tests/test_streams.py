@@ -140,6 +140,12 @@ _res = [
     # Zara's concern: a subagent with the IDENTICAL tool set (measured header decides)
     ("subagent with the main loop's 187 tools -> agent:, NOT main",
      c("a0296d9bf47cfc770", 187, True, "S", "opus")[0].startswith("agent:")),
+    # Forge (Den): subagents have side calls too -> split inside the agent
+    ("an agent's full-tools streaming request -> agent:<id>:main",
+     c("agentX", 51, True, "S", "opus")[0] == "agent:agentX:main"),
+    ("...its 0-tool side call -> agent:<id>:side, on a DIFFERENT chain",
+     c("agentX", 0, False, "S", "opus")[0] == "agent:agentX:side"
+     and c("agentX", 0, False, "S", "opus")[1] != c("agentX", 51, True, "S", "opus")[1]),
     ("each agent gets its own chain", c("aaa", 187, True, "S", "opus")[1] != c("bbb", 187, True, "S", "opus")[1]),
     ("control: main loop still main after agents were seen", c("", 187, True, "S", "opus")[0] == "main"),
 ]

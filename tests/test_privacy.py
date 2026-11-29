@@ -47,6 +47,8 @@ for f in ("metrics.csv", "proxy-state.json", "archive/archive_20261101.jsonl"):
     open(os.path.join(data, f), "w").close()
     os.chmod(os.path.join(data, f), 0o664)        # left world-readable by an older Ferry
 os.makedirs(os.path.join(work, ".claude"))
+open(os.path.join(work, "rolling-context-debug-tmpold.log"), "w").close()   # an old test-run log
+os.chmod(os.path.join(work, "rolling-context-debug-tmpold.log"), 0o644)
 open(os.path.join(work, "debug.log"), "w").close()   # a pre-existing log...
 os.chmod(os.path.join(work, "debug.log"), 0o664)      # ...left world-readable
 os.environ.update(home_env(work))
@@ -78,6 +80,9 @@ check("dirs created by the proxy process are 0700", mode(d2) == 0o700, oct(mode(
 log = os.path.join(work, "debug.log")
 check("a pre-existing world-readable debug log is tightened", os.path.exists(log) and not (mode(log) & 0o044), oct(mode(log)) if os.path.exists(log) else "absent")
 
+check("an OLD Ferry debug log beside it is tightened too (Forge)",
+      mode(os.path.join(work, "rolling-context-debug-tmpold.log")) == 0o600,
+      oct(mode(os.path.join(work, "rolling-context-debug-tmpold.log"))))
 proxy = srv.ThreadedHTTPServer(("127.0.0.1", 0), srv.ProxyHandler)
 threading.Thread(target=proxy.serve_forever, daemon=True).start()
 port = proxy.server_address[1]
