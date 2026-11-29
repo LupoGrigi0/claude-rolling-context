@@ -880,6 +880,25 @@ DEBUG_ENDPOINTS = os.environ.get("FERRY_DEBUG_ENDPOINTS") == "1"
 # 2026-11-29: main 187 tools streaming; side 0 tools, not streaming). A subagent
 # with the IDENTICAL tool set would read as main -- a known limit, not a claim.
 _session_tools = {}
+
+
+def classify_stream(agent_id, n_tools, streaming, session_id, model):
+    """-> (stream label, delta-chain key). F3.
+
+    A SUBAGENT says so: its requests carry x-claude-code-agent-id, the main
+    loop's do not (measured 2026-11-29, Claude Code 2.1.285: a probe subagent
+    sent it; 1,230-message main-loop requests did not). Decisive, and
+    independent of tool sets -- Zara's workflows are 74% of her rows and may
+    carry the main loop's tools. Each agent gets its own chain.
+    Without it: "main" = the session's largest tool set AND streaming; "side"
+    = fewer/no tools or not streaming (titles, post-turn calls)."""
+    if agent_id:
+        return f"agent:{agent_id[:12]}", f"agent:{agent_id}"
+    top = _session_tools.get(session_id, 0)
+    if n_tools > top:
+        _session_tools[session_id] = top = n_tools
+    stream = "main" if (n_tools and n_tools == top and streaming) else "side"
+    return stream, f"{model}/{n_tools}t/{'s' if streaming else 'n'}"
 if _metrics and store.compressions:
     # Restored state, not a cold boot: the pointer index survived, so the
     # token curve continues rather than starting over.
@@ -1599,14 +1618,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                       f"messages={len(messages)}; "
                                       + ", ".join(marks))
                 elif _is_turn_path(self.path):
-                    _n_tools = len(payload.get("tools") or [])
-                    _top = _session_tools.get(session_id, 0)
-                    if _n_tools > _top:
-                        _session_tools[session_id] = _top = _n_tools
-                    _stream = "main" if (_n_tools and _n_tools == _top and is_streaming) else "side"
+                    _stream, _skey = classify_stream(
+                        self.headers.get("x-claude-code-agent-id") or "",
+                        len(payload.get("tools") or []), is_streaming, session_id, model)
                     _metrics.row("request", session=session_id,
-                                 stream_key=f"{model}/{_n_tools}t/{'s' if is_streaming else 'n'}",
-                                 stream=_stream,
+                                 stream_key=_skey, stream=_stream,
                                  context_tokens=total_input or None,
                                  model=model, window=_window,
                                  note=", ".join(marks))

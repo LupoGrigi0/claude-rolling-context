@@ -93,5 +93,26 @@ r4 = [r for r in csv.DictReader(open(os.path.join(d4, "metrics.csv"))) if r["eve
 _ok = "interleaved" in (r4[1]["note"] or "") and r4[1]["tokens_in"] == ""
 print(("  ok   " if _ok else "  FAIL ") + "control: an un-injected, unexplained drop is still interleaved, delta blank")
 passed += _ok; failed += (not _ok)
-print(f"\n{passed} passed, {failed} failed")
+
+# ---- the classifier (server.classify_stream) -------------------------------
+import importlib.util as _u
+_td = tempfile.mkdtemp(prefix="ferry-cls-")
+os.makedirs(os.path.join(_td, ".claude"))
+os.environ.update(HOME=_td, FERRY_DATA=os.path.join(_td, "fd"), ROLLING_CONTEXT_PORT="5799")
+_sp = _u.spec_from_file_location("ferry_server_cls", REPO / "proxy" / "server.py")
+_srv = _u.module_from_spec(_sp); _sp.loader.exec_module(_srv)
+c = _srv.classify_stream
+_res = [
+    ("main loop: full tools, streaming, no agent id -> main", c("", 187, True, "S", "opus")[0] == "main"),
+    ("side call: 0 tools, not streaming -> side", c("", 0, False, "S", "opus")[0] == "side"),
+    # Zara's concern: a subagent with the IDENTICAL tool set (measured header decides)
+    ("subagent with the main loop's 187 tools -> agent:, NOT main",
+     c("a0296d9bf47cfc770", 187, True, "S", "opus")[0].startswith("agent:")),
+    ("each agent gets its own chain", c("aaa", 187, True, "S", "opus")[1] != c("bbb", 187, True, "S", "opus")[1]),
+    ("control: main loop still main after agents were seen", c("", 187, True, "S", "opus")[0] == "main"),
+]
+for _d, _ok in _res:
+    print(("  ok   " if _ok else "  FAIL ") + _d)
+    passed += _ok; failed += (not _ok)
+print(f"\n{passed} passed, {failed} failed (incl. classifier)")
 sys.exit(1 if failed else 0)
