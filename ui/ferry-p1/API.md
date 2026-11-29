@@ -1,6 +1,6 @@
-# Context Observatory v0.3: server API
+# Context Observatory v0.4: server API
 
-The contract the tab modules code against. `server.py` 0.3.1 (additions listed at the end), Python stdlib only, read-only, one
+The contract the tab modules code against. `server.py` 0.4.0 (v0.3.1 and v0.4 additions listed at the end), Python stdlib only, read-only, one
 instance per mind (D-12). Examples show the SHAPE with made-up but realistic numbers. No content is
 reproduced here.
 
@@ -41,8 +41,8 @@ JS is served as `text/javascript`, so `import` works as a native ES module. The 
 ## Event types and speakers
 
 `type` is one of:
-`user-lupo-terminal`, `user-lupo-web`, `doorbell`, `peer`, `hacs-message-read`, `task-notification`,
-`system`, `zara-text-final`, `zara-text-narration`, `zara-thinking`, `tool-call:<tool name>`,
+`human-terminal`, `human-web`, `doorbell`, `peer`, `hacs-message-read`, `task-notification`,
+`system`, `mind-text-final`, `mind-text-narration`, `mind-thinking`, `tool-call:<tool name>`,
 `tool-result`, `agent-return`, `compact-summary`, `ferry-index`, `other`, `private`.
 
 - `private` replaces the real type of every D-01 event (see below).
@@ -50,20 +50,31 @@ JS is served as `text/javascript`, so `import` works as a native ES module. The 
   one layer in `/window`.
 - `tool-call:<name>`: group these by prefix in the legend (`tool-call:*`). Names are open-ended.
 
-`speaker` is one of: `zara`, `lupo`, `other-minds`, `tools`, `system`, `ferry`, or `null` (private).
+`speaker` is one of: `mind`, `human`, `other-minds`, `tools`, `system`, `ferry`, or `null` (private).
+
+**v0.4 renamed the ids** (names are config, not code): `user-lupo-terminal` → `human-terminal`,
+`user-lupo-web` → `human-web`, `zara-text-final` → `mind-text-final`, `zara-text-narration` →
+`mind-text-narration`, `zara-thinking` → `mind-thinking`; speakers `zara` → `mind`, `lupo` → `human`;
+Voice registers `zara-final` → `mind-final`, `zara-narration` → `mind-narration`, `lupo-terminal` →
+`human-terminal`, `lupo-web` → `human-web`. **No number changed**: every number in `/events`, `/window`,
+`/voice`, `/archive`, `/series` and `/witness` is identical to v0.3.2 once the ids are mapped (checked
+2026-11-28 against the live transcript, two servers side by side: 36,347 and then 36,564 numbers in two runs, 0 differing paths;
+control: the raw, unmapped `/events` of the two servers differ, so the comparison is not vacuous). The server emits only the
+new ids; `/meta` publishes the old → new table as `type_aliases`, and the page reads either for one
+version (remove in v0.5). No endpoint takes an id as input, so there is nothing else to accept.
 
 How events are classified (from `origin.kind`, then string markers):
 
-- `user-lupo-terminal`: human typed.
-- `user-lupo-web`: a peer message carrying `[Lupo@web via web-bridge]`.
-- `doorbell`: a HACS channel push. Its speaker is `lupo` if the `from` attribute names him, otherwise
+- `human-terminal`: human typed.
+- `human-web`: a peer message carrying the web-bridge marker (`--web-mark`, default `[Lupo@web via web-bridge]`).
+- `doorbell`: a HACS channel push. Its speaker is `human` if the `from` attribute contains `--human-match` (default: `--human` lower-cased, `lupo`), otherwise
   `other-minds`.
 - `hacs-message-read`: the result of a HACS read tool (`drain_events`, `read_message`, `get_message`,
   …). Speaker `other-minds`.
 - `agent-return`: the result of `Agent`/`Task`/`Workflow`. Speaker `other-minds`.
 - `tool-result`: any other tool result. Speaker `tools`.
-- `zara-text-final`: text in an API call that ended `end_turn`.
-- `zara-text-narration`: text in an API call that ended `tool_use`.
+- `mind-text-final`: text in an API call that ended `end_turn`.
+- `mind-text-narration`: text in an API call that ended `tool_use`.
 - Slash/local commands, interrupts, and system records: `system`.
 
 ## Privacy (D-01)
@@ -106,7 +117,7 @@ the ordinal on the event axis. `seq` is the jsonl line number, and it is `null` 
   "definitions": {"event": "...", "main_chain": "...", "tokens": "...", "seq": "...", "i": "..."},
   "counts": {
     "events": 1399, "events_synthetic": 2,
-    "by_type": {"tool-call:Bash": 200, "zara-thinking": 315, "private": 26, "ferry-index": 1},
+    "by_type": {"tool-call:Bash": 200, "mind-thinking": 315, "private": 26, "ferry-index": 1},
     "by_provenance": {"measured-share": 1355, "estimate:2.7": 42, "measured: main-chain readings": 2},
     "private": 26, "attachments_weighed_not_listed": 422, "attachment_tokens": 103294.0,
     "readings": 379,
@@ -128,7 +139,7 @@ the ordinal on the event axis. `seq` is the jsonl line number, and it is `null` 
     "planned_landing": null, "planned_landing_requires": "F2 (a planned-landing column in metrics.csv)"
   }],
   "events": [
-    {"i": 17, "seq": 2924, "ts": 1789175500.1, "type": "tool-call:Agent", "speaker": "zara",
+    {"i": 17, "seq": 2924, "ts": 1789175500.1, "type": "tool-call:Agent", "speaker": "mind",
      "chars": 1652, "tokens": 611.8, "provenance": "measured-share",
      "ctx_before": 80211.0, "ctx_after": 80822.8, "private": false,
      "model": "claude-opus-5", "reading": 80211, "dur_s": 41.3},
@@ -164,7 +175,7 @@ Per-event fields:
 | `model` | assistant events: the model. Use it for D-07 seams (also in `model_changes`). |
 | `tool` | tool-result / hacs-message-read / agent-return: the name of the paired call. |
 | `images` | number of images in the record. Their tokens are NOT in `chars`. |
-| `weight_basis` | zara-thinking: how its weight was set (`output_tokens - visible/2.7`, or `none`). |
+| `weight_basis` | mind-thinking: how its weight was set (`output_tokens - visible/2.7`, or `none`). |
 | `wire: false` | system bookkeeping records (turn_duration, away_summary, …) that never reach the model. They weigh 0. |
 | `dur_s` | seconds until the next event on the chain. For a tool call, that is roughly its run time. |
 | `private` | D-01 flag. |
@@ -244,13 +255,13 @@ Before any injection reaches the main chain, the window is every event since the
    "residual_if_thinking_before_injection_dropped": 109833.4, "thinking_hypothesis": "HYPOTHESIS ...",
    "tail_events_tokens_estimate": 1294.0, "tail_attachments_tokens_estimate": 0.0,
    "now_estimate": 565008.0, "now_label": "latest reading + chars/2.7 for records written after it"},
- "by_type":    {"zara-thinking": {"n": 203, "tokens": 184288.4, "share_of_latest_reading": 0.3269}},
- "by_speaker": {"zara": {"n": 450, "tokens": 334828.2, "share_of_latest_reading": 0.594},
+ "by_type":    {"mind-thinking": {"n": 203, "tokens": 184288.4, "share_of_latest_reading": 0.3269}},
+ "by_speaker": {"mind": {"n": 450, "tokens": 334828.2, "share_of_latest_reading": 0.594},
                 "private": {"n": 16, "tokens": 24923.6, "share_of_latest_reading": 0.0442}},
  "layers": [
    {"type": "ferry-index", "speaker": "ferry", "seq": null, "i": null, "tokens": 22230.7,
     "provenance": "estimate:2.7", "private": false, "note": "carried by Ferry: the index of what was yeeted"},
-   {"i": 667, "seq": 4860, "ts": 1795650187.8, "type": "zara-thinking", "speaker": "zara",
+   {"i": 667, "seq": 4860, "ts": 1795650187.8, "type": "mind-thinking", "speaker": "mind",
     "tokens": 812.0, "provenance": "measured-share", "private": false, "before_injection": true}
  ]}
 ```
@@ -317,19 +328,19 @@ Tier A metrics per event. They are deterministic: the same text gives the same n
 ```json
 {"schema": "ferry-observatory.v3", "server_version": "0.3.0", "generated_at": 1795736200.0,
  "label": "HYPOTHESIS: no noise floor measured yet (D-02, D-06). Per-event readings are state, not trait.",
- "lexicon": "voice-lex-1", "method": "...", "registers": {"zara-final": "...", "...": "..."},
+ "lexicon": "voice-lex-1", "method": "...", "registers": {"mind-final": "...", "...": "..."},
  "never_pooled": "...", "other_minds": "not shown (D-01: opt-in)",
  "points": {
-   "zara-final": [{"i": 40, "seq": 3068, "ts": 1789180000.0, "n_words": 291, "n_sentences": 19,
+   "mind-final": [{"i": 40, "seq": 3068, "ts": 1789180000.0, "n_words": 291, "n_sentences": 19,
                    "valid": true, "mattr": 0.8412, "mean_sentence_len": 15.32, "question_rate": 0.0526,
                    "hedge_density": 0.344, "booster_density": 0.687, "i_rate": 2.405, "we_rate": 0.344,
                    "you_rate": 1.718, "modal_density": 1.031}],
-   "zara-narration": [{"i": 52, "seq": 3115, "ts": 1789181000.0, "n_words": 28, "valid": false, "...": "..."}],
-   "lupo-terminal": [], "lupo-web": []},
+   "mind-narration": [{"i": 52, "seq": 3115, "ts": 1789181000.0, "n_words": 28, "valid": false, "...": "..."}],
+   "human-terminal": [], "human-web": []},
  "seams": [{"kind": "shrink", "i": 443, "ts": 1791001678.3, "cycle": null},
            {"kind": "model-change", "i": 668, "ts": 1795650120.2, "from": "claude-opus-5", "to": "claude-opus-5-5"},
            {"kind": "curation", "i": 1208, "ts": 1795671726.4, "cycle": 1}],
- "counts": {"zara-final": {"points": 67, "valid": 56}, "zara-narration": {"points": 106, "valid": 3}}}
+ "counts": {"mind-final": {"points": 67, "valid": 56}, "mind-narration": {"points": 106, "valid": 3}}}
 ```
 
 - `i` is the same axis as `/events`, so Voice and Events line up.
@@ -338,7 +349,7 @@ Tier A metrics per event. They are deterministic: the same text gives the same n
 - Densities and rates are per 100 words. `question_rate` is the share of sentences ending in `?`.
   `mean_sentence_len` is words per sentence. MATTR uses a 50-word window. Under 50 words it falls back
   to plain TTR, and such a point is invalid anyway.
-- Before counting, the text drops fenced code, inline code, URLs/emails and `<tags>`. For `lupo-web`,
+- Before counting, the text drops fenced code, inline code, URLs/emails and `<tags>`. For `human-web`,
   only the text after the web-bridge marker is used. Word lists are in `server.py` under
   `VOICE_LEXICON_VERSION`. If they change, the version changes.
 - Seams: `curation` is a Ferry injection reaching the main chain (D-08). `model-change` is D-07.
@@ -381,3 +392,45 @@ Declined, with the reason:
   with private ones withheld.
 - **Per-interval attachment positions in `/window`.** Attachments stay one total ("spread through, not
   listed"). Placing them would need one layer per attachment record; not needed for any question the spec asks.
+
+
+---
+
+## v0.4 additions (foundation, 2026-11-28)
+
+`server_version` is `0.4.0`; the schema strings are unchanged. Additive, except the id rename above.
+
+### Names and identity are config
+
+| flag | env | default (= the value v0.3 hardcoded) | what it sets |
+|---|---|---|---|
+| `--mind` | `FERRY_UI_MIND` | the unix user (`Zara-c207`) | the mind's full name |
+| `--mind-label` | `FERRY_UI_MIND_LABEL` | `--mind` without a trailing `-xxxx` (`Zara`) | the short name in labels |
+| `--glyph` | `FERRY_UI_GLYPH` | from `--profile` | the mind's mark |
+| `--color` | `FERRY_UI_COLOR` | from `--profile` | the mark's colour; only `#rgb` / `#rrggbb` is served |
+| `--profile` | `FERRY_UI_PROFILE` | `~/.claude-mirror/profile.json` (`''` = none) | the web mirror's `{glyph, color}` |
+| `--human` | `FERRY_UI_HUMAN` | `Lupo` | the human's name |
+| `--web-mark` | `FERRY_UI_WEB_MARK` | `[<human>@web via web-bridge]` (= `[Lupo@web via web-bridge]`) | marks a peer message as the human's (`human-web`) |
+| `--human-match` | `FERRY_UI_HUMAN_MATCH` | `--human`, lower-cased | a doorbell whose `from=` contains it is the human's |
+
+A flag beats its env variable; both beat the default. With nothing set, classification is exactly v0.3's.
+
+### `/api/v1/meta`: `identity`, `context`, `type_aliases`
+
+```json
+{"identity": {"mind": "Zara-c207", "mind_label": "Zara", "glyph": "✳", "color": "#05336b",
+              "glyph_source": "profile", "color_source": "profile", "human": "Lupo",
+              "web_mark": "[Lupo@web via web-bridge]", "human_match": "lupo",
+              "profile": {"path": "/…/.claude-mirror/profile.json", "state": "ok"}},
+ "context": {"state": "ok", "t": 1795905553.2, "ctx": 698879, "seq": 7271, "model": "claude-opus-5-5",
+             "basis": "latest exact main-chain reading in the transcript (input + cache_creation + cache_read)"},
+ "type_aliases": {"user-lupo-terminal": "human-terminal", "zara": "mind", "…": "…"}}
+```
+
+- `identity.profile.state`: `ok` · `absent` · `unreadable` (with `error`, the exception type) ·
+  `not_configured`. An absent profile is a state, not a fault: glyph and colour are then `null` and the
+  page shows the name's initial.
+- `context` is the number `/events` and `/window` call `latest_reading`, from the cached derivation (no
+  extra parse). `state` is `not_configured` without `--transcript`, otherwise the transcript's state or
+  `no_reading`. The title-bar battery and the live favicon read it. A v0.3 server has no `context`; the
+  page then asks `/api/v1/events?after_i=999999999&fields=i` for its `latest_reading` (a tiny response).

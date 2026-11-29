@@ -1,4 +1,4 @@
-# Context Observatory (v0.3) — one mind's context, read-only
+# Context Observatory (v0.4) — one mind's context, read-only
 
 Six views of one mind's context window, each named by the question a visitor brings. Built from the
 Claude Code transcript (the mind's own record of every message, tool call and API usage) and from
@@ -8,7 +8,8 @@ Ferry's `metrics.csv`, archive and `proxy-state.json`. The page reads; it never 
 > mind was *given* to think with, and what Ferry did to it. They cannot show that the mind is still
 > thinking, or that it is fine. A flat or quiet page is not evidence about the mind at all. Ask the mind.
 
-The spec is `design/context-tools/40-ui-v03-concept-and-spec.md` (Zara-c207, 2026-11-26).
+The spec is `design/context-tools/40-ui-v03-concept-and-spec.md` (Zara-c207, 2026-11-26), with the v0.4
+round on top: `design/context-tools/42-v04-spec.md` (from Lupo's L-07 desktop and L-08 phone reviews).
 `SHELL.md` is the contract for tab modules; `API.md` is the server contract.
 
 ## Run it
@@ -31,9 +32,68 @@ python3 ui/ferry-p1/server.py \
   mind's context sizes and, for non-private events, content).
 - `--transcript` is optional. Without it, every transcript view says "not configured" (named, never drawn
   as zero) and the Ferry tab still works.
-- **Upgrading a running server:** the page and the server ship together. A server started before v0.3
+- **Names are config, not code.** `--mind`, `--mind-label`, `--glyph`, `--color`, `--profile`
+  (default `~/.claude-mirror/profile.json`), `--human`, `--web-mark` and `--human-match`, each also an
+  env variable (`FERRY_UI_*`), default to today's values. Ids are `mind-*` / `human-*`; /meta publishes the
+  old → new table, and the page still reads the old ids for one version. See `API.md`.
+- **Upgrading a running server:** a v0.3.2 server serves the v0.4 page (it reads the page files from disk),
+  but without `identity` in /meta the mark is an initial on a neutral tile and the human is "the human".
+  Restart with the same flags to get the glyph, colour and names.
+- **Upgrading from before v0.3:** the page and the server ship together. A server started before v0.3
   does not serve `common.js` or `tabs/*.js`; the page then shows "The page shell did not start" rather
   than going blank. Restart the server with the same flags.
+
+## What's new in v0.4
+
+From Lupo's desktop (L-07) and phone (L-08) reviews of v0.3.2. Everything he praised stays: the
+question-named tabs, "Who put it there", "Open on Events", "Show on chart", "Follow now", the copy.
+
+**Every tab (the shell, `common.js`)**
+- A title bar on every tab: the mind's own glyph on its colour and its name, a **baby battery** (context
+  share of the declared window: calm below the target, amber past it, red past the trigger) with its
+  percentage, and a **Ferry status dot** (green healthy / amber held or stale / red down or locked out /
+  grey could not look). The browser tab's **favicon is the same battery**, redrawn on every reading.
+- A **gear** opens settings: theme, Explain at start, line weight (normal / **chunky**, the default) and
+  names (per browser; blank = the server's).
+- **Chunky** is one set of tokens (`weights()` and CSS `--w-*`): lines, marks, candles, seams and strips
+  about twice as heavy; every chart reads them when it draws.
+- **Touch, the same on every chart** (`gestures()` / `zoomPan()`): two-finger pinch zooms, two-finger
+  drag pans, one finger along the chart pans; one finger across it scrolls the page, and two fingers on
+  a chart never scroll or zoom the page.
+- **Twisties** (▸/▾) on every secondary section, each remembered per tab. Only the viewer's own clicks are
+  remembered; a first-visit default is not.
+- **Breadcrumbs:** "Open on Events" and the other cross-tab jumps leave a "← back to Now · #1498" chip.
+  The chip and the phone's back button return to the same tab, view and scroll.
+- A narrower desktop rail (200 px). No "Zara" or "Lupo" in tab code: names come from the server.
+
+**Per tab**
+- **Now:** a smaller number with a **battery bar** as the headline graphic (the part written since the
+  last reading is striped). Zoom and "Newest ↑" anchor on the **newest layer**, never on the empty top of
+  the window. Pinch and two-finger pan on the vessel. "Who put it there" sits right under it, then "Act on
+  a selection" (closed) and "What it's made of" (closed on a phone). A selection chip says "N layers
+  selected · Propose yeet / yoink · Clear" and what selecting is for.
+- **Tide:** a **Time ↔ Sequence** toggle (sequence = the readings side by side, a seam where a pause was).
+  The curation card says it plainly: "Ferry curated at HH:MM · <mind> felt it at HH:MM (N min later)", with
+  one line of why; the numbers sit under "The details".
+- **Events:** Ferry and drop bars, seams and wicks now **widen with the candles** (one width rule). Chunkier
+  candles: a thicker outline, a light fill for growth, solid for a shrink. It opens on the last 30 events
+  on desktop and the last 12 on a phone. A selection chip with a count; the legend and "Act on a selection"
+  are twisties.
+- **Yeeted:** the headline is **one bar**, archive left and window right of Ferry's cut, split by type. The
+  by-date chart is replaced by the **memory strip**: the whole conversation since the boundary, width =
+  size, each piece coloured by where it lives now. Tap a piece for its archive group and fetch pointer, or
+  "Open #i on Events" for a piece still in the window.
+- **Ferry:** a **big status light** with one plain sentence (the same rule as the title-bar dot). "curated
+  request" is now **"curated & sent"**. Every receipt kind, and the word "receipts", has a tap/hover
+  definition. The strip is taller and chunkier; real errors are red crosses. An "upstream 404; not a
+  turn" error is drawn as a muted paired side event, never a red error, and only when the note says
+  "not a turn"; the raw row stays.
+- **Voice:** no new metrics; chunky lines, the shared touch, twisties and config names.
+
+**Fixed in the integration** (`V04-INTEGRATION-REPORT.md`): a chart redrawn under the fingers could strand a
+finger and kill the next pinch (Yeeted and Ferry); a mode other than `ferry` read as "healthy and curating";
+twisty defaults were saved as if the viewer had chosen them; a private event's missing time printed as
+"1/1" on the event axis (since v0.3).
 
 ## The six tabs, and the question each answers
 
@@ -116,7 +176,9 @@ Ferry's "interleaved" label. Confusing the two was v0.2's headline bug.
   archive endpoint serves the notes with private ones withheld.
 - Nothing from the transcript or the archive is logged. The request log has method, path and status only.
   Error responses carry an exception class name only.
-- Screenshots in `shots-v03/` mask all content and notes before capture.
+- Screenshots in `shots-v03/` and `shots-v04/` blur all content and notes before capture. The v0.4
+  screenshots still carry context sizes, times and tool names, so they are **not committed**; only the
+  scripts that take them are.
 
 ## Files
 
@@ -128,4 +190,6 @@ Ferry's "interleaved" label. Confusing the two was v0.2's headline bug.
 | `tabs/<id>.js`, `tabs/<id>.css` | one module and one stylesheet per tab |
 | `SHELL.md`, `API.md` | the contracts |
 | `shots-v03/integrate.mjs` | renders every tab at 384×694 and 1440×900 in headless Chrome and checks the key facts against the API: `node --experimental-websocket shots-v03/integrate.mjs <port> shots-v03` |
+| `shots-v04/integrate-shoot.mjs` | v0.4's checks at both sizes: page width, 44 px targets, console, twisty memory, the Ferry status rule, names override, line weights, synthetic two-finger touch on every chart (with an off-chart control), mouse wheel/drag, Yeeted tap, breadcrumbs: `node --experimental-websocket shots-v04/integrate-shoot.mjs <port> shots-v04 [phase]` |
+| `shots-v04/v04-compare-ids.py` | compares every number of two servers' APIs after mapping the old ids to the new |
 | `*-REPORT.md` | build and integration reports |

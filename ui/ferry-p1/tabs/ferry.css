@@ -1,2 +1,81 @@
-/* tabs/ferry.css: the Ferry tab is styled by the shell's shared .co-* classes and its own inline styles.
-   The file exists because the shell loads tabs/<id>.css for every tab (SHELL.md). */
+/* tabs/ferry.css — the Ferry tab (v0.4). The shell loads it. Colours are tokens only. */
+.fy-root{position:relative}
+.fy-root .co-tip.fy-deftip{max-width:min(340px,92%)}
+
+/* 1. the big light: a three-lamp signal (position carries the meaning too, not colour alone) + the word */
+.fy-light{display:flex;gap:16px;align-items:center;background:var(--surface);border:2px solid var(--st);border-radius:16px;padding:14px 16px;margin:2px 0 10px}
+.fy-light.lv-down{background:var(--alarm-bg)}
+.fy-signal{position:relative;flex:0 0 auto;display:flex;flex-direction:column;gap:6px;padding:7px;border-radius:14px;background:var(--bg);border:2px solid var(--rule)}
+.fy-lamp{width:26px;height:26px;border-radius:50%;background:var(--lc);opacity:.16}
+.fy-lamp.on{opacity:1;box-shadow:0 0 14px 3px var(--lc),inset 0 0 0 2px rgba(255,255,255,.25)}
+.fy-q{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:800;color:var(--muted)}
+.fy-ltext{min-width:0;flex:1 1 auto}
+.fy-word{font-size:30px;line-height:1.05;font-weight:800;color:var(--st);letter-spacing:-.01em}
+.fy-sentence{margin:4px 0 0;font-size:16px;line-height:1.35;font-weight:600}
+.fy-sub{margin:6px 0 0;line-height:1.45;overflow-wrap:anywhere}
+.fy-sub b{color:var(--ink)}
+@media (min-width:900px){
+  .fy-light{padding:18px 22px;gap:22px}
+  .fy-lamp{width:34px;height:34px}
+  .fy-word{font-size:40px}
+  .fy-sentence{font-size:18px}
+}
+
+/* the numbers behind the light (twisty) */
+.fy-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:4px 0 6px}
+@media (max-width:899px){.fy-tile{padding:5px 10px;border-radius:10px}.fy-tt{font-size:11.5px}
+  .fy-tv{font-size:15px!important;margin:0!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.fy-tile:not(.warn):not(.alarm) .fy-ts{display:none}}
+@media (min-width:900px){.fy-tiles{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.fy-tile{background:var(--surface);border:1px solid var(--rule);border-radius:12px;padding:10px 12px;min-width:0}
+.fy-tile.warn{border-color:var(--warn)} .fy-tile.alarm{border-color:var(--alarm);background:var(--alarm-bg)}
+.fy-tt{font-size:12px;color:var(--muted)} .fy-tv{font-size:20px;font-weight:700;margin:2px 0;overflow-wrap:anywhere}
+.fy-ts{overflow-wrap:anywhere}
+
+/* 2. receipts: definitions on every kind and on the word itself */
+.fy-head{margin-top:8px}
+.fy-head h2{font-size:19px;margin:0}
+.fy-lede{margin:2px 0 6px}
+.fy-term{cursor:help;text-decoration:underline dotted;text-decoration-thickness:1.5px;text-underline-offset:3px;text-decoration-color:var(--muted);border-radius:4px}
+.fy-term:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.fy-term-h{text-decoration-thickness:2px}
+/* v0.4 integration: a term is inline text, so its BOX is a text line; on touch, padding (which an inline
+   element does not add to the line's layout) grows the tap area to 44 px without moving any text. */
+@media (pointer:coarse){.fy-term{padding:15px 3px;margin:-15px -3px;-webkit-tap-highlight-color:transparent}}
+.fy-gloss{margin:4px 0;font-size:13.5px;line-height:1.4}
+.fy-gloss dt{margin-top:8px}
+.fy-gloss dd{margin:2px 0 0}
+
+/* 3. the strip: taller lanes, chunky marks (sizes come from weights() in JS) */
+.fy-strip{margin:4px 0}
+.fy-strip .fy-band{fill:var(--surface);opacity:.55}
+.fy-strip .fy-lane{font-size:12.5px;text-decoration:underline dotted;text-decoration-color:var(--faint);cursor:help}
+.fy-strip .fy-lane-side{fill:var(--muted)}
+.fy-strip .fy-lane-alarm{fill:var(--alarm)}
+.fy-strip .fy-sent{fill:var(--ok);fill-opacity:.35}
+.fy-strip .fy-side{fill:var(--muted);opacity:.75}
+.fy-strip .fy-pairline{stroke:var(--muted);stroke-dasharray:2 3;opacity:.7}
+
+.fy-chips{margin:8px 0}
+.fy-chips .fy-chip-side{border-style:dashed;color:var(--muted)}
+
+/* the ledger */
+.fy-list{list-style:none;margin:0;padding:0;border-top:1px solid var(--rule);min-height:40vh}
+.fy-row{border-bottom:1px solid var(--rule);border-left:4px solid var(--rc)}
+.fy-row.flash{background:var(--surface-2)}
+.fy-sum{display:flex;gap:12px;align-items:flex-start;padding:8px 10px;min-height:44px;list-style:none}
+.fy-row summary{cursor:pointer}
+.fy-row summary::-webkit-details-marker{display:none}
+.fy-when{flex:0 0 auto;font-size:13px;line-height:1.35;width:72px;color:var(--muted)}
+.fy-day{padding:10px 10px 4px;font-size:12px;letter-spacing:.06em;color:var(--muted);border-bottom:1px solid var(--rule)}
+.fy-what{flex:1 1 auto;min-width:0;line-height:1.35;overflow-wrap:anywhere}
+.fy-pair{color:var(--muted)}
+/* 4. the 404 · not a turn side event: kept, but quiet */
+.fy-row-side{border-left-style:dashed}
+.fy-row-side .fy-sum{padding-top:4px;padding-bottom:4px}
+.fy-row-side .fy-what,.fy-row-side .fy-when{font-size:12.5px;color:var(--muted)}
+.fy-row-side .fy-kind{font-weight:600}
+.fy-detail{padding:0 10px 10px 94px}
+@media (max-width:600px){.fy-detail{padding:0 10px 10px 12px}}
+.fy-note{font:12.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);overflow-wrap:anywhere;margin:4px 0}
+.fy-empty{padding:16px 10px;color:var(--muted)}
+.fy-cap{margin:6px 0}

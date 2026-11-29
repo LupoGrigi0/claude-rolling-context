@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="dark" data-weight="chunky">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Context Observatory</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23000'/%3E%3Crect x='4' y='3' width='8' height='11' rx='1' fill='none' stroke='%23c4b5fd' stroke-width='1.5'/%3E%3Crect x='5.5' y='9' width='5' height='3.5' fill='%23ff5fa2'/%3E%3C/svg%3E">
+<link rel="icon" id="favicon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23000'/%3E%3Crect x='2' y='9' width='25' height='14' rx='3' fill='none' stroke='%23c9ccd2' stroke-width='2'/%3E%3Crect x='27' y='13' width='3' height='6' rx='1' fill='%23c9ccd2'/%3E%3C/svg%3E">
 <meta name="description" content="One mind's context: what it holds, how Ferry curates it, what was yeeted, and how she sounds. Read-only.">
 <script>
   // Theme before first paint (no flash). Default dark: Lupo reads on black.
@@ -13,7 +13,7 @@
 <style>
 /* Tokens (colours) live in common.js (installTheme). Fallbacks here so the
    shell is legible even if common.js never loads. */
-:root{--bg:#000;--surface:#0d0e10;--surface-2:#16181b;--ink:#f2f2f0;--muted:#a9adb5;--faint:#6c7079;--rule:#26292e;--grid:#1c1e22;--accent:#c4b5fd;--alarm:#ff6b6b;--alarm-bg:#2a0d0d;--req:#f5c088;--req-bg:#2a1f12;--tip-bg:#1b1d21;--warn:#f0c000;--warn-bg:#241d02}
+:root{--bg:#000;--surface:#0d0e10;--surface-2:#16181b;--ink:#f2f2f0;--muted:#a9adb5;--faint:#6c7079;--rule:#26292e;--grid:#1c1e22;--accent:#c4b5fd;--alarm:#ff6b6b;--alarm-bg:#2a0d0d;--req:#f5c088;--req-bg:#2a1f12;--tip-bg:#1b1d21;--warn:#f0c000;--warn-bg:#241d02;--st-unknown:#6c7079}
 :root[data-theme="light"]{--bg:#fbfbf9;--surface:#fff;--surface-2:#f1f0ec;--ink:#141518;--muted:#55595f;--faint:#8d9199;--rule:#dedcd6;--grid:#eceae5;--accent:#231a63;--alarm:#b42318;--alarm-bg:#fde8e6;--req:#8a4b0b;--req-bg:#fbf3e8;--tip-bg:#fff;--warn:#8a5a00;--warn-bg:#fff4d6}
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%}
@@ -27,21 +27,39 @@ a{color:var(--accent)}
 code{font-size:12px}
 
 /* ---------- app frame ---------- */
-.app{display:grid;grid-template-columns:1fr;min-height:100vh}
-.topbar{position:sticky;top:0;z-index:20;background:var(--bg);border-bottom:1px solid var(--rule);padding:6px 16px 0}
-.topbar .row1{display:flex;align-items:center;gap:8px;min-height:48px}
-.brand{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
-.curq{flex:1 1 auto;min-width:0}
-.curq .grp{font-size:11px;letter-spacing:.08em;color:var(--muted);text-transform:uppercase}
-.curq .q{font-size:15px;font-weight:650;line-height:1.25;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.app{display:grid;grid-template-columns:minmax(0,1fr);min-height:100vh}
+/* the title bar: identity, battery + Ferry dot, crumb, Explain, gear. Sticky at every width. */
+.topbar{position:sticky;top:0;z-index:20;background:var(--bg);border-bottom:1px solid var(--rule);padding:4px 16px 0}
+.topbar .row1{display:flex;align-items:center;gap:4px;min-height:48px}
+.ident{display:flex;align-items:center;gap:8px;min-width:0;flex:0 1 auto;min-height:44px;padding-right:4px;color:var(--ink);text-decoration:none}
+.ident .glyph{flex:0 0 auto;width:30px;height:30px;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:18px;line-height:1;color:#fff;background:var(--surface-2);box-shadow:inset 0 0 0 1px rgba(255,255,255,.18)}
+.ident .who{display:flex;flex-direction:column;min-width:0;line-height:1.15}
+.ident .nm{font-weight:700;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ident .sub{font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);white-space:nowrap;display:none}
+.status{display:flex;align-items:center;flex:0 0 auto}
+.batt{display:flex;align-items:center;gap:5px;min-height:44px;padding:0 4px;color:var(--ink);text-decoration:none;border-radius:10px}
+.batt svg{display:block}
+.batt .pct{font-size:13.5px;font-weight:650;font-variant-numeric:tabular-nums;min-width:3ch}
+.fdot{display:flex;align-items:center;justify-content:center;width:44px;min-width:44px;min-height:44px;border-radius:10px;text-decoration:none}
+.fdot i{display:block;width:12px;height:12px;border-radius:50%;background:var(--st-unknown);box-shadow:0 0 0 2px var(--bg),0 0 0 3.5px currentColor}
+.batt:hover,.fdot:hover,.ident:hover{background:var(--surface)}
+.spacer{flex:1 1 auto;min-width:0}
 .tools{display:flex;gap:6px;flex:0 0 auto}
 #explainBtn{font-size:13px;padding:0 10px}
 #explainBtn .dot{display:inline-block;width:8px;height:8px;border-radius:50%;border:1.5px solid currentColor;margin-right:6px;vertical-align:1px}
 #explainBtn[aria-pressed="true"] .dot{background:var(--accent);border-color:var(--accent)}
-#themeBtn{padding:0;width:44px;font-size:16px}
+#gearBtn{padding:0;width:44px;font-size:19px;line-height:1}
+/* breadcrumb: "← back to Now · #1498" */
+.crumbs{display:flex;align-items:center;min-width:0}
+.crumbs:empty{display:none}
+.crumb{display:inline-flex;align-items:center;gap:6px;min-height:44px;max-width:100%;padding:0 12px;border-radius:999px;border:1px solid var(--accent);background:var(--surface);color:var(--ink);font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.crumb b{font-weight:650}
+.crumb .depth{color:var(--muted);font-size:12px}
+#crumbRow{padding:0 0 6px}
+#crumbRow:empty{display:none}
 
 /* phone segmented control */
-.seg{display:flex;gap:0;margin:6px 0 8px;border:1px solid var(--rule);border-radius:12px;overflow:hidden;background:var(--surface)}
+.seg{display:flex;gap:0;margin:4px 0 8px;border:1px solid var(--rule);border-radius:12px;overflow:hidden;background:var(--surface)}
 .seg a{flex:1 1 0;min-width:0;min-height:44px;display:flex;align-items:center;justify-content:center;color:var(--muted);text-decoration:none;font-size:13px;border-right:1px solid var(--rule)}
 .seg a:last-child{border-right:0}
 .seg a.gstart{border-left:3px solid var(--rule)}
@@ -49,20 +67,19 @@ code{font-size:12px}
 
 /* desktop rail */
 .rail{display:none}
-.rail h3{font-size:11px;letter-spacing:.1em;color:var(--muted);margin:18px 12px 6px;font-weight:600}
-.rail a{display:block;margin:2px 8px;padding:9px 12px;border-radius:10px;color:var(--ink);text-decoration:none;min-height:44px}
+.rail h3{font-size:11px;letter-spacing:.1em;color:var(--muted);margin:16px 10px 4px;font-weight:600}
+.rail a{display:block;margin:2px 6px;padding:8px 10px;border-radius:10px;color:var(--ink);text-decoration:none;min-height:44px}
 .rail a .l{font-weight:650;font-size:15px}
-.rail a .qq{display:block;font-size:12.5px;color:var(--muted);line-height:1.3;margin-top:2px}
+.rail a .qq{display:block;font-size:12px;color:var(--muted);line-height:1.3;margin-top:2px}
 .rail a[aria-current="page"]{background:var(--surface-2);box-shadow:inset 3px 0 0 var(--accent)}
 .rail a:hover{background:var(--surface)}
-.rail .brandrow{padding:16px 20px 4px}
-.rail .brandrow .mind{font-size:18px;font-weight:700;color:var(--ink);text-transform:none;letter-spacing:0}
+.rail .brandrow{padding:16px 16px 0;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);min-height:48px}
 
-main#view{padding:10px 16px 24px;min-width:0}
+main#view{padding:8px 16px 24px;min-width:0}
 .tabpanel[hidden]{display:none}
-.tabhead{margin:4px 0 10px}
+.tabhead{margin:2px 0 8px}
 .tabhead .grp{font-size:11px;letter-spacing:.1em;color:var(--muted);text-transform:uppercase;display:none}
-.tabhead h1{font-size:15px;margin:0;display:none}
+.tabhead h1{font-size:17px;line-height:1.25;margin:0}
 .explain{display:none;margin:0 0 10px;padding:10px 12px;border-left:3px solid var(--accent);background:var(--surface);border-radius:0 10px 10px 0;font-size:15px;line-height:1.45;max-width:72ch}
 :root.explain-on .explain{display:block}
 .tabbody{min-width:0}
@@ -71,19 +88,25 @@ footer{border-top:1px solid var(--rule);padding:12px 16px 28px;display:flex;flex
 footer button{font-size:14px;background:transparent;border-color:transparent;color:var(--accent);text-decoration:underline;padding:0 4px}
 #banners .banner{margin:8px 0}
 
+@media (max-width:420px){
+  #explainBtn{padding:0 8px}
+  .batt .pct{font-size:13px}
+}
 @media (min-width:900px){
-  .app{position:relative;grid-template-columns:260px minmax(0,1fr);grid-template-rows:1fr auto}
-  .rail{display:block;grid-column:1;grid-row:1 / span 2;border-right:1px solid var(--rule);position:sticky;top:0;height:100vh;overflow:auto}
-  .topbar{position:absolute;top:14px;right:28px;z-index:20;border:0;padding:0;background:transparent}
-  .topbar .row1{min-height:0}
-  .topbar .seg,.curq{display:none}
-  main#view{grid-column:2;grid-row:1;padding:18px 28px 24px}
-  footer{grid-column:2;grid-row:2;padding:14px 28px 28px}
-  .tabhead{margin:0 0 14px;max-width:calc(100% - 200px)}
+  .app{grid-template-columns:200px minmax(0,1fr);grid-template-rows:auto 1fr auto}
+  .rail{display:block;grid-column:1;grid-row:1 / span 3;border-right:1px solid var(--rule);position:sticky;top:0;height:100vh;overflow:auto}
+  .topbar{grid-column:2;grid-row:1;padding:6px 28px 6px}
+  .topbar .seg,#crumbRow{display:none}
+  .ident .sub{display:block}
+  .crumbs.inline{margin:0 8px}
+  main#view{grid-column:2;grid-row:2;padding:14px 28px 24px}
+  footer{grid-column:2;grid-row:3;padding:14px 28px 28px}
+  .tabhead{margin:0 0 12px}
   .tabhead .grp{display:block}
-  .tabhead h1{display:block;font-size:26px;line-height:1.2;letter-spacing:-.01em}
+  .tabhead h1{font-size:26px;line-height:1.2;letter-spacing:-.01em}
   .explain{font-size:16px}
 }
+@media (max-width:899px){ .crumbs.inline{display:none} }
 
 /* ---------- shared component styles (used by tabs; documented in SHELL.md) ---------- */
 .co-chart{position:relative;width:100%;touch-action:pan-y;user-select:none;-webkit-user-select:none}
@@ -116,6 +139,14 @@ details.co-details{border-top:1px solid var(--rule)}
 details.co-details>summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:650;list-style:none}
 details.co-details>summary::before{content:"▸";margin-right:8px;color:var(--muted)}
 details.co-details[open]>summary::before{content:"▾"}
+/* v0.4 twisty: every secondary section (C.twisty / data-twisty). ▸ closed, ▾ open; state remembered per tab. */
+details.co-twisty{border-top:1px solid var(--rule);margin:4px 0}
+details.co-twisty>summary{min-height:44px;display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:650;font-size:15px;list-style:none;-webkit-tap-highlight-color:transparent}
+details.co-twisty>summary::-webkit-details-marker,details.co-details>summary::-webkit-details-marker{display:none}
+details.co-twisty>summary::before{content:"▸";flex:0 0 auto;width:18px;text-align:center;color:var(--muted);font-size:14px}
+details.co-twisty[open]>summary::before{content:"▾"}
+details.co-twisty>summary .co-tw-aside{margin-left:auto;font-weight:400;font-size:12.5px;color:var(--muted)}
+.co-twisty-body{padding:0 0 8px}
 dl.co-kv{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:4px 12px;font-size:13px;margin:6px 0}
 dl.co-kv dt{color:var(--muted)} dl.co-kv dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 
@@ -154,27 +185,52 @@ dl.co-kv dt{color:var(--muted)} dl.co-kv dd{margin:0;text-align:right;font-varia
 /* sheet */
 .co-sheet{border:1px solid var(--rule);background:var(--surface);color:var(--ink);border-radius:16px;padding:0;width:min(720px,calc(100vw - 24px));max-height:85vh}
 .co-sheet::backdrop{background:rgba(0,0,0,.6)}
-.co-sheet-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 8px 8px 16px;border-bottom:1px solid var(--rule);position:sticky;top:0;background:var(--surface)}
+.co-sheet-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 8px 8px 16px;border-bottom:1px solid var(--rule);position:sticky;top:0;background:var(--surface);z-index:1}
 .co-sheet-head h2{font-size:17px;margin:0}
 .co-sheet-body{padding:6px 16px 18px;font-size:14px}
 .co-sheet-body h3{font-size:14px;margin:16px 0 4px}
 .co-sheet-body ul{padding-left:18px;margin:4px 0} .co-sheet-body li{margin:4px 0}
 @media (max-width:600px){.co-sheet{margin:auto 0 0;width:100vw;max-width:100vw;border-radius:16px 16px 0 0;max-height:88vh}}
+
+/* settings (inside the sheet) */
+.set-row{padding:10px 0;border-bottom:1px solid var(--rule)}
+.set-row:last-child{border-bottom:0}
+.set-row>.lbl{font-weight:650;margin:0 0 2px}
+.set-row>.hint{font-size:12.5px;color:var(--muted);margin:0 0 8px}
+.set-seg{display:inline-flex;border:1px solid var(--rule);border-radius:12px;overflow:hidden}
+.set-seg button{border:0;border-radius:0;border-right:1px solid var(--rule);min-width:88px;background:var(--surface)}
+.set-seg button:last-child{border-right:0}
+.set-seg button[aria-pressed="true"]{background:var(--surface-2);box-shadow:inset 0 -3px 0 var(--accent)}
+.set-names{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 10px;align-items:center}
+.set-names input{min-height:44px;font:inherit;font-size:15px;padding:0 10px;border-radius:10px;border:1px solid var(--rule);background:var(--surface-2);color:var(--ink);min-width:0;width:100%}
+.set-mark{display:flex;align-items:center;gap:10px}
+.set-mark .glyph{width:44px;height:44px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:26px;color:#fff;background:var(--surface-2)}
+.set-demo{display:block;margin-top:8px}
 </style>
 </head>
 <body>
 <div class="app">
   <nav class="rail" id="rail" aria-label="Questions"></nav>
 
-  <header class="topbar">
+  <header class="topbar" id="topbar">
     <div class="row1">
-      <div class="curq" id="curq" aria-live="polite"><div class="grp"></div><div class="q"></div></div>
+      <a class="ident" id="ident" href="#now" aria-label="Context Observatory">
+        <span class="glyph" id="glyph" aria-hidden="true">·</span>
+        <span class="who"><span class="nm" id="mindName">…</span><span class="sub">Context Observatory</span></span>
+      </a>
+      <span class="status">
+        <a class="batt" id="batt" href="#now" aria-label="Context: not known yet"><span id="battSvg"></span><span class="pct" id="battPct">—</span></a>
+        <a class="fdot" id="fdot" href="#ferry" aria-label="Ferry: could not look yet" title="Ferry: could not look yet"><i></i></a>
+      </span>
+      <span class="spacer"></span>
+      <div class="crumbs inline" id="crumbInline"></div>
       <div class="tools">
         <button id="explainBtn" type="button" aria-pressed="false" title="Explain mode: one plain sentence above each chart"><span class="dot"></span>Explain</button>
-        <button id="themeBtn" type="button" aria-label="Switch to light theme">☀</button>
+        <button id="gearBtn" type="button" aria-label="Settings" title="Settings: theme, Explain at start, line weight, names">⚙</button>
       </div>
     </div>
     <nav class="seg" id="seg" aria-label="Questions"></nav>
+    <div class="crumbs" id="crumbRow"></div>
   </header>
 
   <main id="view">
@@ -196,7 +252,7 @@ dl.co-kv dt{color:var(--muted)} dl.co-kv dd{margin:0;text-align:right;font-varia
       var v = document.getElementById("view");
       var p = document.createElement("p");
       p.className = "banner";
-      p.textContent = "The page shell did not start. Most likely this server is older than the page: it does not serve common.js and tabs/*.js (this page needs the v0.3 server.py). Nothing is wrong with Ferry or the mind.";
+      p.textContent = "The page shell did not start. Most likely this server is older than the page: it does not serve common.js and tabs/*.js (this page needs the v0.3 server.py or newer). Nothing is wrong with Ferry or the mind.";
       v.appendChild(p);
     }
   }, 4000);
@@ -216,22 +272,19 @@ const ORDER = [
   { id: "voice",  label: "Voice",  group: "CHANGE",   question: "How is she sounding, and how am I?" },
   { id: "ferry",  label: "Ferry",  group: "DEBUG",    question: "Is Ferry healthy, and what did it do?" },
 ];
-const REFRESH_MS = 15000;
+const REFRESH_MS = 15000;          // the active tab's refresh
+const STATUS_HIDDEN_MS = 60000;    // battery + dot + favicon keep updating in a background browser tab
 
 const $ = id => document.getElementById(id);
 const tabs = new Map();          // id -> {def, mod, panel, body, inst, mounted, error, dirtySize}
 let active = null;
 let metaCache = null, metaAt = 0;
+let lastBatt = null;
 
 /* ---------- theme ---------- */
-function paintThemeBtn(t) {
-  $("themeBtn").textContent = t === "dark" ? "☀" : "☾";
-  $("themeBtn").setAttribute("aria-label", t === "dark" ? "Switch to light theme" : "Switch to dark theme");
-}
 let theme = C.getTheme();
 document.documentElement.setAttribute("data-theme", theme);
-paintThemeBtn(theme);
-$("themeBtn").onclick = () => { theme = theme === "dark" ? "light" : "dark"; C.setTheme(theme); paintThemeBtn(theme); };
+C.onTheme(t => { theme = t; paintStatus(); });
 
 /* ---------- chip rows that scroll on a phone: say when options are hidden ---------- */
 // A .co-scrollrow fades the edge that hides chips and, under it, says how many are out of view.
@@ -248,7 +301,11 @@ function cueRow(r) {
   if (hint.textContent !== t) hint.textContent = t;      // no change, no mutation: the observer below settles
 }
 let cueRaf = 0;
-const cueAll = () => { cueRaf = 0; document.querySelectorAll(".co-scrollrow").forEach(cueRow); };
+const cueAll = () => {
+  cueRaf = 0;
+  document.querySelectorAll(".co-scrollrow").forEach(cueRow);
+  if (active && tabs.get(active)) C.rememberTwisties(tabs.get(active).panel, active);   // twisty memory for HTML-rendered <details>
+};
 const cueSoon = () => { if (!cueRaf) cueRaf = requestAnimationFrame(cueAll); };
 document.addEventListener("scroll", ev => { if (ev.target && ev.target.classList && ev.target.classList.contains("co-scrollrow")) cueRow(ev.target); }, true);
 window.addEventListener("resize", cueSoon);
@@ -256,8 +313,9 @@ window.addEventListener("resize", cueSoon);
 new MutationObserver(cueSoon).observe(document.getElementById("view") || document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
 
 /* ---------- explain ---------- */
-let ex = false;
-try { ex = sessionStorage.getItem("co-explain") === "1"; } catch (e) {}
+// This session's choice wins; a new session starts from the viewer's "Explain at start" setting.
+let ex = !!C.Settings.get("explainDefault");
+try { const s = sessionStorage.getItem("co-explain"); if (s === "1" || s === "0") ex = s === "1"; } catch (e) {}
 C.Explain.set(ex);
 const paintExplain = on => $("explainBtn").setAttribute("aria-pressed", String(on));
 paintExplain(ex);
@@ -292,8 +350,147 @@ const LIMITS = `
   <li>It never writes Ferry's data, and the server never logs content.</li>
 </ul>
 <h3>Words</h3>
-<p><b>yeet</b> (move out of the window into the archive), <b>yoink</b> (bring back), <b>ka-thunk / re-thunk</b> (a whole tagged set), <b>curate</b> (Ferry's automatic yeet), <b>fetch</b>, <b>rehydrate</b>, <b>plop</b>: proposed words, not settled. Lupo decides.</p>`;
-$("limitsBtn").onclick = () => C.openSheet({ title: "What this can't show", html: LIMITS });
+<p><b>yeet</b> (move out of the window into the archive), <b>yoink</b> (bring back), <b>ka-thunk / re-thunk</b> (a whole tagged set), <b>curate</b> (Ferry's automatic yeet), <b>fetch</b>, <b>rehydrate</b>, <b>plop</b>: proposed words, not settled. @@HUMAN@@ decides.</p>`;
+$("limitsBtn").onclick = () => C.openSheet({ title: "What this can't show", html: LIMITS.replace("@@HUMAN@@", C.esc(C.names().human.replace(/^the human$/, "The human"))) });
+
+/* ---------- settings (gear) ---------- */
+function openSettings() {
+  const st = C.Settings.all(), n = C.names(), id = C.serverIdentity();
+  const seg = (key, cur, opts) => `<span class="set-seg" role="group">${opts.map(([v, l]) => `<button type="button" data-set="${key}" data-v="${v}" aria-pressed="${String(cur === v)}">${l}</button>`).join("")}</span>`;
+  const demo = w => `<svg class="set-demo" viewBox="0 0 220 30" width="220" height="30" aria-hidden="true"><path d="M2 24 L40 20 L80 22 L120 10 L160 14 L218 5" fill="none" stroke="var(--fam-mind)" stroke-width="${w.line}" stroke-linejoin="round"/>${[30, 70, 110, 150, 190].map(x => `<rect x="${x - w.candleMin / 2}" y="15" width="${w.candleMin}" height="12" fill="var(--fam-tools)" stroke="var(--fam-tools)" stroke-width="${w.outline}"/>`).join("")}</svg>`;
+  const prof = id && id.profile ? id.profile.state : null;
+  const html = `
+  <div class="set-row"><p class="lbl">Theme</p><p class="hint">Dark is the default.</p>${seg("theme", theme, [["dark", "Dark"], ["light", "Light"]])}</div>
+  <div class="set-row"><p class="lbl">Explain at start</p><p class="hint">Whether a new visit opens with Explain on (one plain sentence above each chart). The Explain button still switches it for now.</p>${seg("explainDefault", st.explainDefault ? "on" : "off", [["off", "Off"], ["on", "On"]])}</div>
+  <div class="set-row"><p class="lbl">Line weight</p><p class="hint">Chunky (the default) draws chart lines, marks and bars about twice as heavy.</p>${seg("weight", st.weight, [["normal", "Normal"], ["chunky", "Chunky"]])}<span id="setDemo">${demo(C.weights())}</span></div>
+  <div class="set-row"><p class="lbl">Names</p><p class="hint">What this browser calls them. Blank = the server's names${id ? "" : " (this server is older than the page and sends only the mind's account name)"}.</p>
+    <div class="set-names">
+      <label for="setMind">Mind</label><input id="setMind" autocomplete="off" maxlength="40" placeholder="${C.esc(id ? id.mind_label || id.mind : n.mindLabel)}" value="${C.esc(st.mindName)}">
+      <label for="setHuman">Human</label><input id="setHuman" autocomplete="off" maxlength="40" placeholder="${C.esc(id ? id.human : n.human)}" value="${C.esc(st.humanName)}">
+    </div>
+    <p class="hint" style="margin-top:8px">Server: mind <b>${C.esc(id ? id.mind : n.mind || "—")}</b>${id ? `, shown as <b>${C.esc(id.mind_label)}</b>, human <b>${C.esc(id.human)}</b>` : ""}. Set on the server with <code>--mind-label</code> and <code>--human</code>.</p>
+  </div>
+  <div class="set-row"><p class="lbl">Mark</p>
+    <div class="set-mark"><span class="glyph" style="${n.color ? "background:" + C.esc(n.color) : ""}">${C.esc(n.glyph || (n.mindLabel || "?").slice(0, 1))}</span>
+    <span class="co-small co-muted">${n.glyph ? `${C.esc(n.glyph)} on ${C.esc(n.color || "no colour")}, ` : "No mark: "}${prof === "ok" ? "from the web mirror's profile" : prof === "absent" ? "the web-mirror profile is not there (absent)" : prof === "unreadable" ? "the web-mirror profile cannot be read (unreadable)" : prof === "not_configured" ? "no profile configured" : id && id.glyph_source === "flag/env" ? "set by flag" : "this server does not send one"}. Set with <code>--glyph</code> / <code>--color</code>.</span></div>
+  </div>`;
+  const d = C.openSheet({ title: "Settings", html });
+  const body = d.querySelector(".co-sheet-body");
+  body.addEventListener("click", ev => {
+    const b = ev.target.closest("button[data-set]"); if (!b) return;
+    const k = b.dataset.set, v = b.dataset.v;
+    if (k === "theme") C.setTheme(v);
+    else if (k === "explainDefault") C.Settings.set("explainDefault", v === "on");
+    else C.Settings.set(k, v);
+    body.querySelectorAll(`button[data-set="${k}"]`).forEach(x => x.setAttribute("aria-pressed", String(x === b)));
+    if (k === "weight") $("setDemo").innerHTML = demo(C.weights());
+  });
+  const nameIn = (el, key) => el.addEventListener("change", () => C.Settings.set(key, el.value.trim()));
+  nameIn(body.querySelector("#setMind"), "mindName");
+  nameIn(body.querySelector("#setHuman"), "humanName");
+}
+$("gearBtn").onclick = openSettings;
+
+/* ---------- identity, battery, Ferry dot, live favicon ---------- */
+function paintIdentity() {
+  const n = C.names();
+  $("mindName").textContent = n.mindLabel;
+  const g = $("glyph");
+  g.textContent = n.glyph || (n.mindLabel || "?").slice(0, 1).toUpperCase();
+  g.style.background = n.color || "";
+  $("ident").setAttribute("aria-label", `${n.mindLabel}${n.mind && n.mind !== n.mindLabel ? " (" + n.mind + ")" : ""} · Context Observatory`);
+  $("ident").title = `${n.mind || n.mindLabel} · Context Observatory`;
+  if (active) paintTitle();
+}
+// a viewer renamed someone: the title bar now, the active tab by a refresh (its labels come from
+// C.names() / FAMILIES / TYPES at render time), the others when next shown.
+C.onNames(() => {
+  paintIdentity();
+  if (!tabs.size) return;
+  renderNav(); paintNav();
+  for (const [id, t] of tabs) if (id !== active) t.dirtySize = true;
+  const t = active && tabs.get(active);
+  try { t && t.inst && (t.inst.refresh ? t.inst.refresh() : t.inst.resize && t.inst.resize()); } catch (e) { console.error(e); }
+});
+
+function paintTitle() {
+  const t = active && tabs.get(active); if (!t) return;
+  const d = t.def, n = C.names();
+  document.title = `${lastBatt && lastBatt.frac !== null ? lastBatt.pct + " · " : ""}${d.label} · ${n.mindLabel} · Context Observatory`;
+}
+
+let statusMeta = null, statusCtx = null;
+function setpoints(m) {
+  const h = C.pick(m, "setpoints.health"), p = C.pick(m, "setpoints.proxy_start");
+  return { target: (h && h.target) || (p && p.target) || null, trigger: (h && h.trigger) || (p && p.trigger) || null };
+}
+function paintStatus() {
+  const m = statusMeta;
+  const sp = setpoints(m), win = C.pick(m, "declared.window", null);
+  const b = C.batteryState({ ctx: statusCtx ? statusCtx.ctx : null, window: win, target: sp.target, trigger: sp.trigger });
+  lastBatt = b;
+  $("battSvg").innerHTML = C.batterySVG(b, { w: 30, h: 15 });
+  $("battPct").textContent = b.pct;
+  $("battPct").style.color = b.frac === null ? "var(--muted)" : "";
+  const age = statusCtx && statusCtx.t ? C.fmtDur(Date.now() / 1000 - statusCtx.t) + " ago" : "";
+  const what = b.frac === null ? "Context: not known (no reading yet, or this page cannot look)"
+    : `Context ${b.pct} of the declared window: ${C.fmt(b.ctx)} of ${C.fmt(b.win)} tokens, ${b.label}${age ? " · read " + age : ""}`;
+  $("batt").setAttribute("aria-label", what + ". Open Now.");
+  $("batt").title = what;
+  const f = C.ferryStatus(m);
+  const dot = $("fdot");
+  dot.querySelector("i").style.background = f.color;
+  dot.style.color = f.color;
+  dot.setAttribute("aria-label", `Ferry: ${f.word}. ${f.sentence} Open the Ferry tab.`);
+  dot.title = `Ferry: ${f.sentence}`;
+  try { $("favicon").href = C.faviconURL(b); } catch (e) {}
+  if (active) paintTitle();
+}
+async function refreshStatus(r = null) {
+  r = r || await C.getJSON("api/v1/meta");
+  statusMeta = r.ok ? r.data : null;
+  if (r.ok) { C.setIdentity(r.data); paintIdentity(); }
+  let ctx = r.ok ? r.data.context : null;
+  if (r.ok && ctx === undefined) {
+    // a v0.3 server has no meta.context: the same latest exact reading, from /events with no events
+    const e = await C.getJSON("api/v1/events?after_i=999999999&fields=i");
+    const lr = e.ok ? e.data.latest_reading : null;
+    ctx = lr ? { state: "ok", t: lr.t, ctx: lr.ctx } : { state: "unknown" };
+  }
+  statusCtx = ctx && ctx.state === "ok" ? ctx : null;
+  paintStatus();
+}
+
+/* ---------- breadcrumbs: hash history, so the phone's back button works too ---------- */
+// A cross-tab jump (api.navigate) remembers where it came from in the CURRENT history entry (scroll and
+// the tab's snapshot()) and gives the NEW entry a crumb list. Going back (chip or phone button) returns
+// to that entry: the shell shows its tab, restores the scroll, and hands the snapshot to tab.restore().
+let pendingCrumbs = null;
+function crumbLabelFor(id, params) {
+  const t = tabs.get(id);
+  let detail = "";
+  try { detail = t && t.inst && typeof t.inst.crumbLabel === "function" ? t.inst.crumbLabel() || "" : ""; } catch (e) {}
+  if (!detail && params && params.i !== undefined) detail = "#" + params.i;
+  return (t ? t.def.label : id) + (detail ? " · " + detail : "");
+}
+function navigate(tid, params = null, fromId = active) {
+  const hash = "#" + tid + (params ? "?" + new URLSearchParams(params) : "");
+  const t = fromId && tabs.get(fromId);
+  let snap = null;
+  try { snap = t && t.inst && typeof t.inst.snapshot === "function" ? t.inst.snapshot() : null; } catch (e) { console.error(e); }
+  const cur = history.state || {};
+  try { history.replaceState({ ...cur, y: Math.round(window.scrollY), snap }, ""); } catch (e) {}
+  const crumbs = (cur.crumbs || []).concat([{ label: crumbLabelFor(fromId, params), hash: location.hash || "#" + fromId }]).slice(-12);
+  if (location.hash === hash) { const h = parseHash(); show(h.id, h.params); return; }
+  pendingCrumbs = { crumbs };
+  location.hash = hash;
+}
+function paintCrumbs() {
+  const st = history.state || {}, cr = st.crumbs || [];
+  const html = cr.length ? `<button type="button" class="crumb" data-back title="Back to ${C.esc(cr[cr.length - 1].label)} (or use the phone's back button)">← back to <b>${C.esc(cr[cr.length - 1].label)}</b>${cr.length > 1 ? `<span class="depth">· ${cr.length} back</span>` : ""}</button>` : "";
+  $("crumbRow").innerHTML = html; $("crumbInline").innerHTML = html;
+}
+document.addEventListener("click", ev => { if (ev.target.closest && ev.target.closest("button[data-back]")) history.back(); });
 
 /* ---------- api handed to every tab ---------- */
 function makeApi(id) {
@@ -308,8 +505,14 @@ function makeApi(id) {
     explainOn: () => C.Explain.isOn(),
     onExplain: fn => C.Explain.subscribe(fn),
     onTheme: fn => C.onTheme(fn),
-    // navigate("events", {i: 443}) -> #events?i=443; the target tab's focus(params) hook opens that event.
-    navigate: (tid, params = null) => { location.hash = "#" + tid + (params ? "?" + new URLSearchParams(params) : ""); },
+    // v0.4 additions
+    names: () => C.names(),
+    onNames: fn => C.onNames(fn),
+    weights: () => C.weights(),
+    onWeight: fn => C.onWeight(fn),
+    twisty: (o) => C.twisty({ ...o, tab: id }),
+    // navigate("events", {i: 443}) -> #events?i=443 with a crumb back to here; the target tab's focus(params) opens it.
+    navigate: (tid, params = null) => navigate(tid, params, id),
     openSheet: C.openSheet,
     isActive: () => active === id,
     tab: tabs.get(id) && tabs.get(id).def,
@@ -319,7 +522,7 @@ function makeApi(id) {
 /* ---------- nav ---------- */
 function renderNav() {
   const defs = ORDER.map(o => tabs.get(o.id).def);
-  let rail = `<div class="brandrow"><div class="brand">Context Observatory</div><div class="brand mind" id="mindName"></div></div>`;
+  let rail = `<div class="brandrow" aria-hidden="true"></div>`;   // the title bar carries the identity; the rail lines up under it
   let lastG = null, seg = "";
   defs.forEach((d, i) => {
     if (d.group !== lastG) { rail += `<h3>${C.esc(d.group)}</h3>`; }
@@ -334,10 +537,7 @@ function paintNav() {
   document.querySelectorAll("#rail a[data-id], #seg a[data-id]").forEach(a => {
     if (a.dataset.id === active) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
-  const d = tabs.get(active).def;
-  $("curq").querySelector(".grp").textContent = d.group;
-  $("curq").querySelector(".q").textContent = d.question;
-  document.title = `${d.label} · Context Observatory`;
+  paintTitle();
 }
 
 /* ---------- panels ---------- */
@@ -361,9 +561,18 @@ function focusTab(t, params) {
   if (!params || !t.inst || typeof t.inst.focus !== "function") return;
   try { t.inst.focus(params); } catch (e) { console.error(e); }
 }
-async function show(id, params = null) {
+function restoreView(t, st) {
+  if (!st) return;
+  if (st.snap && t.inst && typeof t.inst.restore === "function") { try { t.inst.restore(st.snap); } catch (e) { console.error(e); } }
+  if (typeof st.y === "number") {
+    // the tab may still be drawing: try now, and again as its height settles
+    const go = () => { if (document.documentElement.scrollHeight - window.innerHeight >= st.y - 2) window.scrollTo(0, st.y); };
+    requestAnimationFrame(go); setTimeout(go, 250); setTimeout(go, 900);
+  }
+}
+async function show(id, params = null, restore = null) {
   if (!tabs.has(id)) id = "now";
-  if (active === id) { focusTab(tabs.get(id), params); return; }
+  if (active === id) { focusTab(tabs.get(id), params); restoreView(tabs.get(id), restore); return; }
   const prev = active && tabs.get(active);
   if (prev) { prev.panel.hidden = true; try { prev.inst && prev.inst.hidden && prev.inst.hidden(); } catch (e) { console.error(e); } }
   active = id;
@@ -380,7 +589,9 @@ async function show(id, params = null) {
     try { t.inst.shown && t.inst.shown(); if (t.dirtySize && t.inst.resize) t.inst.resize(); } catch (e) { console.error(e); }
     t.dirtySize = false;
   }
+  C.rememberTwisties(t.panel, id);
   focusTab(t, params);
+  restoreView(t, restore);
 }
 
 /* ---------- refresh + resize + canary ---------- */
@@ -391,12 +602,12 @@ async function canary() {
     metaCache = r; metaAt = Date.now();
     const d = r.data;
     el.textContent = `UI ${C.UI_VERSION} · server ${d.server_version || "?"} · API ${d.schema}` + (d.mind ? ` · ${d.mind}` : "");
-    const mn = $("mindName"); if (mn && d.mind) mn.textContent = d.mind;
   } else {
     el.textContent = `UI ${C.UI_VERSION} · server: ${r.kind}`;
   }
   const errs = Object.values(C.seen.errors).filter(e => e.kind === "schema" || e.kind === "unreachable" || e.kind === "not-json");
   $("banners").innerHTML = errs.map(e => `<div class="banner">${C.esc(e.message)}</div>`).join("");
+  await refreshStatus(r);
 }
 setInterval(() => {
   if (document.hidden || !active) return;
@@ -404,18 +615,24 @@ setInterval(() => {
   try { t.inst && t.inst.refresh && t.inst.refresh(); } catch (e) { console.error(e); }
   canary();
 }, REFRESH_MS);
-let lastW = window.innerWidth, rt = 0;
-window.addEventListener("resize", () => {
-  clearTimeout(rt);
-  rt = setTimeout(() => {
-    const w = window.innerWidth;
-    for (const [id, t] of tabs) if (id !== active) t.dirtySize = true;
-    const t = active && tabs.get(active);
-    try { t && t.inst && t.inst.resize && t.inst.resize(); } catch (e) { console.error(e); }
-    lastW = w;
-  }, 120);
+// the favicon is for a background browser tab: keep the battery and dot live there too, more slowly
+setInterval(() => { if (document.hidden) refreshStatus(); }, STATUS_HIDDEN_MS);
+let rt = 0;
+function relayout() {
+  for (const [id, t] of tabs) if (id !== active) t.dirtySize = true;
+  const t = active && tabs.get(active);
+  try { t && t.inst && t.inst.resize && t.inst.resize(); } catch (e) { console.error(e); }
+}
+window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(relayout, 120); });
+// a new line weight: every chart redraws (tabs that bake weights() at draw time pick it up here)
+C.onWeight(() => relayout());
+window.addEventListener("hashchange", () => {
+  if (pendingCrumbs) { try { history.replaceState(pendingCrumbs, ""); } catch (e) {} pendingCrumbs = null; }
+  const st = history.state;
+  paintCrumbs();
+  const h = parseHash();
+  show(h.id, h.params, st && (typeof st.y === "number" || st.snap) ? st : null);
 });
-window.addEventListener("hashchange", () => { const h = parseHash(); show(h.id, h.params); });
 
 /* ---------- boot ---------- */
 // Every tab has tabs/<id>.css; the shell loads them all up front (no tab injects its own <link>).
@@ -424,6 +641,8 @@ for (const o of ORDER) {
   l.rel = "stylesheet"; l.href = `tabs/${o.id}.css`; l.id = `css-${o.id}`;
   document.head.appendChild(l);
 }
+paintStatus();
+const metaFirst = C.getJSON("api/v1/meta");   // names before the first tab draws, when the server answers fast
 const loaded = await Promise.allSettled(ORDER.map(o => import(`./tabs/${o.id}.js`)));
 ORDER.forEach((o, i) => {
   const r = loaded[i];
@@ -440,8 +659,10 @@ ORDER.forEach((o, i) => {
   makePanel(t);
 });
 renderNav();
+{ const r = await Promise.race([metaFirst, new Promise(res => setTimeout(() => res(null), 1500))]); if (r && r.ok) { C.setIdentity(r.data); paintIdentity(); } }
 canary();
-{ const h = parseHash(); show(h.id, h.params); }
+paintCrumbs();
+{ const h = parseHash(); show(h.id, h.params, history.state && typeof history.state.y === "number" ? history.state : null); }
 </script>
 </body>
 </html>

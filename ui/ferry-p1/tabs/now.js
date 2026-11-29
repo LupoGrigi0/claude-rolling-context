@@ -1,20 +1,32 @@
-// tabs/now.js — CAPACITY: "What's in her mind right now?"
+// tabs/now.js — CAPACITY: "What's in her mind right now?"   (v0.4)
 // The tall vessel: the current window as a vertical stack of layers, height ∝ tokens,
 // coloured by type, newest on top. Bottom band = "carried by Ferry: the index of what
 // was yeeted". Trigger / target / window / measured marks on the vessel's side.
 // Reads ONLY /api/v1/window (layers, totals, by_type, by_speaker). Never content.
+//
+// v0.4 (spec 42 "Now"; Lupo L-07 desktop + L-08 phone):
+// - the headline number shrinks; a BATTERY BAR under it is the headline graphic (same
+//   batteryState() rule and colours as the title bar's baby battery);
+// - zoom and "Newest ↑" anchor on the newest LAYER, never on the empty top of the window;
+// - pinch = zoom, two-finger drag = pan, on the vessel (the shared gestures() helper);
+//   ctrl+wheel (a trackpad pinch) zooms on desktop; a mouse drag pans;
+// - "Who put it there" sits directly under the vessel, "What it's made of" below it
+//   (collapsed on a phone), "Act on a selection" is a twisty (collapsed), so the vessel
+//   takes the full width; a selection shows a chip under the vessel.
 //
 // Scale: tokens are bounded by the window, events are not. So the vessel's height in
 // px is bounded at any zoom, and small events merge into RUNS whenever a layer would
 // be thinner than MIN_PX. A run is drawn as horizontal segments (width ∝ tokens of
 // each type inside it): vertical = how much, horizontal = what it is made of. Only the
 // units in (and near) the scroll viewport are drawn, so 100x the events costs one
-// O(n) grouping pass per zoom change and O(visible) drawing.
+// O(n) grouping pass per zoom change and O(visible) drawing. A pinch frame regroups
+// (O(n)) but never redraws the gauge.
 import {
   esc, fmt, fmtK, fmtPct, fmtDur, tUTC, pick, arr, tagHyp,
   FAMILIES, FAMILY_ORDER, SPEAKERS, typeInfo, FERRY_COLOR, PRIVATE_COLOR,
   svgEl, ensureHatch, ticks, createTooltip, createSelection, mountProposal,
-  chartHeight, observeWidth, swatchHTML, estimateSwatchHTML, Explain, eventTipHTML, eventLabel, failureHTML,
+  chartHeight, observeWidth, swatchHTML, estimateSwatchHTML, eventTipHTML, eventLabel, failureHTML,
+  gestures, weights, batteryState,
 } from "../common.js";
 
 export const id = "now";
@@ -25,9 +37,10 @@ export const explain = "Like you, a mind can only hold so much at once, and this
 
 const MIN_PX = 6;              // a layer thinner than this merges into a run
 const GAUGE_MIN_PX = 1.5;
-const ZOOMS = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512];
+const ZOOMS = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512];   // the − / + buttons step through these
 const DEFAULT_ZOOM = 4;
 const MAX_SVG_PX = 400000;
+const NEWEST_PAD = 40;         // px of window shown above the newest layer when anchored on it
 const PAD_TOP = 26, PAD_BOT = 6, GUT_L = 10, GUT_R = 46;
 const FAM_IDX = Object.fromEntries(FAMILY_ORDER.map((f, i) => [f, i]));
 
@@ -43,6 +56,9 @@ function keyInfo(k) {
 const SPK_LABEL = { attach: "Harness attachments (not listed)" };
 const spkInfo = s => s === "attach" ? { label: SPK_LABEL.attach, color: "var(--fam-system)", alpha: 0.45 }
   : { label: (FAMILIES[s] || FAMILIES.other).label, color: `var(--fam-${FAMILIES[s] ? s : "other"})`, alpha: 1 };
+const spkShort = s => s === "private" ? "Private (D-01): speaker withheld" : s === "attach" ? SPK_LABEL.attach
+  : (FAMILIES[s] || FAMILIES.other).short + (s === "others" ? " (other minds, messages)" : "");
+const fmtZ = z => (z < 9.95 ? (Math.round(z * 10) / 10).toFixed(1).replace(/\.0$/, "") : String(Math.round(z))) + "×";
 
 export function mount(el, api) {
   const S = {
@@ -51,7 +67,7 @@ export function mount(el, api) {
     zoom: DEFAULT_ZOOM, units: [], gUnits: [],
     H: 0, Hc: 0, W: 0, k: 1,
     drawn: [0, 0], focus: null, hl: null, pin: null,
-    firstScroll: true,
+    firstScroll: true, picked: null,
   };
   const sel = createSelection();
 
@@ -59,32 +75,49 @@ export function mount(el, api) {
     <div data-head></div>
     <div class="nw-ctl" data-ctl>
       <button type="button" data-z="-1" aria-label="Zoom out">−</button>
-      <span class="nw-zl num" data-zl></span>
+      <span class="nw-zl num" data-zl aria-live="polite"></span>
       <button type="button" data-z="1" aria-label="Zoom in">+</button>
       <button type="button" data-fit>Fit</button>
       <button type="button" data-top>Newest ↑</button>
+      <span class="nw-hint co-small co-muted" data-hint></span>
     </div>
-    <div class="nw-grid">
+    <div class="nw-grid" data-grid>
       <div class="nw-gauge" data-gauge aria-label="The whole window, with the part shown on the right boxed. Drag to move." role="img"></div>
       <div class="nw-chart co-chart" data-chart>
-        <div class="nw-scroll" data-scroll tabindex="0" aria-label="The vessel: newest layer on top. Scroll down for older layers."></div>
+        <div class="nw-scroll" data-scroll tabindex="0" aria-label="The vessel: newest layer on top. Scroll down for older layers; pinch to zoom."></div>
         <p class="nw-cap num" data-cap></p>
         <div class="nw-picked co-row" data-picked hidden></div>
       </div>
-      <div class="nw-side" data-side>
-        <div class="nw-panel" data-prop><h2>Act on a selection</h2>
-          <p class="nw-note">Click layers (on a phone: tap once to read, tap again to pick) or pick a whole type below.</p></div>
-        <div class="nw-panel" data-legend></div>
-        <div class="nw-panel" data-speakers></div>
-      </div>
-    </div>`;
+    </div>
+    <div class="nw-selbar" data-selbar hidden></div>
+    <div class="nw-hl" data-hlbox hidden></div>
+    <div class="nw-sections" data-sections></div>`;
   const $ = s => el.querySelector(s);
   const headEl = $("[data-head]"), capEl = $("[data-cap]"), zlEl = $("[data-zl]");
   const gaugeEl = $("[data-gauge]"), chartEl = $("[data-chart]"), scrollEl = $("[data-scroll]");
-  const legendEl = $("[data-legend]"), spkEl = $("[data-speakers]");
+  const selbarEl = $("[data-selbar]"), hlEl = $("[data-hlbox]"), pickedEl = $("[data-picked]");
+  // fix round (goldfish #6): on a touch screen one finger scrolls the PAGE, also over the vessel (spec:
+  // "one-finger vertical drag on the page still scrolls the page"); the vessel is not natively scrollable
+  // there (now.css, pointer:coarse). Two fingers move and zoom it; the gauge and Newest ↑ jump it.
+  $("[data-hint]").textContent = matchMedia("(pointer: coarse)").matches ? "two fingers: pinch to zoom, drag to move the stack" : "ctrl + wheel or pinch to zoom · drag to pan";
+  if (matchMedia("(pointer: coarse)").matches) scrollEl.setAttribute("aria-label", "The vessel: newest layer on top. Two fingers move and zoom it; one finger scrolls the page.");
+
+  // the three sections under the vessel: twisties, remembered per tab (SHELL §9.4)
+  const tw = (o) => (api.twisty ? api.twisty(o) : null);
+  const who = tw({ id: "who", title: "Who put it there", open: true, openPhone: true, cls: "nw-sec" });
+  const act = tw({ id: "act", title: "Act on a selection", open: false, openPhone: false, cls: "nw-sec" });
+  const made = tw({ id: "made-of", title: "What it's made of", open: true, openPhone: false, cls: "nw-sec" });
+  const secEl = $("[data-sections]");
+  for (const t of [who, act, made]) { t.summary.insertAdjacentHTML("beforeend", `<span class="co-tw-aside num" data-aside></span>`); secEl.appendChild(t.el); }
+  const spkEl = who.body, legendEl = made.body;
+  act.body.innerHTML = `<p class="nw-note nw-purpose">Selecting is how you point at layers: the page drafts a message asking her to <b>yeet</b> them
+    (move them out to the archive, freeing room) or <b>yoink</b> (bring archived ones back; see Yeeted). Nothing changes until a person sends it.</p>
+    <p class="nw-note">Click layers (on a phone: tap once to read, tap again to pick), or highlight a type or a speaker and press "Select these".</p>`;
+  const aside = t => t.summary.querySelector("[data-aside]");
+
   const tip = createTooltip(chartEl);
-  const prop = mountProposal($("[data-prop]"), {
-    selection: sel, kinds: ["yeet", "yoink"], requester: "Lupo", mind: "Zara", emptyText: "Click layers first (or pick a whole type below)",
+  const prop = mountProposal(act.body, {
+    selection: sel, kinds: ["yeet", "yoink"], requester: null, mind: null, emptyText: "Nothing selected yet",
     headroom: () => ({ context: pick(S.data, "latest_reading.ctx", null), window: pick(S.data, "declared_window", null) }),
   });
 
@@ -128,7 +161,7 @@ export function mount(el, api) {
     let y = 0;
     for (const it of items) { it.y0 = y; y += Math.max(0, it.tokens || 0); it.y1 = y; }
     S.items = items;
-    S.stackTop = y;
+    S.stackTop = y;          // the top of the NEWEST layer: what zoom and "Newest ↑" anchor on
     S.T = Math.max(pick(d, "declared_window", 0) || 0, y, pick(d, "latest_reading.ctx", 0) || 0, pick(d, "setpoints.trigger", 0) || 0, 1);
   }
   function mk(l, kind) {
@@ -175,7 +208,7 @@ export function mount(el, api) {
 
   /* ---------------- render ---------------- */
   function showParts(on) {
-    for (const q of ["[data-ctl]", "[data-gauge]", "[data-side]"]) el.querySelector(q).hidden = !on;
+    for (const q of ["[data-ctl]", "[data-gauge]", "[data-sections]"]) el.querySelector(q).hidden = !on;
     chartEl.style.gridColumn = on ? "" : "1 / -1";
   }
   function renderAll() {
@@ -184,7 +217,8 @@ export function mount(el, api) {
     renderHead();
     renderLegend();
     renderSpeakers();
-    layout(true);
+    layout();
+    paintSelBar();
   }
 
   function renderError() {
@@ -195,8 +229,42 @@ export function mount(el, api) {
     gaugeEl.innerHTML = "";
     scrollEl.style.height = ""; V = null;
     scrollEl.innerHTML = `<div class="co-err nw-err" style="min-height:${chartHeight({ frac: 0.62 })}px">${msg}</div>`;
-    pickedEl.hidden = true;
+    pickedEl.hidden = true; selbarEl.hidden = true; hlEl.hidden = true;
     legendEl.innerHTML = ""; spkEl.innerHTML = "";
+  }
+
+  // the headline: a smaller number, and the battery bar as the graphic (Lupo, L-08)
+  function batteryHTML(d) {
+    const lr = d.latest_reading || null, sp = d.setpoints || {}, win = d.declared_window;
+    const ctx = lr ? lr.ctx : null;
+    const b = batteryState({ ctx, window: win, target: sp.target, trigger: sp.trigger });
+    const pos = v => (100 * Math.max(0, Math.min(1, v / win))).toFixed(2) + "%";
+    const nowEst = pick(d, "totals.now_estimate", null);
+    let inner = "";
+    if (b.frac !== null) {
+      inner += `<span class="nw-bf" style="width:${pos(ctx)};background:${b.color}"></span>`;
+      // written since the reading: an estimate, so it is striped, never solid
+      if (nowEst != null && nowEst > ctx && win) inner += `<span class="nw-bf-est" style="left:${pos(ctx)};width:${(100 * (Math.min(nowEst, win) - ctx) / win).toFixed(2)}%;color:${b.color}"></span>`;
+    } else inner += `<span class="nw-bf-unknown"></span>`;
+    const tick = (v, c, cls) => v && win ? `<i class="nw-bt ${cls}" style="left:${pos(v)};background:${c}"></i>` : "";
+    inner += tick(sp.target, "var(--target)", "tg") + tick(sp.trigger, "var(--trigger)", "tr");
+    const lab = (v, c, t, side) => v && win ? `<span class="nw-bl ${side}" data-side="${side}" style="left:${pos(v)};color:${c}">${t}</span>` : "";
+    const aria = b.frac === null ? "Context: not known (no exact reading). Blank is not zero."
+      : `Context ${b.pct} of the declared window, ${b.label}. Target ${fmtK(sp.target)}, trigger ${fmtK(sp.trigger)}.`;
+    return `<div class="nw-batt nw-${b.level}" role="img" aria-label="${esc(aria)}">
+        <div class="nw-bshell">${inner}</div><span class="nw-bnub"></span></div>
+      <div class="nw-bscale" data-bscale>${lab(sp.target, "var(--target)", `target ${fmtK(sp.target)}`, "l")}${lab(sp.trigger, "var(--trigger)", `trigger ${fmtK(sp.trigger)}`, "r")}</div>`;
+  }
+  // a tick label never leaves the bar: one that would overflow is pinned to the edge
+  function fitScale() {
+    const box = headEl.querySelector("[data-bscale]"); if (!box) return;
+    const br = box.getBoundingClientRect();
+    if (!br.width) return;
+    for (const s of box.querySelectorAll(".nw-bl")) {
+      s.classList.remove("pin-r", "pin-l");
+      const r = s.getBoundingClientRect();
+      if (r.right > br.right + 0.5) s.classList.add("pin-r"); else if (r.left < br.left - 0.5) s.classList.add("pin-l");
+    }
   }
 
   function renderHead() {
@@ -206,13 +274,13 @@ export function mount(el, api) {
     const age = lr && lr.t ? (d.generated_at || Date.now() / 1000) - lr.t : null;
     const toTrig = ctx != null && sp.trigger ? sp.trigger - ctx : null;
     const wide = window.innerWidth >= 900;
+    const b = batteryState({ ctx, window: win, target: sp.target, trigger: sp.trigger });
     let h = `<div class="nw-head">
-        <span class="co-big num">${fmt(ctx)}</span><span class="co-muted">tokens ·</span>
-        <span class="nw-pct num">${ctx != null && win ? fmtPct(ctx / win) : "—"}</span>
+        <span class="nw-num num">${fmt(ctx)}</span><span class="co-muted">tokens ·</span>
+        <span class="nw-pct num" style="color:${b.color}">${ctx != null && win ? fmtPct(ctx / win) : "—"}</span>
         <span class="co-muted">of a ${wide ? fmt(win) : fmtK(win)} window (declared)</span></div>
-      <p class="nw-sub">Measured on her main chain at <b class="num">${tUTC(lr && lr.t, wide)}</b>${age != null ? ` <span class="num">(${fmtDur(age)} ago)</span>` : ""}${tot.now_estimate != null ? ` · now ≈ <b class="num">${fmt(Math.round(tot.now_estimate))}</b>${wide ? " (latest reading + chars ÷ 2.7 written since)" : ""}` : ""}.<br>
-        <span class="nw-key" style="color:var(--trigger)"><i></i>trigger ${fmtK(sp.trigger)}</span>${toTrig != null ? `<span class="num"> (${toTrig >= 0 ? fmtK(toTrig) + " to go" : fmtK(-toTrig) + " past it"})</span>` : ""}
-        · <span class="nw-key" style="color:var(--target)"><i></i>target ${fmtK(sp.target)}</span>
+      ${batteryHTML(d)}
+      <p class="nw-sub">Measured on her main chain at <b class="num">${tUTC(lr && lr.t, wide)}</b>${age != null ? ` <span class="num">(${fmtDur(age)} ago)</span>` : ""}${tot.now_estimate != null ? ` · now ≈ <b class="num">${fmt(Math.round(tot.now_estimate))}</b>${wide ? " (reading + chars ÷ 2.7 since: the bar's striped end)" : " (striped)"}` : ""}${toTrig != null ? ` · <span class="num" style="color:var(--trigger)">${toTrig >= 0 ? fmtK(toTrig) + " to Ferry's trigger" : fmtK(-toTrig) + " past Ferry's trigger"}</span>` : ""}.
         ${d.ferry_injection_reached_main_chain === false ? `<br>Ferry has not curated into this window yet, so there is no index band: the vessel starts at the last compaction.` : ""}</p>`;
     const res = tot.residual, cr = d.curation_rewrite;
     if (cr && cr.removed_beyond_archive != null && Math.abs(cr.removed_beyond_archive) >= 1000) {
@@ -228,46 +296,65 @@ export function mount(el, api) {
     }
     headEl.innerHTML = h;
     const dt = headEl.querySelector("details"); if (dt) dt.addEventListener("toggle", () => { S.warnOpen = dt.open; });
+    fitScale();
   }
 
   // ---- the gauge (whole window) and the vessel (zoomed, scrollable) ----
-  function layout() {
+  const zMax = () => Math.max(1, MAX_SVG_PX / (S.Hc || 1));
+  const clampZ = z => Math.max(1, Math.min(zMax(), z));
+  const pxOf = tok => S.H - PAD_BOT - tok * S.k;
+  const tokAt = px => (S.H - PAD_BOT - px) / S.k;
+  // THE anchor rule (spec 42, "Fix"). If the newest layer's top is in view, or the view is above it (the
+  // empty part of the window), zoom keeps the newest layer at the top of the view (≤ NEWEST_PAD px down).
+  // If the reader is down among older layers, zoom keeps the middle of the view, and never opens up more
+  // than NEWEST_PAD px of empty window above the newest layer.
+  function newestAnchor() {
+    if (!S.H) return null;
+    const yNew = pxOf(S.stackTop) - scrollEl.scrollTop;
+    if (yNew >= 0) return { tok: S.stackTop, y: Math.min(yNew, NEWEST_PAD), why: "newest" };
+    return { tok: tokAt(scrollEl.scrollTop + S.Hc / 2), y: S.Hc / 2, clamp: true, why: "centre" };
+  }
+  function clampNewest() {
+    const lim = pxOf(S.stackTop) - NEWEST_PAD;
+    if (scrollEl.scrollTop < lim) scrollEl.scrollTop = Math.max(0, lim);
+  }
+  function scrollToNewest() { scrollEl.scrollTop = Math.max(0, pxOf(S.stackTop) - NEWEST_PAD); }
+
+  // opt.anchor: {tok, y, clamp}: the token to keep at y px from the top of the view (default: newestAnchor())
+  // opt.zoomOnly: a pinch frame: the gauge does not change (its scale depends on Hc only)
+  function layout(opt = {}) {
     if (!S.data || S.err) return;
     const Hc = chartHeight({ frac: window.innerWidth >= 900 ? 0.7 : 0.62, min: 320 });
+    const hcChanged = Hc !== S.Hc;
+    const anchor = opt.anchor || newestAnchor();      // computed with the OLD scale
     S.Hc = Hc;
     scrollEl.style.height = Hc + "px";
     const W = Math.max(200, scrollEl.clientWidth || chartEl.clientWidth || 300);
+    const wChanged = W !== S.W;
     S.W = W;
-    // largest zoom allowed by the SVG height cap
-    const fitK = (Hc - PAD_TOP - PAD_BOT) / S.T;
-    const allowed = ZOOMS.filter(z => Hc * z <= MAX_SVG_PX);
-    if (!allowed.includes(S.zoom)) S.zoom = allowed[allowed.length - 1];
-    // keep the token at the viewport centre stable across zoom changes
-    const centreTok = S.H ? tokAt(scrollEl.scrollTop + Hc / 2) : null;
+    S.zoom = clampZ(S.zoom);
     S.H = Math.round(Hc * S.zoom);
     S.k = (S.H - PAD_TOP - PAD_BOT) / S.T;
     S.units = group(S.k, MIN_PX);          // O(n); cheap enough to redo on every layout
-    S.gUnits = group(fitK, GAUGE_MIN_PX);
-    zlEl.textContent = S.zoom + "×";
-    el.querySelector('[data-z="-1"]').disabled = S.zoom === allowed[0];
-    el.querySelector('[data-z="1"]').disabled = S.zoom === allowed[allowed.length - 1];
+    zlEl.textContent = fmtZ(S.zoom);
+    el.querySelector('[data-z="-1"]').disabled = S.zoom <= 1.001;
+    el.querySelector('[data-z="1"]').disabled = S.zoom >= zMax() - 0.001;
     const nEv = S.items.filter(x => x.kind === "event").length;
     const nRuns = S.units.filter(u => u.run).length;
     capEl.textContent = `1 px ≈ ${fmt(Math.round(1 / S.k))} tokens · ${fmt(nEv)} events drawn as ${fmt(S.units.length)} bands (${fmt(nRuns)} merged runs of small events)`;
     drawVessel();
-    drawGauge();
+    if (!opt.zoomOnly || hcChanged || wChanged || !S.gp) { S.gUnits = group((Hc - PAD_TOP - PAD_BOT) / S.T, GAUGE_MIN_PX); drawGauge(); }
     if (S.firstScroll) { S.firstScroll = false; scrollToNewest(); }
-    else if (centreTok != null) { scrollEl.scrollTop = Math.max(0, pxOf(centreTok) - Hc / 2); }
+    else if (anchor) { scrollEl.scrollTop = Math.max(0, pxOf(anchor.tok) - anchor.y); if (anchor.clamp) clampNewest(); }
     drawLayers(true);
+    stickLabels();
     paintBrush();
   }
-  const pxOf = tok => S.H - PAD_BOT - tok * S.k;
-  const tokAt = px => (S.H - PAD_BOT - px) / S.k;
-  function scrollToNewest() { scrollEl.scrollTop = Math.max(0, pxOf(Math.max(S.stackTop, pick(S.data, "latest_reading.ctx", 0) || 0)) - 64); }
 
   let V = null; // vessel svg parts
   function drawVessel() {
     scrollEl.innerHTML = "";
+    const w8 = weights();
     const W = S.W, H = S.H, x0 = GUT_L, x1 = W - GUT_R;
     const svg = svgEl("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: "co-svg", role: "img",
       "aria-label": `The vessel: ${fmt(S.items.length)} layers, newest on top` }, scrollEl);
@@ -280,12 +367,12 @@ export function mount(el, api) {
     const st = step.length > 1 ? step[1] - step[0] : S.T / 4;
     for (let v = 0; v <= S.T + 1e-6; v += st) {
       const py = pxOf(v);
-      svgEl("line", { x1: x1, x2: x1 + 4, y1: py, y2: py, class: "co-axis" }, gAxis);
+      svgEl("line", { x1: x1, x2: x1 + 5, y1: py, y2: py, class: "co-axis", "stroke-width": w8.thin }, gAxis);
       svgEl("text", { x: W - 2, y: py + 4, "text-anchor": "end", class: "co-tick", text: fmtK(v) }, gAxis);
     }
     // vessel walls up to the brim (declared window)
     const brim = win ? pxOf(win) : PAD_TOP;
-    svgEl("path", { d: `M${x0 - 0.5} ${brim}V${pxOf(0) + 0.5}H${x1 + 0.5}V${brim}`, style: { fill: "none", stroke: "var(--window)", strokeWidth: 1.5 } }, gAxis);
+    svgEl("path", { d: `M${x0 - 0.5} ${brim}V${pxOf(0) + 0.5}H${x1 + 0.5}V${brim}`, style: { fill: "none", stroke: "var(--window)", strokeWidth: w8.seam } }, gAxis);
     const gLayers = svgEl("g", {}, svg);
     const gSel = svgEl("g", { "pointer-events": "none" }, svg);
     const gMarks = svgEl("g", { "pointer-events": "none" }, svg);
@@ -293,22 +380,22 @@ export function mount(el, api) {
     const gh = S.items.filter(x => x.ghost);
     if (gh.length) {
       const a = pxOf(gh[gh.length - 1].y1), b = pxOf(gh[0].y0);
-      svgEl("line", { x1: x1 + 3, x2: x1 + 3, y1: a, y2: b, "stroke-dasharray": "4 3", "stroke-width": 3, style: { stroke: "var(--warn)" } }, gMarks);
+      svgEl("line", { x1: x1 + 3, x2: x1 + 3, y1: a, y2: b, "stroke-dasharray": "4 3", "stroke-width": Math.max(3, w8.seam + 1), style: { stroke: "var(--warn)" } }, gMarks);
     }
     // marks: lines across the vessel, labels de-collided
     const marks = [];
-    const line = (v, color, dash, label, w = 1.5) => {
+    const line = (v, color, dash, label, w = w8.seam) => {
       if (v == null || !isFinite(v)) return;
       const py = pxOf(v);
       svgEl("line", { x1: x0, x2: x1, y1: py, y2: py, "stroke-dasharray": dash, "stroke-width": w, style: { stroke: color } }, gMarks);
       marks.push({ y: py - 5, text: label, color });
     };
-    line(win, "var(--window)", null, `window ${fmt(win)} (declared)`, 2);
+    line(win, "var(--window)", null, `window ${fmt(win)} (declared)`, w8.seam + 0.5);
     line(sp.trigger, "var(--trigger)", "6 3", `trigger ${fmtK(sp.trigger)}: Ferry curates here`);
     line(sp.target, "var(--target)", "6 3", `target ${fmtK(sp.target)}: where Ferry aims to land`);
-    line(ctx, "var(--ink)", null, `measured ${fmt(ctx)}`, 2);
+    line(ctx, "var(--ink)", null, `measured ${fmt(ctx)}`, w8.seam + 0.5);
     const cr = d.curation_rewrite;
-    if (cr && cr.anchor_reading != null) line(cr.anchor_reading, "var(--muted)", "1 3", `▼ striped: shares of ${fmtK(cr.anchor_reading)} (${tUTC(cr.anchor_t).slice(0, 5)}Z)`, 1);
+    if (cr && cr.anchor_reading != null) line(cr.anchor_reading, "var(--muted)", "1 3", `▼ striped: shares of ${fmtK(cr.anchor_reading)} (${tUTC(cr.anchor_t).slice(0, 5)}Z)`, w8.thin);
     const nowEst = pick(d, "totals.now_estimate", ctx);
     if (ctx != null && S.stackTop > (nowEst ?? ctx) + Math.max(1000, 0.005 * ctx)) line(S.stackTop, "var(--warn)", "2 3", `layers add up to ${fmtK(S.stackTop)}`);
     // newest marker: joins the same de-collided column (on a phone, labels on both sides would overlap)
@@ -339,7 +426,7 @@ export function mount(el, api) {
       const hgt = yb - yt;
       if (u.items[0].kind === "frame") {
         svgEl("rect", { x: x0 + 1, y: yt, width: w - 2, height: Math.max(0, hgt), "stroke-dasharray": "4 3", class: "nw-seg", "data-u": ui, "data-k": "frame", "data-s": "frame",
-          style: { fill: "none", stroke: "var(--faint)", strokeWidth: 1 } }, g);
+          style: { fill: "none", stroke: "var(--faint)", strokeWidth: weights().thin } }, g);
         if (hgt >= 16) svgEl("text", { x: x0 + 8, y: yt + hgt / 2 + 4, class: "nw-lbl m", text: fitText(`frame: system prompt + tools · ${fmtK(u.tokens)} (estimate)`, w - 16) }, g);
         continue;
       }
@@ -382,12 +469,13 @@ export function mount(el, api) {
 
   function drawGauge() {
     gaugeEl.innerHTML = "";
+    const w8 = weights();
     const Hc = S.Hc, Wg = gaugeEl.clientWidth || 58, k = (Hc - PAD_TOP - PAD_BOT) / S.T;
     const gp = tok => Hc - PAD_BOT - tok * k;
     const svg = svgEl("svg", { width: Wg, height: Hc, viewBox: `0 0 ${Wg} ${Hc}`, class: "co-svg" }, gaugeEl);
     const bx = 2, bw = 18;
     const d = S.data, sp = d.setpoints || {}, win = d.declared_window, ctx = pick(d, "latest_reading.ctx", null);
-    svgEl("rect", { x: bx - 0.5, y: win ? gp(win) : PAD_TOP, width: bw + 1, height: (win ? gp(0) - gp(win) : 0) + 0.5, style: { fill: "var(--surface)", stroke: "var(--window)", strokeWidth: 1 } }, svg);
+    svgEl("rect", { x: bx - 0.5, y: win ? gp(win) : PAD_TOP, width: bw + 1, height: (win ? gp(0) - gp(win) : 0) + 0.5, style: { fill: "var(--surface)", stroke: "var(--window)", strokeWidth: w8.thin } }, svg);
     const g = svgEl("g", {}, svg);
     for (const u of S.gUnits) {
       const yt = gp(u.y1), h = gp(u.y0) - yt;
@@ -400,14 +488,14 @@ export function mount(el, api) {
     const marks = [];
     const mk = (v, color, dash) => {
       if (v == null || !isFinite(v)) return;
-      svgEl("line", { x1: 0, x2: bw + 6, y1: gp(v), y2: gp(v), "stroke-dasharray": dash, "stroke-width": 1.5, style: { stroke: color } }, svg);
+      svgEl("line", { x1: 0, x2: bw + 6, y1: gp(v), y2: gp(v), "stroke-dasharray": dash, "stroke-width": w8.seam, style: { stroke: color } }, svg);
       marks.push({ y: gp(v) + 4, text: fmtK(v), color });
     };
     mk(win, "var(--window)", null); mk(sp.trigger, "var(--trigger)", "4 2"); mk(sp.target, "var(--target)", "4 2"); mk(ctx, "var(--ink)", null);
     marks.sort((a, b) => a.y - b.y);
     for (let i = 1; i < marks.length; i++) if (marks[i].y < marks[i - 1].y + 13) marks[i].y = marks[i - 1].y + 13;
     for (const m of marks) svgEl("text", { x: bw + 8, y: m.y, class: "co-marklabel", style: { fill: m.color, fontSize: "11px" }, text: m.text }, svg);
-    S.brush = svgEl("rect", { x: 0.5, width: bw + 3, rx: 2, style: { fill: "var(--ink)", fillOpacity: 0.1, stroke: "var(--ink)", strokeWidth: 1.25 } }, svg);
+    S.brush = svgEl("rect", { x: 0.5, width: bw + 3, rx: 2, style: { fill: "var(--ink)", fillOpacity: 0.1, stroke: "var(--ink)", strokeWidth: w8.seam } }, svg);
     S.gp = gp; S.gk = k;
   }
   function paintBrush() {
@@ -418,7 +506,7 @@ export function mount(el, api) {
     S.brush.setAttribute("height", Math.max(3, y1 - y0));
   }
 
-  /* ---------------- legend + speakers ---------------- */
+  /* ---------------- "What it's made of" + "Who put it there" ---------------- */
   function renderLegend() {
     const d = S.data, ctx = pick(d, "latest_reading.ctx", null);
     const rows = new Map();
@@ -445,7 +533,7 @@ export function mount(el, api) {
       if (diff > 1) { differ++; worst = Math.max(worst, diff); }
     }
     for (const k of srv.keys()) if (!rows.has(k)) { differ++; compared++; }
-    let html = `<h2>What it is made of</h2><p class="nw-note">Share of the measured ${fmtK(ctx)}; the layers add up to it. Solid = measured total, split by characters. ${estimateSwatchHTML()}striped = estimate (a share of the reading after Ferry's injection, or chars ÷ 2.7). Ghosted = thinking from before the injection: may be gone (HYPOTHESIS).</p><div class="nw-rows">`;
+    let html = `<p class="nw-note">Share of the measured ${fmtK(ctx)}; the layers add up to it. Solid = measured total, split by characters. ${estimateSwatchHTML()}striped = estimate (a share of the reading after Ferry's injection, or chars ÷ 2.7). Ghosted = thinking from before the injection: may be gone (HYPOTHESIS). Tap a row to highlight it in the vessel.</p><div class="nw-rows nw-cols">`;
     let lastFam = null;
     for (const r of list) {
       const info = keyInfo(r.key);
@@ -456,15 +544,17 @@ export function mount(el, api) {
         const top = [...r.sub.entries()].sort((a, b) => b[1] - a[1]);
         sub = top.slice(0, 3).map(([n, t]) => `${esc(n)} ${fmtK(t)}`).join(" · ") + (top.length > 3 ? ` · +${top.length - 3} more` : "");
       }
-      html += `<button type="button" class="nw-row" data-hk="${esc(r.key)}" aria-pressed="${S.pin && S.pin.v === r.key ? "true" : "false"}">${sw}
+      html += `<button type="button" class="nw-row" data-hk="${esc(r.key)}" aria-pressed="false">${sw}
         <span class="nm">${esc(info.label)}${sub ? `<small>${sub}</small>` : `<small class="num">${fmt(r.n)} ${r.n === 1 ? "layer" : "layers"}</small>`}</span>
         <span class="tk num">${fmtK(r.tokens)}</span><span class="sh num">${ctx ? fmtPct(r.tokens / ctx) : "—"}</span></button>`;
     }
-    html += `</div><div class="nw-hl" data-hlbox hidden></div>
+    html += `</div>
       <p class="nw-check${differ ? " bad" : ""} num">${differ
         ? `Check failed: ${differ} of ${compared} types differ between the server's summary and the layers (worst ${fmt(Math.round(worst))} tokens). Trust neither until this is explained.`
-        : `Checked: ${differ} of ${compared} types differ between the server's summary and the sum of the layers.`}</p>`;
+        : `Checked: ${differ} of ${compared} types differ between the server's summary and the sum of the layers.`}${rows.has("attach") ? " (Harness attachments are not in that summary, so they are not compared.)" : ""}</p>`;
     legendEl.innerHTML = html;
+    aside(made).textContent = `${fmt(list.length)} types${differ ? " · check failed" : ""}`;
+    aside(made).classList.toggle("bad", !!differ);
     S.legendRows = list;
   }
 
@@ -479,15 +569,18 @@ export function mount(el, api) {
     const order = [...FAMILY_ORDER, "attach"];
     const list = [...m.values()].sort((a, b) => order.indexOf(a.s) - order.indexOf(b.s));
     const sum = list.reduce((a, b) => a + b.tokens, 0) || 1;
-    let html = `<h2>Who put it there</h2><div class="nw-bar" aria-hidden="true">${list.map(r => { const i = spkInfo(r.s); return `<span style="width:${(100 * r.tokens / sum).toFixed(2)}%;background:${i.color};opacity:${i.alpha}"></span>`; }).join("")}</div><div class="nw-rows">`;
+    let html = `<div class="nw-bar" role="img" aria-label="Shares by who put it there">${list.map(r => { const i = spkInfo(r.s);
+      return `<span data-hs="${esc(r.s)}" title="${esc(spkShort(r.s))} ${ctx ? fmtPct(r.tokens / ctx) : ""}" style="width:${(100 * r.tokens / sum).toFixed(2)}%;background:${i.color};opacity:${i.alpha}"></span>`; }).join("")}</div><div class="nw-rows nw-cols">`;
     for (const r of list) {
       const i = spkInfo(r.s);
-      html += `<button type="button" class="nw-row" data-hs="${esc(r.s)}" aria-pressed="${S.pin && S.pin.v === r.s && S.pin.kind === "s" ? "true" : "false"}">${swatchHTML({ color: i.color, alpha: i.alpha })}
-        <span class="nm">${esc(r.s === "private" ? "Private (D-01): speaker withheld" : r.s === "attach" ? i.label : (FAMILIES[r.s] || FAMILIES.other).short + (r.s === "others" ? " (other minds, messages)" : ""))}<small class="num">${fmt(r.n)} ${r.n === 1 ? "layer" : "layers"}</small></span>
+      html += `<button type="button" class="nw-row" data-hs="${esc(r.s)}" aria-pressed="false">${swatchHTML({ color: i.color, alpha: i.alpha })}
+        <span class="nm">${esc(spkShort(r.s))}<small class="num">${fmt(r.n)} ${r.n === 1 ? "layer" : "layers"}</small></span>
         <span class="tk num">${fmtK(r.tokens)}</span><span class="sh num">${ctx ? fmtPct(r.tokens / ctx) : "—"}</span></button>`;
     }
-    html += `</div><p class="nw-note">Shares are of the measured reading. The frame (${fmtK(pick(d, "totals.frame_tokens_estimate", null))}, an estimate) is nobody's and is not listed.</p>`;
+    html += `</div><p class="nw-note">Shares are of the measured reading. The frame (${fmtK(pick(d, "totals.frame_tokens_estimate", null))}, an estimate) is nobody's and is not listed. Tap a row to highlight it in the vessel.</p>`;
     spkEl.innerHTML = html;
+    const big = list.filter(r => r.s !== "attach").sort((a, b) => b.tokens - a.tokens)[0];
+    aside(who).textContent = big && ctx ? `${(FAMILIES[big.s] || FAMILIES.other).short} ${fmtPct(big.tokens / ctx, 0)}` : "";
   }
 
   /* ---------------- highlight ---------------- */
@@ -502,28 +595,28 @@ export function mount(el, api) {
       const k = b.dataset.hk ?? null, s = b.dataset.hs ?? null;
       b.setAttribute("aria-pressed", String(!!S.pin && ((S.pin.kind === "k" && k === S.pin.v) || (S.pin.kind === "s" && s === S.pin.v))));
     });
-    const box = el.querySelector("[data-hlbox]");
-    if (!box) return;
-    if (!S.pin) { box.hidden = true; box.innerHTML = ""; return; }
+    // the highlight box sits under the vessel, so it is visible whichever section the row was in
+    if (!S.pin) { hlEl.hidden = true; hlEl.innerHTML = ""; return; }
     const its = S.items.filter(x => x.kind === "event" && (S.pin.kind === "k" ? x.key === S.pin.v : x.sfam === S.pin.v));
     const t = its.reduce((a, b) => a + b.tokens, 0), ctx = pick(S.data, "latest_reading.ctx", null);
-    const name = S.pin.kind === "k" ? keyInfo(S.pin.v).label : spkInfo(S.pin.v).label;
-    box.hidden = false;
-    box.innerHTML = `<span>Highlighting <b>${esc(name)}</b>: <span class="num">${fmt(its.length)} layers, ${fmtK(t)}${ctx ? " (" + fmtPct(t / ctx) + ")" : ""}</span>.</span>
-      ${its.length ? `<button type="button" data-selall>Select these ${fmt(its.length)}</button>` : ""}<button type="button" data-unpin>Clear highlight</button>`;
+    const name = S.pin.kind === "k" ? keyInfo(S.pin.v).label : spkShort(S.pin.v);
+    hlEl.hidden = false;
+    hlEl.innerHTML = `<span>Highlighting <b>${esc(name)}</b>: <span class="num">${fmt(its.length)} layers, ${fmtK(t)}${ctx ? " (" + fmtPct(t / ctx) + ")" : ""}</span>.</span>
+      ${its.some(x => x.seq != null) ? `<button type="button" data-selall>Select these ${fmt(its.filter(x => x.seq != null).length)}</button>` : ""}<button type="button" data-unpin>Clear highlight</button>`;
   }
   function onRowEnter(ev) { const b = ev.target.closest(".nw-row"); if (!b || ev.pointerType === "touch") return; setHL(b.dataset.hk != null ? { kind: "k", v: b.dataset.hk } : { kind: "s", v: b.dataset.hs }); }
   function onRowLeave(ev) { if (ev.pointerType === "touch") return; setHL(null); }
-  const side = $("[data-side]");
-  side.addEventListener("pointerover", onRowEnter);
-  side.addEventListener("pointerout", ev => { if (ev.target.closest(".nw-row") && !ev.relatedTarget?.closest?.(".nw-row")) onRowLeave(ev); });
-  side.addEventListener("click", ev => {
+  secEl.addEventListener("pointerover", onRowEnter);
+  secEl.addEventListener("pointerout", ev => { if (ev.target.closest(".nw-row") && !ev.relatedTarget?.closest?.(".nw-row")) onRowLeave(ev); });
+  secEl.addEventListener("click", ev => {
+    const b = ev.target.closest(".nw-row"); if (!b) return;
+    const h = b.dataset.hk != null ? { kind: "k", v: b.dataset.hk } : { kind: "s", v: b.dataset.hs };
+    S.pin = S.pin && S.pin.kind === h.kind && S.pin.v === h.v ? null : h;
+    S.hl = null; applyHighlight();
+  });
+  hlEl.addEventListener("click", ev => {
     const b = ev.target.closest("button"); if (!b) return;
-    if (b.classList.contains("nw-row")) {
-      const h = b.dataset.hk != null ? { kind: "k", v: b.dataset.hk } : { kind: "s", v: b.dataset.hs };
-      S.pin = S.pin && S.pin.kind === h.kind && S.pin.v === h.v ? null : h;
-      S.hl = null; applyHighlight();
-    } else if (b.hasAttribute("data-unpin")) { S.pin = null; S.hl = null; applyHighlight(); }
+    if (b.hasAttribute("data-unpin")) { S.pin = null; S.hl = null; applyHighlight(); }
     else if (b.hasAttribute("data-selall") && S.pin) {
       const its = S.items.filter(x => x.kind === "event" && x.seq != null && (S.pin.kind === "k" ? x.key === S.pin.v : x.sfam === S.pin.v));
       sel.addMany(its.map(selItem));
@@ -536,10 +629,29 @@ export function mount(el, api) {
   const asEvent = it => ({ i: it.i, seq: it.seq, ts: it.ts, type: it.type, speaker: it.speaker, private: it.priv,
                            tokens: it.tokensNull ? null : it.tokens, provenance: it.provenance, chars: it.chars, dur_s: it.dur_s });
   let selRaf = 0;
-  sel.subscribe(() => { cancelAnimationFrame(selRaf); selRaf = requestAnimationFrame(paintSelection); });
+  sel.subscribe(() => { cancelAnimationFrame(selRaf); selRaf = requestAnimationFrame(() => { paintSelection(); paintSelBar(); }); });
+  // the chip under the vessel: what is selected, what it is for, and the two ways on
+  function paintSelBar() {
+    const n = sel.size;
+    aside(act).textContent = n ? `${fmt(n)} selected` : "nothing selected";
+    aside(act).classList.toggle("on", !!n);
+    if (!n || !S.data || S.err) { selbarEl.hidden = true; selbarEl.innerHTML = ""; return; }
+    let tok = 0, blank = 0, est = false;
+    for (const it of sel.items()) { if (it.tokens == null) blank++; else tok += +it.tokens; if (String(it.provenance || "").startsWith("estimate")) est = true; }
+    selbarEl.hidden = false;
+    selbarEl.innerHTML = `<div class="nw-chip" role="status"><span class="nw-chipn num">${fmt(n)} ${n === 1 ? "layer" : "layers"} selected</span>
+        <span class="co-muted num">${blank === n ? "size unknown" : (blank ? "≥ " : "") + fmtK(tok) + (est ? " (some estimated)" : "")}</span>
+        <button type="button" data-propose>Propose yeet / yoink</button><button type="button" data-clearsel>Clear</button></div>
+      <p class="nw-note">Selecting points at layers so the page can draft a request to her (yeet = move to the archive). Nothing changes until a person sends it.</p>`;
+  }
+  selbarEl.addEventListener("click", ev => {
+    const b = ev.target.closest("button"); if (!b) return;
+    if (b.hasAttribute("data-clearsel")) sel.clear();
+    else if (b.hasAttribute("data-propose")) { act.setOpen(true); requestAnimationFrame(() => act.el.scrollIntoView({ block: "start", behavior: "smooth" })); }
+  });
   function paintSelection() {
     if (!V) return;
-    const g = V.gSel;
+    const g = V.gSel, w8 = weights();
     while (g.firstChild) g.removeChild(g.firstChild);
     if (!sel.size) return;
     const [da, db] = S.drawn;
@@ -551,10 +663,11 @@ export function mount(el, api) {
       const n = ev.filter(x => sel.has(x.seq)).length;
       if (!n) continue;
       const full = n === ev.length;
-      if (full && yb - yt >= 5) svgEl("rect", { x: V.x0 + 0.75, y: yt + 0.75, width: V.x1 - V.x0 - 1.5, height: yb - yt - 1.5, style: { fill: "none", stroke: "var(--ink)", strokeWidth: 1.5 } }, g);
+      const o = w8.outline;
+      if (full && yb - yt >= 5) svgEl("rect", { x: V.x0 + o / 2, y: yt + o / 2, width: V.x1 - V.x0 - o, height: yb - yt - o, style: { fill: "none", stroke: "var(--ink)", strokeWidth: o } }, g);
       // gutter mark: solid = all of this band selected, hollow = some of it
       svgEl("rect", { x: 1.5, y: yt + 0.5, width: GUT_L - 4, height: Math.max(2, yb - yt - 1), rx: 1.5,
-        style: full ? { fill: "var(--ink)" } : { fill: "none", stroke: "var(--ink)", strokeWidth: 1 } }, g);
+        style: full ? { fill: "var(--ink)" } : { fill: "none", stroke: "var(--ink)", strokeWidth: w8.thin } }, g);
     }
   }
   function unitAt(clientY) {
@@ -586,17 +699,17 @@ export function mount(el, api) {
   let lastPT = "mouse";
   scrollEl.addEventListener("pointerdown", ev => { lastPT = ev.pointerType; });
   scrollEl.addEventListener("pointermove", ev => {
-    if (ev.pointerType === "touch" || !V) return;
+    if (ev.pointerType === "touch" || !V || drag) return;
     const u = unitAt(ev.clientY);
     if (u) tip.show(tipHTML(u, false), ev.clientX, ev.clientY); else tip.hide();
   });
   scrollEl.addEventListener("pointerleave", () => { if (lastPT !== "touch") tip.hide(); });
   // the last band picked: a link to the same event on the Events tab (the details live there)
-  const pickedEl = $("[data-picked]");
   function showPicked(u) {
     const evs = u.items.filter(x => x.kind === "event" && x.i != null);
-    if (!evs.length) { pickedEl.hidden = true; return; }
+    if (!evs.length) { pickedEl.hidden = true; S.picked = null; return; }
     const a = evs[0], b = evs[evs.length - 1];
+    S.picked = { i: a.i, j: b.i, n: evs.length };
     pickedEl.hidden = false;
     pickedEl.innerHTML = `<span class="co-small co-muted">Picked: <span class="num">#${esc(a.i)}${b !== a ? "–#" + esc(b.i) : ""}</span> ${b === a ? esc(eventLabel(asEvent(a))) : fmt(evs.length) + " events"}</span>
       <button type="button" data-goev="${esc(a.i)}">${b === a ? "Open on Events →" : "First of them on Events →"}</button>`;
@@ -617,8 +730,55 @@ export function mount(el, api) {
   scrollEl.addEventListener("scroll", () => {
     cancelAnimationFrame(sRaf);
     sRaf = requestAnimationFrame(() => { drawLayers(false); stickLabels(); paintBrush(); });
-    tip.hide(); S.focus = null;
+    if (!drag) { tip.hide(); S.focus = null; }
   }, { passive: true });
+
+  /* ---------------- touch + mouse: the shared helper (SHELL §9.6) ---------------- */
+  // One finger: left to the browser (oneFinger "none"): the vessel's own scroll with a mouse/trackpad, the
+  // PAGE's scroll on a touch screen (the vessel is overflow-y:hidden there, so it cannot trap the thumb).
+  // Two fingers: pinch = zoom, drag = pan, both at once, around the fingers. A mouse drag pans.
+  // The anchor: the token under the fingers stays under the fingers, EXCEPT when the fingers are on
+  // the empty part of the window above the newest layer: then the newest layer is the anchor.
+  let drag = null, zRaf = 0, zPend = null;
+  function queueZoom(z, anchor) {
+    zPend = { z, anchor };
+    if (zRaf) return;
+    zRaf = requestAnimationFrame(() => {
+      zRaf = 0; const p = zPend; zPend = null; if (!p || !S.data || S.err) return;
+      const nz = clampZ(p.z);
+      if (Math.abs(nz - S.zoom) < 1e-3) { scrollEl.scrollTop = Math.max(0, pxOf(p.anchor.tok) - p.anchor.y); return; }   // pure pan
+      S.zoom = nz;
+      layout({ anchor: p.anchor, zoomOnly: true });
+    });
+  }
+  function anchorAt(y) {              // y: px from the top of the scroll viewport
+    const tok = tokAt(scrollEl.scrollTop + y);
+    if (tok > S.stackTop) return { tok: S.stackTop, y: pxOf(S.stackTop) - scrollEl.scrollTop };
+    return { tok, y };
+  }
+  gestures(scrollEl, {
+    oneFinger: "none",
+    start(g) {
+      if (!S.data || S.err || !V) { drag = null; return; }
+      drag = { n: g.n, zoom: S.zoom, top: scrollEl.scrollTop, a: anchorAt(g.y0), pt: g.pointerType };
+      if (g.n >= 2) tip.hide();
+    },
+    move(m) {
+      if (!drag) return;
+      if (m.n >= 2) queueZoom(drag.zoom * m.scale, { tok: drag.a.tok, y: drag.a.y + (m.y - m.y0) });
+      else if (m.pointerType === "mouse") { tip.hide(); scrollEl.scrollTop = drag.top - m.dy; }
+    },
+    end() { drag = null; },
+  });
+  // desktop: ctrl + wheel is how a trackpad pinch arrives; a plain wheel scrolls the vessel as usual
+  scrollEl.addEventListener("wheel", ev => {
+    if (!ev.ctrlKey || !S.data || S.err) return;
+    ev.preventDefault();
+    const r = scrollEl.getBoundingClientRect();
+    const base = zPend ? zPend.z : S.zoom;
+    // a mouse notch (deltaY ≈ 100) ≈ ×1.35; a trackpad pinch sends many small deltas
+    queueZoom(base * Math.pow(1.003, -ev.deltaY), zPend ? zPend.anchor : anchorAt(ev.clientY - r.top));
+  }, { passive: false });
 
   // gauge: press / drag to move the vessel's view
   let gDrag = false;
@@ -633,19 +793,21 @@ export function mount(el, api) {
   const gEnd = () => { gDrag = false; };
   gaugeEl.addEventListener("pointerup", gEnd); gaugeEl.addEventListener("pointercancel", gEnd);
 
-  // zoom controls
+  // zoom controls: − / + step through the powers of two, anchored by newestAnchor()
   $("[data-ctl]").addEventListener("click", ev => {
-    const b = ev.target.closest("button"); if (!b || !S.data) return;
+    const b = ev.target.closest("button"); if (!b || !S.data || S.err) return;
     if (b.dataset.z) {
-      const allowed = ZOOMS.filter(z => S.Hc * z <= MAX_SVG_PX);
-      const i = allowed.indexOf(S.zoom) + (+b.dataset.z);
-      if (i < 0 || i >= allowed.length) return;
-      S.zoom = allowed[i]; layout(true);
-    } else if (b.hasAttribute("data-fit")) { S.zoom = 1; layout(true); scrollEl.scrollTop = 0; }
+      const z = S.zoom, up = +b.dataset.z > 0;
+      const nz = up ? (ZOOMS.find(v => v > z * 1.01) ?? zMax()) : ([...ZOOMS].reverse().find(v => v < z / 1.01) ?? 1);
+      if (Math.abs(clampZ(nz) - z) < 1e-3) return;
+      S.zoom = clampZ(nz); layout();
+    } else if (b.hasAttribute("data-fit")) { S.zoom = 1; layout({ anchor: { tok: S.T, y: 0 } }); scrollEl.scrollTop = 0; }
     else if (b.hasAttribute("data-top")) scrollToNewest();
   });
 
-  const disconnect = observeWidth(chartEl, () => { if (S.data && !S.err && api.isActive()) layout(false); });
+  const disconnect = observeWidth(chartEl, () => { if (S.data && !S.err && api.isActive()) { layout(); fitScale(); } });
+  // names are config: relabel without waiting for new data (the shell's refresh() would see no change)
+  const unNames = api.onNames ? api.onNames(() => { if (S.data && !S.err) { renderLegend(); renderSpeakers(); applyHighlight(); drawLayers(true); } }) : () => {};
   load();
   return {
     refresh() {
@@ -660,9 +822,27 @@ export function mount(el, api) {
         }
       });
     },
-    resize() { if (S.data && !S.err) layout(false); },
-    shown() { if (S.data && !S.err) { layout(false); } },
+    resize() { if (S.data && !S.err) { renderHead(); layout(); } },
+    shown() { if (S.data && !S.err) { layout(); fitScale(); } },
     hidden() { tip.hide(); },
-    unmount() { disconnect(); prop.destroy(); },
+    unmount() { disconnect(); prop.destroy(); unNames(); },
+    // breadcrumbs (SHELL §9.5): come back to the same zoom, the same layers in view, the same highlight
+    // v0.4 integration: the picked band and the selection ride along too, so a view the shell re-creates
+    // comes back whole (while the tab stays mounted they are simply still there).
+    snapshot() { return S.H ? { zoom: S.zoom, tok: tokAt(scrollEl.scrollTop), pin: S.pin, picked: S.picked, sel: sel.ids() } : null; },
+    restore(snap) {
+      if (!snap || !S.data || S.err) return;
+      S.zoom = clampZ(+snap.zoom || DEFAULT_ZOOM); S.pin = snap.pin || null; S.firstScroll = false;
+      layout({ anchor: { tok: +snap.tok, y: 0 } });
+      if (snap.picked && !S.picked) {
+        const items = S.items.filter(x => x.kind === "event" && x.i != null && x.i >= snap.picked.i && x.i <= snap.picked.j);
+        if (items.length) showPicked({ items });
+      }
+      if (Array.isArray(snap.sel) && snap.sel.length && !sel.size) {
+        const want = new Set(snap.sel);
+        sel.addMany(S.items.filter(x => x.kind === "event" && x.seq != null && want.has(x.seq)).map(selItem));
+      }
+    },
+    crumbLabel() { return S.picked ? `#${S.picked.i}${S.picked.n > 1 ? "–#" + S.picked.j : ""}` : (sel.size ? `${sel.size} selected` : null); },
   };
 }

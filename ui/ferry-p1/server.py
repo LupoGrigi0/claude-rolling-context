@@ -48,7 +48,7 @@ from urllib.parse import parse_qs, urlparse
 
 SCHEMA = "ferry-p1.v2"           # v0.2 endpoints (meta, series, witness): unchanged shape
 SCHEMA3 = "ferry-observatory.v3"  # v0.3 endpoints (events, event, window, archive, voice)
-SERVER_VERSION = "0.3.2"
+SERVER_VERSION = "0.4.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # The metrics.csv contract this UI was written against (proxy/metrics.py).
@@ -883,14 +883,27 @@ AGENT_TOOLS = {"Agent", "Task", "Workflow"}
 NOWIRE_ATTACHMENTS = {"prompt_snapshot", "thinking_drop", "hook_permission_decision",
                       "command_permissions", "credential_org"}
 WIRE_SYSTEM_SUBTYPES = {"local_command"}   # other system records are bookkeeping
-LUPO_WEB_MARK = "[Lupo@web via web-bridge]"
+# Names are config, not code (v0.4): main() overwrites these from flags/env. The defaults are the
+# values v0.3 hardcoded, so classification is unchanged when nothing is configured.
+HUMAN_WEB_MARK = "[Lupo@web via web-bridge]"   # --web-mark / FERRY_UI_WEB_MARK
+HUMAN_MATCH = "lupo"                           # --human-match: a doorbell whose from= contains this is the human's
+# v0.3 ids -> v0.4 ids. Served in /meta (type_aliases) so a page can read either; the server itself
+# emits only the new ids. Kept for one version (remove in v0.5).
+LEGACY_IDS = {
+    "user-lupo-terminal": "human-terminal", "user-lupo-web": "human-web",
+    "zara-text-final": "mind-text-final", "zara-text-narration": "mind-text-narration",
+    "zara-thinking": "mind-thinking",
+    "zara-final": "mind-final", "zara-narration": "mind-narration",
+    "lupo-terminal": "human-terminal", "lupo-web": "human-web",
+    "zara": "mind", "lupo": "human",
+}
 EVENT_TYPES = [
-    "user-lupo-terminal", "user-lupo-web", "doorbell", "peer", "hacs-message-read",
-    "task-notification", "system", "zara-text-final", "zara-text-narration", "zara-thinking",
+    "human-terminal", "human-web", "doorbell", "peer", "hacs-message-read",
+    "task-notification", "system", "mind-text-final", "mind-text-narration", "mind-thinking",
     "tool-call:<name>", "tool-result", "agent-return", "compact-summary", "ferry-index", "other",
     "private",
 ]
-SPEAKERS = ["zara", "lupo", "other-minds", "tools", "system", "ferry"]
+SPEAKERS = ["mind", "human", "other-minds", "tools", "system", "ferry"]
 
 
 def private_tool(name, input_json):
@@ -1130,7 +1143,7 @@ class TranscriptEvents:
 
     def _assistant(self, o, r):
         msg = o.get("message") if isinstance(o.get("message"), dict) else {}
-        r["speaker"] = "zara"
+        r["speaker"] = "mind"
         r["rid"] = o.get("requestId") if isinstance(o.get("requestId"), str) else None
         r["model"] = msg.get("model") if isinstance(msg.get("model"), str) else ""
         r["stop"] = msg.get("stop_reason") if isinstance(msg.get("stop_reason"), str) else None
@@ -1177,9 +1190,9 @@ class TranscriptEvents:
         if r["block"] == "tool_use":
             r["type"] = "tool-call:" + r.get("tool", "?")
         elif r["block"] == "thinking":
-            r["type"] = "zara-thinking"
+            r["type"] = "mind-thinking"
         elif r["block"] == "text":
-            r["type"] = "zara-text"       # final vs narration resolved per call at derive time
+            r["type"] = "mind-text"       # final vs narration resolved per call at derive time
             if not r["private"]:
                 r["voice"] = voice_metrics("\n".join(texts))
         if r["synthetic"]:
@@ -1235,25 +1248,25 @@ class TranscriptEvents:
         meta = bool(o.get("isMeta"))
         voice_text = None
         if kind == "human":
-            r["type"], r["speaker"] = "user-lupo-terminal", "lupo"
+            r["type"], r["speaker"] = "human-terminal", "human"
             voice_text = s
         elif kind == "peer" or s.startswith("<cross-session-message"):
-            if LUPO_WEB_MARK in s:
-                r["type"], r["speaker"] = "user-lupo-web", "lupo"
-                voice_text = _RE_TAG.sub(" ", s.split(LUPO_WEB_MARK, 1)[1])
+            if HUMAN_WEB_MARK and HUMAN_WEB_MARK in s:
+                r["type"], r["speaker"] = "human-web", "human"
+                voice_text = _RE_TAG.sub(" ", s.split(HUMAN_WEB_MARK, 1)[1])
             else:
                 r["type"], r["speaker"] = "peer", "other-minds"
         elif kind == "channel" or s.startswith("<channel "):
             r["type"] = "doorbell"
             m = re.match(r'<channel [^>]*?from="([^"]*)"', s)
-            r["speaker"] = "lupo" if (m and "lupo" in m.group(1).lower()) else "other-minds"
+            r["speaker"] = "human" if (m and HUMAN_MATCH and HUMAN_MATCH in m.group(1).lower()) else "other-minds"
         elif kind == "task-notification" or s.startswith("<task-notification>"):
             r["type"], r["speaker"] = "task-notification", "system"
         elif s.startswith(("<command-", "<local-command", "<system-reminder", "[Request interrupted")):
             r["type"], r["speaker"] = "system", "system"
         elif not meta and kind is None and s and not s.startswith("<"):
             # Pre-2.1.241 records carry no origin: a plain, non-meta string is typed by the human.
-            r["type"], r["speaker"] = "user-lupo-terminal", "lupo"
+            r["type"], r["speaker"] = "human-terminal", "human"
             voice_text = s
         else:
             r["type"], r["speaker"] = "other", "system"
@@ -1326,13 +1339,13 @@ class TranscriptEvents:
             for t in c["think"]:
                 t["thinking_weight"] = "output_tokens - visible/2.7" if c["out"] is not None else "none"
         for r in chain:
-            if r["type"] == "zara-text":
+            if r["type"] == "mind-text":
                 c = calls.get(r.get("rid"))
                 stop = c["stop"] if c else r["stop"]
                 if stop == "end_turn":
-                    r["etype"] = "zara-text-final"
+                    r["etype"] = "mind-text-final"
                 elif stop == "tool_use":
-                    r["etype"] = "zara-text-narration"
+                    r["etype"] = "mind-text-narration"
                 else:
                     r["etype"] = "other"
             else:
@@ -1733,7 +1746,7 @@ def _build_events_core(tev, msrc):
                 ev["tool"] = r["tool"]
             if r.get("images"):
                 ev["images"] = r["images"]
-            if r["etype"] == "zara-thinking":
+            if r["etype"] == "mind-thinking":
                 ev["weight_basis"] = r.get("thinking_weight")
             if not r["wire"]:
                 ev["wire"] = False
@@ -1968,7 +1981,7 @@ def compose_window(core, arch):
         if orig > 0 and budget > 0:
             factor = budget / orig
     think_orig = sum(r.get("tokens", 0) or 0 for r in d["chain"] if in_win(r["seq"]) and carried(r["seq"])
-                     and r.get("etype") == "zara-thinking" and not r["private"])
+                     and r.get("etype") == "mind-thinking" and not r["private"])
 
     def wtok(r_or_e, seq):
         t = r_or_e.get("tokens")
@@ -1990,7 +2003,7 @@ def compose_window(core, arch):
             lay["tokens_before_curation"] = e["tokens"]
             lay["tokens"] = _r1(wtok(e, e["seq"]))
             lay["provenance"] = "estimate:share-of-anchor"
-        if inj_seq is not None and e["type"] == "zara-thinking" and e["seq"] < inj_seq:
+        if inj_seq is not None and e["type"] == "mind-thinking" and e["seq"] < inj_seq:
             lay["before_injection"] = True
         layers.append(lay)
     lim = latest["first"] if latest else None
@@ -2265,21 +2278,21 @@ def build_voice(tev, msrc):
                   "question_rate = sentences ending '?' / sentences. valid=false under %d words."
                   % (MATTR_W, VOICE_MIN_WORDS),
         "registers": {
-            "zara-final": "zara-text-final (text in a call that ended end_turn)",
-            "zara-narration": "zara-text-narration (text in a call that ended tool_use)",
-            "lupo-terminal": "user-lupo-terminal",
-            "lupo-web": "user-lupo-web (text after the web-bridge marker)",
+            "mind-final": "mind-text-final (text in a call that ended end_turn)",
+            "mind-narration": "mind-text-narration (text in a call that ended tool_use)",
+            "human-terminal": "human-terminal",
+            "human-web": "human-web (text after the web-bridge marker)",
         },
         "never_pooled": "registers are separate series; never average across them (D-06)",
         "other_minds": "not shown (D-01: opt-in)",
-        "points": {"zara-final": [], "zara-narration": [], "lupo-terminal": [], "lupo-web": []},
+        "points": {"mind-final": [], "mind-narration": [], "human-terminal": [], "human-web": []},
         "seams": [],
     })
     if core is None:
         return out
     d, events = core["d"], core["events"]
-    reg = {"zara-text-final": "zara-final", "zara-text-narration": "zara-narration",
-           "user-lupo-terminal": "lupo-terminal", "user-lupo-web": "lupo-web"}
+    reg = {"mind-text-final": "mind-final", "mind-text-narration": "mind-narration",
+           "human-terminal": "human-terminal", "human-web": "human-web"}
     by_seq = {r["seq"]: r for r in d["chain"]}
     for e in events:
         rg = reg.get(e["type"])
@@ -2363,12 +2376,70 @@ KNOWN_HEALTH_KEYS = {
 }
 
 
-def build_meta(cfg, msrc, wsrc, health):
+def read_identity(cfg):
+    """v0.4: who this page is about, as config. Glyph and colour come from flags/env, else from the
+    mind's web-mirror profile (~/.claude-mirror/profile.json), else blank. The profile's state is
+    named apart (ok / absent / unreadable / not_configured) and never treated as broken."""
+    prof = {"path": cfg.profile or None}
+    pdata = {}
+    if not cfg.profile:
+        prof["state"] = "not_configured"
+    else:
+        try:
+            with open(cfg.profile, "rb") as f:
+                raw = json.loads(f.read(65536))
+            pdata = raw if isinstance(raw, dict) else {}
+            prof["state"] = "ok"
+        except FileNotFoundError:
+            prof["state"] = "absent"
+        except (OSError, ValueError) as e:
+            prof["state"] = "unreadable"
+            prof["error"] = type(e).__name__
+    def clean(v, n):
+        return v.strip()[:n] if isinstance(v, str) and v.strip() else None
+    hexc = lambda v: v if v and re.match(r"^#[0-9A-Fa-f]{3}([0-9A-Fa-f]{3})?$", v) else None
+    flag_color = hexc(clean(cfg.color, 16))     # only a hex colour reaches the page's CSS
+    color = flag_color or hexc(clean(pdata.get("color"), 16))
+    glyph = clean(cfg.glyph, 8) or clean(pdata.get("glyph"), 8)
+    return {
+        "mind": cfg.mind,
+        "mind_label": cfg.mind_label,
+        "glyph": glyph,
+        "color": color,
+        "glyph_source": "flag/env" if clean(cfg.glyph, 8) else ("profile" if glyph else None),
+        "color_source": "flag/env" if flag_color else ("profile" if color else None),
+        "human": cfg.human,
+        "web_mark": HUMAN_WEB_MARK,
+        "human_match": HUMAN_MATCH,
+        "profile": prof,
+    }
+
+
+def context_now(tev):
+    """The latest exact main-chain reading (the same number /events and /window call latest_reading),
+    for the shell's battery. Uses the cached derivation; no new parse."""
+    if not tev.path:
+        return {"state": "not_configured"}
+    try:
+        with tev.view_lock:
+            st, d = tev.derive()
+    except Exception as e:  # never echo data
+        return {"state": "error", "error": type(e).__name__}
+    if d is None or not d.get("readings"):
+        return {"state": (st or {}).get("state") or "no_reading"}
+    r = d["readings"][-1]
+    return {"state": "ok", "t": r["ts"], "ctx": r["ctx"], "seq": r["first"], "model": r["model"],
+            "basis": "latest exact main-chain reading in the transcript (input + cache_creation + cache_read)"}
+
+
+def build_meta(cfg, msrc, wsrc, health, tev=None):
     m = msrc.load()
     h = health.get()
     meta = {
         "schema": SCHEMA, "server_version": SERVER_VERSION, "generated_at": time.time(),
         "mind": cfg.mind,
+        "identity": read_identity(cfg),
+        "type_aliases": dict(LEGACY_IDS),
         "sources": {
             "metrics": {k: m.get(k) for k in ("state", "path", "bytes", "mtime", "torn_last_line", "error")},
             "transcript": {"configured": bool(cfg.transcript)},
@@ -2418,6 +2489,8 @@ def build_meta(cfg, msrc, wsrc, health):
             meta["sources"]["transcript"]["state"] = "absent"
         except OSError as e:
             meta["sources"]["transcript"].update({"state": "unreadable", "error": type(e).__name__})
+    if tev is not None:
+        meta["context"] = context_now(tev)
     return meta
 
 
@@ -2495,7 +2568,7 @@ def make_handler(cfg, msrc, wsrc, health, tev, asrc):
                         body = f.read()
                     return self._send(200, body, "text/html; charset=utf-8")
                 if u.path == "/api/v1/meta":
-                    return self._json(build_meta(cfg, msrc, wsrc, health))
+                    return self._json(build_meta(cfg, msrc, wsrc, health, tev))
                 if u.path == "/api/v1/series":
                     m = msrc.load()
                     if m.get("state") != "ok":
@@ -2565,6 +2638,7 @@ def make_handler(cfg, msrc, wsrc, health, tev, asrc):
 
 
 def main(argv=None):
+    global HUMAN_WEB_MARK, HUMAN_MATCH
     ap = argparse.ArgumentParser(description="Ferry P1, corrected: per-mind context-over-time page (read-only).")
     ap.add_argument("--data-dir", default=os.path.expanduser("~/ferry-data"))
     ap.add_argument("--transcript", default=None,
@@ -2574,7 +2648,25 @@ def main(argv=None):
     ap.add_argument("--port", type=int, default=22062)
     ap.add_argument("--window", type=int, default=1000000,
                     help="DECLARED model window, drawn as 'declared, not measured' (default 1,000,000 for opus[1m])")
-    ap.add_argument("--mind", default=None, help="name shown on the page (default: unix user)")
+    env = os.environ.get
+    ap.add_argument("--mind", default=env("FERRY_UI_MIND"),
+                    help="the mind's full name (env FERRY_UI_MIND; default: unix user)")
+    ap.add_argument("--mind-label", default=env("FERRY_UI_MIND_LABEL"),
+                    help="short name in labels (env FERRY_UI_MIND_LABEL; default: --mind without a -xxxx suffix)")
+    ap.add_argument("--glyph", default=env("FERRY_UI_GLYPH"),
+                    help="the mind's mark (env FERRY_UI_GLYPH; default: from --profile)")
+    ap.add_argument("--color", default=env("FERRY_UI_COLOR"),
+                    help="the mark's colour, #hex (env FERRY_UI_COLOR; default: from --profile)")
+    ap.add_argument("--profile", default=env("FERRY_UI_PROFILE", os.path.expanduser("~/.claude-mirror/profile.json")),
+                    help="web-mirror profile with glyph and color (env FERRY_UI_PROFILE; '' = none)")
+    ap.add_argument("--human", default=env("FERRY_UI_HUMAN", "Lupo"),
+                    help="the human's name (env FERRY_UI_HUMAN; default Lupo)")
+    ap.add_argument("--web-mark", default=env("FERRY_UI_WEB_MARK"),
+                    help="marker that makes a peer message the human's, via the web bridge "
+                         "(env FERRY_UI_WEB_MARK; default '[<human>@web via web-bridge]')")
+    ap.add_argument("--human-match", default=env("FERRY_UI_HUMAN_MATCH"),
+                    help="a doorbell whose from= contains this (case-insensitive) is the human's "
+                         "(env FERRY_UI_HUMAN_MATCH; default: --human, lower-cased)")
     ap.add_argument("--allow-remote", action="store_true",
                     help="permit a non-loopback --bind (the page serves this mind's context sizes)")
     ap.add_argument("--quiet", action="store_true")
@@ -2584,6 +2676,10 @@ def main(argv=None):
             cfg.mind = pwd.getpwuid(os.getuid()).pw_name
         except KeyError:
             cfg.mind = "this mind"
+    if not cfg.mind_label:
+        cfg.mind_label = re.sub(r"-[0-9a-f]{4}$", "", cfg.mind) or cfg.mind
+    HUMAN_WEB_MARK = cfg.web_mark if cfg.web_mark is not None else "[%s@web via web-bridge]" % cfg.human
+    HUMAN_MATCH = (cfg.human_match or cfg.human or "").strip().lower()
     try:
         loop = ipaddress.ip_address(cfg.bind).is_loopback
     except ValueError:

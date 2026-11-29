@@ -1,11 +1,11 @@
-// Context Observatory v0.3 — shared module (common.js)
+// Context Observatory v0.4 — shared module (common.js)
 // Native ES module. No build step, no CDN, no external libraries.
 // Everything every tab needs: fetch with schema check, theme tokens, the ONE
 // type -> colour map, number formatting, a tiny SVG chart toolkit, the
 // Explain-mode registry, and the proposal composer (D-03).
 // SHELL.md documents every export. Change an export = change SHELL.md.
 
-export const UI_VERSION = "0.3.2";
+export const UI_VERSION = "0.4.0";
 
 /* =========================================================================
    1. Fetch with schema check (Cairn's canary)
@@ -168,9 +168,11 @@ export const tagHyp = (what = "no noise floor measured yet") => `<span class="ta
 //   light #58a6f0,#c2410c,#13a372,#ecbc00,#e8509f,#231a63  normal-vision worst 18.4 PASS,
 //         CVD worst ΔE 5.4 (deutan, magenta<->aqua) FAIL -> SECONDARY ENCODING REQUIRED in
 //         light mode: legend + direct labels + tooltip. Never colour alone.
+// v0.4: the mind and the human are "mind" and "human" (names are config: the labels are filled in
+// from /api/v1/meta identity by applyNames(); see section 8). Never write a name into a tab.
 export const FAMILIES = {
-  zara:    { label: "Zara (her own words and thinking)", short: "Zara",   dark: "#c4b5fd", light: "#231a63" },
-  lupo:    { label: "Lupo",                              short: "Lupo",   dark: "#3987e5", light: "#58a6f0" },
+  mind:    { label: "The mind (her own words and thinking)", short: "Mind", dark: "#c4b5fd", light: "#231a63" },
+  human:   { label: "The human",                       short: "Human",  dark: "#3987e5", light: "#58a6f0" },
   others:  { label: "Other minds and messages",          short: "Others", dark: "#d95926", light: "#c2410c" },
   tools:   { label: "Tools (calls and results)",         short: "Tools",  dark: "#199e70", light: "#13a372" },
   system:  { label: "System and harness",                short: "System", dark: "#f0c000", light: "#ecbc00" },
@@ -178,13 +180,13 @@ export const FAMILIES = {
   other:   { label: "Other / unclassified",              short: "Other",  dark: "#8a8f98", light: "#7a7f88" },
   private: { label: "Private (D-01): size only, never content", short: "Private", dark: "#4a4d52", light: "#b9bcc2" },
 };
-export const FAMILY_ORDER = ["zara", "lupo", "others", "tools", "system", "ferry", "other", "private"];
+export const FAMILY_ORDER = ["mind", "human", "others", "tools", "system", "ferry", "other", "private"];
 
 // Event types from the spec's /api/v1/events list. alpha separates registers
 // inside one family (e.g. Zara final vs narration vs thinking) WITHOUT a new hue.
 export const TYPES = {
-  "user-lupo-terminal":  { family: "lupo",   label: "Lupo, terminal",            alpha: 1 },
-  "user-lupo-web":       { family: "lupo",   label: "Lupo, web bridge",          alpha: 0.7 },
+  "human-terminal":      { family: "human",  label: "Human, terminal",           alpha: 1 },
+  "human-web":           { family: "human",  label: "Human, web bridge",         alpha: 0.7 },
   "doorbell":            { family: "others", label: "Doorbell (HACS channel)",   alpha: 0.6 },
   "peer":                { family: "others", label: "Peer message",              alpha: 1 },
   "hacs-message-read":   { family: "others", label: "HACS message read",         alpha: 0.8 },
@@ -192,17 +194,30 @@ export const TYPES = {
   "agent-return":        { family: "others", label: "Agent / workflow return",   alpha: 0.7 },
   "system":              { family: "system", label: "System / reminder",         alpha: 1 },
   "compact-summary":     { family: "system", label: "Compaction summary",        alpha: 0.7 },
-  "zara-text-final":     { family: "zara",   label: "Zara, final text",          alpha: 1 },
-  "zara-text-narration": { family: "zara",   label: "Zara, narration",           alpha: 0.7 },
-  "zara-thinking":       { family: "zara",   label: "Zara, thinking",            alpha: 0.6 },   // .45 read as private grey on black
+  "mind-text-final":     { family: "mind",   label: "Mind, final text",          alpha: 1 },
+  "mind-text-narration": { family: "mind",   label: "Mind, narration",           alpha: 0.7 },
+  "mind-thinking":       { family: "mind",   label: "Mind, thinking",            alpha: 0.6 },   // .45 read as private grey on black
   "tool-call":           { family: "tools",  label: "Tool call",                 alpha: 0.65 },
   "tool-result":         { family: "tools",  label: "Tool result",               alpha: 1 },
   "ferry-index":         { family: "ferry",  label: "Carried by Ferry: index of what was yeeted", alpha: 1 },
   "other":               { family: "other",  label: "Other",                     alpha: 1 },
   "private":             { family: "private", label: "Private (D-01)",           alpha: 1 },
 };
-// Speakers (Now's "who put it there") map onto the same families.
-export const SPEAKERS = { zara: "zara", lupo: "lupo", "other-minds": "others", others: "others", tools: "tools", system: "system", ferry: "ferry" };
+// Speakers (Now's "who put it there") map onto the same families. zara/lupo: v0.3 ids, kept one version.
+export const SPEAKERS = { mind: "mind", human: "human", zara: "mind", lupo: "human", "other-minds": "others", others: "others", tools: "tools", system: "system", ferry: "ferry" };
+
+/**
+ * ID_ALIASES: v0.3 type / register / speaker ids -> v0.4 ids. A v0.3.2 server (still running somewhere)
+ * sends the old ids; the page reads both for ONE version (remove in v0.5). The v0.4 server publishes the
+ * same table as /api/v1/meta type_aliases. canonId(id) -> the v0.4 id ("tool-call:X" keeps its suffix).
+ */
+export const ID_ALIASES = {
+  "user-lupo-terminal": "human-terminal", "user-lupo-web": "human-web",
+  "zara-text-final": "mind-text-final", "zara-text-narration": "mind-text-narration", "zara-thinking": "mind-thinking",
+  "zara-final": "mind-final", "zara-narration": "mind-narration", "lupo-terminal": "human-terminal", "lupo-web": "human-web",
+  zara: "mind", lupo: "human",
+};
+export const canonId = id => (id === null || id === undefined ? id : (ID_ALIASES[id] || id));
 
 /**
  * typeInfo(type, {private}) -> {type, base, family, label, alpha, color, colorVar}
@@ -212,7 +227,8 @@ export const SPEAKERS = { zara: "zara", lupo: "lupo", "other-minds": "others", o
  */
 export function typeInfo(type, opts = {}) {
   const t = String(type || "other");
-  const [base, sub] = t.includes(":") ? [t.slice(0, t.indexOf(":")), t.slice(t.indexOf(":") + 1)] : [t, null];
+  let [base, sub] = t.includes(":") ? [t.slice(0, t.indexOf(":")), t.slice(t.indexOf(":") + 1)] : [t, null];
+  base = canonId(base);
   const def = opts.private ? TYPES.private : (TYPES[base] || TYPES.other);
   const label = (!opts.private && sub) ? `${def.label}: ${sub}` : (TYPES[base] || opts.private ? def.label : `Other (${t})`);
   return { type: t, base, family: def.family, label, alpha: def.alpha,
@@ -457,12 +473,13 @@ export function createLabelPlacer({ x0, x1, rows = 2, gap = 8, align = "centre" 
 }
 
 /**
- * hLine(g, y, value, {x1, x2, color, dash, label, labelSide, width}) — a horizontal
+ * hLine(g, y, value, {x1, x2, color, dash, label, labelSide, width=weights().seam}) — a horizontal
  * marker (trigger, target, window). The label sits ABOVE the line at the left
  * (labelSide "left") or right; it gets a surface-coloured halo so it stays legible.
  * Returns {line, text}. Lines outside the y-range are not drawn (returns null).
  */
-export function hLine(g, y, value, { x1, x2, color = "var(--muted)", dash = "6 3", label = null, labelSide = "left", width = 1.25, below = false } = {}) {
+export function hLine(g, y, value, { x1, x2, color = "var(--muted)", dash = "6 3", label = null, labelSide = "left", width = null, below = false } = {}) {
+  if (width === null) width = weights().seam;
   if (value === null || value === undefined || !isFinite(value)) return null;
   const py = y(value), [ra, rb] = y.range();
   if (py < Math.min(ra, rb) - 0.5 || py > Math.max(ra, rb) + 0.5) return null;
@@ -475,7 +492,8 @@ export function hLine(g, y, value, { x1, x2, color = "var(--muted)", dash = "6 3
   return { line, text };
 }
 /** vLine(g, x, value, {y1, y2, color, dash, label, width}) — vertical seam (curation, model change). */
-export function vLine(g, x, value, { y1, y2, color = "var(--muted)", dash = null, label = null, width = 1.25 } = {}) {
+export function vLine(g, x, value, { y1, y2, color = "var(--muted)", dash = null, label = null, width = null } = {}) {
+  if (width === null) width = weights().seam;
   const px = x(value), [ra, rb] = x.range();
   if (px < Math.min(ra, rb) - 0.5 || px > Math.max(ra, rb) + 0.5) return null;
   const line = svgEl("line", { x1: px, x2: px, y1, y2, "stroke-dasharray": dash, "stroke-width": width, style: { stroke: color } }, g);
@@ -523,114 +541,184 @@ export function createTooltip(container) {
 }
 
 /**
- * zoomPan(el, opts) — wheel/drag/pinch zoom+pan on ONE axis (x by default).
+ * gestures(el, h) — THE shared touch/mouse helper (v0.4). Every chart surface uses it, directly or
+ * through zoomPan(). Pointer events; one gesture = one set of pointers (it restarts when a finger is
+ * added or lifted, so the consumer re-snapshots its state in h.start).
+ *   h.oneFinger : touch one-finger drag axis: "x" (default: horizontal pans, vertical scrolls the PAGE),
+ *                 "y", "xy" (the chart takes every drag), or "none" (one finger only taps/scrolls).
+ *                 Sets el's touch-action: x -> pan-y, y -> pan-x, xy -> none, none -> pan-x pan-y.
+ *   h.start(g)  : a gesture (re)started. g = {n, x0, y0, pointerType} (x0,y0 relative to el)
+ *   h.move(g)   : g = {n, dx, dy, scale, x0, y0, x, y, pointerType}. dx/dy = centroid movement in px
+ *                 since start; scale = finger distance now / at start (1 for one pointer); x/y = centroid
+ *                 now, relative to el. Called once per pointermove frame.
+ *   h.end()     : all pointers up.
+ *   h.wheel(ev) : optional; the raw wheel event (desktop), already preventDefault-ed.
+ * Two fingers on the surface never scroll or zoom the PAGE (touchmove is cancelled while >= 2 touches);
+ * one finger outside the oneFinger axis is left to the browser, so the page still scrolls. A drag of
+ * more than 5 px swallows the click that follows it, so tap-to-select still works.
+ * Returns {destroy()}.
+ */
+export function gestures(el, h = {}) {
+  const one = h.oneFinger || "x";
+  el.style.touchAction = one === "x" ? "pan-y" : one === "y" ? "pan-x" : one === "xy" ? "none" : "pan-x pan-y";
+  const pts = new Map();
+  let g0 = null, moved = 0, swallow = false, lockedOut = false, live = false;
+  const rel = () => el.getBoundingClientRect();
+  const centroid = () => { let x = 0, y = 0; for (const p of pts.values()) { x += p.x; y += p.y; } return { x: x / pts.size, y: y / pts.size }; };
+  const spread = () => { if (pts.size < 2) return 0; const [a, b] = [...pts.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+  const restart = (pt) => {
+    if (!pts.size) { g0 = null; if (live) { live = false; h.end && h.end(); } return; }
+    const c = centroid(), r = rel();
+    g0 = { c, d: spread(), pt };
+    lockedOut = false;
+    live = true;
+    h.start && h.start({ n: pts.size, x0: c.x - r.left, y0: c.y - r.top, pointerType: pt });
+  };
+  const onDown = ev => {
+    if (ev.pointerType === "mouse" && ev.button !== 0) return;
+    // a primary pointer means no other finger is down: anything left in pts is stale, drop it
+    if (ev.isPrimary && pts.size) { pts.clear(); if (live) { live = false; h.end && h.end(); } }
+    pts.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    if (pts.size === 1) { moved = 0; swallow = false; }
+    restart(ev.pointerType);
+  };
+  const onMove = ev => {
+    if (!pts.has(ev.pointerId) || !g0) return;
+    pts.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    const c = centroid(), r = rel();
+    const dx = c.x - g0.c.x, dy = c.y - g0.c.y;
+    moved = Math.max(moved, Math.abs(dx), Math.abs(dy));
+    if (pts.size === 1 && ev.pointerType === "touch") {
+      // one finger on its non-chart axis belongs to the page: hand it over, once decided
+      if (lockedOut) return;
+      if (moved >= 6 && ((one === "x" && Math.abs(dy) > Math.abs(dx)) || (one === "y" && Math.abs(dx) > Math.abs(dy)) || one === "none")) { lockedOut = true; return; }
+      if (moved < 6) return;
+    }
+    const d = spread();
+    if (moved > 5) swallow = true;
+    h.move && h.move({ n: pts.size, dx, dy, scale: g0.d > 8 && d > 8 ? d / g0.d : 1,
+      x0: g0.c.x - r.left, y0: g0.c.y - r.top, x: c.x - r.left, y: c.y - r.top, pointerType: ev.pointerType });
+  };
+  const onUp = ev => { if (!pts.has(ev.pointerId)) return; pts.delete(ev.pointerId); restart(ev.pointerType); };
+  const onClick = ev => { if (swallow) { ev.stopImmediatePropagation(); ev.preventDefault(); swallow = false; } };
+  // Touch events only to keep two-finger gestures away from the browser (pointer events do the work).
+  const onTouch = ev => { if (ev.touches && ev.touches.length >= 2 && ev.cancelable) ev.preventDefault(); };
+  const onWheel = ev => { if (!h.wheel) return; ev.preventDefault(); h.wheel(ev); };
+  el.addEventListener("pointerdown", onDown);
+  el.addEventListener("click", onClick, true);
+  el.addEventListener("touchstart", onTouch, { passive: false });
+  el.addEventListener("touchmove", onTouch, { passive: false });
+  el.addEventListener("wheel", onWheel, { passive: false });
+  // v0.4 integration: EVERY tracked pointer (mouse, pen, touch) is followed on the window, in the capture
+  // phase, until it is released. A finger's implicit capture dies with its node when a chart redraws its
+  // SVG mid-gesture; listening only on el then missed that finger's pointerup (it lifted off the chart),
+  // left a stale pointer in pts and made the next pinch dead (found on Yeeted's strip). Not
+  // setPointerCapture: that would retarget the click to el and break tap-to-select on the marks.
+  const winMove = ev => { if (pts.has(ev.pointerId)) onMove(ev); };
+  const winUp = ev => { if (pts.has(ev.pointerId)) onUp(ev); };
+  window.addEventListener("pointermove", winMove, true);
+  window.addEventListener("pointerup", winUp, true);
+  window.addEventListener("pointercancel", winUp, true);
+  return {
+    destroy() {
+      el.removeEventListener("pointerdown", onDown);
+      el.removeEventListener("click", onClick, true);
+      el.removeEventListener("touchstart", onTouch); el.removeEventListener("touchmove", onTouch);
+      el.removeEventListener("wheel", onWheel);
+      window.removeEventListener("pointermove", winMove, true); window.removeEventListener("pointerup", winUp, true);
+      window.removeEventListener("pointercancel", winUp, true);
+    },
+  };
+}
+
+/**
+ * zoomPan(el, opts) — domain zoom + pan on a chart, built on gestures(). Same API as v0.3, plus opts.y.
  *   opts.get()        -> [d0, d1] current domain
  *   opts.set([d0,d1]) -> apply it and redraw (called on every gesture frame)
- *   opts.plot()       -> {left, width} of the plot area in px RELATIVE to el (default: whole el)
+ *   opts.plot()       -> {left, width} (or {top, height} for axis "y") of the plot area, px RELATIVE to el
  *   opts.bounds       -> [min, max] (or a function returning it): the domain never leaves it
  *   opts.minSpan      -> smallest span allowed (domain units)
- *   opts.axis         -> "x" (default) or "y" (uses clientY / top / height; up = larger)
- * Desktop: wheel zooms around the cursor (shift+wheel or horizontal wheel pans), drag pans.
- * Touch: one-finger HORIZONTAL drag pans (vertical scrolls the page: el gets
- * touch-action:pan-y), two-finger pinch zooms. A drag of >5px swallows the
- * following click, so tap-to-select still works.
- * Returns {reset(), destroy()}. reset() sets the domain to bounds.
+ *   opts.axis         -> "x" (default) or "y" (up = larger)
+ *   opts.y            -> OPTIONAL second axis for an x chart: {get, set, bounds, minSpan, plot() -> {top,height},
+ *                        zoom: false, mouse: true}. A two-finger VERTICAL drag then pans y (mouse: false = a
+ *                        mouse drag does not move y).
+ * Two fingers decide once per gesture, after 12 px or a 8% change in spread (fix round, goldfish #7):
+ *   pinch or mostly-horizontal drag -> zoom + pan x (as before);
+ *   mostly-vertical drag (|dy| > 2|dx|, spread steady) -> pan y when opts.y is given, else it scrolls the
+ *   PAGE, so "two fingers up/down" is never a dead gesture on an x-only chart.
+ *   opts.oneFinger    -> override gestures()' oneFinger (default: the main axis)
+ * Desktop: wheel zooms around the cursor (shift+wheel / horizontal wheel pans), drag pans.
+ * Touch: one-finger drag along the axis pans (across it scrolls the page); two-finger pinch zooms around
+ * the fingers' midpoint and two-finger drag pans, both at once; the page never pinch-zooms here.
+ * Returns {reset(), zoom(k, f=0.5), pan(frac), destroy()}. reset() sets the domain to bounds.
  */
 export function zoomPan(el, opts) {
   const axis = opts.axis || "x";
-  const bounds = () => (typeof opts.bounds === "function" ? opts.bounds() : opts.bounds) || opts.get();
-  const plot = () => (opts.plot ? opts.plot() : (axis === "x" ? { left: 0, width: el.clientWidth } : { top: 0, height: el.clientHeight }));
-  const pos = (ev) => {
-    const r = el.getBoundingClientRect(), p = plot();
-    if (axis === "x") return ((ev.clientX - r.left) - p.left) / (p.width || 1);
-    return 1 - ((ev.clientY - r.top) - p.top) / (p.height || 1);
+  const mk = (o, ax) => {
+    const bounds = () => (typeof o.bounds === "function" ? o.bounds() : o.bounds) || o.get();
+    const plot = () => (o.plot ? o.plot() : (ax === "x" ? { left: 0, width: el.clientWidth } : { top: 0, height: el.clientHeight }));
+    const size = () => { const p = plot(); return (ax === "x" ? p.width : p.height) || 1; };
+    const frac = (px) => { const p = plot(); return ax === "x" ? (px - p.left) / (p.width || 1) : 1 - (px - p.top) / (p.height || 1); };
+    const clampDom = ([a, b]) => {
+      const [lo, hi] = bounds(), full = hi - lo;
+      const span = Math.min(full, Math.max(o.minSpan || full / 1e4, b - a));
+      const c = (a + b) / 2;
+      a = c - span / 2; b = c + span / 2;
+      if (a < lo) { b += lo - a; a = lo; }
+      if (b > hi) { a -= b - hi; b = hi; }
+      return [Math.max(lo, a), Math.min(hi, b)];
+    };
+    return { o, ax, bounds, size, frac, clampDom };
   };
-  const clampDom = ([a, b]) => {
-    const [lo, hi] = bounds(), full = hi - lo;
-    let span = Math.min(full, Math.max(opts.minSpan || full / 1e4, b - a));
-    let c = (a + b) / 2;
-    a = c - span / 2; b = c + span / 2;
-    if (a < lo) { b += lo - a; a = lo; }
-    if (b > hi) { a -= b - hi; b = hi; }
-    return [Math.max(lo, a), Math.min(hi, b)];
+  const A = mk(opts, axis), B = opts.y && axis === "x" ? mk(opts.y, "y") : null;
+  const zoomAt = (S, f, k) => { const [a, b] = S.o.get(), at = a + f * (b - a); S.o.set(S.clampDom([at - (at - a) * k, at + (b - at) * k])); };
+  const panBy = (S, fr) => { const [a, b] = S.o.get(), d = fr * (b - a); S.o.set(S.clampDom([a - d, b - d])); };
+  let s0 = null;
+  const step = (S, dom, along, at0, at1, k) => {
+    // anchor: the domain value under the start centroid stays under the current centroid
+    const [a0, b0] = dom, span0 = b0 - a0, span1 = span0 / k;
+    const f0 = S.frac(at0), f1 = S.frac(at1);
+    const v = a0 + f0 * span0;
+    S.o.set(S.clampDom([v - f1 * span1, v - f1 * span1 + span1]));
   };
-  const zoomAt = (f, k) => { // f = fraction along axis, k = factor (<1 zooms in)
-    const [a, b] = opts.get(), at = a + f * (b - a);
-    opts.set(clampDom([at - (at - a) * k, at + (b - at) * k]));
-  };
-  const panBy = (frac) => { const [a, b] = opts.get(), d = frac * (b - a); opts.set(clampDom([a - d, b - d])); };
-
-  const onWheel = (ev) => {
-    if (Math.abs(ev.deltaX) > Math.abs(ev.deltaY) || ev.shiftKey) {
-      ev.preventDefault();
-      const w = axis === "x" ? (plot().width || 1) : (plot().height || 1);
-      panBy(-(ev.deltaX || ev.deltaY) / w);
-      return;
-    }
-    ev.preventDefault();
-    zoomAt(Math.min(1, Math.max(0, pos(ev))), Math.pow(1.0018, ev.deltaY));
-  };
-  const pts = new Map();
-  let start = null, moved = 0, swallow = false;
-  const onDown = (ev) => {
-    if (ev.button !== undefined && ev.button !== 0 && ev.pointerType === "mouse") return;
-    pts.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-    start = { dom: opts.get(), pts: new Map([...pts].map(([k, v]) => [k, { ...v }])) };
-    moved = 0;
-  };
-  const onMove = (ev) => {
-    if (!pts.has(ev.pointerId) || !start) return;
-    pts.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-    const p = plot(), size = (axis === "x" ? p.width : p.height) || 1;
-    const [a0, b0] = start.dom;
-    if (pts.size === 1 && start.pts.size === 1) {
-      const s0 = [...start.pts.values()][0], c = [...pts.values()][0];
-      const dx = c.x - s0.x, dy = c.y - s0.y;
-      const d = axis === "x" ? dx : -dy;
-      moved = Math.max(moved, Math.abs(dx), Math.abs(dy));
-      if (axis === "x" && ev.pointerType === "touch" && Math.abs(dy) > Math.abs(dx) && moved < 12) return; // page scroll
-      const span = b0 - a0, shift = d / size * span;
-      opts.set(clampDom([a0 - shift, b0 - shift]));
-    } else if (pts.size >= 2 && start.pts.size >= 2) {
-      const [s1, s2] = [...start.pts.values()], [c1, c2] = [...pts.values()];
-      const k = axis === "x" ? "x" : "y";
-      const d0 = Math.abs(s1[k] - s2[k]) || 1, d1 = Math.abs(c1[k] - c2[k]) || 1;
-      const r = el.getBoundingClientRect();
-      const mid0 = ((s1[k] + s2[k]) / 2 - (axis === "x" ? r.left + p.left : r.top + p.top)) / size;
-      const mid1 = ((c1[k] + c2[k]) / 2 - (axis === "x" ? r.left + p.left : r.top + p.top)) / size;
-      const f0 = axis === "x" ? mid0 : 1 - mid0, f1 = axis === "x" ? mid1 : 1 - mid1;
-      const span0 = b0 - a0, span1 = span0 * d0 / d1;
-      const at = a0 + f0 * span0;
-      moved = 99;
-      opts.set(clampDom([at - f1 * span1, at - f1 * span1 + span1]));
-    }
-    if (moved > 5) swallow = true;
-  };
-  const onUp = (ev) => {
-    pts.delete(ev.pointerId);
-    start = pts.size ? { dom: opts.get(), pts: new Map([...pts].map(([k, v]) => [k, { ...v }])) } : null;
-  };
-  const onClick = (ev) => { if (swallow) { ev.stopImmediatePropagation(); ev.preventDefault(); swallow = false; } };
-  el.style.touchAction = axis === "x" ? "pan-y" : "pan-x";
-  el.addEventListener("wheel", onWheel, { passive: false });
-  el.addEventListener("pointerdown", onDown);
-  el.addEventListener("pointermove", onMove);
-  el.addEventListener("pointerup", onUp);
-  el.addEventListener("pointercancel", onUp);
-  el.addEventListener("pointerleave", onUp);
-  el.addEventListener("click", onClick, true);
-  return {
-    reset() { opts.set(clampDom(bounds())); },
-    zoom(k, f = 0.5) { zoomAt(f, k); },
-    destroy() {
-      el.removeEventListener("wheel", onWheel);
-      el.removeEventListener("pointerdown", onDown);
-      el.removeEventListener("pointermove", onMove);
-      el.removeEventListener("pointerup", onUp);
-      el.removeEventListener("pointercancel", onUp);
-      el.removeEventListener("pointerleave", onUp);
-      el.removeEventListener("click", onClick, true);
+  const g = gestures(el, {
+    oneFinger: opts.oneFinger || axis,
+    start() { s0 = { a: A.o.get().slice(), b: B ? B.o.get().slice() : null, mode: null, lastDy: 0 }; },
+    move(m) {
+      if (!s0) return;
+      if (m.n >= 2 && A.ax === "x") {
+        if (!s0.mode) {
+          const adx = Math.abs(m.dx), ady = Math.abs(m.dy), ds = Math.abs(m.scale - 1);
+          if (ds >= 0.08 || adx >= 12) s0.mode = "x";
+          else if (ady >= 12) s0.mode = ady > 2 * adx ? "v" : "x";
+          else return;
+          s0.lastDy = m.dy;
+        }
+        if (s0.mode === "v") {
+          if (B) step(B, s0.b, "y", m.y0, m.y, 1);
+          else { window.scrollBy(0, -(m.dy - s0.lastDy)); s0.lastDy = m.dy; }
+          return;
+        }
+      }
+      const k = m.n >= 2 ? Math.max(0.05, Math.min(20, m.scale)) : 1;
+      const ax = A.ax === "x" ? [m.x0, m.x] : [m.y0, m.y];
+      step(A, s0.a, A.ax, ax[0], ax[1], k);
+      if (B && m.n >= 2 && B.o.zoom) step(B, s0.b, "y", m.y0, m.y0, k);
+      if (B && m.n === 1 && m.pointerType === "mouse" && B.o.mouse !== false) step(B, s0.b, "y", m.y0, m.y, 1);
     },
+    end() { s0 = null; },
+    wheel(ev) {
+      const r = el.getBoundingClientRect();
+      if (Math.abs(ev.deltaX) > Math.abs(ev.deltaY) || ev.shiftKey) { panBy(A, -(ev.deltaX || ev.deltaY) / A.size()); return; }
+      const px = A.ax === "x" ? ev.clientX - r.left : ev.clientY - r.top;
+      zoomAt(A, Math.min(1, Math.max(0, A.frac(px))), Math.pow(1.0018, ev.deltaY));
+    },
+  });
+  return {
+    reset() { A.o.set(A.clampDom(A.bounds())); if (B) B.o.set(B.clampDom(B.bounds())); },
+    zoom(k, f = 0.5) { zoomAt(A, f, k); },
+    pan(fr) { panBy(A, fr); },
+    destroy() { g.destroy(); },
   };
 }
 
@@ -839,8 +927,8 @@ export const VOICE_METRICS = {
   modal_density:     { short: "Modals",    long: "Modal verbs per 100 words",                  f: v => v.toFixed(2) },
 };
 export const VOICE_REGISTERS = {
-  "zara-final": "Zara, final text", "zara-narration": "Zara, narration",
-  "lupo-terminal": "Lupo, terminal", "lupo-web": "Lupo, web bridge",
+  "mind-final": "Mind, final text", "mind-narration": "Mind, narration",
+  "human-terminal": "Human, terminal", "human-web": "Human, web bridge",
 };
 /** voiceValue(metric, v): formatted, or a dash for blank. */
 export const voiceValue = (m, v) => (v === null || v === undefined || !isFinite(+v) ? BLANK : VOICE_METRICS[m].f(+v));
@@ -875,12 +963,14 @@ export function axisEvents(g, x, { y, x0, x1, from, to, at, n = null }) {
   const nT = n || Math.max(2, Math.floor((x1 - x0) / 90));
   const vals = x.ticks(nT).map(v => Math.round(v)).filter((v, j, a) => v >= from && v <= to && a.indexOf(v) === j);
   const evs = vals.map(at);
-  const ts = evs.map(e => (e && isFinite(+e.ts) ? +e.ts : null)).filter(t => t !== null);
+  // blank is not zero: a private event has NO time (D-01); +null is 0, which printed "1/1" and stretched the span
+  const tsOf = e => (e && e.ts !== null && e.ts !== undefined && e.ts !== "" && isFinite(+e.ts) ? +e.ts : null);
+  const ts = evs.map(tsOf).filter(t => t !== null);
   const span = ts.length > 1 ? Math.max(...ts) - Math.min(...ts) : 0;
   let lastRight = -Infinity;
   vals.forEach((v, j) => {
     const px = x(v), e = evs[j];
-    const t1 = "#" + (e && e.i !== undefined ? e.i : v), t2 = e && isFinite(+e.ts) ? tShort(+e.ts, span) : "";
+    const t1 = "#" + (e && e.i !== undefined ? e.i : v), t2 = tsOf(e) !== null ? tShort(tsOf(e), span) : "";
     const w = Math.max(textW(t1), textW(t2, 11.5));
     const anchor = px - x0 < w / 2 + 2 ? "start" : x1 - px < w / 2 + 2 ? "end" : "middle";
     const left = anchor === "start" ? px : anchor === "end" ? px - w : px - w / 2;
@@ -935,12 +1025,12 @@ export const Explain = {
  *   events: [{seq, type, tokens, provenance?, ts?, private?, pointer?}]
  *     tokens: number or null; provenance "measured-share" | "estimate:2.7" | …
  *     pointer: the ferry-fetch pointer (for yoink), if known
- *   opts: {requester="Lupo", mind="Zara", headroom: {context, window, trigger}?}
+ *   opts: {requester=names().human, mind=names().mindLabel, headroom: {context, window, trigger}?}
  * Private (D-01) events are listed as "[private, N tokens]", type withheld.
  * Never includes any content: sequence numbers, types, sizes only.
  */
 export function composeProposal(kind, events, opts = {}) {
-  const requester = opts.requester || "Lupo", mind = opts.mind || "Zara";
+  const requester = opts.requester || names().human, mind = opts.mind || names().mindLabel;
   // Archive lines (Yeeted) have a file + line range and no transcript seq: their own composer.
   if (arr(events).length && arr(events).every(e => e.file && e.from !== undefined)) return composeArchiveYoink(events, opts);
   const evs = arr(events).slice().sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
@@ -1000,7 +1090,7 @@ export function fetchCommands(items, cmd = "ferry-fetch") {
  * Pointers and sizes only: no gists, no content. Private lines: "[private, ≈N tokens]", role withheld.
  */
 export function composeArchiveYoink(items, opts = {}) {
-  const requester = opts.requester || "Lupo", h = opts.headroom;
+  const requester = opts.requester || names().human, h = opts.headroom;
   const its = arr(items).slice().sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.from - b.from));
   let total = 0, blank = 0, lines = 0;
   const list = its.map(it => {
@@ -1023,7 +1113,7 @@ export function composeArchiveYoink(items, opts = {}) {
   return out.join("\n");
 }
 /** The one "never acts" line under every composer. */
-export const NEVER_ACTS_HTML = `<p class="co-small co-muted">The page never acts on its own: it composes a message to the mind (D-03), and a person sends it. Lupo decides; the mind agrees or says why not. Carrying it out ${tagReq("F4 tags + F9 control in Ferry")}</p>`;
+export const NEVER_ACTS_HTML = `<p class="co-small co-muted">The page never acts on its own: it composes a message to the mind (D-03), and a person sends it. The person decides; the mind agrees or says why not. Carrying it out ${tagReq("F4 tags + F9 control in Ferry")}</p>`;
 
 /** copyText(text) -> Promise<boolean>. Clipboard API, falling back to a hidden textarea. */
 export async function copyText(text) {
@@ -1103,3 +1193,236 @@ export function openSheet({ title = "", html = "" } = {}) {
   if (typeof d.showModal === "function") d.showModal(); else d.setAttribute("open", "");
   return d;
 }
+
+/* =========================================================================
+   8. v0.4 shell foundation: settings, names, line weight, twisties,
+      battery + Ferry status (+ live favicon). SHELL.md §9 documents each.
+   ========================================================================= */
+
+/** Per-viewer settings (localStorage, every access in try/catch; a blocked store just means defaults). */
+const SETTINGS_KEY = "co-settings";
+const SETTING_DEFAULTS = { explainDefault: false, weight: "chunky", mindName: "", humanName: "" };
+const settingSubs = new Set();
+function readSettings() {
+  let o = {};
+  try { o = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}") || {}; } catch (e) { o = {}; }
+  return { ...SETTING_DEFAULTS, ...(typeof o === "object" ? o : {}) };
+}
+let settingsCache = readSettings();
+export const Settings = {
+  /** get(key) -> value (theme lives in getTheme()/setTheme()). */
+  get: k => settingsCache[k],
+  all: () => ({ ...settingsCache }),
+  /** set(key, value): remembers it (per viewer) and notifies subscribers with (key, value). */
+  set(k, v) {
+    settingsCache = { ...settingsCache, [k]: v };
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settingsCache)); } catch (e) {}
+    if (k === "weight") applyWeight();
+    if (k === "mindName" || k === "humanName") applyNames();
+    settingSubs.forEach(fn => { try { fn(k, v); } catch (e) { console.error(e); } });
+  },
+  subscribe(fn) { settingSubs.add(fn); return () => settingSubs.delete(fn); },
+};
+
+/* ---- line weight: the chunky tokens (Lupo, L-07: "human eyes like the info bigger") ---- */
+// Every chart reads these at DRAW time (weights().line etc.), so a settings change + redraw follows.
+// chunky ≈ 2× normal. normal = the v0.3 values.
+export const WEIGHTS = {
+  normal: { line: 1.75, thin: 1, seam: 1.25, mark: 4.5, outline: 1.4, candleMin: 3, wick: 1.25, strip: 16, gapScale: 1, name: "normal" },
+  chunky: { line: 3.5,  thin: 2, seam: 2.25, mark: 7,   outline: 2.5, candleMin: 7, wick: 2.5,  strip: 28, gapScale: 0.6, name: "chunky" },
+};
+/** weights() -> the current token set {line, thin, seam, mark, outline, candleMin, wick, strip, gapScale, name}. */
+export const weights = () => WEIGHTS[settingsCache.weight] || WEIGHTS.chunky;
+function applyWeight() {
+  const w = weights(), r = document.documentElement;
+  r.dataset.weight = w.name;
+  for (const k of ["line", "thin", "seam", "mark", "outline", "candleMin", "wick", "strip"]) r.style.setProperty("--w-" + k, w[k] + "px");
+  r.style.setProperty("--w-gap", String(w.gapScale));
+}
+/** onWeight(fn) -> unsubscribe. fn(weights()) after the viewer changes line weight: redraw. */
+export const onWeight = fn => Settings.subscribe((k) => { if (k === "weight") fn(weights()); });
+
+/* ---- names: config, not code ---- */
+const identity = { mind: null, mindLabel: "the mind", human: "the human", glyph: null, color: null, server: null };
+const nameSubs = new Set();
+/**
+ * names() -> {mind, mindLabel, human, glyph, color}. From /api/v1/meta identity (setIdentity), overridden
+ * per viewer by Settings mindName / humanName. Before meta arrives: "the mind" / "the human".
+ */
+export function names() {
+  const m = (settingsCache.mindName || "").trim(), h = (settingsCache.humanName || "").trim();
+  return { mind: identity.mind, mindLabel: m || identity.mindLabel, human: h || identity.human, glyph: identity.glyph, color: identity.color };
+}
+/** setIdentity(meta.data): reads identity (v0.4) or falls back to meta.mind (v0.3 server). */
+export function setIdentity(meta) {
+  const id = meta && meta.identity;
+  identity.server = id || null;
+  if (id) {
+    identity.mind = id.mind || meta.mind || null;
+    identity.mindLabel = id.mind_label || id.mind || identity.mindLabel;
+    identity.human = id.human || identity.human;
+    identity.glyph = id.glyph || null;
+    identity.color = id.color && /^#[0-9a-f]{3,6}$/i.test(id.color) ? id.color : null;
+  } else if (meta && meta.mind) {
+    identity.mind = meta.mind;
+    identity.mindLabel = String(meta.mind).replace(/-[0-9a-f]{4}$/, "");
+  }
+  applyNames();
+}
+/** serverIdentity() -> the raw /meta identity block (null on a v0.3 server). */
+export const serverIdentity = () => identity.server;
+/** onNames(fn) -> unsubscribe. fn(names()) whenever the names change: re-render labels. */
+export function onNames(fn) { nameSubs.add(fn); return () => nameSubs.delete(fn); }
+function applyNames() {
+  const n = names();
+  FAMILIES.mind.label = `${n.mindLabel} (her own words and thinking)`;
+  FAMILIES.mind.short = n.mindLabel;
+  FAMILIES.human.label = n.human;
+  FAMILIES.human.short = n.human;
+  TYPES["human-terminal"].label = `${n.human}, terminal`;
+  TYPES["human-web"].label = `${n.human}, web bridge`;
+  TYPES["mind-text-final"].label = `${n.mindLabel}, final text`;
+  TYPES["mind-text-narration"].label = `${n.mindLabel}, narration`;
+  TYPES["mind-thinking"].label = `${n.mindLabel}, thinking`;
+  VOICE_REGISTERS["mind-final"] = `${n.mindLabel}, final text`;
+  VOICE_REGISTERS["mind-narration"] = `${n.mindLabel}, narration`;
+  VOICE_REGISTERS["human-terminal"] = `${n.human}, terminal`;
+  VOICE_REGISTERS["human-web"] = `${n.human}, web bridge`;
+  nameSubs.forEach(fn => { try { fn(n); } catch (e) { console.error(e); } });
+}
+// legacy register keys read the same labels (one version)
+for (const [o, n] of Object.entries(ID_ALIASES)) if (VOICE_REGISTERS[n] !== undefined) Object.defineProperty(VOICE_REGISTERS, o, { get: () => VOICE_REGISTERS[n], enumerable: false });
+for (const [o, n] of Object.entries(ID_ALIASES)) if (TYPES[n] && !TYPES[o]) Object.defineProperty(TYPES, o, { get: () => TYPES[n], enumerable: false });
+
+/* ---- twisties: every secondary section collapsible, state remembered per tab ---- */
+const TW_PREFIX = "co-tw:";
+/** isPhone(): the phone layout (one column) is showing. */
+export const isPhone = () => !matchMedia("(min-width:900px)").matches;
+function twKey(tab, id) { return `${TW_PREFIX}${tab || "page"}:${id}`; }
+/** twistyState(tab, id) -> true/false if the viewer set it, else null. */
+export function twistyState(tab, id) {
+  try { const v = localStorage.getItem(twKey(tab, id)); return v === "1" ? true : v === "0" ? false : null; } catch (e) { return null; }
+}
+// The page setting `open` queues a "toggle" event that fires LATER (async). Without this guard that event
+// saved the first-visit default as if the viewer had chosen it (Voice's report). twSetOpen marks the change
+// as the page's own; twOwnToggle(d) consumes the mark when its toggle arrives.
+function twSetOpen(d, b) { if (d.open !== b) { d.__twOwn = b; d.open = b; } }
+function twOwnToggle(d) { if (d.__twOwn === undefined) return false; const own = d.__twOwn === d.open; d.__twOwn = undefined; return own; }
+function twistySave(tab, id, open) { try { localStorage.setItem(twKey(tab, id), open ? "1" : "0"); } catch (e) {} }
+/**
+ * twisty({tab, id, title, open=true, openPhone=open, html, node, cls}) -> {el, body, summary, isOpen(), setOpen(b)}
+ *   A <details class="co-twisty"> whose open state is remembered per tab + id (localStorage). The first
+ *   time, it opens as `open` (desktop) / `openPhone` (phone). title is trusted HTML (esc() server text).
+ *   Put the section's content in .body (or pass html / node).
+ */
+export function twisty({ tab = "page", id, title = "", open = true, openPhone = open, html = null, node = null, cls = "" } = {}) {
+  const d = document.createElement("details");
+  d.className = "co-twisty" + (cls ? " " + cls : "");
+  d.dataset.twisty = id;
+  d.__tw = true;   // its memory is wired here; rememberTwisties must not add a second listener
+  const saved = twistyState(tab, id);
+  twSetOpen(d, saved !== null ? saved : (isPhone() ? openPhone : open));
+  d.__twOwn = d.open;
+  d.innerHTML = `<summary>${title}</summary><div class="co-twisty-body"></div>`;
+  const body = d.querySelector(".co-twisty-body");
+  if (html !== null) body.innerHTML = html;
+  if (node) body.appendChild(node);
+  d.addEventListener("toggle", () => { if (!twOwnToggle(d)) twistySave(tab, id, d.open); });
+  return { el: d, body, summary: d.querySelector("summary"), isOpen: () => d.open, setOpen(b) { twSetOpen(d, !!b); twistySave(tab, id, !!b); } };
+}
+/**
+ * rememberTwisties(root, tab): any <details data-twisty="id"> (or details.co-details[data-d]) under root
+ * that a tab renders as HTML gets the same per-tab memory: restored now, saved on toggle. Idempotent; the
+ * shell calls it after each mount and on DOM changes, so a tab only has to write the attribute.
+ */
+export function rememberTwisties(root, tab) {
+  root.querySelectorAll("details[data-twisty], details.co-details[data-d]").forEach(d => {
+    if (d.__tw) return;
+    d.__tw = true;
+    const id = d.dataset.twisty || d.dataset.d;
+    const saved = twistyState(tab, id);
+    if (saved !== null) twSetOpen(d, saved);
+    else if (isPhone() && d.dataset.openPhone !== undefined) twSetOpen(d, d.dataset.openPhone !== "false");
+    d.__twOwn = d.open;   // a <details open> parsed from HTML also queues a toggle: that one is the page's too
+    d.addEventListener("toggle", () => { if (!twOwnToggle(d)) twistySave(tab, id, d.open); });
+  });
+}
+
+/* ---- battery + Ferry status ---- */
+/**
+ * batteryState({ctx, window, target, trigger}) -> {frac, pct, level, color, colorVar, label}
+ *   level: "calm" (below target) | "warm" (past target: amber) | "hot" (past trigger: red) | "unknown".
+ *   Blank is not zero: a missing ctx or window gives level "unknown", frac null.
+ */
+export function batteryState({ ctx = null, window: win = null, target = null, trigger = null } = {}) {
+  if (ctx === null || ctx === undefined || !isFinite(ctx) || !win) return { frac: null, pct: BLANK, level: "unknown", colorVar: "--batt-unknown", color: "var(--batt-unknown)", label: "context not known" };
+  const frac = Math.max(0, Math.min(1, ctx / win));
+  const level = trigger && ctx >= trigger ? "hot" : target && ctx >= target ? "warm" : "calm";
+  const colorVar = `--batt-${level}`;
+  const label = level === "hot" ? "past Ferry's trigger" : level === "warm" ? "past the target (low water)" : "below the target";
+  return { frac, pct: Math.round(frac * 100) + "%", level, colorVar, color: `var(${colorVar})`, label, ctx, win, target, trigger };
+}
+/**
+ * batterySVG(state, {w=30, h=14, ticks=true, resolved=false}) -> an inline SVG string: the hollow battery,
+ * a fill = context share of the window, coloured by fullness, with target/trigger ticks. resolved:true
+ * bakes hex colours (for the favicon, where CSS variables do not exist).
+ */
+export function batterySVG(b, { w = 30, h = 14, ticks = true, resolved = false, bg = null } = {}) {
+  const col = v => (resolved ? resolveColor(v) || "#888" : v);
+  const nub = Math.max(2, Math.round(w * 0.08)), bw = w - nub - 1, sw = Math.max(1.5, h / 9);
+  const inner = bw - sw * 2 - 2, fillW = b.frac === null ? 0 : Math.max(b.frac > 0 ? 1.5 : 0, inner * b.frac);
+  const tick = v => { if (!ticks || !v || !b.win) return ""; const x = sw + 1 + inner * Math.min(1, v / b.win); return `<line x1="${x.toFixed(1)}" x2="${x.toFixed(1)}" y1="${(sw / 2).toFixed(1)}" y2="${(h - sw / 2).toFixed(1)}" stroke="${col("var(--ink)")}" stroke-width="${Math.max(1, sw * 0.6).toFixed(1)}" opacity=".75"/>`; };
+  const unknown = b.frac === null ? `<line x1="${sw + 3}" x2="${bw - sw - 3}" y1="${h / 2}" y2="${h / 2}" stroke="${col("var(--muted)")}" stroke-width="${sw}" stroke-dasharray="2 2"/>` : "";
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" aria-hidden="true">` +
+    (bg ? `<rect width="${w}" height="${h}" rx="${h * 0.2}" fill="${bg}"/>` : "") +
+    `<rect x="${sw / 2}" y="${sw / 2}" width="${bw - sw}" height="${h - sw}" rx="${Math.min(3, h / 5)}" fill="${col("var(--batt-empty)")}" stroke="${col("var(--batt-shell)")}" stroke-width="${sw}"/>` +
+    `<rect x="${bw}" y="${h * 0.3}" width="${nub}" height="${h * 0.4}" rx="1" fill="${col("var(--batt-shell)")}"/>` +
+    (fillW ? `<rect x="${sw + 1}" y="${sw + 1}" width="${fillW.toFixed(1)}" height="${h - sw * 2 - 2}" rx="1" fill="${col(b.color)}"/>` : "") +
+    tick(b.target) + tick(b.trigger) + unknown + `</svg>`;
+}
+/**
+ * faviconSVG(state) -> data: URL of the live favicon (the battery on a square, colours baked). The shell
+ * redraws it on every new reading; nothing else should touch the icon.
+ */
+export function faviconURL(b) {
+  const inner = batterySVG(b, { w: 30, h: 16, ticks: false, resolved: true });
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="#000"/><g transform="translate(1 8)">${inner.replace(/^<svg[^>]*>/, "").replace(/<\/svg>$/, "")}</g></svg>`;
+  return "data:image/svg+xml," + encodeURIComponent(svg);
+}
+/**
+ * ferryStatus(meta) -> {level, color, word, sentence}. ONE rule for the title-bar dot and the Ferry tab's
+ * big light. level: "ok" (green) | "held" (amber: disabled, a non-ok status, a curation_mode other than
+ * "ferry", or no Ferry row for > 10 min)
+ * | "down" (red: /health unreachable or erroring, or curation LOCKED OUT) | "unknown" (grey: could not look).
+ * It names the condition and its duration; it never prescribes a remedy (it cannot tell which applies).
+ * meta: the /api/v1/meta body, or null when /meta itself failed.
+ */
+export function ferryStatus(meta, now = Date.now() / 1000) {
+  const mk = (level, word, sentence) => ({ level, word, sentence, color: `var(--st-${level})` });
+  if (!meta) return mk("unknown", "could not look", "Could not look: this page's server did not answer.");
+  const h = pick(meta, "sources.health");
+  if (!h) return mk("unknown", "could not look", "Could not look: this server does not report Ferry's /health.");
+  if (h.state !== "ok") return mk("down", "down", `Ferry's /health is ${h.state === "unreachable" ? "not answering" : h.state}${h.error ? " (" + h.error + ")" : ""}.`);
+  const d = h.data || {};
+  if (d.curation_locked_out === true) return mk("down", "locked out", `Curation is LOCKED OUT: Ferry passes requests through untouched.${d.lockout_note ? " " + d.lockout_note : ""}`);
+  if (d.enabled === false) return mk("held", "held", "Held: Ferry is running but curation is disabled.");
+  if (d.status !== undefined && d.status !== "ok") return mk("held", "held", `Held: Ferry reports status "${d.status}".`);
+  // v0.4 integration (Ferry tab's report): a mode other than "ferry" is not "healthy and curating"
+  if (d.curation_mode !== undefined && d.curation_mode !== null && d.curation_mode !== "ferry")
+    return mk("held", "held", `Held: Ferry is in mode "${d.curation_mode}", where it does not curate the way this page expects.`);
+  const mt = pick(meta, "sources.metrics.mtime");
+  if (mt && now - mt > 600) return mk("held", "stale", `Stale: no new Ferry row for ${fmtDur(now - mt)}. A duration, not a diagnosis: no traffic and a stopped writer look the same.`);
+  return mk("ok", "healthy", "Ferry is healthy and curating.");
+}
+/** The status / battery colours are tokens, so they follow the theme. */
+const STATUS_TOKENS = {
+  dark:  { "--st-ok": "#4cc38a", "--st-held": "#f0c000", "--st-down": "#ff6b6b", "--st-unknown": "#6c7079",
+           "--batt-calm": "#4cc38a", "--batt-warm": "#f0a000", "--batt-hot": "#ff5a4f", "--batt-unknown": "#6c7079",
+           "--batt-empty": "#000000", "--batt-shell": "#c9ccd2" },
+  light: { "--st-ok": "#16794c", "--st-held": "#b07a00", "--st-down": "#b42318", "--st-unknown": "#8d9199",
+           "--batt-calm": "#16794c", "--batt-warm": "#c77700", "--batt-hot": "#c0271c", "--batt-unknown": "#8d9199",
+           "--batt-empty": "#16181b", "--batt-shell": "#3a3d42" },
+};
+Object.assign(TOKENS.dark, STATUS_TOKENS.dark);
+Object.assign(TOKENS.light, STATUS_TOKENS.light);
+applyWeight();

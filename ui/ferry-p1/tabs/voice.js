@@ -15,12 +15,18 @@
 // Hover: tooltip. Click/tap a point: the Events detail pattern under the chart (facts, size,
 // content from /api/v1/event/<seq>, all Tier A metrics). Privacy (D-01): private events never have
 // voice points; if one ever arrives, its content is not requested.
+// v0.4 (spec 42 "Voice": no new metrics): every stroke and mark reads weights() at draw time (chunky by
+// default; "normal" reproduces v0.3), touch is the shared zoomPan/gestures helper (pinch, two-finger pan,
+// one-finger horizontal pan; vertical scrolls the page), secondary sections are twisties ("The counts",
+// "How to read it", and the detail pane's metrics and content), names come from names() only (the group
+// bars fit any name), and the breadcrumb hooks snapshot/restore/crumbLabel carry zoom, lines and the open point.
 import {
   esc, fmt, fmtDur, tUTC, shortModel, tagHyp,
   typeInfo, FERRY_COLOR, PRIVATE_COLOR, NOT_FERRY_DROP_COLOR, NOT_FERRY_DROP_LABEL, GAP_SEAM_S, SERIES,
   svgEl, createSVG, scaleLinear, axisEvents, createTooltip, zoomPan, createLabelPlacer, chartHeight, observeWidth,
   swatchHTML, pick, arr, eventTipHTML, kvHTML, eventFactRows, eventSizeRows, loadContent, failureHTML,
   VOICE_METRICS, VOICE_REGISTERS, voiceValue,
+  names, onNames, weights, WEIGHTS, textW, rememberTwisties,
 } from "../common.js";
 
 export const id = "voice";
@@ -41,17 +47,31 @@ const DEFAULT_METRICS = ["mattr", "mean_sentence_len", "hedge_density"];
 // A line never joins two points across a seam (Ferry curation, model change, a drop) or across a pause
 // longer than this: the far side may be a different state, and a line would claim continuity (D-07, D-08).
 const LINE_BREAK_S = 3600;
+// dashes are designed at the "normal" line token and stretched in proportion when chunkier
+const WEIGHTS_NORMAL_LINE = WEIGHTS.normal.line;
 
 // Lanes: group (speaker) → registers. Weight = relative height. Zara's is bigger (L-06: "your graph is
 // more important"), and final text bigger than narration (narration is mostly too short to trust).
 const LANES = [
-  { reg: "zara-final",     group: "zara", name: "final text",  type: "zara-text-final",     w: 1.5 },
-  { reg: "zara-narration", group: "zara", name: "narration",   type: "zara-text-narration", w: 1.0 },
-  { reg: "lupo-terminal",  group: "lupo", name: "terminal",    type: "user-lupo-terminal",  w: 1.0 },
-  { reg: "lupo-web",       group: "lupo", name: "web bridge",  type: "user-lupo-web",       w: 1.0 },
+// v0.4: ids are mind-* / human-* (names are config); `legacy` = the v0.3 server's key, read for one version.
+  { reg: "mind-final",     legacy: "zara-final",     group: "mind",  name: "final text",  type: "mind-text-final",     w: 1.5 },
+  { reg: "mind-narration", legacy: "zara-narration", group: "mind",  name: "narration",   type: "mind-text-narration", w: 1.0 },
+  { reg: "human-terminal", legacy: "lupo-terminal",  group: "human", name: "terminal",    type: "human-terminal",      w: 1.0 },
+  { reg: "human-web",      legacy: "lupo-web",       group: "human", name: "web bridge",  type: "human-web",           w: 1.0 },
 ];
-const GROUP_LABEL = { zara: "ZARA", lupo: "LUPO" };
+const GROUP_LABEL = { get mind() { return names().mindLabel.toUpperCase(); }, get human() { return names().human.toUpperCase(); } };
 
+// a rotated group-bar name must fit `avail` px: shrink to 8 px, then shorten ("GENEVIEVE-MO…"). Measured on
+// the real <text> (getBBox, before the rotation), because bold tracked caps run far wider than an estimate.
+function fitVertical(node, text, avail, px0) {
+  const len = () => { try { return node.getBBox().width; } catch (e) { return textW(node.textContent, px) * 1.4; } };
+  let px = px0;
+  node.style.fontSize = px + "px";
+  while (px > 8 && len() > avail) { px -= 0.5; node.style.fontSize = px + "px"; }
+  let t = text;
+  while (t.length > 1 && len() > avail) { t = t.slice(0, -2) + "…"; node.textContent = t; }
+  return { text: t, px };
+}
 const num = v => (v === null || v === undefined || v === "" || !isFinite(+v) ? null : +v);
 const mfmt = voiceValue;
 const median = a => { if (!a.length) return null; const s = a.slice().sort((x, y) => x - y), h = s.length >> 1; return s.length % 2 ? s[h] : (s[h - 1] + s[h]) / 2; };
@@ -61,7 +81,7 @@ const median = a => { if (!a.length) return null; const s = a.slice().sort((x, y
 function prepVoice(d) {
   const pts = {};
   for (const L of LANES) {
-    pts[L.reg] = arr(pick(d, "points." + L.reg, [])).filter(p => isFinite(+p.i)).map(p => ({ ...p, reg: L.reg, i: +p.i }))
+    pts[L.reg] = arr(pick(d, "points." + L.reg, null) ?? pick(d, "points." + L.legacy, [])).filter(p => isFinite(+p.i)).map(p => ({ ...p, reg: L.reg, i: +p.i }))
       .sort((a, b) => a.i - b.i);
   }
   // one scale per metric, shared by every register: the range of the VALID points (invalid ones that fall
@@ -109,6 +129,10 @@ function prepEvents(d) {
 export function mount(el, api) {
   el.innerHTML = `
     <div class="vo-head" data-head><span class="co-muted co-small">Loading voice…</span></div>
+    <details class="co-twisty vo-tw" data-twisty="counts" data-open-phone="false" hidden>
+      <summary>The counts <span class="co-tw-aside num" data-counts-aside></span></summary>
+      <div class="co-twisty-body vo-sub num" data-counts></div>
+    </details>
     <div class="co-row vo-ctl co-scrollrow" data-metrics role="group" aria-label="Metrics shown (at most ${MAX_METRICS})"></div>
     <div class="co-row vo-ctl co-scrollrow" data-ranges role="group" aria-label="Range"></div>
     <div class="co-chart vo-chart" data-chart tabindex="0" aria-label="Voice seismograph. Arrow keys move between points, Enter opens one."></div>
@@ -120,11 +144,18 @@ export function mount(el, api) {
       <button type="button" class="co-chip" data-short aria-pressed="true" title="Show or hide the hollow points (under 100 words)">Short ones (hollow)</button>
     </div>
     <div data-detail></div>
-    <div class="vo-legend" data-legend></div>
-    <div class="vo-scales num" data-scales></div>`;
+    <details class="co-twisty vo-tw" data-twisty="how-to-read" data-open-phone="false" open hidden>
+      <summary>How to read it <span class="co-tw-aside" data-read-aside></span></summary>
+      <div class="co-twisty-body">
+        <div class="vo-legend" data-legend></div>
+        <div class="vo-scales num" data-scales></div>
+      </div>
+    </details>`;
   const $ = s => el.querySelector(s);
   const head = $("[data-head]"), metricsEl = $("[data-metrics]"), ranges = $("[data-ranges]"), chartEl = $("[data-chart]");
   const statusEl = $("[data-status]"), detailEl = $("[data-detail]"), legendEl = $("[data-legend]"), scalesEl = $("[data-scales]");
+  const countsTw = $('[data-twisty="counts"]'), countsEl = $("[data-counts]"), countsAside = $("[data-counts-aside]");
+  const readTw = $('[data-twisty="how-to-read"]'), readAside = $("[data-read-aside]");
 
   const S = { V: null, E: null, err: null, evErr: null, slots: DEFAULT_METRICS.slice(0, MAX_METRICS), xDom: null, range: "all",
               showShort: true, focus: null, mtime: null, pendingFocus: null };
@@ -157,7 +188,7 @@ export function mount(el, api) {
   function focusI(i) {
     if (!S.V) { S.pendingFocus = i; return; }
     const p = S.V.all.find(q => q.i === +i);
-    if (!p) { statusEl.textContent = `Event #${i} has no voice reading (only Zara's text and Lupo's messages are measured).`; return; }
+    if (!p) { statusEl.textContent = `Event #${i} has no voice reading (only ${esc(names().mindLabel)}'s text and ${esc(names().human)}'s messages are measured).`; return; }
     if (!p.valid && !S.showShort) { S.showShort = true; const b = el.querySelector("[data-short]"); if (b) b.setAttribute("aria-pressed", "true"); }
     S.xDom = clampX([p.i - 90, p.i + 90]); S.range = null; paintRangesPressed();
     openDetail(p, true);
@@ -205,17 +236,24 @@ export function mount(el, api) {
   }
   function paintHead() {
     const V = S.V;
-    if (!V) { head.innerHTML = ""; return; }
+    if (!V) { head.innerHTML = ""; countsTw.hidden = true; return; }
     const c = reg => {
       const n = V.pts[reg].length, v = V.pts[reg].filter(p => p.valid).length;
       return `<b class="num">${fmt(n - v)} of ${fmt(n)}</b>`;
     };
-    const total = V.all.length;
+    const total = V.all.length, nValid = V.all.filter(p => p.valid).length;
+    const nCur = V.seams.filter(s => s.kind === "curation").length, nMod = V.seams.filter(s => s.kind === "model-change").length;
     head.innerHTML = `
-      <div class="vo-now"><span class="co-big num">${fmt(total)}</span><span>messages measured · ${fmt(V.all.filter(p => p.valid).length)} long enough to read (100+ words)</span></div>
-      <div class="vo-sub num">too short to trust (hollow): Zara final ${c("zara-final")} · narration ${c("zara-narration")} · Lupo terminal ${c("lupo-terminal")} · web ${c("lupo-web")}
-        · ${fmt(V.seams.filter(s => s.kind === "curation").length)} Ferry ${V.seams.filter(s => s.kind === "curation").length === 1 ? "curation" : "curations"} · ${fmt(V.seams.filter(s => s.kind === "model-change").length)} model ${V.seams.filter(s => s.kind === "model-change").length === 1 ? "change" : "changes"}
-        · lexicon <code>${esc(V.lexicon || "—")}</code>${S.evErr ? ` · <span class="co-warntext">event details unavailable (${esc(S.evErr.kind)})</span>` : ""}</div>`;
+      <div class="vo-now"><span class="co-big num">${fmt(total)}</span><span>messages measured · ${fmt(nValid)} long enough to read (100+ words)</span></div>${S.evErr ? `
+      <div class="vo-warn co-warntext">Event details unavailable (${esc(S.evErr.kind)}): the points are drawn, their tooltips and sizes are not.</div>` : ""}`;
+    // a failure is never hidden behind a closed twisty: the warning above sits outside it.
+    // the per-register counts: a twisty, closed at first (its aside carries the total), so the chart and its
+    // axis fit a 900 px desktop and a phone can still reach the counts (v0.3 hid them on a phone)
+    countsTw.hidden = false;
+    countsAside.textContent = `${fmt(total - nValid)} of ${fmt(total)} too short`;
+    countsEl.innerHTML = `<div>too short to trust (hollow): ${esc(names().mindLabel)} final ${c("mind-final")} · narration ${c("mind-narration")} · ${esc(names().human)} terminal ${c("human-terminal")} · web ${c("human-web")}</div>
+      <div>${fmt(nCur)} Ferry ${nCur === 1 ? "curation" : "curations"} · ${fmt(nMod)} model ${nMod === 1 ? "change" : "changes"}
+        · lexicon <code>${esc(V.lexicon || "—")}</code></div>`;
   }
   function paintMetrics() {
     if (!S.V) { metricsEl.innerHTML = ""; return; }
@@ -238,15 +276,19 @@ export function mount(el, api) {
   }
   function paintRangesPressed() { ranges.querySelectorAll("[data-range]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.range === S.range))); }
   function paintLegend() {
-    if (!S.V) { legendEl.innerHTML = ""; scalesEl.innerHTML = ""; return; }
+    if (!S.V) { legendEl.innerHTML = ""; scalesEl.innerHTML = ""; readTw.hidden = true; return; }
+    readTw.hidden = false;
+    readAside.textContent = active().length ? `${active().length} ${active().length === 1 ? "line" : "lines"}, ${active().length === 1 ? "its" : "each its"} own scale` : "no line chosen";
+    // the swatches follow the line weight through the shell's --w-* properties (no redraw needed)
+    const w = weights(), mr = Math.min(5.5, w.mark * 0.62);
     legendEl.innerHTML = `
-      <span><svg class="vo-mk" viewBox="0 0 14 12" aria-hidden="true"><circle cx="7" cy="6" r="3.5" style="fill:var(--muted)"/></svg>solid point = 100+ words</span>
-      <span><svg class="vo-mk" viewBox="0 0 14 12" aria-hidden="true"><circle cx="7" cy="6" r="3.5" style="fill:none;stroke:var(--muted);stroke-width:1.4"/></svg>hollow = under 100 words: too short to trust, never joined</span>
-      <span><svg class="vo-mk" viewBox="0 0 14 12" aria-hidden="true"><path d="M3,10 L7,3 L11,10 Z" style="fill:none;stroke:var(--muted);stroke-width:1.2"/></svg>off the scale (a short one)</span>
-      <span><svg class="vo-mk" viewBox="0 0 14 12" aria-hidden="true"><line x1="7" x2="7" y1="0" y2="12" style="stroke:${FERRY_COLOR};stroke-width:2"/></svg>Ferry curation reached her</span>
-      <span><svg class="vo-mk" viewBox="0 0 14 12" aria-hidden="true"><line x1="7" x2="7" y1="0" y2="12" style="stroke:var(--model);stroke-width:2"/></svg>model changed</span>
-      <span><svg class="vo-mk" viewBox="0 0 14 12" aria-hidden="true"><line x1="7" x2="7" y1="0" y2="12" stroke-dasharray="3 2" style="stroke:${NOT_FERRY_DROP_COLOR};stroke-width:1.5"/></svg>${esc(NOT_FERRY_DROP_LABEL)}</span>
-      <span><svg class="vo-mk" viewBox="0 0 14 12" aria-hidden="true"><line x1="7" x2="7" y1="0" y2="12" stroke-dasharray="1 2.5" style="stroke:var(--faint);stroke-width:1.2"/></svg>more than ${esc(fmtDur(GAP_SEAM_S))} passed</span>`;
+      <span><svg class="vo-mk" viewBox="0 0 16 14" aria-hidden="true"><circle cx="8" cy="7" r="${mr}" style="fill:var(--muted)"/></svg>solid point = 100+ words</span>
+      <span><svg class="vo-mk" viewBox="0 0 16 14" aria-hidden="true"><circle cx="8" cy="7" r="${mr * 0.82}" style="fill:none;stroke:var(--muted);stroke-width:var(--w-thin)"/></svg>hollow = under 100 words: too short to trust, never joined</span>
+      <span><svg class="vo-mk" viewBox="0 0 16 14" aria-hidden="true"><path d="M3,12 L8,3 L13,12 Z" style="fill:none;stroke:var(--muted);stroke-width:var(--w-thin)"/></svg>off the scale (a short one)</span>
+      <span><svg class="vo-mk" viewBox="0 0 16 14" aria-hidden="true"><line x1="8" x2="8" y1="0" y2="14" style="stroke:${FERRY_COLOR};stroke-width:calc(var(--w-seam) * 1.6)"/></svg>Ferry curation reached her</span>
+      <span><svg class="vo-mk" viewBox="0 0 16 14" aria-hidden="true"><line x1="8" x2="8" y1="0" y2="14" style="stroke:var(--model);stroke-width:calc(var(--w-seam) * 1.4)"/></svg>model changed</span>
+      <span><svg class="vo-mk" viewBox="0 0 16 14" aria-hidden="true"><line x1="8" x2="8" y1="0" y2="14" stroke-dasharray="3 2" style="stroke:${NOT_FERRY_DROP_COLOR};stroke-width:var(--w-seam)"/></svg>${esc(NOT_FERRY_DROP_LABEL)}</span>
+      <span><svg class="vo-mk" viewBox="0 0 16 14" aria-hidden="true"><line x1="8" x2="8" y1="0" y2="14" stroke-dasharray="1 2.5" style="stroke:var(--faint);stroke-width:1.2"/></svg>more than ${esc(fmtDur(GAP_SEAM_S))} passed</span>`;
     const sc = active().map(({ m, k }) => {
       const d = S.V.dom[m];
       return `<span class="vo-sc"><span class="vo-ln" style="border-top-color:${SLOTS[k]};border-top-style:${DASH_CSS[k]}"></span>${esc(METRICS[m].long)}: ${d ? `${esc(mfmt(m, d[0]))} (lane bottom) to ${esc(mfmt(m, d[1]))} (top)` : "no data"}</span>`;
@@ -263,7 +305,7 @@ export function mount(el, api) {
     hypEl = document.createElement("div");
     hypEl.className = "vo-hyp";
     chartEl.appendChild(hypEl);
-    chart = createSVG(chartEl, { height: chartHeight(), label: "Voice seismograph: Zara's registers on top, Lupo's below, metrics per event" });
+    chart = createSVG(chartEl, { height: chartHeight(), label: `Voice seismograph: ${names().mindLabel}'s registers on top, ${names().human}'s below, metrics per event` });
     tip = createTooltip(chartEl);
     xz = zoomPan(chartEl, {
       get: () => S.xDom, set: d => { S.xDom = d; S.range = null; paintRangesPressed(); draw(); },
@@ -278,8 +320,10 @@ export function mount(el, api) {
   function layout(W, H) {
     const single = active().length === 1;
     const narrow = W < 600;
-    const M = { l: 20 + (single ? 36 : 4), r: 8, t: 34, b: 40 };
-    const other = 22, groupGap = 14, subGap = 6;
+    const g = weights().gapScale;           // chunky: less empty space between lanes
+    const bar = weights().name === "chunky" ? 16 : 14;   // the MIND / HUMAN group bar
+    const M = { l: bar + 6 + (single ? 36 : 4), r: 8, t: 34, b: 40 };
+    const other = 22, groupGap = Math.round(14 * g), subGap = Math.max(3, Math.round(6 * g));
     const avail = H - M.t - M.b - other - groupGap - subGap * 2 - 6;
     const wsum = LANES.reduce((s, L) => s + L.w, 0);
     let y = M.t;
@@ -291,7 +335,7 @@ export function mount(el, api) {
       return r;
     });
     const otherY = y + 6;
-    return { M, lanes, otherY, other, single, narrow, plotBottom: otherY + other };
+    return { M, lanes, otherY, other, single, narrow, bar, plotBottom: otherY + other };
   }
 
   function draw() {
@@ -300,6 +344,8 @@ export function mount(el, api) {
     hypEl.innerHTML = `${tagHyp()}<span class="vo-hyp-long">Each reading is a state at one moment, not who she is. With no noise floor, no change here is yet known to be real.</span>`;
     chart.resize(Math.max(300, chartHeight({ frac: 0.62 })));     // the plot itself is >= 60% of the viewport
     chart.clear();
+    chart.svg.setAttribute("aria-label", `Voice seismograph: ${names().mindLabel}'s registers on top, ${names().human}'s below, metrics per event`);
+    const w = weights();          // read at DRAW time: a weight change + resize() redraws with the new tokens
     const W = chart.width, H = chart.height;
     const Lo = layout(W, H), M = Lo.M, pw = W - M.l - M.r;
     if (!S.xDom) S.xDom = xBounds();
@@ -314,17 +360,20 @@ export function mount(el, api) {
     const gData = svgEl("g", { "clip-path": "url(#vo-clip)" }, svg), gLab = svgEl("g", {}, svg);
     const yTop = M.t, yBot = Lo.plotBottom;
 
-    // lane frames + group bars (ZARA / LUPO) in the left gutter
+    // lane frames + group bars (MIND / HUMAN names) in the left gutter
     for (const L of Lo.lanes) {
       svgEl("rect", { x: M.l, y: L.y0, width: pw, height: L.h, style: { fill: "var(--surface)", stroke: "var(--rule)" }, "stroke-width": 1 }, gBg);
       svgEl("line", { x1: M.l, x2: M.l + pw, y1: (L.y0 + L.y1) / 2, y2: (L.y0 + L.y1) / 2, class: "co-grid" }, gBg);
     }
-    for (const g of ["zara", "lupo"]) {
+    for (const g of ["mind", "human"]) {
       const ls = Lo.lanes.filter(L => L.group === g), a = ls[0].y0, b = ls[ls.length - 1].y1;
-      svgEl("rect", { x: 2, y: a, width: 14, height: b - a, rx: 3, style: { fill: `var(--fam-${g})` } }, gBg);
-      const cy = (a + b) / 2;
-      svgEl("text", { x: 9, y: cy, transform: `rotate(-90 9 ${cy})`, "text-anchor": "middle", "dominant-baseline": "central",
-        style: { fill: "var(--bg)", fontSize: "10.5px", fontWeight: 700, letterSpacing: ".08em" }, text: GROUP_LABEL[g] }, gBg);
+      svgEl("rect", { x: 2, y: a, width: Lo.bar, height: b - a, rx: 3, style: { fill: `var(--fam-${g})` } }, gBg);
+      const cy = (a + b) / 2, cx = 2 + Lo.bar / 2;
+      // names are config: any name must fit the bar's height (shrink to 8 px, then shorten with an ellipsis)
+      const t = svgEl("text", { x: cx, y: cy, transform: `rotate(-90 ${cx} ${cy})`, "text-anchor": "middle", "dominant-baseline": "central",
+        style: { fill: "var(--bg)", fontWeight: 700, letterSpacing: ".08em" }, text: GROUP_LABEL[g] }, gBg);
+      const fit = fitVertical(t, GROUP_LABEL[g], b - a - 8, Lo.bar >= 16 ? 11.5 : 10.5);
+      if (fit.text !== GROUP_LABEL[g]) svgEl("title", { text: GROUP_LABEL[g] }, t);
     }
     // other minds: opt-in, not enabled (D-01)
     svgEl("rect", { x: M.l, y: Lo.otherY, width: pw, height: Lo.other, rx: 3, "stroke-dasharray": "3 3", style: { fill: "none", stroke: "var(--rule)" } }, gBg);
@@ -357,11 +406,14 @@ export function mount(el, api) {
     const placeLabel = createLabelPlacer({ x0: M.l, x1: M.l + pw, rows: 2 });   // shared with Tide and Events
     for (const g of (S.V.gaps.length || !S.E ? S.V.gaps : S.E.gaps)) {
       const px = x(g.i - 0.5); if (px < M.l || px > M.l + pw) continue;
+      // background "time passed here" marks stay hairlines in both weights: there are dozens, and they are not data
       svgEl("line", { x1: px, x2: px, y1: yTop, y2: yBot, "stroke-dasharray": "1 3", "stroke-width": 1, style: { stroke: "var(--faint)" } }, gSeam);
     }
-    const seamStyle = s => s.kind === "curation" ? { c: FERRY_COLOR, w: 2, dash: null, t: `Ferry curation${s.cycle !== null && s.cycle !== undefined ? " " + s.cycle : ""}` }
-      : s.kind === "model-change" ? { c: "var(--model)", w: 1.75, dash: null, t: `model → ${shortModel(s.to)}` }
-      : { c: NOT_FERRY_DROP_COLOR, w: 1.25, dash: "4 3", t: NOT_FERRY_DROP_LABEL };
+    // seams follow the seam token (normal 1.25 → v0.3's 2 / 1.75 / 1.25; chunky 2.25 → 3.6 / 3.15 / 2.25)
+    const sw = w.seam;
+    const seamStyle = s => s.kind === "curation" ? { c: FERRY_COLOR, w: sw * 1.6, dash: null, t: `Ferry curation${s.cycle !== null && s.cycle !== undefined ? " " + s.cycle : ""}` }
+      : s.kind === "model-change" ? { c: "var(--model)", w: sw * 1.4, dash: null, t: `model → ${shortModel(s.to)}` }
+      : { c: NOT_FERRY_DROP_COLOR, w: sw, dash: "4 3", t: NOT_FERRY_DROP_LABEL };
     const order = { curation: 0, "model-change": 1 };
     for (const s of S.V.seams.slice().sort((a, b) => (order[a.kind] ?? 2) - (order[b.kind] ?? 2))) {
       const px = x(s.i - 0.5); if (px < M.l - 0.5 || px > M.l + pw + 0.5) continue;
@@ -376,20 +428,25 @@ export function mount(el, api) {
     const brokenBetween = (a, b) => { let lo = 0, hi = breaks.length; while (lo < hi) { const m = (lo + hi) >> 1; if (breaks[m] <= a) lo = m + 1; else hi = m; } return lo < breaks.length && breaks[lo] <= b; };
     // data: per lane, per metric: a thin line through VALID points only; points solid / hollow
     const short = S.showShort;
+    const lineW = w.line, dashK = w.line / WEIGHTS_NORMAL_LINE;
+    const dashFor = k => DASH[k] ? DASH[k].split(/\s+/).map(v => +(+v * dashK).toFixed(2)).join(" ") : null;
     let nVis = 0, nVisValid = 0;
     for (const L of Lo.lanes) {
       const pts = S.V.pts[L.reg].filter(p => p.i >= d0 - 1 && p.i <= d1 + 1);
       nVis += pts.length; nVisValid += pts.filter(p => p.valid).length;
-      const dense = pts.length > pw / 3;
+      // dense: too many points per px for full-size marks (normal: v0.3's pw/3; chunky marks need more room)
+      const dense = pts.length > pw / (w.mark * 2 / 3);
       active().forEach(({ m, k }) => {
         const y = ys[L.reg][m]; if (!y) return;
         const col = SLOTS[k];
         const valid = pts.filter(p => p.valid && num(p[m]) !== null);
         if (valid.length > 1) {
           const dpath = valid.map((p, j) => `${j && !brokenBetween(valid[j - 1].i, p.i) ? "L" : "M"}${x(p.i).toFixed(1)},${y(+p[m]).toFixed(1)}`).join("");
-          svgEl("path", { d: dpath, "stroke-width": 1.25, "stroke-dasharray": DASH[k], "stroke-linejoin": "round", style: { fill: "none", stroke: col, opacity: 0.9 } }, gData);
+          // the line token, with its dash stretched to match (a 3.5 px dotted line needs longer gaps to stay dotted)
+          svgEl("path", { d: dpath, "stroke-width": lineW, "stroke-dasharray": dashFor(k), "stroke-linejoin": "round", style: { fill: "none", stroke: col, opacity: 0.9 } }, gData);
         }
-        const r = dense ? 1.8 : 2.8, rh = dense ? 1.6 : 2.3;
+        // mark radius: 0.62 × the mark token (normal 2.8 = v0.3; chunky 4.3); dense views 0.4 × (1.8 / 2.8)
+        const r = w.mark * (dense ? 0.4 : 0.62), rh = w.mark * (dense ? 0.36 : 0.51), tr = w.mark / 4.5;
         for (const p of pts) {
           const v = num(p[m]); if (v === null) continue;
           if (!p.valid && !short) continue;
@@ -397,19 +454,20 @@ export function mount(el, api) {
           let py = y(v), off = 0;
           if (py > ylo) { py = ylo; off = -1; } else if (py < yhi) { py = yhi; off = 1; }
           if (off) {   // off the shared scale: a hollow triangle at the edge, pointing the way it went
-            const t = off > 0 ? `M${px - 3.2},${py + 3} L${px},${py - 2.5} L${px + 3.2},${py + 3} Z` : `M${px - 3.2},${py - 3} L${px},${py + 2.5} L${px + 3.2},${py - 3} Z`;
-            svgEl("path", { d: t, "stroke-width": 1, style: { fill: "none", stroke: col, opacity: 0.45 } }, gData);
+            const a = 3.2 * tr, b = 3 * tr, c = 2.5 * tr;
+            const t = off > 0 ? `M${px - a},${py + b} L${px},${py - c} L${px + a},${py + b} Z` : `M${px - a},${py - b} L${px},${py + c} L${px + a},${py - b} Z`;
+            svgEl("path", { d: t, "stroke-width": w.thin, style: { fill: "none", stroke: col, opacity: 0.45 } }, gData);
           } else if (p.valid) {
             svgEl("circle", { cx: px, cy: py, r, style: { fill: col } }, gData);
           } else {
-            svgEl("circle", { cx: px, cy: py, r: rh, "stroke-width": 1, style: { fill: "none", stroke: col, opacity: 0.5 } }, gData);
+            svgEl("circle", { cx: px, cy: py, r: rh, "stroke-width": w.thin, style: { fill: "none", stroke: col, opacity: 0.5 } }, gData);
           }
         }
       });
-      // focus ring
+      // focus band: at least as wide as a point, so it reads on top of chunky marks
       if (S.focus && S.focus.reg === L.reg && S.focus.i >= d0 && S.focus.i <= d1) {
-        const px = x(S.focus.i);
-        svgEl("rect", { x: px - 5, y: L.y0 + 1, width: 10, height: L.h - 2, rx: 2, style: { fill: "var(--accent)", opacity: 0.16 }, "pointer-events": "none" }, gData);
+        const px = x(S.focus.i), fw = Math.max(10, w.mark * 2 + 4);
+        svgEl("rect", { x: px - fw / 2, y: L.y0 + 1, width: fw, height: L.h - 2, rx: 2, style: { fill: "var(--accent)", opacity: 0.18 }, "pointer-events": "none" }, gData);
       }
       // lane label (inside, top-left, with halo) + numerator over denominator
       const all = S.V.pts[L.reg], nv = all.filter(p => p.valid).length;
@@ -535,13 +593,22 @@ export function mount(el, api) {
         <button type="button" data-dclose aria-label="Close details">✕</button>
       </div>
       <div class="co-cols"><div>${facts}</div><div>${size}</div></div>
-      <h4>Voice metrics (Tier A) ${tagHyp()}</h4>
       ${p.valid ? "" : `<p class="co-note co-warntext">${fmt(p.n_words)} words: under 100, too short to trust. Shown for completeness; it is never joined into a line.</p>`}
-      <table style="${p.valid ? "" : "opacity:.7"}"><thead><tr><th>metric</th><th>this message</th><th title="median over this register's messages of 100+ words">median of ${fmt(valid.length)} long (of ${fmt(S.V.pts[p.reg].length)})</th></tr></thead><tbody>${rows}</tbody></table>
-      <p class="co-note">The median is a reference, not a noise floor: nobody has measured how much these move on their own yet.</p>
-      <h4>Content</h4><div data-content></div>
+      <details class="co-twisty vo-tw" data-twisty="detail-metrics" open>
+        <summary>Voice metrics (Tier A) <span class="co-tw-aside num">${fmt(METRIC_ORDER.length)} metrics</span></summary>
+        <div class="co-twisty-body">
+          <div class="vo-dhyp">${tagHyp()}</div>
+          <div class="vo-tablewrap"><table style="${p.valid ? "" : "opacity:.7"}"><thead><tr><th>metric</th><th>this message</th><th title="median over this register's messages of 100+ words">median of ${fmt(valid.length)} long (of ${fmt(S.V.pts[p.reg].length)})</th></tr></thead><tbody>${rows}</tbody></table></div>
+          <p class="co-note">The median is a reference, not a noise floor: nobody has measured how much these move on their own yet.</p>
+        </div>
+      </details>
+      <details class="co-twisty vo-tw" data-twisty="detail-content" open>
+        <summary>Content <span class="co-tw-aside num">${fmt(p.n_words)} words</span></summary>
+        <div class="co-twisty-body" data-content></div>
+      </details>
       <div class="co-row co-links"><button type="button" data-go="events">This event on Events →</button></div>
     </section>`;
+    rememberTwisties(detailEl, id);      // apply the viewer's open/closed choice now, not one frame later
     const sib = S.V.pts[p.reg].filter(q => q.valid || S.showShort), k = sib.findIndex(q => q.i === p.i);
     detailEl.querySelector("[data-dclose]").onclick = closeDetail;
     detailEl.querySelector("[data-dprev]").onclick = () => k > 0 && openDetail(sib[k - 1], false);
@@ -575,14 +642,44 @@ export function mount(el, api) {
   });
 
   const stopW = observeWidth(el, () => { if (S.V && api.isActive()) draw(); });
+  // names are config: relabel the lanes, the head and the open detail's labels when they change
+  // (setIdentity fires on every /meta read, so act only when a name really changed)
+  const nkey = n => `${n.mindLabel}\u0000${n.human}`;
+  let namesKey = nkey(names());
+  const stopN = onNames(n => {
+    const k = nkey(n); if (k === namesKey) return; namesKey = k;
+    if (S.V) { paint(); if (S.focus && api.isActive()) reopenFocus(); }
+  });
   load(true);
+
+  function reopenFocus() {
+    const p = S.V && S.focus && S.V.pts[S.focus.reg] && S.V.pts[S.focus.reg].find(q => q.i === S.focus.i);
+    if (p) openDetail(p, false);
+  }
 
   return {
     focus(params) { if (params && params.i !== undefined) focusI(+params.i); },
     refresh() { load(false); },
-    resize() { if (S.V) draw(); },
-    shown() { if (S.V) draw(); },
+    // resize also follows a line-weight change (the shell calls it): paint() redraws the legend swatches too
+    resize() { if (S.V) paint(); },
+    shown() { if (S.V) paint(); },
     hidden() { tip && tip.hide(); },
-    unmount() { stopW(); xz && xz.destroy(); },
+    unmount() { stopW(); stopN(); xz && xz.destroy(); },
+    // v0.4 breadcrumbs: "This event on Events →" and back returns to the same zoom, lines and open point
+    snapshot() { return { xDom: S.xDom, range: S.range, slots: S.slots.slice(), showShort: S.showShort, focus: S.focus }; },
+    restore(snap) {
+      if (!snap) return;
+      if (Array.isArray(snap.slots) && snap.slots.length === MAX_METRICS) S.slots = snap.slots.map(m => (m && METRICS[m] ? m : null));
+      S.showShort = snap.showShort !== false;
+      const sb = el.querySelector("[data-short]"); if (sb) sb.setAttribute("aria-pressed", String(S.showShort));
+      S.range = snap.range || null;
+      S.xDom = snap.xDom && !S.range ? clampX(snap.xDom) : null;
+      if (S.range) applyRange(S.range, false);
+      S.focus = snap.focus || null;
+      if (!S.V) return;
+      paint();
+      if (S.focus) reopenFocus(); else { detailEl.innerHTML = ""; detailToken++; }
+    },
+    crumbLabel() { return S.focus ? `#${S.focus.i}` : null; },
   };
 }

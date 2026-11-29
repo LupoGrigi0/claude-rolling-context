@@ -1,24 +1,68 @@
-/* tabs/yeeted.css: the Yeeted tab only. Colours come from the shell's tokens (common.js). */
+/* tabs/yeeted.css: the Yeeted tab only (v0.4). Colours come from the shell's tokens (common.js);
+   weights from the chunky tokens (--w-*). */
 .yt{min-width:0}
-.yt-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 18px;margin:0 0 4px}
-.yt-kpi{min-width:0}
-.yt-kpil{font-size:12.5px;font-weight:650;letter-spacing:.03em;text-transform:uppercase;color:var(--muted);display:flex;align-items:center;gap:6px}
-.yt-lane-dot{display:inline-block;width:10px;height:10px;border-radius:2px}
-.yt-kpi .co-big{line-height:1.1}
-.yt-unit{font-size:14px;font-weight:500;color:var(--muted)}
+.yt-warn{color:var(--warn)}
 .yt-sub{margin:6px 0 2px;font-size:13.5px;line-height:1.4;color:var(--muted)}
 .yt-sub b{color:var(--ink)}
-.yt-warn{color:var(--warn)}
+.yt-dot{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.yt-dot.r{margin:0 0 0 6px}
+
+/* headline: one bar, split by type, archive | window */
+.yt-split{position:relative;margin:2px 0 0}
+.yt-split-top{display:flex;justify-content:space-between;gap:8px;font-size:13px;font-weight:650;letter-spacing:.02em;color:var(--muted);margin:0 0 6px}
+.yt-split-top b{color:var(--ink);font-size:20px;font-weight:700;margin-left:2px}
+.yt-split-top>span:last-child{text-align:right}
+.yt-split-bar{position:relative;display:flex;height:calc(var(--w-strip, 28px) + 14px);border-radius:4px;overflow:hidden;background:var(--surface-2);touch-action:pan-y;user-select:none;-webkit-user-select:none}
+.yt-split-bar i{display:block;flex:0 0 auto;height:100%;min-width:0;transition:opacity .12s;box-shadow:inset -1px 0 0 var(--bg)}
+.yt-split-bar.hl i:not(.hl){opacity:.18 !important}
+.yt-split-cut{position:absolute;top:-2px;bottom:-2px;width:3px;margin-left:-1.5px;background:var(--ink);box-shadow:0 0 0 1.5px var(--bg);pointer-events:none}
+.yt-split-under{display:flex;height:5px;margin:3px 0 0;gap:3px}
+.yt-split-under span{display:block;flex:0 0 auto;border-radius:2px}
+.yt-headline{margin:8px 0 2px;font-size:15px;line-height:1.35}
+.yt-headline b{font-size:20px}
+.yt-hlegend{margin:4px 0 0}
+.yt-hli{cursor:default}
+.yt-hli.on{color:var(--ink)}
+.yt-hlegend{gap:2px 12px}
+.yt-measured{margin:4px 0 0}
+.yt-witwarn{margin:8px 0 0;padding:6px 10px;border:1px solid var(--warn);border-radius:10px;background:var(--warn-bg)}
+
+/* sections */
 .yt-sec{margin:18px 0 0}
-.yt-sechead{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 12px;margin:0 0 6px}
+.yt-sechead{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 12px;margin:0 0 4px}
 .yt-sechead h3{margin:0;font-size:16px}
-.yt-time{margin:0}
-.yt-time .yt-lanelabel{font-weight:700;letter-spacing:.04em}
-.yt-time .yt-seam{stroke:var(--faint)}
-.yt-time .yt-daytick{font-weight:650;fill:var(--ink)}
+.yt-tw{margin-top:14px}
 .yt-legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;color:var(--muted);margin:6px 0 0}
 .yt-legend .li{display:inline-flex;align-items:center;white-space:nowrap}
 .yt-ln{display:inline-block;width:18px;height:0;border-top:2px dashed;margin-right:6px}
+.yt-ln.solid{width:0;height:14px;border-top:0;border-left:var(--w-seam, 2px) solid var(--ink);margin:0 8px 0 4px}
+.yt-ln.dot{border-top:2px dotted var(--faint)}
+
+/* the memory strip */
+.yt-strip{margin:4px 0 0}
+.yt-strip .yt-cutlabel{fill:var(--ink);font-weight:650}
+.yt-strip .yt-daytick{font-weight:650;fill:var(--ink)}
+.yt-sw{display:inline-block;width:16px;height:12px;border-radius:2px;margin-right:6px}
+.yt-sw-private{height:7px}
+.yt-zoomrow{display:flex;align-items:center;gap:8px;min-height:44px;margin:2px 0 0}
+.yt-zoomrow>span{flex:1 1 auto;min-width:0}
+.yt-zoomrow button[hidden]{display:none}
+.yt-tipwhere{margin-top:4px;padding-top:4px;border-top:1px solid var(--rule)}
+.yt-card{position:relative;margin:10px 0 0;padding:8px 12px 10px;border:1px solid var(--rule);border-radius:14px;background:var(--surface)}
+.yt-card.empty{border-style:dashed;background:transparent;padding:6px 12px}
+.yt-card.empty p{margin:4px 0}
+.yt-card.archive{border-color:var(--fam-ferry)}
+.yt-cardh{display:flex;align-items:center;flex-wrap:wrap;gap:2px 8px;font-size:15px;min-height:40px;padding-right:44px}
+.yt-cardh .co-muted{font-size:13px}
+.yt-x{position:absolute;top:2px;right:2px;width:44px;height:44px;padding:0;font-size:22px;line-height:1;background:transparent;border-color:transparent;color:var(--muted)}
+.yt-cardev{font-size:13.5px;margin:2px 0 6px;overflow-wrap:anywhere}
+.yt-cardev .co-sw{vertical-align:-1px}
+.yt-cardg{font-size:13.5px;line-height:1.4;margin:0 0 6px}
+.yt-cardg .co-small{margin-top:2px}
+.yt-cardacts{gap:6px 8px;margin:8px 0 0;flex-wrap:wrap}
+.yt-cardacts button{min-height:44px}
+.yt-primary{border-color:var(--accent);color:var(--accent);font-weight:650}
+
 /* butterfly */
 .yt-bhead{display:flex;justify-content:space-between;gap:8px;font-size:12.5px;color:var(--muted);margin:0 0 4px}
 .yt-bhead b{color:var(--ink)}
@@ -27,23 +71,28 @@
 .yt-blabel .co-sw{flex:0 0 auto;margin-right:0}
 .yt-bname{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .yt-bars{display:grid;grid-template-columns:1fr 1fr;gap:2px;margin-top:3px}
-.yt-half{position:relative;height:16px;display:flex;align-items:center}
+.yt-half{position:relative;height:calc(var(--w-strip, 28px) * .7);display:flex;align-items:center}
 .yt-half.l{justify-content:flex-end;border-right:1px solid var(--rule)}
 .yt-half i{display:block;height:100%;border-radius:2px;min-width:1px}
 .yt-half .yt-v{position:absolute;font-size:11.5px;color:var(--ink);text-shadow:0 0 3px var(--bg),0 0 3px var(--bg)}
 .yt-half.l .yt-v{left:2px}
 .yt-half.r .yt-v{right:2px}
 .yt-more{width:100%;margin:8px 0 4px}
+
 /* list */
+.yt-listnote{margin:0 0 4px}
 .yt-controls{margin:4px 0 8px;gap:6px 10px}
 .yt-seg{gap:6px}
 .yt-search{flex:1 1 180px;min-width:0;min-height:44px;border-radius:10px;border:1px solid var(--rule);background:var(--surface);color:var(--ink);font:inherit;font-size:14px;padding:0 12px}
 .yt-list{border-top:1px solid var(--rule)}
 .yt-row{display:grid;grid-template-columns:44px minmax(0,1fr);gap:8px;padding:8px 0;border-bottom:1px solid var(--rule)}
 .yt-row.on{background:var(--surface-2)}
+.yt-row.flash{animation:yt-flash 1.6s ease-out}
+@keyframes yt-flash{0%,40%{background:var(--surface-2);box-shadow:inset 3px 0 0 var(--fam-ferry)}100%{background:transparent;box-shadow:none}}
 .yt-row.private .yt-gist{color:var(--muted)}
 .yt-pick{width:44px;height:44px;padding:0;font-size:18px;font-weight:700;color:var(--accent)}
 .yt-row.on .yt-pick{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.yt-pick[aria-pressed="mixed"]{border-color:var(--accent)}
 .yt-main{min-width:0}
 .yt-meta{font-size:12.5px;color:var(--muted)}
 .yt-gist{font-size:14px;line-height:1.35;margin:2px 0 4px;overflow-wrap:anywhere}
@@ -51,22 +100,24 @@
 .yt-ptr{display:flex;align-items:center;gap:8px;width:100%;min-height:44px;text-align:left;background:var(--surface-2);padding:4px 10px}
 .yt-ptr code{flex:1 1 auto;min-width:0;font:12px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere;color:var(--ink)}
 .yt-cp{flex:0 0 auto;font-size:12.5px;color:var(--accent)}
-/* proposal: sticks to the bottom of the screen while the list scrolls */
-.yt-propose{position:sticky;bottom:8px;z-index:3;background:var(--surface);border:1px solid var(--accent);border-radius:14px;padding:6px 8px;margin:10px 0 0;box-shadow:0 -6px 24px rgba(0,0,0,.35)}
-.yt-sheet textarea{width:100%;font:12.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--surface-2);color:var(--ink);border:1px solid var(--rule);border-radius:10px;padding:8px;margin:0 0 6px;resize:vertical;box-sizing:border-box}
-.yt-pcount{flex:1 1 160px}
-.yt-witness{margin:6px 0 0}
-@media (min-width:900px){
-  .yt-kpis{grid-template-columns:repeat(2,minmax(0,360px))}
-}
-@media (max-width:600px){
-  .yt-kpi .co-big{font-size:24px}
-  .yt-unit{font-size:12px}
-}
-.yt-ln.dot{border-top:2px dotted var(--faint)}
-/* groups (v0.3.2): one row per run of lines; its lines open inside it */
-.yt-grp .yt-gopen{margin:6px 0 0;text-align:left}
+/* groups: one row per run of lines; its lines open inside it */
+.yt-gacts{gap:6px 8px;margin:6px 0 0;flex-wrap:wrap}
+.yt-gacts button{min-height:44px;text-align:left}
 .yt-grp .priv{font-style:italic}
 .yt-glines{margin:6px 0 0;border-top:1px solid var(--rule)}
 .yt-glines .yt-row:last-child{border-bottom:0}
-.yt-pick[aria-pressed="mixed"]{border-color:var(--accent)}
+
+/* proposal: sticks to the bottom of the screen while the page scrolls */
+.yt-propose{position:sticky;bottom:8px;z-index:3;background:var(--surface);border:1px solid var(--accent);border-radius:14px;padding:6px 8px;margin:10px 0 0;box-shadow:0 -6px 24px rgba(0,0,0,.35)}
+.yt-sheet textarea{width:100%;font:12.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--surface-2);color:var(--ink);border:1px solid var(--rule);border-radius:10px;padding:8px;margin:0 0 6px;resize:vertical;box-sizing:border-box}
+.yt-pcount{flex:1 1 160px}
+.yt-witness p{margin:4px 0}
+
+@media (max-width:600px){
+  .yt-split-top{font-size:12px}
+  .yt-split-top b{font-size:17px}
+  .yt-headline{font-size:14px}
+  .yt-headline b{font-size:18px}
+}
+/* v0.4 fix round: the rest of the measured window (frame, Ferry's notes, attachments) at the right end of the headline bar */
+.yt-split-bar i.yt-split-rest{background:repeating-linear-gradient(135deg,var(--window) 0 3px,transparent 3px 7px);opacity:.75}
