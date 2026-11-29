@@ -18,9 +18,34 @@ round on top: `design/context-tools/42-v04-spec.md` (from Lupo's L-07 desktop an
 python3 ui/ferry-p1/server.py \
   --data-dir ~/ferry-data \
   --transcript ~/.claude/projects/<project>/<session-id>.jsonl \
-  --ferry-port 5626 --port 22062            # bind defaults to 127.0.0.1
-# open http://127.0.0.1:22062/   (Now is the default tab; #tide, #events, #yeeted, #voice, #ferry)
+  --ferry-port <port> --port 22062          # bind defaults to 127.0.0.1
+# stdout, ONE line: the URL to open, http://127.0.0.1:22062/?t=<token>
+# (Now is the default tab; #tide, #events, #yeeted, #voice, #ferry)
 ```
+
+### Access token (v0.4.1)
+
+A TCP port has no uid boundary: every local user, and anyone on the tailnet if you bind there, can
+connect. So every `/api/*` request needs a token; without it the answer is `401 {"error":"auth required"}`
+and nothing else. The static page loads without it and says "Not authorised" instead of breaking.
+
+- The token lives in the **token file**, default `~/ferry-data/ui-token` (`--token-file` to move it).
+  The directory must be yours and 0700, the file is 0600; the server refuses a group/other-readable
+  directory rather than write a token into it. The token is **reused across restarts**, so open pages
+  and bookmarks survive; `--new-token` replaces it (every open page then needs the new link).
+- At start the server prints **one line to stdout**: `http://<bind>:<port>/?t=<token>`. Open it once:
+  the server sets an HttpOnly, SameSite=Strict cookie (`obs_token_<port>`, 30 days) and redirects to `/`,
+  so the token is not left in the address bar or history. The token is never logged (the request log
+  redacts `?t=`) and never appears in any API response.
+- Lost the line? Build the link from your own shell, which is the only place that can read the file:
+
+  ```sh
+  echo "http://HOST:PORT/?t=$(cat ~/ferry-data/ui-token)"
+  ```
+- Scripts send the token as a header: `Authorization: Bearer <t>` or `X-Observatory-Token: <t>`.
+- Cookies are scoped by host, not port: any other web server on the same host that your browser visits
+  receives this cookie. Do not open pages served by people you do not trust on the same host name
+  (see `AUTH-REPORT.md`).
 
 - Python 3 standard library only. No pip, no build step, no CDN, no external libraries. The browser loads
   `index.html`, `common.js` and `tabs/<id>.js` / `tabs/<id>.css` as native ES modules and stylesheets.
@@ -34,7 +59,9 @@ python3 ui/ferry-p1/server.py \
   as zero) and the Ferry tab still works.
 - **Names are config, not code.** `--mind`, `--mind-label`, `--glyph`, `--color`, `--profile`
   (default `~/.claude-mirror/profile.json`), `--human`, `--web-mark` and `--human-match`, each also an
-  env variable (`FERRY_UI_*`), default to today's values. Ids are `mind-*` / `human-*`; /meta publishes the
+  env variable (`FERRY_UI_*`). v0.4.1 defaults are **neutral**: `--human` is `human`, `--web-mark` and
+  `--human-match` are empty (those features off until configured), and `--ferry-port` comes from
+  `~/preferences.json` `ferry.port`, else Ferry is shown as "could not look" (never a guessed port). Ids are `mind-*` / `human-*`; /meta publishes the
   old → new table, and the page still reads the old ids for one version. See `API.md`.
 - **Upgrading a running server:** a v0.3.2 server serves the v0.4 page (it reads the page files from disk),
   but without `identity` in /meta the mark is an initial on a neutral tile and the human is "the human".
@@ -165,8 +192,9 @@ Ferry's "interleaved" label. Confusing the two was v0.2's headline bug.
 
 ## Privacy (D-01)
 
-- **Private events** are any whose tool name contains `diary`, or whose tool input or path touches
-  `diary.md` or `private_PIA`. They are served as type `private` with their size only: no content, no
+- **Private by name.** Private events are any whose tool name contains `diary`, or whose tool input or
+  path touches `diary.md` or `private_PIA`. This is a **name match**: diary text arriving another way (a
+  Read, a shell cat, recover_context) is NOT caught, and the page says so wherever it says "private". They are served as type `private` with their size only: no content, no
   speaker, no type, no metrics, everywhere (Now, Events, Voice, Yeeted, proposals). The page never even
   requests their content. A private archive line shows `[private, N tokens]` with no note and no role.
 - The server reads the transcript in memory to weigh events (characters) and compute voice metrics.

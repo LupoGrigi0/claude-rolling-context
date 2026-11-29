@@ -168,6 +168,9 @@ dl.co-kv dt{color:var(--muted)} dl.co-kv dd{margin:0;text-align:right;font-varia
 .co-part .co-pk{font-size:12px;color:var(--muted);margin:0 0 3px}
 .co-part pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:50vh;overflow:auto;background:var(--surface-2);border:1px solid var(--rule);border-radius:10px;padding:8px 10px;font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink)}
 .co-note{color:var(--muted);font-size:13px;margin:6px 0}
+.co-privdef{border-bottom:1px dotted currentColor;cursor:help}
+.co-privdef-x{display:none}
+.co-privdef.open .co-privdef-x{display:block;font-size:13px;font-weight:400;font-style:normal;color:var(--muted);margin-top:4px;max-width:40ch}
 .co-priv{color:var(--muted);background:var(--surface-2);border:1px solid var(--rule);border-radius:10px;padding:10px;font-size:13px}
 .co-warntext{color:var(--warn)}
 @media (min-width:900px){.co-detail .co-cols{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -328,7 +331,7 @@ const LIMITS = `
 <h3>What no tab can show</h3>
 <ul>
   <li>Whether she is still thinking, well, or herself. No number here measures presence.</li>
-  <li>Message content of anything private: diary reads and writes and <code>private_PIA</code> are drawn as opaque grey, size only. Their content is never served and their metrics are never computed. (D-01)</li>
+  <li>Message content of anything <b>private by name</b>: a tool call whose name or path matches <code>diary</code>, <code>diary.md</code> or <code>private_PIA</code> is drawn as opaque grey, size only. Its content is never served and its metrics are never computed. (D-01) Diary text arriving another way (a Read, a shell cat, recover_context) is NOT caught.</li>
   <li>The model's real window. The window line is a <b>declared</b> value; Ferry does not know the window.</li>
   <li>A reserved output buffer. <span class="tag req">REQUIRES: output reserve from max_tokens (not logged yet)</span></li>
   <li>Set-point changes made without a restart. <span class="tag req">REQUIRES: a metrics row on every set-point change</span></li>
@@ -606,7 +609,9 @@ async function canary() {
     el.textContent = `UI ${C.UI_VERSION} · server: ${r.kind}`;
   }
   const errs = Object.values(C.seen.errors).filter(e => e.kind === "schema" || e.kind === "unreachable" || e.kind === "not-json");
-  $("banners").innerHTML = errs.map(e => `<div class="banner">${C.esc(e.message)}</div>`).join("");
+  // v0.4.1: a 401 is ONE banner, said plainly, not one error per chart
+  $("banners").innerHTML = (C.seen.auth ? `<div class="banner" id="authBanner" style="overflow-wrap:anywhere"><b>Not authorised.</b> ${C.esc(C.AUTH_MESSAGE.replace(/^Not authorised\. /, ""))}</div>` : "")
+    + errs.map(e => `<div class="banner">${C.esc(e.message)}</div>`).join("");
   await refreshStatus(r);
 }
 setInterval(() => {

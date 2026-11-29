@@ -5,7 +5,7 @@
 // Explain-mode registry, and the proposal composer (D-03).
 // SHELL.md documents every export. Change an export = change SHELL.md.
 
-export const UI_VERSION = "0.4.0";
+export const UI_VERSION = "0.4.1";
 
 /* =========================================================================
    1. Fetch with schema check (Cairn's canary)
@@ -25,10 +25,12 @@ export const seen = { schema: null, server_version: null, errors: {} };
  *   opts.accept: schema list (default ACCEPTED_SCHEMAS); opts.timeoutMs (15000)
  * Result, success:  {ok:true,  data, schema, status}
  * Result, failure:  {ok:false, kind, message, status, schema, data}
- *   kind: "unreachable" | "timeout" | "not-json" | "not-found" | "http" | "schema"
+ *   kind: "unreachable" | "timeout" | "not-json" | "not-found" | "http" | "schema" | "auth"
+ *   "auth" (HTTP 401) means this browser has not presented the access token: see AUTH_MESSAGE.
  *   "not-found" (HTTP 404) means the endpoint is not served by this server
  *   (yet): show it as "not built yet", never as zero.
  */
+export const AUTH_MESSAGE = "Not authorised. Open the link the server printed when it started, or build it from your token file: http://HOST:PORT/?t=$(cat ~/ferry-data/ui-token). Nothing is wrong with the mind or Ferry.";
 export async function getJSON(path, opts = {}) {
   const accept = opts.accept || ACCEPTED_SCHEMAS;
   const url = String(path).replace(/^\/+/, "");
@@ -54,6 +56,12 @@ export async function getJSON(path, opts = {}) {
   if (j === null || typeof j !== "object") {
     return fail(url, "not-json", `${url}: HTTP ${r.status} (${r.headers.get("content-type") || "no content-type"}) but not JSON`, r.status);
   }
+  if (r.status === 401) {
+    // v0.4.1: every /api/* needs the token. Not a broken server: this browser has no valid cookie.
+    seen.auth = true;
+    return fail(url, "auth", AUTH_MESSAGE, r.status);
+  }
+  seen.auth = false;
   const schema = j.schema ?? null;
   if (schema) seen.schema = schema;
   if (j.server_version) seen.server_version = j.server_version;
@@ -178,7 +186,7 @@ export const FAMILIES = {
   system:  { label: "System and harness",                short: "System", dark: "#f0c000", light: "#ecbc00" },
   ferry:   { label: "Ferry (index of what was yeeted, and Ferry's own events)", short: "Ferry", dark: "#ff5fa2", light: "#e8509f" },
   other:   { label: "Other / unclassified",              short: "Other",  dark: "#8a8f98", light: "#7a7f88" },
-  private: { label: "Private (D-01): size only, never content", short: "Private", dark: "#4a4d52", light: "#b9bcc2" },
+  private: { label: "Private by name (D-01): size only, never content", short: "Private", dark: "#4a4d52", light: "#b9bcc2" },
 };
 export const FAMILY_ORDER = ["mind", "human", "others", "tools", "system", "ferry", "other", "private"];
 
@@ -201,7 +209,7 @@ export const TYPES = {
   "tool-result":         { family: "tools",  label: "Tool result",               alpha: 1 },
   "ferry-index":         { family: "ferry",  label: "Carried by Ferry: index of what was yeeted", alpha: 1 },
   "other":               { family: "other",  label: "Other",                     alpha: 1 },
-  "private":             { family: "private", label: "Private (D-01)",           alpha: 1 },
+  "private":             { family: "private", label: "Private by name (D-01)",           alpha: 1 },
 };
 // Speakers (Now's "who put it there") map onto the same families. zara/lupo: v0.3 ids, kept one version.
 export const SPEAKERS = { mind: "mind", human: "human", zara: "mind", lupo: "human", "other-minds": "others", others: "others", tools: "tools", system: "system", ferry: "ferry" };
@@ -239,6 +247,11 @@ export const typeColor = (type, opts) => typeInfo(type, opts).color;
 /** FERRY_COLOR / PRIVATE_COLOR / ALARM_COLOR: CSS var strings. */
 export const FERRY_COLOR = "var(--fam-ferry)";
 export const PRIVATE_COLOR = "var(--fam-private)";
+/** "private" is a NAME match, not a guarantee. PRIVATE_DEF says exactly what is and is not caught. */
+export const PRIVATE_DEF = "Matched by tool or path name (diary, diary.md, private_PIA). Diary text arriving another way (a Read, a shell cat, recover_context) is NOT caught.";
+/** privDefHTML(text): "private by name" with its definition on hover (title) and on tap (toggles). */
+export const privDefHTML = (text = "private by name") =>
+  `<span class="co-privdef" tabindex="0" role="button" aria-expanded="false" title="${PRIVATE_DEF}" onclick="this.classList.toggle('open');this.setAttribute('aria-expanded',this.classList.contains('open'))">${text}<span class="co-privdef-x">${PRIVATE_DEF}</span></span>`;
 export const ALARM_COLOR = "var(--alarm)";
 /** A main-chain drop that no Ferry curation explains (compaction, or unknown). Never painted Ferry pink. */
 export const NOT_FERRY_DROP_COLOR = "var(--fam-other)";
@@ -804,7 +817,7 @@ export function provText(e) {
   return p || "—";
 }
 /** whoLabel(e): who put it there, by the same families as the colours. Private: withheld. */
-export const whoLabel = e => e.private ? "withheld (private)" : e.speaker ? (FAMILIES[SPEAKERS[e.speaker]] || {}).short || e.speaker : "—";
+export const whoLabel = e => e.private ? "withheld (private by name)" : e.speaker ? (FAMILIES[SPEAKERS[e.speaker]] || {}).short || e.speaker : "—";
 /** eventShrinks(e): the event made the context smaller. */
 export const eventShrinks = e => e.ctx_before !== null && e.ctx_before !== undefined && e.ctx_after !== null && e.ctx_after !== undefined && +e.ctx_after < +e.ctx_before;
 /**
@@ -849,7 +862,7 @@ export function eventTipHTML(e, { extra = "", ctx = true } = {}) {
   if (ctx && e.ctx_before !== undefined && e.ctx_before !== null) rows.push(`<div class="num">context ${fmtK(e.ctx_before)} → ${fmtK(e.ctx_after)}${e.reading !== undefined && e.reading !== null ? ` · reading ${fmt(e.reading)} (exact)` : ""}</div>`);
   rows.push(`<div class="num co-muted">who: ${esc(whoLabel(e))}${e.dur_s !== undefined && !e.private ? " · lasted " + esc(fmtDur(e.dur_s)) : ""}</div>`);
   if (e.gap_before_s && e.gap_before_s > GAP_SEAM_S) rows.push(`<div class="num co-muted">${esc(fmtDur(e.gap_before_s))} gap before it</div>`);
-  if (e.private) rows.push(`<div class="co-muted">Private (D-01): size only. No content, type, or time.</div>`);
+  if (e.private) rows.push(`<div class="co-muted">${privDefHTML("Private by name")} (D-01): size only. No content, type, or time.</div>`);
   if (e.note) rows.push(`<div class="co-muted">${esc(e.note)}</div>`);
   return rows.join("") + extra;
 }
@@ -904,13 +917,13 @@ export function renderParts(box, parts, d = {}) {
 }
 /** loadContent(box, api, e, isCurrent) — fetch /api/v1/event/<seq> and render it; never for private. */
 export async function loadContent(box, api, e, isCurrent = () => true) {
-  if (e.private) { box.innerHTML = `<div class="co-priv">Private (D-01): this event touches the diary or private_PIA. Its content is never requested or shown; only its size and place in the sequence.</div>`; return; }
+  if (e.private) { box.innerHTML = `<div class="co-priv">${privDefHTML("Private by name")} (D-01): this event's tool or path names the diary or private_PIA. Its content is never requested or shown; only its size and place in the sequence.</div>`; return; }
   if (e.seq === null || e.seq === undefined) { box.innerHTML = `<p class="co-note">None: a synthetic event (a drop seen between two exact readings) has no transcript record.</p>`; return; }
   box.innerHTML = `<p class="co-note">Loading…</p>`;
   const r = await api.get(`api/v1/event/${encodeURIComponent(e.seq)}`);
   if (!isCurrent()) return;
   if (!r.ok) box.innerHTML = `<p class="co-note">${r.kind === "not-found" ? "Not served: no such record on the live chain (or an older server)." : "Could not load: " + esc(r.message)}</p>`;
-  else if (r.data.private || (r.data.content === null && !r.data.parts)) box.innerHTML = `<div class="co-priv">Private (D-01): content withheld by the server.</div>`;
+  else if (r.data.private || (r.data.content === null && !r.data.parts)) box.innerHTML = `<div class="co-priv">Private by name (D-01): content withheld by the server.</div>`;
   else renderParts(box, arr(r.data.parts), r.data);
 }
 
@@ -949,6 +962,7 @@ export function failureHTML(r, endpoint = "") {
   let msg;
   if (r.kind === "loading") msg = "Loading…";
   else if (r.kind === "not-found") msg = `<b>Not served yet.</b> This server has no <code>${esc(endpoint)}</code> (an older server?).`;
+  else if (r.kind === "auth") return `<b>Not authorised.</b> This browser has no access token for this page; the banner at the top says how to open it.`;
   else if (r.kind === "source") msg = `<b>No transcript to read:</b> ${esc(sourceStateText(r.state))}.`;
   else msg = `<b>${esc(r.kind === "unreachable" ? "Unreachable." : r.kind === "timeout" ? "No answer." : r.kind === "schema" ? "Wrong API version." : "Failed.")}</b> ${esc(r.message || "")}`;
   return `${msg}<span class="co-small">Nothing is drawn rather than drawing a blank as zero.</span>`;
@@ -1026,7 +1040,7 @@ export const Explain = {
  *     tokens: number or null; provenance "measured-share" | "estimate:2.7" | …
  *     pointer: the ferry-fetch pointer (for yoink), if known
  *   opts: {requester=names().human, mind=names().mindLabel, headroom: {context, window, trigger}?}
- * Private (D-01) events are listed as "[private, N tokens]", type withheld.
+ * Private by name (D-01) events are listed as "[private, N tokens]", type withheld.
  * Never includes any content: sequence numbers, types, sizes only.
  */
 export function composeProposal(kind, events, opts = {}) {
@@ -1046,7 +1060,7 @@ export function composeProposal(kind, events, opts = {}) {
     // the line names the event by its transcript line (seq) and its event # when known; an item
     // with no seq (should not happen outside Yeeted) is named by its pointer, never "seq undefined".
     const ref = e.seq !== null && e.seq !== undefined ? `line ${e.seq}${e.i !== undefined && e.i !== null ? " (#" + e.i + ")" : ""}` : (e.pointer || "unnamed item");
-    if (e.private) return `- ${ref}: [private, ${size}]`;
+    if (e.private) return `- ${ref}: [private by name, ${size}]`;
     const ti = typeInfo(e.type);
     const when = e.ts ? ` · ${tUTC(e.ts, true)}` : "";
     const ptr = e.pointer && e.seq !== null && e.seq !== undefined ? ` · ferry-fetch ${e.pointer}` : "";
@@ -1097,8 +1111,8 @@ export function composeArchiveYoink(items, opts = {}) {
     const span = (it.to ?? it.from) - it.from + 1; lines += span;
     if (it.tokens === null || it.tokens === undefined) blank++; else total += +it.tokens;
     const size = it.tokens === null || it.tokens === undefined ? "size unknown" : `≈${fmt(Math.round(it.tokens))} tokens`;
-    if (it.private) return `- ${it.pointer} · [private, ${size}]`;
-    if (it.kind === "range") return `- ${it.pointer} · ${span} archived lines${it.privateLines ? ` (${it.privateLines} private)` : ""} · ${size}`;
+    if (it.private) return `- ${it.pointer} · [private by name, ${size}]`;
+    if (it.kind === "range") return `- ${it.pointer} · ${span} archived lines${it.privateLines ? ` (${it.privateLines} private by name)` : ""} · ${size}`;
     return `- ${it.pointer} · ${it.role || "role unknown"} · ${size}`;
   });
   const out = [`${requester} is requesting that ${its.length === 1 ? "this archived item" : `these ${its.length} archived items`} be yoinked back into your context (restored from Ferry's archive):`, ...list];
@@ -1402,6 +1416,7 @@ export function ferryStatus(meta, now = Date.now() / 1000) {
   if (!meta) return mk("unknown", "could not look", "Could not look: this page's server did not answer.");
   const h = pick(meta, "sources.health");
   if (!h) return mk("unknown", "could not look", "Could not look: this server does not report Ferry's /health.");
+  if (h.state === "not_configured") return mk("unknown", "could not look", "Could not look: this server was started without a Ferry port (--ferry-port, or ferry.port in ~/preferences.json).");
   if (h.state !== "ok") return mk("down", "down", `Ferry's /health is ${h.state === "unreachable" ? "not answering" : h.state}${h.error ? " (" + h.error + ")" : ""}.`);
   const d = h.data || {};
   if (d.curation_locked_out === true) return mk("down", "locked out", `Curation is LOCKED OUT: Ferry passes requests through untouched.${d.lockout_note ? " " + d.lockout_note : ""}`);

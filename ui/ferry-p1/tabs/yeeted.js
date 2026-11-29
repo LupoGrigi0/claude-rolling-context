@@ -21,7 +21,7 @@ import {
   typeInfo, FERRY_COLOR, PRIVATE_COLOR,
   svgEl, createSVG, scaleLinear, createTooltip, observeWidth, createLabelPlacer, zoomPan, textW,
   createSelection, swatchHTML, copyText, pick, arr, Explain, eventTipHTML, weights,
-  composeArchiveYoink, NEVER_ACTS_HTML, failureHTML,
+  composeArchiveYoink, NEVER_ACTS_HTML, failureHTML, privDefHTML,
 } from "../common.js";
 
 export const id = "yeeted";
@@ -39,7 +39,7 @@ const EV_FIELDS = "seq,ts,type,speaker,tokens,provenance,private,synthetic,ctx_b
 const WHERE = {
   archive: { label: "Yeeted to the archive", tail: "she has only Ferry's one-line note for it", color: FERRY_COLOR },
   window: { label: "In her window", tail: "she has it in full", color: "var(--window)" },
-  private: { label: "Private (D-01)", tail: "size only", color: PRIVATE_COLOR },
+  private: { label: "Private by name (D-01)", tail: "size only", color: PRIVATE_COLOR },
 };
 
 const num = v => (v === null || v === undefined || v === "" || !isFinite(+v) ? null : +v);
@@ -238,7 +238,7 @@ export function mount(el, api) {
                             na: pick(a, k + ".n", 0), nw: pick(w, k + ".n", 0) }))
       .sort((x, y) => ((y.a || 0) + (y.w || 0)) - ((x.a || 0) + (x.w || 0)));
   }
-  const infoOf = k => k === "private" ? { color: PRIVATE_COLOR, alpha: 1, label: "Private (D-01): size only" } : typeInfo(k);
+  const infoOf = k => k === "private" ? { color: PRIVATE_COLOR, alpha: 1, label: "Private by name (D-01): size only" } : typeInfo(k);
 
   function renderHead() {
     const head = $("[data-head]");
@@ -479,7 +479,7 @@ export function mount(el, api) {
   function renderStripLegend() {
     const items = ["window", "archive", "private"].map(k => {
       const w = WHERE[k];
-      return `<span class="li"><span class="yt-sw yt-sw-${k}" style="background:${w.color}"></span>${esc(w.label)}${k === "private" ? " · size only, drawn shorter" : ""}</span>`;
+      return `<span class="li"><span class="yt-sw yt-sw-${k}" style="background:${w.color}"></span>${esc(w.label)}${k === "private" ? " · size only, drawn shorter · " + privDefHTML("what counts?") : ""}</span>`;
     });
     items.push(`<span class="li"><span class="yt-ln solid"></span>Ferry's cut: everything left of it was yeeted</span>`);
     items.push(`<span class="li co-muted">width = size in tokens (the window side at Now's sizes)</span>`);
@@ -489,7 +489,7 @@ export function mount(el, api) {
   /* ---------------------------------------------------------------- the picked piece */
   function evLine(v) {
     const e = v.e;
-    if (e.private) return `<span class="num">#${esc(e.i)}</span> · <i>[private, ≈${fmt(Math.round(v.tok))} tokens]</i> <span class="co-muted">(D-01: size only; no type, no time)</span>`;
+    if (e.private) return `<span class="num">#${esc(e.i)}</span> · <i>[private by name, ≈${fmt(Math.round(v.tok))} tokens]</i> <span class="co-muted">(D-01: size only; no type, no time)</span>`;
     const i = typeInfo(e.type);
     return `<span class="num">#${esc(e.i)}${e.seq !== null && e.seq !== undefined ? " · line " + esc(e.seq) : ""}</span> · ${swatchHTML({ color: i.color, alpha: i.alpha })}${esc(i.label)} · <span class="num">≈${fmt(Math.round(v.tok))} tokens</span>${e.ts !== null && e.ts !== undefined ? ` · <span class="num">${esc(tUTC(e.ts, true))}</span>` : ""}`;
   }
@@ -506,7 +506,7 @@ export function mount(el, api) {
       if (g) {
         const when = g.t0 === null ? "time unknown" : `${esc(dateShort(g.t0))} ${esc(tUTC(g.t0).slice(0, 5))}–${esc(tUTC(g.t1).slice(0, 5))}Z`;
         const sel1 = g.rows.every(r => sel.has(r.key));
-        html += `<div class="yt-cardg">In Ferry's archive: group <b class="num">L${esc(g.from)}${g.to !== g.from ? "–L" + esc(g.to) : ""}</b> · <span class="num">${fmt(g.rows.length)} ${g.rows.length === 1 ? "line" : "lines"} · ≈${fmtK(g.tokens)} tok · ${when}</span>${g.priv ? ` · <i>${fmt(g.priv)} private</i>` : ""}
+        html += `<div class="yt-cardg">In Ferry's archive: group <b class="num">L${esc(g.from)}${g.to !== g.from ? "–L" + esc(g.to) : ""}</b> · <span class="num">${fmt(g.rows.length)} ${g.rows.length === 1 ? "line" : "lines"} · ≈${fmtK(g.tokens)} tok · ${when}</span>${g.priv ? ` · <i>${fmt(g.priv)} private by name</i>` : ""}
             <div class="co-small co-muted">${v.exact ? "Matched: one of the group's lines carries this record's tool id." : "The nearest group by position: this record carries no tool id to match (plain text and thinking don't), so it is placed after the last matched line before it."}</div></div>
           ${ptrHTML(g.fetch, "Copy (the whole group)")}
           <div class="co-row yt-cardacts">
@@ -626,8 +626,8 @@ export function mount(el, api) {
     const on = sel.has(r.key);
     const size = r.tokens === null ? "size —" : `≈${fmt(Math.round(r.tokens))} tok`;
     const where = r.kind === "range" ? `L${r.from}–L${r.to}` : `L${r.from}`;
-    const body = r.private ? `<div class="yt-gist priv">[private, ${r.tokens === null ? "size unknown" : "≈" + fmt(Math.round(r.tokens)) + " tokens"}]</div>`
-      : r.kind === "range" ? `<div class="yt-gist co-muted">[archived] ${fmt(r.n)} turn(s), collapsed by Ferry: no gist per line${r.privateLines ? `; ${fmt(r.privateLines)} private` : ""}</div>`
+    const body = r.private ? `<div class="yt-gist priv">[private by name, ${r.tokens === null ? "size unknown" : "≈" + fmt(Math.round(r.tokens)) + " tokens"}]</div>`
+      : r.kind === "range" ? `<div class="yt-gist co-muted">[archived] ${fmt(r.n)} turn(s), collapsed by Ferry: no gist per line${r.privateLines ? `; ${fmt(r.privateLines)} private by name` : ""}</div>`
       : r.gist ? `<div class="yt-gist">${esc(r.gist)}</div>` : `<div class="yt-gist co-muted">no gist in Ferry's index</div>`;
     return `<div class="yt-row${on ? " on" : ""}${r.private ? " private" : ""}" data-key="${esc(r.key)}">
       <button type="button" class="yt-pick" aria-pressed="${on}" aria-label="Select ${esc(where)}" data-pick>${on ? "✓" : ""}</button>
@@ -647,7 +647,7 @@ export function mount(el, api) {
     aside("list", `${numHTML(fmt(S.rows.length))} lines${S.groups.length ? ` · ${numHTML(fmt(S.groups.length))} groups` : ""}`);
     if (S.order === "line" && !S.q && S.role === "all" && S.groups.length) { renderGroups(list, more, lnote, priv, tot); return; }
     const rows = filtered();
-    lnote.innerHTML = `${numHTML(fmt(S.rows.length))} rows · ≈${numHTML(fmtK(tot))} tokens (estimates) · ${numHTML(fmt(priv))} private`;
+    lnote.innerHTML = `${numHTML(fmt(S.rows.length))} rows · ≈${numHTML(fmtK(tot))} tokens (estimates) · ${numHTML(fmt(priv))} ${privDefHTML()}`;
     list.innerHTML = rows.length ? rows.slice(0, S.shown).map(rowHTML).join("")
       : `<div class="co-placeholder" style="min-height:90px">No archived line matches${S.q ? ` “${esc(S.q)}”` : ""}${S.role !== "all" ? ` with role ${esc(S.role)}` : ""}.</div>`;
     const left = rows.length - S.shown;
@@ -664,7 +664,7 @@ export function mount(el, api) {
       <button type="button" class="yt-pick" aria-pressed="${nOn === keys.length ? "true" : nOn ? "mixed" : "false"}" aria-label="Select lines ${esc(g.from)} to ${esc(g.to)}" data-gpick>${nOn === keys.length ? "✓" : nOn ? "–" : ""}</button>
       <div class="yt-main">
         <div class="yt-meta"><span class="num">L${esc(g.from)}${g.to !== g.from ? "–L" + esc(g.to) : ""}</span> · <span class="num">${fmt(g.rows.length)} ${g.rows.length === 1 ? "line" : "lines"} · ≈${fmtK(g.tokens)} tok${g.unsized ? `, ${fmt(g.unsized)} unsized` : ""}</span> · <span class="num">${when}</span></div>
-        <div class="yt-gist co-muted">${roles || "no roles"}${g.priv ? ` · <span class="priv">${fmt(g.priv)} private</span>` : ""}</div>
+        <div class="yt-gist co-muted">${roles || "no roles"}${g.priv ? ` · <span class="priv">${fmt(g.priv)} private by name</span>` : ""}</div>
         ${ptrHTML(g.fetch, "Copy (the whole range)")}
         <div class="co-row yt-gacts">
           <button type="button" class="yt-gopen" data-gopen aria-expanded="${open}">${open ? "Hide the lines" : `Show the ${fmt(g.rows.length)} lines`}</button>
@@ -674,7 +674,7 @@ export function mount(el, api) {
       </div></div>`;
   }
   function renderGroups(list, more, lnote, priv, tot) {
-    lnote.innerHTML = `${numHTML(fmt(S.rows.length))} lines in ${numHTML(fmt(S.groups.length))} groups · ≈${numHTML(fmtK(tot))} tokens (estimates) · ${numHTML(fmt(priv))} private`;
+    lnote.innerHTML = `${numHTML(fmt(S.rows.length))} lines in ${numHTML(fmt(S.groups.length))} groups · ≈${numHTML(fmtK(tot))} tokens (estimates) · ${numHTML(fmt(priv))} ${privDefHTML()}`;
     list.innerHTML = S.groups.slice(0, S.gShown).map(groupHTML).join("");
     const left = S.groups.length - S.gShown;
     const matched = S.rows.filter(x => x.ts !== null && x.ts !== undefined).length;

@@ -6,6 +6,11 @@ reproduced here.
 
 ## Conventions (all endpoints)
 
+- **Auth (v0.4.1).** Every `/api/*` request needs the token from `--token-file` (default
+  `~/ferry-data/ui-token`): header `Authorization: Bearer <t>` or `X-Observatory-Token: <t>`, or the
+  HttpOnly cookie `obs_token_<port>` set by opening `/?t=<t>` (302 to `/`). Missing or wrong token:
+  `401 {"error":"auth required"}`, no `schema`, nothing else. The page treats 401 as kind `"auth"`
+  ("Not authorised"), never as a broken server. Static files need no token.
 - **Version canary.** Every JSON response carries `schema` and `server_version`. v0.3 endpoints send
   `"schema": "ferry-observatory.v3"`. The v0.2 endpoints (`meta`, `series`, `witness`) keep
   `"schema": "ferry-p1.v2"` so the v0.2 page still works. Check `schema` before drawing. If it doesn't
@@ -66,8 +71,8 @@ version (remove in v0.5). No endpoint takes an id as input, so there is nothing 
 How events are classified (from `origin.kind`, then string markers):
 
 - `human-terminal`: human typed.
-- `human-web`: a peer message carrying the web-bridge marker (`--web-mark`, default `[Lupo@web via web-bridge]`).
-- `doorbell`: a HACS channel push. Its speaker is `human` if the `from` attribute contains `--human-match` (default: `--human` lower-cased, `lupo`), otherwise
+- `human-web`: a peer message carrying the web-bridge marker (`--web-mark`; default empty = off).
+- `doorbell`: a HACS channel push. Its speaker is `human` if the `from` attribute contains `--human-match` (default empty = off), otherwise
   `other-minds`.
 - `hacs-message-read`: the result of a HACS read tool (`drain_events`, `read_message`, `get_message`,
   …). Speaker `other-minds`.
@@ -409,9 +414,9 @@ Declined, with the reason:
 | `--glyph` | `FERRY_UI_GLYPH` | from `--profile` | the mind's mark |
 | `--color` | `FERRY_UI_COLOR` | from `--profile` | the mark's colour; only `#rgb` / `#rrggbb` is served |
 | `--profile` | `FERRY_UI_PROFILE` | `~/.claude-mirror/profile.json` (`''` = none) | the web mirror's `{glyph, color}` |
-| `--human` | `FERRY_UI_HUMAN` | `Lupo` | the human's name |
-| `--web-mark` | `FERRY_UI_WEB_MARK` | `[<human>@web via web-bridge]` (= `[Lupo@web via web-bridge]`) | marks a peer message as the human's (`human-web`) |
-| `--human-match` | `FERRY_UI_HUMAN_MATCH` | `--human`, lower-cased | a doorbell whose `from=` contains it is the human's |
+| `--human` | `FERRY_UI_HUMAN` | `human` | the human's name |
+| `--web-mark` | `FERRY_UI_WEB_MARK` | empty (off) | marks a peer message as the human's (`human-web`) |
+| `--human-match` | `FERRY_UI_HUMAN_MATCH` | empty (off) | a doorbell whose `from=` contains it is the human's |
 
 A flag beats its env variable; both beat the default. With nothing set, classification is exactly v0.3's.
 

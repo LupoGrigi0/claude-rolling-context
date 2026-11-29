@@ -27,7 +27,7 @@ import {
   createSelection, mountProposal, chartHeight, observeWidth, swatchHTML, estimateSwatchHTML, pick, arr,
   isEstimate, eventShrinks, eventColor, eventLabel, eventSwatchHTML, eventTipHTML, kvHTML, eventFactRows, eventSizeRows,
   loadContent, failureHTML, VOICE_METRICS, VOICE_REGISTERS, voiceValue,
-  names, weights,
+  names, weights, privDefHTML,
 } from "../common.js";
 
 export const id = "events";
@@ -273,7 +273,7 @@ export function mount(el, api) {
       <div class="ev-now"><span class="co-big num">${fmt(n)}</span><span>events${lr ? ` · now <b class="num">${fmt(lr.ctx)}</b> <span class="num">(${fmtPct(lr.ctx / S.win)} of ${fmtK(S.win)})</span>` : " · no main-chain reading yet"}</span></div>
       <div class="ev-sub num">since the last compaction${D.boundary && D.boundary.ts ? ` (${esc(tUTC(D.boundary.ts, true))})` : ""}${lr ? ` · now = exact reading at ${esc(tUTC(lr.t))}` : ""}
         · ${fmt(fer)} Ferry ${fer === 1 ? "curation" : "curations"}${oth ? ` · ${fmt(oth)} ${oth === 1 ? "drop" : "drops"} not by Ferry (grey)` : ""}
-        · ${fmt(D.gaps.length)} ${D.gaps.length === 1 ? "gap" : "gaps"} over 10 min · ${fmt(est)} of ${fmt(n)} sized by estimate · ${fmt(priv)} private</div>`;
+        · ${fmt(D.gaps.length)} ${D.gaps.length === 1 ? "gap" : "gaps"} over 10 min · ${fmt(est)} of ${fmt(n)} sized by estimate · ${fmt(priv)} ${privDefHTML()}</div>`;
   }
   function paintRanges() {
     if (!S.D) { ranges.innerHTML = ""; return; }
@@ -299,7 +299,7 @@ export function mount(el, api) {
         <span>${estimateSwatchHTML()}hatched, dashed = size is an estimate</span>
         <span><svg class="ev-mk" viewBox="0 0 12 12" aria-hidden="true"><line x1="0" x2="12" y1="6" y2="6" style="stroke:var(--ink);stroke-width:2"/></svg>tick = exact main-chain reading</span>
         <span><svg class="ev-mk" viewBox="0 0 12 12" aria-hidden="true"><rect x="3" y="0" width="6" height="12" style="fill:var(--faint);opacity:.3"/><line x1="6" x2="6" y1="0" y2="12" stroke-dasharray="3 2" style="stroke:var(--faint);stroke-width:1.5"/></svg>dashed seam = more than 10 min passed</span>
-        <span>${growSw(PRIVATE_COLOR)}grey = private (D-01): size only</span>
+        <span>${growSw(PRIVATE_COLOR)}grey = ${privDefHTML()} (D-01): size only</span>
       </div>`;
   }
 
@@ -586,7 +586,7 @@ export function mount(el, api) {
         ["Landed at", fmt(pick(cur, "relief.ctx", null))],
         ["Undershoot below low water", `<span class="co-warntext">${fmt(cur.undershoot)}</span>`],
         ["Planned landing", cur.planned_landing !== null && cur.planned_landing !== undefined ? fmt(cur.planned_landing) : tagReq("F2 CSV column")],
-      ]) + `<p class="co-note">The index Ferry injected is not shown here: it carries one-line notes for private lines too. The Yeeted tab shows the notes, with private ones withheld.</p>`;
+      ]) + `<p class="co-note">The index Ferry injected is not shown here: it carries one-line notes for private lines too. The Yeeted tab shows the notes, with private-by-name ones withheld.</p>`;
     } else if (synthetic && e.note) {
       curHTML = `<p class="co-note">${esc(e.note)}. Seen between two exact main-chain readings; there is no transcript record to open.</p>`;
     }
@@ -606,7 +606,7 @@ export function mount(el, api) {
       <div class="co-cols"><div>${facts}</div><div>${size}</div></div>
       ${curHTML}
       <h4>Content</h4><div data-content></div>
-      <h4>Voice metrics (Tier A)</h4><div data-voice>${e.private ? `<p class="co-note">Never computed for private events (D-01).</p>` : `<p class="co-note">Loading…</p>`}</div>
+      <h4>Voice metrics (Tier A)</h4><div data-voice>${e.private ? `<p class="co-note">Never computed for private-by-name events (D-01).</p>` : `<p class="co-note">Loading…</p>`}</div>
       ${links ? `<div class="co-row co-links">${links}</div>` : ""}
     </section>`;
     paintDetailSel();

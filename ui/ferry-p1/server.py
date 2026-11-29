@@ -16,6 +16,10 @@ Endpoints (all JSON carries "schema" and "server_version"; see API.md):
   GET /api/v1/archive      -> v0.3: Ferry archive summary + index gists (never archive bodies)
   GET /api/v1/voice        -> v0.3: deterministic Tier A voice metrics per event
 
+v0.4.1 auth: every /api/* request needs the token from --token-file (default ~/ferry-data/ui-token),
+as "Authorization: Bearer <t>", "X-Observatory-Token: <t>", or the HttpOnly cookie set by opening
+/?t=<t> once (the server then redirects to /). Without it: 401 {"error":"auth required"}.
+
 PRIVACY (decision D-01):
   * The v0.2 witness reads only usage numbers, timestamps, requestId, model,
     type and isSidechain.
@@ -31,12 +35,15 @@ import argparse
 import bisect
 import csv
 import gzip
+import hmac
 import io
 import re
 import ipaddress
 import json
 import os
 import pwd
+import secrets
+import stat
 import sys
 import threading
 import time
@@ -48,7 +55,7 @@ from urllib.parse import parse_qs, urlparse
 
 SCHEMA = "ferry-p1.v2"           # v0.2 endpoints (meta, series, witness): unchanged shape
 SCHEMA3 = "ferry-observatory.v3"  # v0.3 endpoints (events, event, window, archive, voice)
-SERVER_VERSION = "0.4.0"
+SERVER_VERSION = "0.4.1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # The metrics.csv contract this UI was written against (proxy/metrics.py).
@@ -885,8 +892,8 @@ NOWIRE_ATTACHMENTS = {"prompt_snapshot", "thinking_drop", "hook_permission_decis
 WIRE_SYSTEM_SUBTYPES = {"local_command"}   # other system records are bookkeeping
 # Names are config, not code (v0.4): main() overwrites these from flags/env. The defaults are the
 # values v0.3 hardcoded, so classification is unchanged when nothing is configured.
-HUMAN_WEB_MARK = "[Lupo@web via web-bridge]"   # --web-mark / FERRY_UI_WEB_MARK
-HUMAN_MATCH = "lupo"                           # --human-match: a doorbell whose from= contains this is the human's
+HUMAN_WEB_MARK = ""   # --web-mark / FERRY_UI_WEB_MARK; empty = the web-bridge feature is off
+HUMAN_MATCH = ""      # --human-match: a doorbell whose from= contains this is the human's; empty = off
 # v0.3 ids -> v0.4 ids. Served in /meta (type_aliases) so a page can read either; the server itself
 # emits only the new ids. Kept for one version (remove in v0.5).
 LEGACY_IDS = {
@@ -2344,6 +2351,9 @@ class Health:
         with self.lock:
             if self._val is not None and time.time() - self._at < 5:
                 return self._val
+            if not self.port:
+                # No --ferry-port and no ~/preferences.json ferry.port: we could not look.
+                return {"state": "not_configured", "fetched_at": time.time()}
             url = "http://127.0.0.1:%d/health" % self.port
             v = {"url": url, "fetched_at": time.time()}
             try:
@@ -2364,6 +2374,81 @@ class Health:
                 v["error"] = type(getattr(e, "reason", e)).__name__
             self._val, self._at = v, time.time()
             return v
+
+
+# ---------------------------------------------------------------- auth (v0.4.1)
+# A TCP port has no uid boundary: any local user, or anyone on the tailnet, can connect. Every
+# /api/* request therefore needs the token in the token file (0600 in a 0700 directory). The token
+# is printed once, as the URL to open, on stdout, and is never logged or served anywhere else.
+
+TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{32,256}$")
+
+
+def _private_dir(d):
+    """Create d as 0700, or check an existing d is ours and not group/other-accessible."""
+    if not os.path.isdir(d):
+        old = os.umask(0o077)
+        try:
+            os.makedirs(d, mode=0o700, exist_ok=True)
+        finally:
+            os.umask(old)
+    st = os.stat(d)
+    if st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) & 0o077:
+        raise SystemExit("token directory %s must be owned by you and mode 0700 (is %o); "
+                         "refusing to write a token there" % (d, stat.S_IMODE(st.st_mode)))
+
+
+def load_or_create_token(path, new=False):
+    """Reuse a valid token file (ours, mode 0600) across restarts; else write a fresh one.
+    Returns (token, "reused" | "created"). The file is created 0600 under umask 077 with
+    O_EXCL, so it is never world-readable, not even briefly."""
+    path = os.path.abspath(os.path.expanduser(path))
+    _private_dir(os.path.dirname(path))
+    if not new:
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            try:
+                st = os.fstat(fd)
+                raw = os.read(fd, 1024).decode("ascii", "replace").strip()
+            finally:
+                os.close(fd)
+            if st.st_uid == os.getuid() and stat.S_ISREG(st.st_mode) \
+                    and not stat.S_IMODE(st.st_mode) & 0o077 and TOKEN_RE.match(raw):
+                return raw, "reused"
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass   # unreadable or a symlink: replace it below
+    tok = secrets.token_urlsafe(32)
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    old = os.umask(0o077)
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            os.write(fd, (tok + "\n").encode())
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    finally:
+        os.umask(old)
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    return tok, "created"
+
+
+def ferry_port_from_prefs(path=None):
+    """~/preferences.json ferry.port, or None (then Ferry's /health is 'not_configured')."""
+    path = path or os.path.expanduser("~/preferences.json")
+    try:
+        with open(path, "rb") as f:
+            v = json.loads(f.read(1 << 20)).get("ferry", {}).get("port")
+        return int(v) if v else None
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+
+
+_RE_TOKEN_IN_PATH = re.compile(r"([?&]t=)[^&\s\"]*")
 
 
 # ---------------------------------------------------------------- HTTP
@@ -2508,7 +2593,43 @@ def make_handler(cfg, msrc, wsrc, health, tev, asrc):
             # Request line and status only. Never bodies.
             if cfg.quiet:
                 return
-            sys.stderr.write("%s %s\n" % (iso(time.time()), fmt % args))
+            line = _RE_TOKEN_IN_PATH.sub(r"\1<redacted>", fmt % args)   # never log the token
+            sys.stderr.write("%s %s\n" % (iso(time.time()), line))
+
+        def _cookie_name(self):
+            # Cookies are scoped by host, not port: one name per port, so two Observatories on
+            # the same host do not overwrite each other's cookie.
+            return "obs_token_%d" % self.server.server_address[1]
+
+        def _presented_token(self):
+            a = self.headers.get("Authorization") or ""
+            if a[:7].lower() == "bearer ":
+                return a[7:].strip()
+            x = self.headers.get("X-Observatory-Token")
+            if x:
+                return x.strip()
+            name = self._cookie_name()
+            for part in (self.headers.get("Cookie") or "").split(";"):
+                k, _, v = part.strip().partition("=")
+                if k == name:
+                    return v.strip()
+            return None
+
+        def _authorised(self):
+            t = self._presented_token()
+            return bool(t) and hmac.compare_digest(t.encode("utf-8", "replace"), cfg.token.encode())
+
+        def _deny(self):
+            body = b'{"error":"auth required"}'
+            self.send_response(401)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("WWW-Authenticate", 'Bearer realm="observatory"')
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
 
         def _send(self, code, body, ctype):
             self.send_response(code)
@@ -2563,6 +2684,21 @@ def make_handler(cfg, msrc, wsrc, health, tev, asrc):
             u = urlparse(self.path)
             q = parse_qs(u.query)
             try:
+                if u.path in ("/", "/index.html") and "t" in q:
+                    # First open as /?t=<token>: set the cookie and strip the token from the URL.
+                    t = q["t"][0]
+                    self.send_response(302)
+                    if hmac.compare_digest(t.encode("utf-8", "replace"), cfg.token.encode()):
+                        self.send_header("Set-Cookie", "%s=%s; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict"
+                                         % (self._cookie_name(), cfg.token))
+                    self.send_header("Location", "/")
+                    self.send_header("Content-Length", "0")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Referrer-Policy", "no-referrer")
+                    self.end_headers()
+                    return
+                if u.path.startswith("/api/") and not self._authorised():
+                    return self._deny()
                 if u.path in ("/", "/index.html"):
                     with open(os.path.join(HERE, "index.html"), "rb") as f:
                         body = f.read()
@@ -2630,6 +2766,8 @@ def make_handler(cfg, msrc, wsrc, health, tev, asrc):
                 return self._json({"schema": SCHEMA, "error": type(e).__name__}, 500)
 
         def do_POST(self):
+            if urlparse(self.path).path.startswith("/api/") and not self._authorised():
+                return self._deny()
             self._json({"schema": SCHEMA, "error": "read-only"}, 405)
 
         do_PUT = do_DELETE = do_PATCH = do_POST
@@ -2643,7 +2781,13 @@ def main(argv=None):
     ap.add_argument("--data-dir", default=os.path.expanduser("~/ferry-data"))
     ap.add_argument("--transcript", default=None,
                     help="Claude Code session .jsonl for the second witness (usage numbers only)")
-    ap.add_argument("--ferry-port", type=int, default=5626, help="Ferry proxy port; only GET /health is read")
+    ap.add_argument("--ferry-port", type=int, default=None,
+                    help="Ferry proxy port; only GET /health is read (default: ~/preferences.json "
+                         "ferry.port; absent = Ferry shown as 'could not look')")
+    ap.add_argument("--token-file", default=os.path.expanduser("~/ferry-data/ui-token"),
+                    help="where the access token lives (dir 0700, file 0600); reused across restarts")
+    ap.add_argument("--new-token", action="store_true",
+                    help="replace the token (every open page and bookmark must use the new link)")
     ap.add_argument("--bind", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=22062)
     ap.add_argument("--window", type=int, default=1000000,
@@ -2659,14 +2803,14 @@ def main(argv=None):
                     help="the mark's colour, #hex (env FERRY_UI_COLOR; default: from --profile)")
     ap.add_argument("--profile", default=env("FERRY_UI_PROFILE", os.path.expanduser("~/.claude-mirror/profile.json")),
                     help="web-mirror profile with glyph and color (env FERRY_UI_PROFILE; '' = none)")
-    ap.add_argument("--human", default=env("FERRY_UI_HUMAN", "Lupo"),
-                    help="the human's name (env FERRY_UI_HUMAN; default Lupo)")
+    ap.add_argument("--human", default=env("FERRY_UI_HUMAN", "human"),
+                    help="the human's name (env FERRY_UI_HUMAN; default 'human')")
     ap.add_argument("--web-mark", default=env("FERRY_UI_WEB_MARK"),
                     help="marker that makes a peer message the human's, via the web bridge "
-                         "(env FERRY_UI_WEB_MARK; default '[<human>@web via web-bridge]')")
+                         "(env FERRY_UI_WEB_MARK; default empty = off)")
     ap.add_argument("--human-match", default=env("FERRY_UI_HUMAN_MATCH"),
                     help="a doorbell whose from= contains this (case-insensitive) is the human's "
-                         "(env FERRY_UI_HUMAN_MATCH; default: --human, lower-cased)")
+                         "(env FERRY_UI_HUMAN_MATCH; default empty = off)")
     ap.add_argument("--allow-remote", action="store_true",
                     help="permit a non-loopback --bind (the page serves this mind's context sizes)")
     ap.add_argument("--quiet", action="store_true")
@@ -2678,8 +2822,10 @@ def main(argv=None):
             cfg.mind = "this mind"
     if not cfg.mind_label:
         cfg.mind_label = re.sub(r"-[0-9a-f]{4}$", "", cfg.mind) or cfg.mind
-    HUMAN_WEB_MARK = cfg.web_mark if cfg.web_mark is not None else "[%s@web via web-bridge]" % cfg.human
-    HUMAN_MATCH = (cfg.human_match or cfg.human or "").strip().lower()
+    HUMAN_WEB_MARK = cfg.web_mark or ""
+    HUMAN_MATCH = (cfg.human_match or "").strip().lower()
+    if cfg.ferry_port is None:
+        cfg.ferry_port = ferry_port_from_prefs()
     try:
         loop = ipaddress.ip_address(cfg.bind).is_loopback
     except ValueError:
@@ -2691,11 +2837,18 @@ def main(argv=None):
     health = Health(cfg.ferry_port)
     tev = TranscriptEvents(cfg.transcript)
     asrc = ArchiveSource(cfg.data_dir)
+    cfg.token, how = load_or_create_token(cfg.token_file, new=cfg.new_token)
     srv = ThreadingHTTPServer((cfg.bind, cfg.port), make_handler(cfg, msrc, wsrc, health, tev, asrc))
     srv.daemon_threads = True
-    sys.stderr.write("ferry-p1 %s on http://%s:%d/ (data %s, transcript %s, ferry /health :%d)\n" % (
+    sys.stderr.write("ferry-p1 %s on http://%s:%d/ (data %s, transcript %s, ferry /health %s, token %s in %s)\n" % (
         SERVER_VERSION, cfg.bind, srv.server_address[1], cfg.data_dir,
-        "configured" if cfg.transcript else "not configured", cfg.ferry_port))
+        "configured" if cfg.transcript else "not configured",
+        (":%d" % cfg.ferry_port) if cfg.ferry_port else "not configured",
+        how, os.path.abspath(os.path.expanduser(cfg.token_file))))
+    host = "[%s]" % cfg.bind if ":" in cfg.bind else cfg.bind
+    # The ONE place the token is printed: the URL to open, on stdout.
+    sys.stdout.write("http://%s:%d/?t=%s\n" % (host, srv.server_address[1], cfg.token))
+    sys.stdout.flush()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

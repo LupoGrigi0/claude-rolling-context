@@ -56,7 +56,7 @@ function keyInfo(k) {
 const SPK_LABEL = { attach: "Harness attachments (not listed)" };
 const spkInfo = s => s === "attach" ? { label: SPK_LABEL.attach, color: "var(--fam-system)", alpha: 0.45 }
   : { label: (FAMILIES[s] || FAMILIES.other).label, color: `var(--fam-${FAMILIES[s] ? s : "other"})`, alpha: 1 };
-const spkShort = s => s === "private" ? "Private (D-01): speaker withheld" : s === "attach" ? SPK_LABEL.attach
+const spkShort = s => s === "private" ? "Private by name (D-01): speaker withheld" : s === "attach" ? SPK_LABEL.attach
   : (FAMILIES[s] || FAMILIES.other).short + (s === "others" ? " (other minds, messages)" : "");
 const fmtZ = z => (z < 9.95 ? (Math.round(z * 10) / 10).toFixed(1).replace(/\.0$/, "") : String(Math.round(z))) + "×";
 
@@ -451,7 +451,7 @@ export function mount(el, api) {
         if (it.kind === "index") t = narrow ? `Ferry index of yeeted · ${fmtK(u.tokens)}` : `Carried by Ferry: the index of what was yeeted · ${fmtK(u.tokens)} (estimate)`;
         else if (it.kind === "attach") t = narrow || w < 700 ? `Attachments · ${fmtK(u.tokens)}` : `Harness attachments (spread through, not listed) · ${fmtK(u.tokens)}`;
         else if (u.run) t = `${fmt(u.items.length)} small events · ${fmtK(u.tokens)}`;
-        else t = `${it.priv ? "Private (D-01)" : keyInfo(it.type).label} · ${fmtK(u.tokens)}${it.i != null ? " · #" + it.i : ""}`;
+        else t = `${it.priv ? "Private by name (D-01)" : keyInfo(it.type).label} · ${fmtK(u.tokens)}${it.i != null ? " · #" + it.i : ""}`;
         const te = svgEl("text", { x: x0 + 8, y: yt + Math.min(hgt / 2 + 4, 16), class: "nw-lbl", text: fitText(t, w - 16) }, g);
         if (hgt > 40) V.labels.push({ el: te, yt, yb });   // tall band: its label follows the scroll
       }
@@ -685,7 +685,7 @@ export function mount(el, api) {
     const how = touch ? "Tap again to select or unselect." : "Click to select or unselect.";
     if (!u.run) return eventTipHTML(asEvent(it), { ctx: false, extra: `${ghost}<div class="co-small co-muted">${how}</div>` });
     const ev = u.items, first = ev[0], last = ev[ev.length - 1];
-    const segs = u.segs.slice(0, 5).map(s => `${s.priv ? "Private (D-01)" : esc(keyInfo(s.key).label)} <span class="num">×${s.n} · ${fmtK(s.tokens)}</span>`).join("<br>");
+    const segs = u.segs.slice(0, 5).map(s => `${s.priv ? "Private by name (D-01)" : esc(keyInfo(s.key).label)} <span class="num">×${s.n} · ${fmtK(s.tokens)}</span>`).join("<br>");
     return `<b>${fmt(ev.length)} small events, merged</b> (each thinner than ${MIN_PX} px here; zoom in to separate them)<br>
       <span class="num">#${first.i ?? "—"}–#${last.i ?? "—"} · ${tUTC(first.ts)}–${tUTC(last.ts)} · ${fmt(Math.round(u.tokens))} tokens</span><br>${segs}${u.segs.length > 5 ? `<br>+${u.segs.length - 5} more types` : ""}${ghost}<br><span class="co-muted">${touch ? "Tap again to select or unselect all of them." : "Click to select or unselect all of them."}</span>`;
   }
