@@ -28,6 +28,7 @@ import csv
 import io
 import logging
 import os
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -192,22 +193,53 @@ class MetricsWriter:
         HEADER) gets its header line rewritten, atomically, before any new row.
         Otherwise rows carry columns the header does not name, and every
         name-based reader drops them silently. Data rows are untouched; old rows
-        simply have the new columns blank. Never raises."""
+        simply have the new columns blank. Never raises.
+
+        Hardened per Forge's review (2026-11-29), because this is the one path
+        that rewrites a file ANOTHER process appends to (ferry-fetch, O_APPEND,
+        no lock): a row appended between our read and the rename would land in
+        the old inode and vanish. So re-stat before the rename and retry if the
+        file moved; fsync the temp file and the directory so a power cut cannot
+        leave a short file; and say so when a header is not ours."""
         try:
-            with open(self.path, encoding="utf-8", newline="") as f:
-                first = f.readline().rstrip("\r\n")
-                if not first:
-                    return
-                old = first.split(",")
-                if old == HEADER or old != HEADER[:len(old)]:
-                    return               # current, or not ours: leave it alone
-                rest = f.read()
-            tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf-8", newline="") as f:
-                f.write(HEADER_LINE + "\n" + rest)
-            os.chmod(tmp, os.stat(self.path).st_mode & 0o777)
-            os.replace(tmp, self.path)
-            log.info(f"[FERRY] metrics: header upgraded ({len(old)} -> {len(HEADER)} columns)")
+            for _attempt in range(3):
+                st = os.stat(self.path)
+                with open(self.path, encoding="utf-8", newline="") as f:
+                    first = f.readline().rstrip("\r\n")
+                    if not first:
+                        return
+                    old = first.split(",")
+                    if old == HEADER:
+                        return
+                    if old != HEADER[:len(old)]:
+                        log.warning(f"[FERRY] metrics: {self.path} has a header that is not "
+                                    f"Ferry's ({len(old)} columns); left as is -- new rows "
+                                    f"will not match it by name")
+                        return
+                    rest = f.read()
+                tmp = self.path + ".tmp"
+                with open(tmp, "w", encoding="utf-8", newline="") as f:
+                    f.write(HEADER_LINE + "\n" + rest)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.chmod(tmp, st.st_mode & 0o777)
+                now = os.stat(self.path)
+                if (now.st_size, now.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
+                    os.unlink(tmp)        # someone appended meanwhile: start over
+                    continue
+                os.replace(tmp, self.path)
+                try:
+                    dfd = os.open(os.path.dirname(self.path) or ".", os.O_RDONLY)
+                    try:
+                        os.fsync(dfd)
+                    finally:
+                        os.close(dfd)
+                except OSError:
+                    pass                  # e.g. Windows: no directory fsync
+                log.info(f"[FERRY] metrics: header upgraded ({len(old)} -> {len(HEADER)} columns)")
+                return
+            log.warning(f"[FERRY] metrics: {self.path} kept changing during the header "
+                        f"upgrade; left on the old header for now (next start retries)")
         except FileNotFoundError:
             pass
         except Exception as err:
@@ -369,7 +401,9 @@ class MetricsWriter:
             # growing on uncurated server-held state between a curation and its
             # landing (Zara, 2026-11-26: 816k -> 837k, then the curated 390k
             # read as "unexplained" and every landing was labelled interleaved).
-            injected = "injected" in (fields.get("note") or "")
+            # A whole MARK, not a substring (Forge): marks are joined ", ".
+            injected = "injected" in [m.strip() for m in
+                                      re.split(r"[,;]", fields.get("note") or "")]
             if ctx < prev_ctx and self._cycle == prev_cycle and not injected:
                 # Unexplained shrink: an interleaved stream on a shared
                 # session id. Blank, say so, and leave the chain alone.

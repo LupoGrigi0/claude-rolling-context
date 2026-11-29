@@ -88,6 +88,12 @@ and `settings.json` when Ferry rewrites it -- is 0600 (dirs 0700). That includes
 `settings.json` going from 0644 to 0600: the same user reads it, so it is
 harmless and intentional. **Do not "fix" it back.** (Forge, 2026-11-27.)
 
+### metrics.csv columns are append-only, so rollback is safe
+New columns are only ever APPENDED (seq, then session and stream). A newer
+proxy upgrades an older file's header in place, once, atomically. After a
+rollback to older code, new rows simply leave the newer columns blank. Do not
+insert or reorder columns. (Forge, fixture drill, 2026-11-29.)
+
 ### Exit codes, so a 3am log reads right
 | tool | 0 | 1 | 2 | 3 | 4 |
 |---|---|---|---|---|---|

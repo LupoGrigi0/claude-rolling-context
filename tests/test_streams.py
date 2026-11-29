@@ -11,6 +11,7 @@ import csv
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -93,6 +94,37 @@ r4 = [r for r in csv.DictReader(open(os.path.join(d4, "metrics.csv"))) if r["eve
 _ok = "interleaved" in (r4[1]["note"] or "") and r4[1]["tokens_in"] == ""
 print(("  ok   " if _ok else "  FAIL ") + "control: an un-injected, unexplained drop is still interleaved, delta blank")
 passed += _ok; failed += (not _ok)
+
+
+# ---- Forge's hardening: a row appended DURING the upgrade must survive ----
+d5 = tempfile.mkdtemp(prefix="ferry-streams-race-")
+p5 = os.path.join(d5, "metrics.csv")
+with open(p5, "w") as f:
+    f.write(oldh + "\n2026-11-01T00:00:00Z,request,,1000,,,,,,opus,,,1\n")
+_real_fsync = metrics.os.fsync
+_fired = []
+def _racing_fsync(fd):
+    _real_fsync(fd)
+    if not _fired:                         # once: another process appends NOW
+        _fired.append(1)
+        time.sleep(0.01)                   # make mtime_ns move on coarse clocks
+        with open(p5, "a") as g:
+            g.write("2026-11-01T00:00:01Z,fetch,,,,,,,,,,ptr#L1,\n")
+metrics.os.fsync = _racing_fsync
+try:
+    metrics.MetricsWriter(p5)
+finally:
+    metrics.os.fsync = _real_fsync
+l5 = open(p5).read().splitlines()
+check("a row appended mid-upgrade is NOT lost (re-stat + retry)", any(",fetch," in x for x in l5), l5)
+check("...and the header still ends up upgraded", l5[0] == metrics.HEADER_LINE, l5[0])
+check("...no .tmp left behind", not os.path.exists(p5 + ".tmp"))
+
+import importlib.util as _u2
+_fs = _u2.spec_from_file_location("ferry_fetch_hdr", REPO / "core" / "fetch.py")
+_fm = _u2.module_from_spec(_fs); _fs.loader.exec_module(_fm)
+check("ferry-fetch's header == the proxy's (a fresh file is born current)",
+      _fm.METRICS_HEADER == metrics.HEADER, (_fm.METRICS_HEADER[-3:], metrics.HEADER[-3:]))
 
 # ---- the classifier (server.classify_stream) -------------------------------
 import importlib.util as _u
