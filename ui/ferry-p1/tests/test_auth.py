@@ -60,7 +60,7 @@ class Server:
                 del env[k]
         self.p = subprocess.Popen(
             [sys.executable, SERVER, "--bind", "127.0.0.1", "--port", "0", "--data-dir", self.data,
-             "--transcript", self.transcript, "--token-file", self.token_file, "--profile", "",
+             "--transcript", self.transcript, "--require-token", "--token-file", self.token_file, "--profile", "",
              "--quiet", *extra],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, text=True)
         ready, _, _ = select.select([self.p.stdout], [], [], 15)
@@ -218,7 +218,7 @@ class TokenFileTests(unittest.TestCase):
 
             def start(*extra):
                 p = subprocess.Popen([sys.executable, SERVER, "--bind", "127.0.0.1", "--port", "0",
-                                      "--data-dir", a.data, "--token-file", tf, "--profile", "",
+                                      "--data-dir", a.data, "--require-token", "--token-file", tf, "--profile", "",
                                       "--quiet", *extra], stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL, env=env, text=True)
                 line = p.stdout.readline().strip()

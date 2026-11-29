@@ -2616,6 +2616,8 @@ def make_handler(cfg, msrc, wsrc, health, tev, asrc):
             return None
 
         def _authorised(self):
+            if not cfg.require_token:
+                return True
             t = self._presented_token()
             return bool(t) and hmac.compare_digest(t.encode("utf-8", "replace"), cfg.token.encode())
 
@@ -2784,6 +2786,9 @@ def main(argv=None):
     ap.add_argument("--ferry-port", type=int, default=None,
                     help="Ferry proxy port; only GET /health is read (default: ~/preferences.json "
                          "ferry.port; absent = Ferry shown as 'could not look')")
+    ap.add_argument("--require-token", action="store_true",
+                    help="OPTIONAL interim gate: require a token on /api/*. Off by default: port-level auth is a "
+                         "known fleet-wide gap, solved by HACS API-key authentication (Lupo, 2026-11-29)")
     ap.add_argument("--token-file", default=os.path.expanduser("~/ferry-data/ui-token"),
                     help="where the access token lives (dir 0700, file 0600); reused across restarts")
     ap.add_argument("--new-token", action="store_true",
@@ -2837,7 +2842,10 @@ def main(argv=None):
     health = Health(cfg.ferry_port)
     tev = TranscriptEvents(cfg.transcript)
     asrc = ArchiveSource(cfg.data_dir)
-    cfg.token, how = load_or_create_token(cfg.token_file, new=cfg.new_token)
+    if cfg.require_token:
+        cfg.token, how = load_or_create_token(cfg.token_file, new=cfg.new_token)
+    else:
+        cfg.token, how = "", "not required"
     srv = ThreadingHTTPServer((cfg.bind, cfg.port), make_handler(cfg, msrc, wsrc, health, tev, asrc))
     srv.daemon_threads = True
     sys.stderr.write("ferry-p1 %s on http://%s:%d/ (data %s, transcript %s, ferry /health %s, token %s in %s)\n" % (
@@ -2847,7 +2855,8 @@ def main(argv=None):
         how, os.path.abspath(os.path.expanduser(cfg.token_file))))
     host = "[%s]" % cfg.bind if ":" in cfg.bind else cfg.bind
     # The ONE place the token is printed: the URL to open, on stdout.
-    sys.stdout.write("http://%s:%d/?t=%s\n" % (host, srv.server_address[1], cfg.token))
+    sys.stdout.write(("http://%s:%d/?t=%s\n" % (host, srv.server_address[1], cfg.token)) if cfg.require_token
+                     else ("http://%s:%d/\n" % (host, srv.server_address[1])))
     sys.stdout.flush()
     try:
         srv.serve_forever()
