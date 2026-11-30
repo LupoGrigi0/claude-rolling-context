@@ -72,7 +72,7 @@ HEADER_LINE = ",".join(HEADER)
 # It carries context_tokens and note ONLY: no cycle, no tokens_evicted --
 # blank is not zero, and a 0 in tokens_evicted means something far worse.
 EVENTS = ("proxy_start", "request", "probe", "curation", "archive_write",
-          "fetch", "restart", "error", "gate", "alive", "plan")
+          "fetch", "restart", "error", "gate", "alive", "plan", "alarm")
 
 # LIVENESS PULSE. Interval in seconds; 0 or negative disables it.
 #

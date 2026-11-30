@@ -880,6 +880,64 @@ def _metrics_off_reason():
 # turn every "% of context used" chart into fiction).
 _window = os.environ.get("FERRY_WINDOW") or None
 DEBUG_ENDPOINTS = os.environ.get("FERRY_DEBUG_ENDPOINTS") == "1"
+
+# ---------------------------------------------------------------------------
+# F13 -- ANY 400 ON A FULL-HISTORY TURN: CURATE NOW AND RETRY ONCE; A SECOND
+# 400 RAISES AN ALARM. (Zara, 2026-11-30: after a reattach the stored curation
+# no longer matched, the raw 1,386-message history went out, Anthropic said 400,
+# and since a 400 carries no token count the trigger could never fire again --
+# a deadlock. Lupo's design: do not parse the wording, which can change and
+# differs per provider; curating early is Ferry's normal, lossless operation.)
+# The alarm needs nothing but this mind's disk: ~/ferry-data/status.json,
+# /health "alarm", and an "alarm" metrics row -- not HACS, which may be dead.
+_alarm = None
+
+
+def _estimate_tokens_from_400(body_bytes, total_chars):
+    """N from 'N tokens > M' if the error says so (any provider wording that
+    contains it), else a CONSERVATIVE chars estimate: 2.5 chars/token (lower
+    than any ratio measured on a real mind, 2.6-2.8), so the cut is not short."""
+    try:
+        m = re.search(r"(\d[\d,]{3,})\s*tokens?\s*>\s*(\d[\d,]{3,})",
+                      body_bytes.decode("utf-8", "replace"))
+        if m:
+            return int(m.group(1).replace(",", "")), "from the error"
+    except Exception:
+        pass
+    return int(total_chars / 2.5), "estimated at 2.5 chars/token"
+
+
+def _write_status(state):
+    """~/ferry-data/status.json -- the place a human or the Observatory looks.
+    Never raises; failing to write the alarm must not break the request."""
+    if not _ferry_curation:
+        return
+    try:
+        tmp = os.path.join(_ferry_data, "status.json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2)
+            f.write("\n")
+        os.replace(tmp, os.path.join(_ferry_data, "status.json"))
+    except Exception as e:
+        log.error(f"[FERRY] could not write status.json: {e}")
+
+
+def _raise_alarm(why, **detail):
+    global _alarm
+    _alarm = dict(alarm=why, at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **detail)
+    log.error(f"[FERRY] ALARM: {why} {detail}")
+    _write_status({"ok": False, **_alarm})
+    if _metrics:
+        _metrics.row("alarm", note=f"{why}; " + "; ".join(f"{k}={v}" for k, v in detail.items()))
+
+
+def _clear_alarm():
+    global _alarm
+    if _alarm is not None:
+        log.info(f"[FERRY] alarm cleared (was: {_alarm.get('alarm')})")
+        _write_status({"ok": True, "cleared": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                       "previous_alarm": _alarm})
+        _alarm = None
 # F3: the largest tool set seen per session. The main loop carries the full set;
 # side calls (titles, post-turn calls) carry fewer or none (measured on Crossing,
 # 2026-11-29: main 187 tools streaming; side 0 tools, not streaming). A subagent
@@ -1270,6 +1328,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             "stored_compressions": len(store.compressions),
             "active_compressions": active,
             "curation_locked_out": _convergence["locked_out"],
+            "alarm": _alarm,
             "lockout_note": _convergence.get("lockout_note"),
         }
         body = json.dumps(data).encode()
@@ -1445,6 +1504,73 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
             log.info(f"[MSG] Upstream response: {resp.status} {resp.reason}")
             _upstream_status = resp.status
+
+            if (resp.status == 400 and not disabled and _ferry_curation
+                    and _is_turn_path(self.path) and len(messages) >= 6):
+                first_body = resp.read()
+                conn.close()
+                est, est_src = _estimate_tokens_from_400(first_body, msg_chars)
+                log.warning(f"[FERRY] upstream 400 on a full-history turn ({len(messages)} "
+                            f"messages, ~{est:,} tokens {est_src}); curating NOW and retrying once")
+                retry = None
+                try:
+                    entry = store.add()
+                    _do_background_compression(entry, messages, auth_headers,
+                                               real_token_count=est, payload=payload)
+                    if entry.get("pending") is not None:
+                        entry["prefix"], entry["original_hashes"] = entry["pending"], entry["pending_hashes"]
+                        entry["pending"] = entry["pending_hashes"] = None
+                        store.persist()
+                        _convergence["awaiting"] = True
+                        _hysteresis_note_cycle(est, time.monotonic())
+                        m2, end2 = store.find_match(msg_hashes, messages)
+                        if m2 is not None and end2 > 0:
+                            for msg in m2["prefix"]:
+                                c = msg.get("content", "")
+                                if isinstance(c, list):
+                                    for b in c:
+                                        if isinstance(b, dict):
+                                            b.pop("cache_control", None)
+                            retry = _validate_tool_pairs(m2["prefix"] + messages[end2:])
+                            if compressor._count_chars(retry) >= msg_chars:
+                                retry = None   # nothing evicted: not a size problem,
+                                               # and an identical resend helps nobody
+                    else:
+                        store.remove(entry)
+                except Exception as e:
+                    log.error(f"[FERRY] emergency curation failed: {e}", exc_info=True)
+                if retry is None:
+                    _raise_alarm("upstream 400 and curation could not shrink this request "
+                                 "(not a size problem, or nothing evictable)",
+                                 messages=len(messages), chars=msg_chars, tokens=est)
+                    self.send_response(400)
+                    for key, value in resp.getheaders():
+                        if key.lower() not in ("connection", "transfer-encoding", "content-length"):
+                            self.send_header(key, value)
+                    self.send_header("Content-Length", str(len(first_body)))
+                    self.end_headers()
+                    self.wfile.write(first_body)
+                    return
+                payload["messages"] = retry
+                current_messages = retry
+                injected = True
+                body = json.dumps(payload).encode()
+                headers = _forward_headers(req_headers, body, strip_encoding=True)
+                log.warning(f"[FERRY] retrying curated: {len(messages)} -> {len(retry)} messages "
+                            f"({len(body):,} bytes)")
+                conn = _upstream_conn()
+                conn.request("POST", upstream_full_path, body=body, headers=headers)
+                resp = conn.getresponse()
+                _upstream_status = resp.status
+                log.info(f"[MSG] Upstream response (curated retry): {resp.status} {resp.reason}")
+                if resp.status == 400:
+                    _raise_alarm("upstream 400 TWICE: once raw, once curated -- needs a human",
+                                 messages=len(messages), retried_messages=len(retry),
+                                 chars=msg_chars, tokens=est)
+                elif resp.status == 200:
+                    _clear_alarm()
+            elif resp.status == 200 and _alarm is not None and _is_turn_path(self.path):
+                _clear_alarm()
 
             self.send_response(resp.status)
             resp_headers = resp.getheaders()

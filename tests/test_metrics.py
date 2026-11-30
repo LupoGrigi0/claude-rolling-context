@@ -96,6 +96,9 @@ check("the contract events are the ones the module knows",
                       # "plan": the PLANNED landing of a curation (F2), set
                       # against the next injected request's actual landing.
                       "plan",
+                      # "alarm": Ferry needs a human (F13: a 400 twice, or a
+                      # 400 it could not curate). Also in status.json + /health.
+                      "alarm",
                       # "alive": a pulse on a timer, independent of traffic.
                       # Added 2026-09-04. ferry's trace held 10,944 request
                       # rows and ELEVEN probe rows, with its 7.6h and 3.2h
