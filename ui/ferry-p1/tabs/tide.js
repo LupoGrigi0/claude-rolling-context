@@ -10,7 +10,7 @@
 // mapping (time ↔ reading index), so toggling keeps the same readings in view.
 // Chunky lines (weights(), read at draw time) and the shared touch helper (zoomPan → gestures()).
 // Privacy (D-01): this tab reads numbers only (usage, timestamps, model). No content anywhere.
-import {
+import { say, sayHTML, sayEl,
   esc, fmt, fmtK, fmtPct, fmtDur, fmtSigned, tUTC, tShort, shortModel, numHTML, tagReq, TAG_OK,
   FERRY_COLOR, ALARM_COLOR, NOT_FERRY_DROP_COLOR, NOT_FERRY_DROP_LABEL, svgEl, createSVG, scaleLinear, axisY, axisX, hLine,
   createTooltip, createLabelPlacer, zoomPan, chartHeight, observeWidth, pick, arr, weights,
@@ -20,7 +20,7 @@ export const id = "tide";
 export const label = "Tide";
 export const group = "CAPACITY";
 export const question = "How has Ferry been doing?";
-export const explain = "It fills as the conversation goes on until it reaches the top line, and then Ferry clears the oldest part, the way sleep clears yesterday's details, so she can keep going.";
+export const explain = "It fills as the conversation goes on until it reaches the top line, and then Ferry clears the oldest part, the way sleep clears yesterday's details, so {sub} can keep going.";
 
 const GAP_S = 30 * 60;           // no main-chain reading for this long: a gap (time view: dotted; sequence view: a seam)
 const NOT_FERRY_DROP = 0.75;     // a fall to < 75% of the previous reading with no curation = "drop, not Ferry"
@@ -82,7 +82,8 @@ function prep(w, s, meta) {
   return { pts, measured, curations, modelChanges, segs, spSource, otherDrops, gaps, gates, window: win, tEnd,
            eraStart: num(w.ferry_era_start), generated: num(w.generated_at),
            blank: pts.length - measured.length, partial: pts.filter(p => p.partial).length,
-           setAgree: pick(meta, "setpoints.agree", null), health: pick(meta, "setpoints.health", null) };
+           setAgree: pick(meta, "setpoints.agree", null), health: pick(meta, "setpoints.health", null),
+           metricsState: pick(meta, "sources.metrics.state", null) ?? w.metrics_state ?? "ok" };
 }
 const num = v => (v === null || v === undefined || v === "" || !isFinite(+v) ? null : +v);
 function bisect(pts, t) { let lo = 0, hi = pts.length; while (lo < hi) { const m = (lo + hi) >> 1; if (pts[m].t < t) lo = m + 1; else hi = m; } return lo; }
@@ -226,7 +227,7 @@ export function mount(el, api) {
     const d = st.d, g = d ? d.gaps.length : null;
     $("[data-modecap]").textContent = seq()
       ? `One slot per reading, no gaps.${g !== null ? ` ┆ marks where time was skipped (${g} pause${g === 1 ? "" : "s"} over ${GAP_S / 60} min).` : ""}`
-      : "Real time: the flat dotted stretches are pauses, when she made no calls.";
+      : say("Real time: the flat dotted stretches are pauses, when {sub} made no calls.");
   };
   const setMode = (m) => {
     if (m === st.mode) return;
@@ -299,7 +300,7 @@ export function mount(el, api) {
       `<span class="co-muted">measured: main-loop usage${p.partial ? " (partial: lower bound)" : ""} · ${esc(shortModel(p.m) || "model unknown")}</span>`,
     ];
     if (seg && seg.trigger !== null) rows.push(`<span class="co-muted">${p.c >= seg.trigger ? "above high water" : p.c >= (seg.target ?? Infinity) ? "between low and high water" : "below low water"} (${fmtK(seg.target)} / ${fmtK(seg.trigger)})</span>`);
-    if (waiting) rows.push(`<span style="color:${FERRY_COLOR}">Ferry curated #${esc(waiting.cycle)} at ${esc(hm(waiting.t))}; ${waiting.relief && Math.abs(waiting.relief.t - p.t) < 2 ? "this is where she felt it" : waiting.relief ? "she has not felt it yet at this reading" : "she has not felt it yet"}</span>`);
+    if (waiting) rows.push(`<span style="color:${FERRY_COLOR}">Ferry curated #${esc(waiting.cycle)} at ${esc(hm(waiting.t))}; ${waiting.relief && Math.abs(waiting.relief.t - p.t) < 2 ? sayHTML("this is where {sub} felt it") : waiting.relief ? sayHTML("{sub} {has|have} not felt it yet at this reading") : sayHTML("{sub} {has|have} not felt it yet")}</span>`);
     tip.show(rows.join("<br>"), cx, cy);
     st.hover = p; drawHover();
   };
@@ -493,7 +494,7 @@ export function mount(el, api) {
     const marks = [];
     for (const c of d.curations) {
       marks.push({ t: c.t, color: FERRY_COLOR, dash: "6 4", text: `curated #${c.cycle}` });
-      if (c.relief) marks.push({ t: c.relief.t, color: FERRY_COLOR, dash: null, text: `she felt #${c.cycle}`, thin: true });
+      if (c.relief) marks.push({ t: c.relief.t, color: FERRY_COLOR, dash: null, text: `${say("{sub} felt")} #${c.cycle}`, thin: true });
     }
     for (const m of d.modelChanges) marks.push({ t: m.t, color: C.model, dash: "2 4", text: `model → ${shortModel(m.to)}` });
     for (const o of d.otherDrops) marks.push({ t: o.t, color: NOT_FERRY_DROP_COLOR, dash: "2 4", text: o.kind === "compaction" ? "compaction (not Ferry)" : NOT_FERRY_DROP_LABEL });
@@ -525,7 +526,7 @@ export function mount(el, api) {
     if (hidden) svgEl("text", { x: L + PW, y: T + PH - (S ? 22 : 6), "text-anchor": "end", class: "co-marklabel", style: { fill: C.muted }, text: `${hidden} label${hidden > 1 ? "s" : ""} hidden: zoom in` }, svg);
     const inside = vis.filter(v => at(v.j) >= d0 && at(v.j) <= d1);
     if (!inside.length) svgEl("text", { x: L + PW / 2, y: T + PH * 0.82, "text-anchor": "middle", class: "co-marklabel", style: { fill: C.muted },
-      text: vis.length ? (phone ? "No calls here (dotted = last level)" : "No readings in this span: she made no calls (dotted = last known level)") : (phone ? "No readings here (blank, not zero)" : "No main-chain readings in this range (blank, not zero)") }, svg);
+      text: vis.length ? (phone ? "No calls here (dotted = last level)" : say("No readings in this span: {sub} made no calls (dotted = last known level)")) : (phone ? "No readings here (blank, not zero)" : "No main-chain readings in this range (blank, not zero)") }, svg);
     st.visCount = inside.length;
     st.visIdx = inside.length ? [inside[0].j, inside[inside.length - 1].j] : null;
     st.gapsInView = S ? d.gaps.filter(g => g.j - 0.5 >= d0 && g.j - 0.5 <= d1).length : null;
@@ -536,15 +537,15 @@ export function mount(el, api) {
   /* ---- plain words: one curation, said the way Lupo asked for it (L-07: "is that 36 min the delay…?") */
   const callsWaiting = (c, d) => {
     const a = c.t, b = c.relief ? c.relief.t : Infinity;
-    return d.measured.filter(p => p.t > a && p.t < b).length;   // her main-chain calls after Ferry curated, before she felt it
+    return d.measured.filter(p => p.t > a && p.t < b).length;   // the mind's main-chain calls after Ferry curated, before she felt it
   };
   function plainLine(c, d) {
     const waited = c.relief ? c.relief.t - c.t : null;
     if (c.relief) {
-      return `Ferry curated at <b class="num" title="${esc(tUTC(c.t, true))}">${esc(hm(c.t))}</b> · she felt it at <b class="num" title="${esc(tUTC(c.relief.t, true))}">${esc(hm(c.relief.t, c.t))}</b> <span class="tide-later num">(${esc(fmtDur(waited))} later)</span>`;
+      return `Ferry curated at <b class="num" title="${esc(tUTC(c.t, true))}">${esc(hm(c.t))}</b> · ${sayHTML("{sub} felt it at")} <b class="num" title="${esc(tUTC(c.relief.t, true))}">${esc(hm(c.relief.t, c.t))}</b> <span class="tide-later num">(${esc(fmtDur(waited))} later)</span>`;
     }
     const so = (d.generated ?? d.tEnd) - c.t;
-    return `Ferry curated at <b class="num" title="${esc(tUTC(c.t, true))}">${esc(hm(c.t))}</b> · she has <b class="tide-pending">not felt it yet</b> <span class="tide-later num">(${esc(fmtDur(so))} so far)</span>`;
+    return `Ferry curated at <b class="num" title="${esc(tUTC(c.t, true))}">${esc(hm(c.t))}</b> · ${sayHTML("{sub} {has|have}")} <b class="tide-pending">not felt it yet</b> <span class="tide-later num">(${esc(fmtDur(so))} so far)</span>`;
   }
   function whyLine(c, d) {
     const onTrig = c.trigger_ctx !== null && c.trigger_ctx !== undefined && c.trigger !== null && c.trigger !== undefined && +c.trigger_ctx >= +c.trigger;
@@ -552,8 +553,8 @@ export function mount(el, api) {
     const n = callsWaiting(c, d);
     const calls = `${fmt(n)} call${n === 1 ? "" : "s"}`;
     return c.relief
-      ? `${a}The wait is how her session works: it takes the curated version only when a turn starts by sending her full history, and the first such turn came ${esc(fmtDur(c.relief.t - c.t))} later (she made ${esc(calls)} in between).`
-      : `${a}Her session takes the curated version only when a turn starts by sending her full history; none has come yet (${esc(calls)} so far).`;
+      ? `${a}${sayHTML("The wait is how {pos} session works: it takes the curated version only when a turn starts by sending {pos} full history")}, and the first such turn came ${esc(fmtDur(c.relief.t - c.t))} later (${sayHTML("{sub} made")} ${esc(calls)} in between).`
+      : `${a}${sayHTML("{Pos} session takes the curated version only when a turn starts by sending {pos} full history")}; none has come yet (${esc(calls)} so far).`;
   }
 
   /* ---- headline, legend, cards, foot */
@@ -563,13 +564,15 @@ export function mount(el, api) {
     const latestC = d.curations[d.curations.length - 1];
     const relief = latestC
       ? `<div class="tide-relief">Last curation (#${esc(latestC.cycle)}): ${plainLine(latestC, d)}</div>`
-      : `<div class="tide-relief">Ferry has not curated yet.</div>`;
+      : d.metricsState !== "ok"
+        ? `<div class="tide-relief">Could not look at Ferry's curations: metrics.csv is ${esc(d.metricsState)}.</div>`
+        : `<div class="tide-relief">Ferry has not curated yet.</div>`;
     const ago = last && d.generated ? d.generated - last.t : null;
     $("[data-head]").innerHTML = last ? `<div>
         <div class="tide-now"><span class="co-big num">${esc(fmt(last.c))}</span><span class="co-muted num" title="${esc(tUTC(last.t, true))}">tokens${ago !== null ? ", " + esc(fmtDur(ago)) + " ago" : " at " + esc(tUTC(last.t))}</span></div>
         <div class="tide-sub num">${[
           d.window ? esc(fmtPct(last.c / d.window)) + " of declared " + esc(fmtK(d.window)) : null,
-          seg && seg.trigger !== null ? (last.c < seg.trigger ? esc(fmtK(seg.trigger - last.c)) + " below high water" : `<span style="color:${ALARM_COLOR}">${esc(fmtK(last.c - seg.trigger))} above high water</span>`) : "no high water set (Ferry not started)",
+          seg && seg.trigger !== null ? (last.c < seg.trigger ? esc(fmtK(seg.trigger - last.c)) + " below high water" : `<span style="color:${ALARM_COLOR}">${esc(fmtK(last.c - seg.trigger))} above high water</span>`) : d.metricsState !== "ok" ? `high water unknown (metrics.csv ${esc(d.metricsState)})` : "no high water set (Ferry not started)",
         ].filter(Boolean).join(" · ")}</div>
       </div>${relief}` : `<div class="tide-sub">No main-chain readings in the transcript yet (blank, not zero).</div>`;
   }
@@ -577,15 +580,15 @@ export function mount(el, api) {
     const d = st.d; if (!d) return;
     const ln = (color, cls, text) => `<span class="li"><span class="ln ${cls}" style="border-color:${color}"></span>${text}</span>`;
     const bx = (color, op, text) => `<span class="li"><span class="bx" style="background:${color};opacity:${op}"></span>${text}</span>`;
-    const parts = [ln(C.line, "", "her context, main chain (measured)")];
-    if (weights().name === "chunky") parts.push(bx(C.line, 0.14, seq() ? "shaded: what she held" : "shaded: what she held (faint = a pause)"));
+    const parts = [ln(C.line, "", sayHTML("{pos} context, main chain (measured)"))];
+    if (weights().name === "chunky") parts.push(bx(C.line, 0.14, sayHTML(seq() ? "shaded: what {sub} held" : "shaded: what {sub} held (faint = a pause)")));
     if (seq()) parts.push(`<span class="li"><span class="ln seam" style="border-color:${C.faint}"></span>time skipped: a pause over ${GAP_S / 60} min</span>`);
     else parts.push(ln(C.faint, "dot", `no readings for ${GAP_S / 60}+ min`));
     parts.push(
       ln(C.high, "dash", "high water (trigger)"),
       ln(C.low, "dash", "low water (target)"),
       bx(FERRY_COLOR, 0.18, "waiting: curated, not felt yet"),
-      bx(FERRY_COLOR, 0.6, "ebb: the drop she felt"),
+      bx(FERRY_COLOR, 0.6, sayHTML("ebb: the drop {sub} felt")),
       bx(C.regret, 0.65, "undershoot (regret)"),
     );
     if (d.window) parts.push(ln(C.win, "dot", "declared window"));
@@ -632,18 +635,18 @@ export function mount(el, api) {
         <h3>Curation #${esc(c.cycle)} <span class="co-small co-muted num">${esc(tUTC(c.t, true))}</span></h3>
         <p class="tide-plain">${plainLine(c, d)}</p>
         <p class="tide-why co-small co-muted">${whyLine(c, d)}</p>
-        ${c.relief_after_next_curation ? `<div class="tide-warn">She felt it only after the NEXT curation, so the drop cannot be credited to this one alone.</div>` : ""}
+        ${c.relief_after_next_curation ? `<div class="tide-warn">${sayHTML("{Sub} felt it")} only after the NEXT curation, so the drop cannot be credited to this one alone.</div>` : ""}
         <div class="co-row"><button type="button" data-show="${esc(c.cycle)}">Show on chart</button></div>
         <details class="co-twisty tide-more" data-twisty="cur-${esc(c.cycle)}" data-open-phone="false">
           <summary>The details<span class="co-tw-aside num">${esc(aside)}</span></summary>
           <div class="co-twisty-body">
-            <p class="co-small co-muted tide-def">“She felt it” = her first main-chain reading below low water after Ferry curated. ${pending
+            <p class="co-small co-muted tide-def">${sayHTML("“{Sub} felt it” = {pos} first main-chain reading")} below low water after Ferry curated. ${pending
               ? `None yet: ${numHTML(esc(fmtDur(elapsed)))} so far.`
               : `Time to relief: ${numHTML(esc(fmtDur(c.time_to_relief_s)))}.`}</p>
             <dl class="co-kv">
               ${kv("Ferry's trigger reading", numHTML(esc(fmt(c.trigger_ctx))))}
-              ${kv("Her context when Ferry curated", numHTML(esc(fmt(pick(c, "main_before.ctx", null)))))}
-              ${kv("Her calls while waiting", numHTML(esc(fmt(callsWaiting(c, d)))))}
+              ${kv(sayHTML("{Pos} context when Ferry curated"), numHTML(esc(fmt(pick(c, "main_before.ctx", null)))))}
+              ${kv(sayHTML("{Pos} calls while waiting"), numHTML(esc(fmt(callsWaiting(c, d)))))}
               ${kv("Peak while waiting", numHTML(esc(fmt(pick(c, "peak_while_waiting.ctx", null)))) + ` <span class="co-muted">(${esc(fmtSigned(c.growth_while_waiting))})</span>`)}
               ${kv("Relief reading", pending ? `<span class="tide-pending">pending</span>` : numHTML(esc(fmt(rc))) + ` <span class="co-muted">at ${esc(tUTC(c.relief.t))}</span>`)}
               ${kv("The ebb", lb !== null && rc !== null ? numHTML(esc(fmtSigned(rc - lb))) : "—")}
@@ -685,7 +688,7 @@ export function mount(el, api) {
     $("[data-foot]").innerHTML = `Main chain = the transcript's own main-loop usage (input + cache), one reading per API call, ${TAG_OK}. ` +
       view + `${numHTML(esc(fmt(d.blank)))} blank, ${numHTML(esc(fmt(d.partial)))} partial. ` +
       `High and low water come from ${esc(d.spSource)}${d.setAgree === false ? `; <span style="color:${ALARM_COLOR}">they disagree with Ferry's /health now</span>` : d.setAgree === true ? " and agree with Ferry's /health now" : ""}. ` +
-      `Not shown: Ferry's own "interleaved" stream (that is not her main loop; see the Ferry tab).` +
+      `Not shown: Ferry's own "interleaved" stream (${sayHTML("that is not {pos} main loop")}; see the Ferry tab).` +
       (st.sErr ? ` <span style="color:var(--warn)">Set-point history and gate rows unavailable (${esc(st.sErr)}).</span>` : "");
   }
 
@@ -702,7 +705,7 @@ export function mount(el, api) {
     const srcState = pick(w.data, "source.state", "ok");
     if (srcState !== "ok") {
       const why = { absent: "The transcript file is absent.", unreadable: "The transcript file is unreadable.", not_configured: "No transcript is configured (--transcript), so there is no main chain to draw." }[srcState] || `Transcript state: ${srcState}.`;
-      failure(`<div style="font-weight:650;color:var(--ink)">No main chain</div><div>${esc(why)}</div><div class="co-small">Ferry's own rows are on the Ferry tab. They are not her main loop, so they are not drawn here.</div>`);
+      failure(`<div style="font-weight:650;color:var(--ink)">No main chain</div><div>${esc(why)}</div><div class="co-small">Ferry's own rows are on the Ferry tab. ${sayHTML("They are not {pos} main loop")}, so they are not drawn here.</div>`);
       return;
     }
     const prevHi = st.d ? bounds()[1] : null;

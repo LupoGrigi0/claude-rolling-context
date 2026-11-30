@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Context Observatory</title>
 <link rel="icon" id="favicon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23000'/%3E%3Crect x='2' y='9' width='25' height='14' rx='3' fill='none' stroke='%23c9ccd2' stroke-width='2'/%3E%3Crect x='27' y='13' width='3' height='6' rx='1' fill='%23c9ccd2'/%3E%3C/svg%3E">
-<meta name="description" content="One mind's context: what it holds, how Ferry curates it, what was yeeted, and how she sounds. Read-only.">
+<meta name="description" content="One mind's context: what it holds, how Ferry curates it, what was yeeted, and how the mind sounds. Read-only.">
 <script>
   // Theme before first paint (no flash). Default dark: Lupo reads on black.
   try { var t = localStorage.getItem("co-theme"); if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t); } catch (e) {}
@@ -168,9 +168,10 @@ dl.co-kv dt{color:var(--muted)} dl.co-kv dd{margin:0;text-align:right;font-varia
 .co-part .co-pk{font-size:12px;color:var(--muted);margin:0 0 3px}
 .co-part pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:50vh;overflow:auto;background:var(--surface-2);border:1px solid var(--rule);border-radius:10px;padding:8px 10px;font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink)}
 .co-note{color:var(--muted);font-size:13px;margin:6px 0}
-.co-privdef{border-bottom:1px dotted currentColor;cursor:help}
-.co-privdef-x{display:none}
-.co-privdef.open .co-privdef-x{display:block;font-size:13px;font-weight:400;font-style:normal;color:var(--muted);margin-top:4px;max-width:40ch}
+.co-privdef{text-decoration:underline dotted;text-decoration-thickness:1px;text-underline-offset:3px;cursor:help;padding-block:15px;-webkit-tap-highlight-color:transparent}
+.co-privdef.open{padding-block:0}
+.co-privdef-x{display:none}.co-privdef:not(.open) .co-privdef-x{display:none !important}
+.co-privdef.open .co-privdef-x{display:block;font-size:13px;font-weight:400;font-style:normal;color:var(--muted);margin-top:4px;max-width:40ch;white-space:normal}
 .co-priv{color:var(--muted);background:var(--surface-2);border:1px solid var(--rule);border-radius:10px;padding:10px;font-size:13px}
 .co-warntext{color:var(--warn)}
 @media (min-width:900px){.co-detail .co-cols{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -208,6 +209,7 @@ dl.co-kv dt{color:var(--muted)} dl.co-kv dd{margin:0;text-align:right;font-varia
 .set-names input{min-height:44px;font:inherit;font-size:15px;padding:0 10px;border-radius:10px;border:1px solid var(--rule);background:var(--surface-2);color:var(--ink);min-width:0;width:100%}
 .set-mark{display:flex;align-items:center;gap:10px}
 .set-mark .glyph{width:44px;height:44px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:26px;color:#fff;background:var(--surface-2)}
+.set-sw{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-1px}
 .set-demo{display:block;margin-top:8px}
 </style>
 </head>
@@ -268,11 +270,11 @@ C.installTheme();
 // Order and grouping. The module's own exports are authoritative; these are
 // only the fallbacks shown if a module fails to load.
 const ORDER = [
-  { id: "now",    label: "Now",    group: "CAPACITY", question: "What's in her mind right now?" },
+  { id: "now",    label: "Now",    group: "CAPACITY", question: "What's in {pos} mind right now?" },
   { id: "tide",   label: "Tide",   group: "CAPACITY", question: "How has Ferry been doing?" },
   { id: "events", label: "Events", group: "CAPACITY", question: "What happened, one thing at a time?" },
-  { id: "yeeted", label: "Yeeted", group: "CAPACITY", question: "What did she forget?" },
-  { id: "voice",  label: "Voice",  group: "CHANGE",   question: "How is she sounding, and how am I?" },
+  { id: "yeeted", label: "Yeeted", group: "CAPACITY", question: "What did {sub} forget?" },
+  { id: "voice",  label: "Voice",  group: "CHANGE",   question: "How {is|are} {sub} sounding, and how am I?" },
   { id: "ferry",  label: "Ferry",  group: "DEBUG",    question: "Is Ferry healthy, and what did it do?" },
 ];
 const REFRESH_MS = 15000;          // the active tab's refresh
@@ -330,8 +332,8 @@ const LIMITS = `
 <p><b>Claim boundary.</b> These tools show what a mind was <i>given</i> to think with and what Ferry did to it. They cannot show that the mind is still thinking, or that it is fine. A flat or quiet page is not evidence about the mind at all. <b>Ask the mind.</b> (D-04)</p>
 <h3>What no tab can show</h3>
 <ul>
-  <li>Whether she is still thinking, well, or herself. No number here measures presence.</li>
-  <li>Message content of anything <b>private by name</b>: a tool call whose name or path matches <code>diary</code>, <code>diary.md</code> or <code>private_PIA</code> is drawn as opaque grey, size only. Its content is never served and its metrics are never computed. (D-01) Diary text arriving another way (a Read, a shell cat, recover_context) is NOT caught.</li>
+  <li>Whether {name} is still thinking, is well, or is still {name}. No number here measures presence.</li>
+  <li>Message content of anything <b>private by name or diary call</b>: a tool call whose name contains <code>diary</code>, or whose input (Write content, Bash command, Edit text, any path) contains <code>add_diary_entry</code>, <code>get_diary</code>, <code>recover_context</code>, <code>diary.md</code>, a <code>diary-*.py</code> script or <code>private_PIA</code>, is drawn as opaque grey, size only, and so is its result. Its content is never served and its metrics are never computed. (D-01, D.1) Content can still be private: diary text read back by a call that names none of these is NOT caught.</li>
   <li>The model's real window. The window line is a <b>declared</b> value; Ferry does not know the window.</li>
   <li>A reserved output buffer. <span class="tag req">REQUIRES: output reserve from max_tokens (not logged yet)</span></li>
   <li>Set-point changes made without a restart. <span class="tag req">REQUIRES: a metrics row on every set-point change</span></li>
@@ -342,7 +344,7 @@ const LIMITS = `
 <ul>
   <li><b>Measured vs estimated.</b> Context totals come from the API's own usage numbers. Per-event token sizes share a measured change out by characters ("measured total, split estimated") or fall back to chars ÷ 2.7 (estimate). An estimate is drawn hollow or hatched, never like a measurement.</li>
   <li><b>Blank is not zero.</b> A missing reading is shown as missing.</li>
-  <li><b>Main chain only.</b> "Her context" means the transcript's own main-loop calls, not Ferry's "interleaved" label and not short side calls (e.g. haiku title calls). Confusing the two was v0.2's headline bug.</li>
+  <li><b>Main chain only.</b> "{Pos} context" means the transcript's own main-loop calls, not Ferry's "interleaved" label and not short side calls (e.g. haiku title calls). Confusing the two was v0.2's headline bug.</li>
   <li><b>Model changes</b> are marked on every chart (D-07). Anything compared across one is confounded.</li>
   <li><b>Voice</b> metrics are a <b>hypothesis</b>: no noise floor has been measured (D-02, D-06). Points under 100 words are drawn hollow, "too short to trust". Axes are never combined into one score (D-05). Ferry's curations are seams in those lines, because Ferry is also a possible cause of change (D-08).</li>
   <li><b>Times</b> are UTC.</li>
@@ -353,8 +355,8 @@ const LIMITS = `
   <li>It never writes Ferry's data, and the server never logs content.</li>
 </ul>
 <h3>Words</h3>
-<p><b>yeet</b> (move out of the window into the archive), <b>yoink</b> (bring back), <b>ka-thunk / re-thunk</b> (a whole tagged set), <b>curate</b> (Ferry's automatic yeet), <b>fetch</b>, <b>rehydrate</b>, <b>plop</b>: proposed words, not settled. @@HUMAN@@ decides.</p>`;
-$("limitsBtn").onclick = () => C.openSheet({ title: "What this can't show", html: LIMITS.replace("@@HUMAN@@", C.esc(C.names().human.replace(/^the human$/, "The human"))) });
+<p><b>yeet</b> (move out of the window into the archive), <b>yoink</b> (bring back), <b>ka-thunk / re-thunk</b> (a whole tagged set), <b>curate</b> (Ferry's automatic yeet), <b>fetch</b>, <b>rehydrate</b>, <b>plop</b>: proposed words, not settled. {h.Name} decides.</p>`;
+$("limitsBtn").onclick = () => C.openSheet({ title: "What this can't show", html: C.sayHTML(LIMITS) });
 
 /* ---------- settings (gear) ---------- */
 function openSettings() {
@@ -369,13 +371,14 @@ function openSettings() {
   <div class="set-row"><p class="lbl">Names</p><p class="hint">What this browser calls them. Blank = the server's names${id ? "" : " (this server is older than the page and sends only the mind's account name)"}.</p>
     <div class="set-names">
       <label for="setMind">Mind</label><input id="setMind" autocomplete="off" maxlength="40" placeholder="${C.esc(id ? id.mind_label || id.mind : n.mindLabel)}" value="${C.esc(st.mindName)}">
-      <label for="setHuman">Human</label><input id="setHuman" autocomplete="off" maxlength="40" placeholder="${C.esc(id ? id.human : n.human)}" value="${C.esc(st.humanName)}">
+      <label for="setHuman">Collaborator</label><input id="setHuman" autocomplete="off" maxlength="40" placeholder="${C.esc(id ? id.human || "collaborator" : n.human)}" value="${C.esc(st.humanName)}">
     </div>
-    <p class="hint" style="margin-top:8px">Server: mind <b>${C.esc(id ? id.mind : n.mind || "—")}</b>${id ? `, shown as <b>${C.esc(id.mind_label)}</b>, human <b>${C.esc(id.human)}</b>` : ""}. Set on the server with <code>--mind-label</code> and <code>--human</code>.</p>
+    <p class="hint" style="margin-top:8px">Server: mind <b>${C.esc(id ? id.mind : n.mind || "—")}</b>${id ? `, shown as <b>${C.esc(id.mind_label)}</b>, pronouns <b>${id.pronouns ? C.esc([id.pronouns.subject, id.pronouns.object, id.pronouns.possessive].filter(Boolean).join("/")) : "none set (the page uses the name)"}</b>; collaborator <b>${C.esc(id.human || "not set")}</b>${id.human_pronouns ? `, pronouns <b>${C.esc([id.human_pronouns.subject, id.human_pronouns.object, id.human_pronouns.possessive].filter(Boolean).join("/"))}</b>` : ""}` : ""}. Set on the server with <code>--mind-label</code>, <code>--human</code> and <code>--human-pronouns</code>; the mind's pronouns are its own, in its profile (<code>"pronouns": {"subject", "object", "possessive"}</code>) or <code>--pronouns</code>.</p>
   </div>
   <div class="set-row"><p class="lbl">Mark</p>
     <div class="set-mark"><span class="glyph" style="${n.color ? "background:" + C.esc(n.color) : ""}">${C.esc(n.glyph || (n.mindLabel || "?").slice(0, 1))}</span>
     <span class="co-small co-muted">${n.glyph ? `${C.esc(n.glyph)} on ${C.esc(n.color || "no colour")}, ` : "No mark: "}${prof === "ok" ? "from the web mirror's profile" : prof === "absent" ? "the web-mirror profile is not there (absent)" : prof === "unreadable" ? "the web-mirror profile cannot be read (unreadable)" : prof === "not_configured" ? "no profile configured" : id && id.glyph_source === "flag/env" ? "set by flag" : "this server does not send one"}. Set with <code>--glyph</code> / <code>--color</code>.</span></div>
+    <p class="hint" style="margin-top:8px"><span class="set-sw" style="background:var(--fam-mind)"></span> ${C.esc(C.say("{Pos} words and thinking"))}: ${(() => { const ic = C.identityColors(); return ic.source === "profile" ? "a bright variant of the mark's colour" : ic.fallback ? C.esc(ic.fallback) + "; the default bright blue instead" : "the default bright blue (no colour configured)"; })()}. <span class="set-sw" style="background:var(--fam-human)"></span> ${C.esc(C.say("{h.Name}"))}: bright violet.</p>
   </div>`;
   const d = C.openSheet({ title: "Settings", html });
   const body = d.querySelector(".co-sheet-body");
@@ -529,8 +532,8 @@ function renderNav() {
   let lastG = null, seg = "";
   defs.forEach((d, i) => {
     if (d.group !== lastG) { rail += `<h3>${C.esc(d.group)}</h3>`; }
-    rail += `<a href="#${d.id}" data-id="${d.id}"><span class="l">${C.esc(d.label)}</span><span class="qq">${C.esc(d.question)}</span></a>`;
-    seg += `<a href="#${d.id}" data-id="${d.id}" class="${i && d.group !== lastG ? "gstart" : ""}" title="${C.esc(d.question)}">${C.esc(d.label)}</a>`;
+    rail += `<a href="#${d.id}" data-id="${d.id}"><span class="l">${C.esc(d.label)}</span><span class="qq">${C.esc(C.say(d.question))}</span></a>`;
+    seg += `<a href="#${d.id}" data-id="${d.id}" class="${i && d.group !== lastG ? "gstart" : ""}" title="${C.esc(C.say(d.question))}">${C.esc(d.label)}</a>`;
     lastG = d.group;
   });
   $("rail").innerHTML = rail;
@@ -550,7 +553,7 @@ function makePanel(t) {
   p.id = "tab-" + t.def.id;
   p.hidden = true;
   p.setAttribute("aria-labelledby", "h-" + t.def.id);
-  p.innerHTML = `<header class="tabhead"><div class="grp">${C.esc(t.def.group)}</div><h1 id="h-${t.def.id}">${C.esc(t.def.question)}</h1></header><div class="tabbody"></div>`;
+  p.innerHTML = `<header class="tabhead"><div class="grp">${C.esc(t.def.group)}</div><h1 id="h-${t.def.id}" data-say="${C.esc(t.def.question)}">${C.esc(C.say(t.def.question))}</h1></header><div class="tabbody"></div>`;
   if (t.def.explain) p.querySelector(".tabhead").appendChild(C.Explain.node(t.def.explain));
   $("view").appendChild(p);
   t.panel = p; t.body = p.querySelector(".tabbody");

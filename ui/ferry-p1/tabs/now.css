@@ -94,3 +94,7 @@
 /* v0.4 fix round (goldfish #6): on a touch screen the vessel is not a scroll trap. One finger scrolls the
    page; two fingers move and zoom the vessel (scrollTop is still set from script: pinch, gauge, Newest ↑). */
 @media (pointer:coarse){ .nw-scroll{overflow-y:hidden;overscroll-behavior:auto;cursor:default} }
+/* v0.5: the ghosted-layer legend line under the vessel */
+.nw-ghostkey{margin:4px 0 0;line-height:1.4;color:var(--muted)}
+.nw-ghostkey b{color:var(--ink);font-weight:600}
+.nw-ghostsw{display:inline-block;width:14px;height:12px;margin-right:6px;vertical-align:-1px;background:var(--fam-mind);opacity:.45;border-right:3px dashed var(--warn)}

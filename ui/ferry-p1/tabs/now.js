@@ -21,7 +21,7 @@
 // units in (and near) the scroll viewport are drawn, so 100x the events costs one
 // O(n) grouping pass per zoom change and O(visible) drawing. A pinch frame regroups
 // (O(n)) but never redraws the gauge.
-import {
+import { say, sayHTML, sayEl,
   esc, fmt, fmtK, fmtPct, fmtDur, tUTC, pick, arr, tagHyp,
   FAMILIES, FAMILY_ORDER, SPEAKERS, typeInfo, FERRY_COLOR, PRIVATE_COLOR,
   svgEl, ensureHatch, ticks, createTooltip, createSelection, mountProposal,
@@ -32,8 +32,8 @@ import {
 export const id = "now";
 export const label = "Now";
 export const group = "CAPACITY";
-export const question = "What's in her mind right now?";
-export const explain = "Like you, a mind can only hold so much at once, and this is everything she is holding right now, newest on top.";
+export const question = "What's in {pos} mind right now?";
+export const explain = "Like you, a mind can only hold so much at once, and this is everything {sub} {is|are} holding right now, newest on top.";
 
 const MIN_PX = 6;              // a layer thinner than this merges into a run
 const GAUGE_MIN_PX = 1.5;
@@ -86,6 +86,7 @@ export function mount(el, api) {
       <div class="nw-chart co-chart" data-chart>
         <div class="nw-scroll" data-scroll tabindex="0" aria-label="The vessel: newest layer on top. Scroll down for older layers; pinch to zoom."></div>
         <p class="nw-cap num" data-cap></p>
+        <p class="nw-ghostkey co-small" data-ghostkey hidden></p>
         <div class="nw-picked co-row" data-picked hidden></div>
       </div>
     </div>
@@ -110,7 +111,7 @@ export function mount(el, api) {
   const secEl = $("[data-sections]");
   for (const t of [who, act, made]) { t.summary.insertAdjacentHTML("beforeend", `<span class="co-tw-aside num" data-aside></span>`); secEl.appendChild(t.el); }
   const spkEl = who.body, legendEl = made.body;
-  act.body.innerHTML = `<p class="nw-note nw-purpose">Selecting is how you point at layers: the page drafts a message asking her to <b>yeet</b> them
+  act.body.innerHTML = `<p class="nw-note nw-purpose">Selecting is how you point at layers: the page drafts a message asking ${sayHTML("{obj}")} to <b>yeet</b> them
     (move them out to the archive, freeing room) or <b>yoink</b> (bring archived ones back; see Yeeted). Nothing changes until a person sends it.</p>
     <p class="nw-note">Click layers (on a phone: tap once to read, tap again to pick), or highlight a type or a speaker and press "Select these".</p>`;
   const aside = t => t.summary.querySelector("[data-aside]");
@@ -280,8 +281,10 @@ export function mount(el, api) {
         <span class="nw-pct num" style="color:${b.color}">${ctx != null && win ? fmtPct(ctx / win) : "—"}</span>
         <span class="co-muted">of a ${wide ? fmt(win) : fmtK(win)} window (declared)</span></div>
       ${batteryHTML(d)}
-      <p class="nw-sub">Measured on her main chain at <b class="num">${tUTC(lr && lr.t, wide)}</b>${age != null ? ` <span class="num">(${fmtDur(age)} ago)</span>` : ""}${tot.now_estimate != null ? ` · now ≈ <b class="num">${fmt(Math.round(tot.now_estimate))}</b>${wide ? " (reading + chars ÷ 2.7 since: the bar's striped end)" : " (striped)"}` : ""}${toTrig != null ? ` · <span class="num" style="color:var(--trigger)">${toTrig >= 0 ? fmtK(toTrig) + " to Ferry's trigger" : fmtK(-toTrig) + " past Ferry's trigger"}</span>` : ""}.
-        ${d.ferry_injection_reached_main_chain === false ? `<br>Ferry has not curated into this window yet, so there is no index band: the vessel starts at the last compaction.` : ""}</p>`;
+      <p class="nw-sub">${sayHTML("Measured on {pos} main chain at")} <b class="num">${tUTC(lr && lr.t, wide)}</b>${age != null ? ` <span class="num">(${fmtDur(age)} ago)</span>` : ""}${tot.now_estimate != null ? ` · now ≈ <b class="num">${fmt(Math.round(tot.now_estimate))}</b>${wide ? " (reading + chars ÷ 2.7 since: the bar's striped end)" : " (striped)"}` : ""}${toTrig != null ? ` · <span class="num" style="color:var(--trigger)">${toTrig >= 0 ? fmtK(toTrig) + " to Ferry's trigger" : fmtK(-toTrig) + " past Ferry's trigger"}</span>` : ""}.
+        ${d.ferry_injection_reached_main_chain === false ? (d.metrics_state && d.metrics_state !== "ok"
+          ? `<br>Could not look at Ferry's curations (metrics.csv ${esc(d.metrics_state)}), so there is no index band: the vessel starts at the last compaction.`
+          : `<br>Ferry has not curated into this window yet, so there is no index band: the vessel starts at the last compaction.`) : ""}</p>`;
     const res = tot.residual, cr = d.curation_rewrite;
     if (cr && cr.removed_beyond_archive != null && Math.abs(cr.removed_beyond_archive) >= 1000) {
       const rm = cr.removed_beyond_archive;
@@ -378,6 +381,12 @@ export function mount(el, api) {
     const gMarks = svgEl("g", { "pointer-events": "none" }, svg);
     // ghost bracket (before_injection: HYPOTHESIS)
     const gh = S.items.filter(x => x.ghost);
+    // v0.5 (spec 43 B): one plain legend line for the ghosted layers, right under the vessel
+    const gk = el.querySelector("[data-ghostkey]");
+    if (gk) {
+      gk.hidden = !gh.length;
+      if (gh.length) gk.innerHTML = `<span class="nw-ghostsw" aria-hidden="true"></span><b>Faded, with a dashed yellow bracket:</b> thinking from before Ferry's last rewrite. It may be gone. <span class="co-muted">(HYPOTHESIS)</span>`;
+    }
     if (gh.length) {
       const a = pxOf(gh[gh.length - 1].y1), b = pxOf(gh[0].y0);
       svgEl("line", { x1: x1 + 3, x2: x1 + 3, y1: a, y2: b, "stroke-dasharray": "4 3", "stroke-width": Math.max(3, w8.seam + 1), style: { stroke: "var(--warn)" } }, gMarks);
@@ -642,7 +651,7 @@ export function mount(el, api) {
     selbarEl.innerHTML = `<div class="nw-chip" role="status"><span class="nw-chipn num">${fmt(n)} ${n === 1 ? "layer" : "layers"} selected</span>
         <span class="co-muted num">${blank === n ? "size unknown" : (blank ? "≥ " : "") + fmtK(tok) + (est ? " (some estimated)" : "")}</span>
         <button type="button" data-propose>Propose yeet / yoink</button><button type="button" data-clearsel>Clear</button></div>
-      <p class="nw-note">Selecting points at layers so the page can draft a request to her (yeet = move to the archive). Nothing changes until a person sends it.</p>`;
+      <p class="nw-note">Selecting points at layers so the page can draft a request to ${sayHTML("{obj}")} (yeet = move to the archive). Nothing changes until a person sends it.</p>`;
   }
   selbarEl.addEventListener("click", ev => {
     const b = ev.target.closest("button"); if (!b) return;

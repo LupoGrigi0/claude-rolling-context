@@ -11,7 +11,7 @@
 //      raw row is kept in the list (muted), with its raw note.
 // Reads /api/v1/series, /api/v1/meta, /api/v1/witness and degrades field by field: missing is shown
 // as missing, never as 0.
-import {
+import { say, sayHTML, sayEl,
   esc, fmt, fmtK, fmtSigned, fmtDur, tUTC, shortModel, pick, arr, numHTML,
   TAG_OK, tagReq, FERRY_COLOR, ALARM_COLOR,
   createSVG, svgEl, scaleLinear, axisX, createTooltip, zoomPan, observeWidth,
@@ -22,7 +22,7 @@ export const id = "ferry";
 export const label = "Ferry";
 export const group = "DEBUG";
 export const question = "Is Ferry healthy, and what did it do?";
-export const explain = "Ferry is the helper that makes room when her mind gets full, and this is its receipt book, newest line on top.";
+export const explain = "Ferry is the helper that makes room when {pos} mind gets full, and this is its receipt book, newest line on top.";
 
 // A "not a turn" 404 pairs with the first curated & sent that follows it within this many seconds.
 // STAMPED snapshots, not current numbers (the page counts live, both ways, in the glossary):
@@ -37,11 +37,13 @@ const NOT_A_TURN = /not a turn/i;
 // Definitions are in plain words (L-07: "is a curated request a .. bad thing?").
 const KINDS = [
   ["curation", "curation",
-    "Ferry made room: it moved the oldest part of her context out to the archive (yeeted it) and left a one-line index of it in its place."],
+    "Ferry made room: it moved the oldest part of {pos} context out to the archive (yeeted it) and left a one-line index of it in its place."],
   ["archive_write", "archive write",
     "The yeeted part was saved to disk, so it can be fetched back (yoinked) later."],
   ["request:injected", "curated & sent",
     "Ferry took the request Claude Code was about to send, swapped the old part for its curated version, and sent that to the model. This is Ferry doing its job: not an error, and not a request FOR a curation."],
+  ["request:injected-nonmain", "injected · non-main call",
+    "Ferry rewrote a request that its own stream column says was NOT {pos} main loop (a side call, or an agent's). It is not relief: {name} did not receive the curated version from it. (v0.5; Ferry's stream column, checked against the transcript.)"],
   ["error:not-a-turn", "404 · not a turn",
     "The model's server turned down a short follow-up request (1–2 new messages), most likely because it no longer held the earlier part. Claude Code then resends the full history, and that is the request Ferry curates and sends, usually seconds later. Expected, not a failure. (Measured 2026-11-28; the cause is an inference.)"],
   ["gate:held", "gate · held",
@@ -61,7 +63,7 @@ const KINDS = [
   ["error", "error",
     "Something went wrong between Ferry and the model's server (for example the connection was reset). The note says what. Red, because it is not part of the normal pattern."],
   ["fetch", "fetch",
-    "The mind fetched (yoinked) one archived piece back into her context."],
+    "{Name} fetched (yoinked) one archived piece back into {pos} context."],
   ["probe", "probe",
     "A health check of Ferry. Hidden by default."],
   ["alive", "alive",
@@ -81,9 +83,10 @@ const kindOf = e => e.type === "gate" ? "gate:" + (["held", "locked_out", "skipp
   : e.type === "error" && NOT_A_TURN.test(String(e.note || "")) ? "error:not-a-turn"
   : (e.known === false ? "unknown:" + e.type : e.type);
 const kindLabel = k => (KINDS.find(x => x[0] === k) || [k, k.replace(/^unknown:/, "unknown: ")])[1];
-const kindDef = k => k === "receipts" ? RECEIPTS_DEF : (KINDS.find(x => x[0] === k) || [0, 0, UNKNOWN_DEF])[2];
+const kindDef = k => say(k === "receipts" ? RECEIPTS_DEF : (KINDS.find(x => x[0] === k) || [0, 0, UNKNOWN_DEF])[2]);
 // Lane labels for narrow screens: at most two short lines, never truncated.
 const SHORT = { "curation": "curation", "archive_write": "archive", "request:injected": "curated &\nsent",
+  "request:injected-nonmain": "injected\nnon-main",
   "error:not-a-turn": "404 ·\nnot a turn", "gate:held": "held", "gate:locked_out": "LOCKED", "gate:skipped": "skipped",
   "gate:cooldown": "cooldown", "gate:other": "gate ?", "proxy_start": "start", "restart": "restart", "error": "error",
   "fetch": "fetch", "probe": "probe", "alive": "alive" };
@@ -156,9 +159,14 @@ export function mount(el, api) {
     if (s) {
       for (const e of arr(s.events)) rows.push({ ...e, k: kindOf(e) });
       const models = arr(s.models);
+      // v0.5 (spec 43 C): Ferry's stream column decides when the row carries one (p[6]). An injection into a
+      // call it labels NOT main is its own kind, never "curated & sent" and never relief.
       const addReq = (p, stream) => {
         if (!Array.isArray(p) || !(p[4] & 2)) return;
-        rows.push({ t: p[0], ctx: p[1], model: models[p[2]], seq: p[3], estimate: !!(p[4] & 1), stream, k: "request:injected", type: "request", extra: p[5] || null });
+        const lab = p[6] ?? null, nonMain = lab !== null && lab !== "main";
+        rows.push({ t: p[0], ctx: p[1], model: models[p[2]], seq: p[3], estimate: !!(p[4] & 1),
+                    stream: lab === "main" ? "main (Ferry's stream column)" : nonMain ? `stream ${lab}` : stream,
+                    k: nonMain ? "request:injected-nonmain" : "request:injected", type: "request", extra: p[5] || null });
       };
       arr(s.main).forEach(p => addReq(p, "chain"));
       arr(s.other_streams).forEach(p => addReq(p, "interleaved"));
@@ -252,6 +260,10 @@ export function mount(el, api) {
     if (ff && ff.matches === false) {
       b.push(`Ferry's data format differs from what this page was written for: ${arr(ff.unknown_columns).length ? "unknown columns " + arr(ff.unknown_columns).join(", ") : ""}${arr(ff.unknown_columns).length && arr(ff.missing_columns).length ? " · " : ""}${arr(ff.missing_columns).length ? "missing " + arr(ff.missing_columns).join(", ") : ""}. A renamed column may be misread; see the canary below.`);
     }
+    // v0.5 (spec 43 C): where Ferry's own main-chain label and the transcript disagree, say so here
+    const curs = arr(pick(S.series, "curations", []));
+    const dis = curs.filter(c => arr(c.witness_disagreements).length);
+    if (dis.length) b.push(`Ferry and the transcript disagree about the main chain for ${dis.length} of ${curs.length} curation${curs.length === 1 ? "" : "s"} (cycle ${dis.map(c => c.cycle).join(", ")}). Open a curation receipt to see which row. Relief on this page comes from the transcript alone.`);
     $("[data-banners]").innerHTML = b.map(x => `<p class="banner">${esc(x)}</p>`).join("");
   }
 
@@ -299,7 +311,7 @@ export function mount(el, api) {
     const counts = {};
     for (const r of S.rows) counts[r.k] = (counts[r.k] || 0) + 1;
     const ks = kindsPresent();
-    const zero = KINDS.map(k => k[0]).filter(k => !counts[k] && k !== "request:injected" && k !== "error:not-a-turn");
+    const zero = KINDS.map(k => k[0]).filter(k => !counts[k] && k !== "request:injected" && k !== "request:injected-nonmain" && k !== "error:not-a-turn");
     $("[data-chips]").innerHTML = ks.map(k =>
       `<button type="button" class="co-chip${SIDE_KINDS.has(k) ? " fy-chip-side" : ""}" data-k="${esc(k)}" aria-pressed="${!S.hidden.has(k)}" title="${esc(kindDef(k))}"${ALARM_KINDS.has(k) ? ` style="border-color:${ALARM_COLOR}"` : ""}>${esc(kindLabel(k))} <span class="num co-muted">${fmt(counts[k])}</span></button>`
     ).join("") + (zero.length ? `<span class="co-small co-muted">no rows in file: ${zero.map(kindLabel).map(esc).join(", ")}</span>` : "");
@@ -367,6 +379,7 @@ export function mount(el, api) {
       const px = x(r.t), col = ALARM_KINDS.has(r.k) ? ALARM_COLOR : FERRY_COLOR;
       if (r.k === "curation") svgEl("path", { d: `M${px - m * 1.25} ${y - m * 1.1}h${m * 2.5}l${-m * 1.25} ${m * 2.2}z`, style: { fill: col } }, g);
       else if (r.k === "request:injected") svgEl("path", { d: `M${px} ${y - m}l${m} ${m}l${-m} ${m}l${-m} ${-m}z`, class: "fy-sent", style: { stroke: SENT_COLOR, strokeWidth: w.outline } }, g);
+      else if (r.k === "request:injected-nonmain") svgEl("path", { d: `M${px} ${y - m * 0.8}l${m * 0.8} ${m * 0.8}l${-m * 0.8} ${m * 0.8}l${-m * 0.8} ${-m * 0.8}z`, style: { fill: "none", stroke: "var(--muted)", strokeWidth: w.thin, strokeDasharray: "3 2" } }, g);
       else if (r.k === "error:not-a-turn") svgEl("circle", { cx: px, cy: y, r: Math.max(3, m * 0.5), class: "fy-side" }, g);
       else if (r.k === "error") {   // a cross: red AND a different shape, so it never relies on colour alone
         const c = m * 0.85;
@@ -490,6 +503,7 @@ export function mount(el, api) {
     switch (r.k) {
       case "curation": return `cycle ${n(r.cycle)} · at ${n(r.context_tokens)} · evicted ~${n(r.tokens_evicted)} <span class="co-muted">(ESTIMATE chars/4)</span>`;
       case "archive_write": return `${n(r.archive_lines)} lines · ${n(r.archive_bytes)} B`;
+      case "request:injected-nonmain": return `${n(r.ctx)} tokens · ${esc(shortModel(r.model))} · ${esc(r.stream)} · <b>injected into a non-main call</b>, not relief`;
       case "request:injected": return `${n(r.ctx)} tokens · ${esc(shortModel(r.model))} · ${esc(r.stream)}${r.estimate ? " · ESTIMATE" : ""}`;
       case "error:not-a-turn": return r.pair ? `then curated &amp; sent seq ${n(r.pair.seq)}, ${numHTML(fmtDur(Math.max(0, r.pair.t - r.t)))} later` : (Date.now() / 1000 - r.t < PAIR_S ? `no curated &amp; sent yet (${PAIR_S} s not over)` : `no curated &amp; sent within ${PAIR_S} s after it`);
       case "proxy_start": { const p = params(r.note); return `mode ${esc(p.mode ?? "—")} · trigger ${n(p.trigger)} · target ${n(p.target)}`; }
@@ -507,7 +521,7 @@ export function mount(el, api) {
     for (const part of String(note || "").split(",")) { const i = part.indexOf("="); if (i > 0) o[part.slice(0, i).trim()] = part.slice(i + 1).trim(); }
     return o;
   }
-  // Did the curation reach her MAIN LOOP? Answered from the transcript witness
+  // Did the curation reach the mind's MAIN LOOP? Answered from the transcript witness
   // (main-loop calls), never from Ferry's own stream labels (v0.2's headline bug).
   function relief(c) {
     const w = S.witness; if (!w || !arr(w.points).length) return null;
@@ -523,6 +537,14 @@ export function mount(el, api) {
     }
     return { target, before, first };
   }
+  // the transcript's verdict on one Ferry row (server: witness_verdict)
+  function witnessWord(v) {
+    const k = v && v.verdict;
+    return k === "witnessed" ? `the transcript's main loop agrees (${fmt(pick(v, "witness.ctx", null))} at ${tUTC(pick(v, "witness.t", null))})`
+      : k === "not_witnessed" ? `<b style="color:${ALARM_COLOR}">the transcript's main loop has no matching call</b>`
+      : k === "outside_witness_span" ? "outside the transcript's span: no second witness"
+      : k === "no_witness" ? "no transcript configured: no second witness" : "second witness: not checked by this server";
+  }
   function detail(r) {
     const n = v => numHTML(fmt(v));
     let h = "";
@@ -535,13 +557,17 @@ export function mount(el, api) {
         <dt>turns archived</dt><dd>${n(c.turns)}</dd>
         <dt>carry</dt><dd>${r.carry_chars != null ? fmt(r.carry_chars) + " chars" : "—"}</dd>
         <dt>archive</dt><dd>${c.archive ? `${esc(c.archive.pointer || "")} · ${fmt(c.archive.bytes)} B` : "no archive_write row for this cycle"}</dd>
-        <dt>first curated &amp; sent after it</dt><dd>${c.curated_request ? `${fmt(c.curated_request.ctx)} at ${tUTC(c.curated_request.t)}` : "none seen yet"}</dd>
+        <dt>first curated &amp; sent on the main chain</dt><dd>${c.curated_request ? `${fmt(c.curated_request.ctx)} at ${tUTC(c.curated_request.t)}${c.curated_request_basis ? `<br><span class="co-muted">${esc(c.curated_request_basis)} · ${witnessWord(pick(c, "witness.curated_request", null))}</span>` : ""}` : "none seen yet"}</dd>
+        ${c.injected_non_main ? `<dt>injected into a non-main call</dt><dd>${n(c.injected_non_main)} <span class="co-muted">(first: ${esc(pick(c, "first_injected_non_main.stream", "?"))}, ${fmt(pick(c, "first_injected_non_main.ctx", null))} at ${tUTC(pick(c, "first_injected_non_main.t", null))}). Not relief.</span></dd>` : ""}
+        ${c.next_main ? `<dt>next main-chain row (Ferry)</dt><dd>${fmt(c.next_main.ctx)} at ${tUTC(c.next_main.t)}<br><span class="co-muted">${witnessWord(pick(c, "witness.next_main", null))}</span></dd>` : ""}
       </dl>`;
+      const dis = arr(c.witness_disagreements);
+      if (dis.length) h += `<div class="fy-disagree" role="note"><b>Ferry and the transcript disagree</b> ${dis.map(d => `<div>${esc(d.ferry)}; the transcript: ${esc(d.transcript)}.</div>`).join("")}<div class="co-muted co-small">The page does not pick a winner. Relief and "reached the main loop" below come from the transcript alone.</div></div>`;
       const rl = relief(r);
-      if (rl === null) h += `<p class="co-small co-muted">Did it reach her main loop? Needs the transcript witness: ${esc(S.witnessErr || "loading")}.</p>`;
-      else if (rl.target == null) h += `<p class="co-small co-muted">Did it reach her main loop? No target set-point read, so "relief" is undefined here.</p>`;
-      else if (rl.first) h += `<p class="co-small"><b>Reached her main loop: YES</b> · first main-loop reading below target ${fmt(rl.target)}: ${numHTML(fmt(rl.first[1]))} at ${tUTC(rl.first[0])}, <b>${fmtDur(rl.first[0] - r.t)}</b> after the curation${rl.before ? ` (the reading just before: ${fmt(rl.before[1])} at ${tUTC(rl.before[0])}; ${fmtSigned(rl.first[1] - rl.before[1])})` : ""}. <span class="co-muted">Source: the transcript's own usage numbers.</span></p>`;
-      else h += `<p class="co-small"><b>Reached her main loop: NOT YET</b> · no main-loop reading below target ${fmt(rl.target)} since ${tUTC(r.t)}. <span class="co-muted">That is a duration, not a fault: Ferry can only rewrite a full-history request.</span></p>`;
+      if (rl === null) h += `<p class="co-small co-muted">${sayHTML("Did it reach {pos} main loop?")} Needs the transcript witness: ${esc(S.witnessErr || "loading")}.</p>`;
+      else if (rl.target == null) h += `<p class="co-small co-muted">${sayHTML("Did it reach {pos} main loop?")} No target set-point read, so "relief" is undefined here.</p>`;
+      else if (rl.first) h += `<p class="co-small"><b>${sayHTML("Reached {pos} main loop")}: YES</b> · first main-loop reading below target ${fmt(rl.target)}: ${numHTML(fmt(rl.first[1]))} at ${tUTC(rl.first[0])}, <b>${fmtDur(rl.first[0] - r.t)}</b> after the curation${rl.before ? ` (the reading just before: ${fmt(rl.before[1])} at ${tUTC(rl.before[0])}; ${fmtSigned(rl.first[1] - rl.before[1])})` : ""}. <span class="co-muted">Source: the transcript's own usage numbers.</span></p>`;
+      else h += `<p class="co-small"><b>${sayHTML("Reached {pos} main loop")}: NOT YET</b> · no main-loop reading below target ${fmt(rl.target)} since ${tUTC(r.t)}. <span class="co-muted">That is a duration, not a fault: Ferry can only rewrite a full-history request.</span></p>`;
     }
     // The raw note: always for the 404 side events (the raw row is kept); otherwise when the summary did not show it.
     if (r.note && r.k !== "proxy_start" && (SIDE_KINDS.has(r.k) || summary(r) || String(r.note).length > 90))
@@ -634,7 +660,7 @@ export function mount(el, api) {
       <dt>request rows with blank context</dt><dd>${fmt(c.blank_context_requests)}</dd>
       <dt>unparseable timestamps</dt><dd>${fmt(c.unparseable_ts)}</dd>
     </dl>
-    <p class="co-small co-muted">Ferry's "interleaved" label is not the main loop: it marked both a side call and her own main-loop request that way on 2026-11-26. Context views use the transcript's main loop instead.</p>`;
+    <p class="co-small co-muted">${c.main_by_stream_column !== undefined ? `Main chain, by Ferry's stream column: ${fmt(c.main_by_stream_column)} rows; by the older note rule (rows with no stream label): ${fmt(c.main_by_note_rule)}. Not main by the stream column: ${esc(Object.entries(c.non_main_by_stream_column || {}).map(([k, v]) => `${k} ${fmt(v)}`).join(", ") || "none")}. ` : ""}${sayHTML("Ferry's \"interleaved\" label is not the main loop: it marked both a side call and {pos} own main-loop request that way on 2026-11-26. Context views use the transcript's main loop instead.")}</p>`;
   }
   function renderWitness() {
     const w = S.witness, box = $("[data-witness]");

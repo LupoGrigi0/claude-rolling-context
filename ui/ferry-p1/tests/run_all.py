@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""The v1 proof pass: one command, every MUST row of the ship card that a machine can judge (O1..O16).
+
+    python3 ui/ferry-p1/tests/run_all.py                 # rows + the three earlier suites + every control
+    python3 ui/ferry-p1/tests/run_all.py --only O4,O9    # some rows (and their controls)
+    python3 ui/ferry-p1/tests/run_all.py --no-controls   # rows and suites only
+
+Each row is one test module (tests/test_ONN_*.py, stdlib unittest), run in its own process on a SYNTHETIC
+fixture with its own server on 127.0.0.1 + an ephemeral port. A row is
+    PASS           every test in it ran and passed
+    FAIL           any test failed or errored
+    COULD-NOT-RUN  something it needs is absent (Chrome, node, git, live data): NEVER counted as a pass
+Then each row's CONTROL (tests/controls.py) re-runs the same module against a deliberately broken product;
+the control is demonstrated only if the row then FAILS. A control that passes means the check cannot fail.
+Exit status: 0 only if every row PASSES, every suite PASSES and every control FAILS. Prints "N passed of M".
+"""
+import argparse
+import concurrent.futures as cf
+import json
+import os
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import controls  # noqa: E402
+
+ROWS = [
+    ("O1", "test_O01_window", "Now's total equals the latest measured main-chain reading"),
+    ("O2", "test_O02_relief", "Time-to-relief is computed from data, never hardcoded"),
+    ("O3", "test_O03_main_chain", "The main chain excludes subagent and side calls"),
+    ("O4", "test_O04_private", "Private events never serve content, time, duration or metrics"),
+    ("O5", "test_O05_archive", "No archive bodies; no gist on private archive lines"),
+    ("O6", "test_O06_readonly", "Read-only: nothing written to Ferry's data or the transcript"),
+    ("O7", "test_O07_logs", "The server never logs content"),
+    ("O8", "test_O08_loopback", "Loopback by default; non-loopback refused without --allow-remote"),
+    ("O9", "test_O09_could_not_look", "COULD-NOT-LOOK is never shown as zero or empty-fine"),
+    ("O10", "test_O10_blank_estimate", "Blank is not zero; an estimate never looks measured"),
+    ("O11", "test_O11_unknown", "Unknown columns and event types are shown, not dropped"),
+    ("O12", "test_O12_names", "Names, glyph, pronouns from config; none hardcoded"),
+    ("O13", "test_O13_layout", "Phone + desktop: no sideways scroll, no target under 44 px, no console error"),
+    ("O14", "test_O14_touch", "A pinch zooms the chart, not the page; outside charts the page scrolls"),
+    ("O15", "test_O15_separate", "A separate process: killing it changes nothing for Ferry"),
+    ("O16", "test_O16_deployed", "Deployed equals the repo"),
+]
+SUITES = [("auth", "test_auth"), ("identity", "test_identity"), ("main chain", "test_main_chain"),
+          ("windows D.2", "test_D2_windows")]
+
+
+def run_module(mod, control=None, timeout=900):
+    env = {k: v for k, v in os.environ.items() if k != "OBS_CONTROL"}
+    if control:
+        env["OBS_CONTROL"] = control
+    t0 = time.time()
+    try:
+        r = subprocess.run([sys.executable, os.path.join(HERE, "_row.py"), mod], capture_output=True, text=True,
+                           timeout=timeout, env=env)
+    except subprocess.TimeoutExpired:
+        return {"status": "FAIL", "why": "timed out after %d s" % timeout, "secs": timeout, "log": ""}
+    lines = [l for l in r.stdout.splitlines() if l.startswith("{")]
+    if not lines:
+        return {"status": "FAIL", "why": "no result (rc %s): %s" % (r.returncode, r.stderr.strip()[-300:]),
+                "secs": time.time() - t0, "log": r.stdout + r.stderr}
+    s = json.loads(lines[-1])
+    log = "\n".join(l for l in r.stdout.splitlines() if not l.startswith("{"))
+    if s["failures"] or s["errors"]:
+        st, why = "FAIL", "; ".join(m for _, m in (s["failures"] + s["errors"]))[:500]
+    elif s["skipped"] or not s["run"]:
+        st, why = "COULD-NOT-RUN", "; ".join(m for _, m in s["skipped"])[:300] or "no tests ran"
+    else:
+        st, why = "PASS", ""
+    return {"status": st, "why": why, "secs": time.time() - t0, "log": log, "run": s["run"]}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--only", default="", help="comma-separated row ids, e.g. O4,O9")
+    ap.add_argument("--no-controls", action="store_true")
+    ap.add_argument("--no-suites", action="store_true")
+    ap.add_argument("--jobs", type=int, default=4)
+    ap.add_argument("-v", "--verbose", action="store_true", help="print each module's own measurement lines")
+    a = ap.parse_args()
+    only = {x.strip().upper() for x in a.only.split(",") if x.strip()}
+    rows = [r for r in ROWS if not only or r[0] in only]
+    jobs = [("row", rid, mod, None) for rid, mod, _ in rows]
+    if not a.no_suites and not only:
+        jobs += [("suite", sid, mod, None) for sid, mod in SUITES]
+    if not a.no_controls:
+        jobs += [("control", rid, mod, rid) for rid, mod, _ in rows]
+        # extra controls (fix round): each proves a check added after the proof pass can fail
+        jobs += [("control", cid, mod, cid) for cid, mod in controls.EXTRA
+                 if not only or cid.split("-")[0] in only]
+    t0 = time.time()
+    with cf.ThreadPoolExecutor(max_workers=max(1, a.jobs)) as ex:
+        futs = {j: ex.submit(run_module, j[2], j[3]) for j in jobs}
+        res = {j: f.result() for j, f in futs.items()}
+
+    out = {"row": {}, "suite": {}, "control": {}}
+    for (kind, rid, mod, _), r in res.items():
+        out[kind][rid] = r
+    print("Context Observatory v1 proof pass (ship card rows O1..O16); %s" % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    print()
+    for rid, mod, claim in rows:
+        r = out["row"][rid]
+        c = out["control"].get(rid)
+        ctext = "" if c is None else ("control FAILED as it must" if c["status"] == "FAIL" else
+                                      "CONTROL DID NOT FAIL (%s)" % c["status"])
+        print("%-4s %-14s %-26s %s" % (rid, r["status"], mod + ".py", ctext))
+        print("     %s" % claim)
+        if r["status"] != "PASS":
+            print("     why: %s" % r["why"])
+        if c is not None:
+            print("     control: %s" % controls.DESCRIPTION[rid])
+            print("       -> %s: %s" % (c["status"], (c["why"] or "every test passed")[:220]))
+        if a.verbose and r["log"]:
+            for l in r["log"].splitlines():
+                print("       | " + l)
+    for cid, mod in controls.EXTRA:
+        c = out["control"].get(cid)
+        if c is None:
+            continue
+        print("%-9s extra control on %s.py: %s" % (cid, mod, controls.DESCRIPTION[cid]))
+        print("       -> %s: %s" % ("FAILED as it must" if c["status"] == "FAIL" else "CONTROL DID NOT FAIL (%s)" % c["status"],
+                                    (c["why"] or "every test passed")[:220]))
+    for sid, mod in ([] if (a.no_suites or only) else SUITES):
+        r = out["suite"][sid]
+        print("suite %-10s %-14s %s.py %s" % (sid, r["status"], mod, ("why: " + r["why"]) if r["status"] != "PASS" else ""))
+    n_pass = sum(1 for rid, _, _ in rows if out["row"][rid]["status"] == "PASS")
+    n_cnr = sum(1 for rid, _, _ in rows if out["row"][rid]["status"] == "COULD-NOT-RUN")
+    n_fail = len(rows) - n_pass - n_cnr
+    print()
+    print("%d passed of %d  (%d failed, %d could not run)" % (n_pass, len(rows), n_fail, n_cnr))
+    ok = n_pass == len(rows)
+    if out["control"]:
+        n_c = sum(1 for r in out["control"].values() if r["status"] == "FAIL")
+        print("controls: %d of %d failed as they must" % (n_c, len(out["control"])))
+        ok = ok and n_c == len(out["control"])
+    if out["suite"]:
+        n_s = sum(1 for r in out["suite"].values() if r["status"] == "PASS")
+        print("earlier suites: %d passed of %d" % (n_s, len(out["suite"])))
+        ok = ok and n_s == len(out["suite"])
+    print("total time %.0f s" % (time.time() - t0))
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

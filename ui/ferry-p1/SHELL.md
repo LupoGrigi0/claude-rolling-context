@@ -465,3 +465,28 @@ The server emits `human-terminal`, `human-web`, `mind-text-final`, `mind-text-na
 `typeInfo` and `SPEAKERS` accept both, `TYPES` / `VOICE_REGISTERS` answer to the old keys, and Voice reads
 `points[reg] ?? points[legacy]`. When you compare ids yourself, `canonId()` first. Remove the aliases in
 v0.5.
+
+## 10. v0.5: copy is a template (`say`), never a name or a pronoun
+
+A tab never writes a name, a pronoun or "the human" into user-facing copy. It writes a **template** and
+lets `say()` (common.js) fill it from config, so a mind with other pronouns, or none declared, reads right:
+
+| token | the mind | token | the collaborator |
+|---|---|---|---|
+| `{name}` `{Name}` | its short name | `{h.name}` `{h.Name}` | the `--human` name, else "collaborator" |
+| `{sub}` `{Sub}` | subject pronoun, else the name | `{h.sub}` `{h.Sub}` | same |
+| `{obj}` `{Obj}` | object pronoun, else the name | `{h.obj}` | same |
+| `{pos}` `{Pos}` | possessive, else "Name's" | `{h.pos}` `{h.Pos}` | same |
+| `{has\|have}` | verb agreement: the second form when the subject is "they" (or "we"/"you") | `{h.has\|have}` | same |
+
+- `say(tpl)` → plain text (for `textContent`, `title`, `aria-label`, SVG text).
+- `sayHTML(tpl)` → the same with the filled-in values HTML-escaped; the template itself is trusted markup.
+- `sayEl(tpl, tag, cls)` → markup whose text is re-filled in place when the names change (`data-say`).
+- A tab's `question` and `explain` exports are templates; the shell fills them (`h1[data-say]`,
+  `Explain.node`) and re-fills them on a name change. `Explain.node(tpl)` and `Explain.html(tpl)` apply
+  `say()` themselves.
+- `who()` returns both people's words if a tab needs them programmatically; `identityColors()` says
+  whether the mind's family colour is the bright variant of its profile colour or the default, and why.
+
+The O12 test (`tests/test_identity.py`) greps every tab, `common.js` and `index.html` (comments stripped)
+for she/her/hers/herself, "the human", Zara and Lupo: 0 hits, with a control that plants one and fails.

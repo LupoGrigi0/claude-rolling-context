@@ -16,19 +16,19 @@
 // Privacy (D-01): no transcript or archive content is fetched. Gists are Ferry's 80-char index lines and are
 // shown only for non-private lines; private events are size only on the strip (no type, no time); the yoink
 // message carries pointers and sizes only.
-import {
+import { say, sayHTML, sayEl,
   esc, fmt, fmtK, fmtPct, fmtDur, tUTC, numHTML,
   typeInfo, FERRY_COLOR, PRIVATE_COLOR,
   svgEl, createSVG, scaleLinear, createTooltip, observeWidth, createLabelPlacer, zoomPan, textW,
   createSelection, swatchHTML, copyText, pick, arr, Explain, eventTipHTML, weights,
-  composeArchiveYoink, NEVER_ACTS_HTML, failureHTML, privDefHTML,
+  composeArchiveYoink, NEVER_ACTS_HTML, failureHTML, privDefHTML, privCountHTML,
 } from "../common.js";
 
 export const id = "yeeted";
 export const label = "Yeeted";
 export const group = "CAPACITY";
-export const question = "What did she forget?";
-export const explain = "When her mind gets full, Ferry moves the oldest part onto a shelf and leaves her a one-line note for each piece, so she can fetch any of it back.";
+export const question = "What did {sub} forget?";
+export const explain = "When {pos} mind gets full, Ferry moves the oldest part onto a shelf and leaves {obj} a one-line note for each piece, so {sub} can fetch any of it back.";
 
 const PAGE = 60;
 const GROUP_GAP_S = 3600;               // archive lines whose source times are an hour apart start a new group
@@ -37,8 +37,8 @@ const GROUP_PAGE = 20;
 const EV_FIELDS = "seq,ts,type,speaker,tokens,provenance,private,synthetic,ctx_before,ctx_after,reading,dur_s,gap_before_s,note";
 // where a piece of the conversation lives NOW: the strip's three colours (the headline bar is by type)
 const WHERE = {
-  archive: { label: "Yeeted to the archive", tail: "she has only Ferry's one-line note for it", color: FERRY_COLOR },
-  window: { label: "In her window", tail: "she has it in full", color: "var(--window)" },
+  archive: { label: "Yeeted to the archive", tail: "{sub} {has|have} only Ferry's one-line note for it", color: FERRY_COLOR },
+  window: { label: "In {pos} window", tail: "{sub} {has|have} it in full", color: "var(--window)" },
   private: { label: "Private by name (D-01)", tail: "size only", color: PRIVATE_COLOR },
 };
 
@@ -192,7 +192,7 @@ export function mount(el, api) {
       </div>
     </div>`;
   const $ = s => el.querySelector(s);
-  $("[data-sexplain]").appendChild(Explain.node("Read it left to right like the story of your time together. Grey is what she still holds in full. Pink is what Ferry put on the shelf: for those pieces she keeps only a one-line note, and has to fetch the rest back. Tap any piece to see where it lives."));
+  $("[data-sexplain]").appendChild(Explain.node("Read it left to right like the story of your time together. Grey is what {sub} still {holds|hold} in full. Pink is what Ferry put on the shelf: for those pieces {sub} {keeps|keep} only a one-line note, and has to fetch the rest back. Tap any piece to see where it lives."));
 
   // twisties (v0.4 §9.4): secondary sections, remembered per tab; the archive list is closed on a phone
   const tw = {
@@ -251,18 +251,18 @@ export function mount(el, api) {
     const ar = T.archived || null, iw = T.in_window || null, Wc = T.window || null;
     const cur = curationTimes(A), idx = A.index || {};
     let sub = "";
-    if (A.state === "not-yet-created") sub = `<b>Ferry has not yeeted anything yet.</b> Nothing is in the archive; everything is still in her window.`;
+    if (A.state === "not-yet-created") sub = `<b>Ferry has not yeeted anything yet.</b> Nothing is in the archive; ${sayHTML("everything is still in {pos} window.")}`;
     else if (A.state === "unreadable") sub = `<span class="yt-warn">Ferry's archive directory exists but could not be read.</span>`;
     else {
       const n = cur.length;
       sub = `Ferry has yeeted ${n === 1 ? "once" : numHTML(fmt(n)) + " times"}${n ? ` (last ${esc(tUTC(cur[n - 1].t, true))})` : ""}. `;
-      if (idx.state === "ok") sub += `In its place she keeps ${numHTML(fmt(idx.original_hashes))} one-line notes, ≈${numHTML(fmtK(idx.prefix_tokens_estimate))} tokens, carried in her window by Ferry.`;
-      else sub += `Ferry's index is ${esc(idx.state || "unknown")}: the notes she keeps cannot be read here.`;
+      if (idx.state === "ok") sub += `${sayHTML("In its place {sub} {keeps|keep}")} ${numHTML(fmt(idx.original_hashes))} one-line notes, ≈${numHTML(fmtK(idx.prefix_tokens_estimate))} tokens, ${sayHTML("carried in {pos} window by Ferry.")}`;
+      else sub += `Ferry's index is ${esc(idx.state || "unknown")}: ${sayHTML("the notes {sub} {keeps|keep} cannot be read here.")}`;
     }
     const measured = Wc && Wc.latest_reading !== null && Wc.latest_reading !== undefined
-      ? `<p class="co-small co-muted yt-measured">Her window measures ${numHTML(fmt(Wc.latest_reading))} tokens now (measured): these events ${numHTML(fmtK(Wc.events_tokens))} + the frame ≈${numHTML(fmtK(Wc.frame_tokens_estimate))} + Ferry's notes ≈${numHTML(fmtK(Wc.ferry_index_tokens_estimate))} + attachments ${numHTML(fmtK(Wc.harness_attachments_tokens))}, as on Now.${ar && ar.n ? ` The archive side: ${numHTML(fmt(ar.n))} events, ${ar.first_ts ? esc(whenShort(ar.first_ts)) : "—"} → ${ar.last_ts ? esc(whenShort(ar.last_ts)) : "—"}.` : ""}</p>` : "";
+      ? `<p class="co-small co-muted yt-measured">${sayHTML("{Pos} window measures")} ${numHTML(fmt(Wc.latest_reading))} tokens now (measured): these events ${numHTML(fmtK(Wc.events_tokens))} + the frame ≈${numHTML(fmtK(Wc.frame_tokens_estimate))} + Ferry's notes ≈${numHTML(fmtK(Wc.ferry_index_tokens_estimate))} + attachments ${numHTML(fmtK(Wc.harness_attachments_tokens))}, as on Now.${ar && ar.n ? ` The archive side: ${numHTML(fmt(ar.n))} events, ${ar.first_ts ? esc(whenShort(ar.first_ts)) : "—"} → ${ar.last_ts ? esc(whenShort(ar.last_ts)) : "—"}.` : ""}</p>` : "";
     if (!ar || !iw) {
-      head.innerHTML = `<div class="co-placeholder" style="min-height:90px"><b>The by-type split is not available</b><span>(no transcript side in the archive summary: is the server reading her transcript?)</span></div><p class="yt-sub">${sub}</p>`;
+      head.innerHTML = `<div class="co-placeholder" style="min-height:90px"><b>The by-type split is not available</b><span>(no transcript side in the archive summary: is the server reading ${sayHTML("{pos} transcript")}?)</span></div><p class="yt-sub">${sub}</p>`;
       return;
     }
     // v0.4 fix round (goldfish #2): ONE window number. The right side is her MEASURED window, the same
@@ -275,7 +275,7 @@ export function mount(el, api) {
     const rows = typeRows(T), tot = (ar.tokens || 0) + winTot;
     if (!(tot > 0)) { head.innerHTML = `<div class="co-placeholder" style="min-height:90px">No weighed events since the compaction boundary.</div><p class="yt-sub">${sub}</p>`; return; }
     const share = (ar.tokens || 0) / tot;
-    const restSeg = rest > 0 ? `<i class="yt-split-rest" data-rest style="flex-basis:${(100 * rest / tot).toFixed(3)}%" title="${esc(`the rest of her window: the frame, Ferry's notes and attachments, ${fmt(Math.round(rest))} tokens`)}"></i>` : "";
+    const restSeg = rest > 0 ? `<i class="yt-split-rest" data-rest style="flex-basis:${(100 * rest / tot).toFixed(3)}%" title="${esc(`${say("the rest of {pos} window")}: the frame, Ferry's notes and attachments, ${fmt(Math.round(rest))} tokens`)}"></i>` : "";
     const seg = (r, side) => {
       const v = side === "a" ? r.a : r.w; if (!(v > 0)) return "";
       const info = infoOf(r.k);
@@ -289,11 +289,11 @@ export function mount(el, api) {
       <div class="yt-split">
         <div class="yt-split-top">
           <span><span class="yt-dot" style="background:${WHERE.archive.color}"></span>← yeeted to the archive <b class="num">${fmtK(ar.tokens)}</b></span>
-          <span>${rdg !== null ? "in her window now" : "in her window, events"} <b class="num">${fmtK(winTot)}</b> →<span class="yt-dot r" style="background:${WHERE.window.color}"></span></span>
+          <span>${esc(say(rdg !== null ? "in {pos} window now" : "in {pos} window, events"))} <b class="num">${fmtK(winTot)}</b> →<span class="yt-dot r" style="background:${WHERE.window.color}"></span></span>
         </div>
-        <div class="yt-split-bar" data-split role="img" aria-label="${esc(`${fmtK(ar.tokens)} tokens yeeted to the archive, ${fmtK(winTot)} in her window${rdg !== null ? " (measured)" : " (events only)"}, split by type`)}">${left}${right}${restSeg}<b class="yt-split-cut" style="left:${(100 * share).toFixed(3)}%"></b></div>
+        <div class="yt-split-bar" data-split role="img" aria-label="${esc(`${fmtK(ar.tokens)} tokens yeeted to the archive, ${fmtK(winTot)} ${say("in {pos} window")}${rdg !== null ? " (measured)" : " (events only)"}, split by type`)}">${left}${right}${restSeg}<b class="yt-split-cut" style="left:${(100 * share).toFixed(3)}%"></b></div>
         <div class="yt-split-under"><span style="flex-basis:${(100 * share).toFixed(3)}%;background:${WHERE.archive.color}"></span><span style="flex-basis:${(100 * (1 - share)).toFixed(3)}%;background:${WHERE.window.color}"></span></div>
-        <p class="yt-headline"><b class="num">${fmtPct(share, 0)}</b> by size: ${numHTML(fmtK(ar.tokens))} yeeted to Ferry's shelf, against ${rdg !== null ? `the ${numHTML(fmt(rdg))} tokens in her window now (the same reading as Now)` : `${numHTML(fmtK(evIn))} of events in her window (no window reading, so the frame, notes and attachments are left out)`}.${rest > 0 ? ` <span class="co-muted">The hatched end is the rest of the window: the frame, Ferry's notes and attachments, ${numHTML(fmtK(rest))}.</span>` : ""}</p>
+        <p class="yt-headline"><b class="num">${fmtPct(share, 0)}</b> by size: ${numHTML(fmtK(ar.tokens))} yeeted to Ferry's shelf, against ${rdg !== null ? `the ${numHTML(fmt(rdg))} tokens ${sayHTML("in {pos} window")} now (the same reading as Now)` : `${numHTML(fmtK(evIn))} of events ${sayHTML("in {pos} window")} (no window reading, so the frame, notes and attachments are left out)`}.${rest > 0 ? ` <span class="co-muted">The hatched end is the rest of the window: the frame, Ferry's notes and attachments, ${numHTML(fmtK(rest))}.</span>` : ""}</p>
         <div class="yt-legend yt-hlegend" data-hlegend>${top.map(r => { const i = infoOf(r.k); return `<span class="li yt-hli" data-hk="${esc(r.k)}">${swatchHTML({ color: i.color, alpha: i.alpha })}${esc(i.label)}</span>`; }).join("")}${rows.length > top.length ? `<span class="li co-muted">+ ${fmt(rows.length - top.length)} more types under “By type”</span>` : ""}</div>
       </div>
       <p class="yt-sub">${sub}</p>`;
@@ -315,7 +315,7 @@ export function mount(el, api) {
     const i = infoOf(k), t = (r.a || 0) + (r.w || 0);
     return `<div style="display:flex;align-items:center;gap:4px">${swatchHTML({ color: i.color, alpha: i.alpha })}<b>${esc(i.label)}</b></div>
       <div class="num">yeeted ${fmt(Math.round(r.a || 0))} tokens · ${fmt(r.na)} events</div>
-      <div class="num">in her window ${fmt(Math.round(r.w || 0))} tokens · ${fmt(r.nw)} events</div>
+      <div class="num">${esc(say("in {pos} window"))} ${fmt(Math.round(r.w || 0))} tokens · ${fmt(r.nw)} events</div>
       <div class="num co-muted">${t > 0 ? fmtPct((r.a || 0) / t, 0) + " of this type was yeeted" : ""}</div>`;
   }
   el.addEventListener("pointermove", ev => {
@@ -453,7 +453,7 @@ export function mount(el, api) {
   }
   const whereLine = v => {
     const w = WHERE[v.side];
-    let s = `<div class="yt-tipwhere"><span class="yt-dot" style="background:${w.color}"></span><b>${esc(w.label)}</b>: ${esc(w.tail)}</div>`;
+    let s = `<div class="yt-tipwhere"><span class="yt-dot" style="background:${w.color}"></span><b>${esc(say(w.label))}</b>: ${esc(say(w.tail))}</div>`;
     if (v.side === "archive" && v.g) s += `<div class="num co-muted">archive group L${esc(v.g.from)}${v.g.to !== v.g.from ? "–L" + esc(v.g.to) : ""} (${v.exact ? "matched by tool id" : "nearest, by position"})</div>`;
     s += `<div class="co-muted">${matchMedia("(pointer:fine)").matches ? "Click" : "Tap"} for the details.</div>`;
     return s;
@@ -479,7 +479,7 @@ export function mount(el, api) {
   function renderStripLegend() {
     const items = ["window", "archive", "private"].map(k => {
       const w = WHERE[k];
-      return `<span class="li"><span class="yt-sw yt-sw-${k}" style="background:${w.color}"></span>${esc(w.label)}${k === "private" ? " · size only, drawn shorter · " + privDefHTML("what counts?") : ""}</span>`;
+      return `<span class="li"><span class="yt-sw yt-sw-${k}" style="background:${w.color}"></span>${esc(say(w.label))}${k === "private" ? " · size only, drawn shorter · " + privDefHTML("what counts?") : ""}</span>`;
     });
     items.push(`<span class="li"><span class="yt-ln solid"></span>Ferry's cut: everything left of it was yeeted</span>`);
     items.push(`<span class="li co-muted">width = size in tokens (the window side at Now's sizes)</span>`);
@@ -496,10 +496,10 @@ export function mount(el, api) {
   function renderCard() {
     const box = $("[data-card]");
     const pk = pickedEv();
-    if (!pk) { box.className = "yt-card empty"; box.innerHTML = `<p class="co-small co-muted">Tap a piece of the strip to see where it lives now, and how she would get it back.</p>`; return; }
+    if (!pk) { box.className = "yt-card empty"; box.innerHTML = `<p class="co-small co-muted">Tap a piece of the strip to see where it lives now, and how ${sayHTML("{sub} would get it back.")}</p>`; return; }
     const v = pk.v, w = WHERE[v.side], st = S.strip;
     box.className = "yt-card " + v.side;
-    let html = `<div class="yt-cardh"><span class="yt-dot" style="background:${w.color}"></span><b>${esc(w.label)}</b><span class="co-muted">${esc(w.tail)}</span><button type="button" class="yt-x" data-unpick aria-label="Close">×</button></div>
+    let html = `<div class="yt-cardh"><span class="yt-dot" style="background:${w.color}"></span><b>${esc(say(w.label))}</b><span class="co-muted">${esc(say(w.tail))}</span><button type="button" class="yt-x" data-unpick aria-label="Close">×</button></div>
       <div class="yt-cardev">${evLine(v)}</div>`;
     if (v.side === "archive") {
       const g = v.g;
@@ -515,12 +515,12 @@ export function mount(el, api) {
             <button type="button" data-goev="${esc(v.e.i)}">Open #${esc(v.e.i)} on Events</button>
           </div>`;
       } else {
-        html += `<div class="yt-cardg co-muted">No archive line could be tied to this record${S.groups.length ? "" : " (the archive index is not available)"}. It is before Ferry's cut, so it is no longer in her window.</div>
+        html += `<div class="yt-cardg co-muted">No archive line could be tied to this record${S.groups.length ? "" : " (the archive index is not available)"}. It is before Ferry's cut, so it is no longer ${sayHTML("in {pos} window")}.</div>
           <div class="co-row yt-cardacts"><button type="button" data-goev="${esc(v.e.i)}">Open #${esc(v.e.i)} on Events</button></div>`;
       }
     } else {
       const run = st.runs.find(r => pk.k >= r.k0 && pk.k <= r.k1);
-      if (run && run.k1 > run.k0) html += `<div class="co-small co-muted">This stretch: <span class="num">#${esc(st.evs[run.k0].e.i)} → #${esc(st.evs[run.k1].e.i)} · ${fmt(run.k1 - run.k0 + 1)} events · ≈${fmtK(run.tok)} tokens</span>${v.side === "window" ? ", all still in her window" : ""}. Zoom in to pick a smaller piece.</div>`;
+      if (run && run.k1 > run.k0) html += `<div class="co-small co-muted">This stretch: <span class="num">#${esc(st.evs[run.k0].e.i)} → #${esc(st.evs[run.k1].e.i)} · ${fmt(run.k1 - run.k0 + 1)} events · ≈${fmtK(run.tok)} tokens</span>${v.side === "window" ? `, all still ${sayHTML("in {pos} window")}` : ""}. Zoom in to pick a smaller piece.</div>`;
       html += `<div class="co-row yt-cardacts"><button type="button" class="yt-primary" data-goev="${esc(v.e.i)}">Open #${esc(v.e.i)} on Events →</button></div>`;
     }
     box.innerHTML = html;
@@ -553,9 +553,9 @@ export function mount(el, api) {
   /* ---------------------------------------------------------------- by type */
   function typeNote(T) {
     const cut = T.archive_cut_seq;
-    if (cut === null || cut === undefined) return "Measured totals, split by characters, from her transcript. There is no archive cut yet: Ferry has archived nothing.";
+    if (cut === null || cut === undefined) return say("Measured totals, split by characters, from {pos} transcript.") + " There is no archive cut yet: Ferry has archived nothing.";
     const files = arr(S.A && S.A.files);
-    let t = `Measured totals, split by characters, from her transcript, split at the archive cut (line ${esc(String(cut))}). The window side uses Now's sizes: events kept across the curation count as shares of the first reading after it.`;
+    let t = `${say("Measured totals, split by characters, from {pos} transcript")}, split at the archive cut (line ${esc(String(cut))}). The window side uses Now's sizes: events kept across the curation count as shares of the first reading after it.`;
     if (files.length) t += ` Ferry's archive file weighs the same span differently: ${files.map(f => `${esc(f.name)} ${numHTML(fmt(f.lines))} lines, ≈${numHTML(fmtK(f.tokens_estimate))} (characters ÷ 2.7)`).join("; ")}.`;
     if (T.check_tool_events_before_cut !== undefined) t += ` Tool events before the cut missing from Ferry's archive: ${numHTML(fmt(T.check_tool_events_before_cut_missing_from_archive))} of ${numHTML(fmt(T.check_tool_events_before_cut))}.`;
     return t;
@@ -647,7 +647,7 @@ export function mount(el, api) {
     aside("list", `${numHTML(fmt(S.rows.length))} lines${S.groups.length ? ` · ${numHTML(fmt(S.groups.length))} groups` : ""}`);
     if (S.order === "line" && !S.q && S.role === "all" && S.groups.length) { renderGroups(list, more, lnote, priv, tot); return; }
     const rows = filtered();
-    lnote.innerHTML = `${numHTML(fmt(S.rows.length))} rows · ≈${numHTML(fmtK(tot))} tokens (estimates) · ${numHTML(fmt(priv))} ${privDefHTML()}`;
+    lnote.innerHTML = `${numHTML(fmt(S.rows.length))} rows · ≈${numHTML(fmtK(tot))} tokens (estimates) · ${privCountHTML(numHTML(fmt(priv)))}`;
     list.innerHTML = rows.length ? rows.slice(0, S.shown).map(rowHTML).join("")
       : `<div class="co-placeholder" style="min-height:90px">No archived line matches${S.q ? ` “${esc(S.q)}”` : ""}${S.role !== "all" ? ` with role ${esc(S.role)}` : ""}.</div>`;
     const left = rows.length - S.shown;
@@ -674,7 +674,7 @@ export function mount(el, api) {
       </div></div>`;
   }
   function renderGroups(list, more, lnote, priv, tot) {
-    lnote.innerHTML = `${numHTML(fmt(S.rows.length))} lines in ${numHTML(fmt(S.groups.length))} groups · ≈${numHTML(fmtK(tot))} tokens (estimates) · ${numHTML(fmt(priv))} ${privDefHTML()}`;
+    lnote.innerHTML = `${numHTML(fmt(S.rows.length))} lines in ${numHTML(fmt(S.groups.length))} groups · ≈${numHTML(fmtK(tot))} tokens (estimates) · ${privCountHTML(numHTML(fmt(priv)))}`;
     list.innerHTML = S.groups.slice(0, S.gShown).map(groupHTML).join("");
     const left = S.groups.length - S.gShown;
     const matched = S.rows.filter(x => x.ts !== null && x.ts !== undefined).length;
@@ -727,7 +727,7 @@ export function mount(el, api) {
     const W = S.wRes && S.wRes.ok ? S.wRes.data : null;
     return W ? { context: num(pick(W, "latest_reading.ctx", null)), window: num(W.declared_window), trigger: num(pick(W, "setpoints.trigger", null)) } : null;
   };
-  const NEVER = `<p class="co-small co-muted">She fetches with <code>ferry-fetch</code> today, at the path Ferry's own framing gives her.</p>${NEVER_ACTS_HTML}`;
+  const NEVER = `<p class="co-small co-muted">${sayHTML("{Sub} {fetches|fetch} with")} <code>ferry-fetch</code> today, ${sayHTML("at the path Ferry's own framing gives {obj}.")}</p>${NEVER_ACTS_HTML}`;
   function openProposal() {
     if (!sel.size) return;
     const text = composeArchiveYoink(sel.items(), { headroom: headroom(), cmd: (S.A && pick(S.A, "fetch_cmd.cmd", null)) || "ferry-fetch" });
@@ -746,7 +746,7 @@ export function mount(el, api) {
     let hl = "";
     if (h && h.context !== null && h.window) {
       const after = h.context + tot, over = h.trigger && after >= h.trigger;
-      hl = ` → she'd be at ≈${fmtK(after)} (${fmtPct(after / h.window, 0)})${over ? ` <span class="yt-warn">over Ferry's trigger (${fmtK(h.trigger)})</span>` : ""}`;
+      hl = ` → ${esc(say("{sub} would be at"))} ≈${fmtK(after)} (${fmtPct(after / h.window, 0)})${over ? ` <span class="yt-warn">over Ferry's trigger (${fmtK(h.trigger)})</span>` : ""}`;
     }
     $("[data-pcount]").innerHTML = `${numHTML(fmt(n))} archive lines selected · ≈${numHTML(fmtK(tot))} tokens${hl}`;
     $("[data-yoink]").textContent = `Propose yoink (${n})`;

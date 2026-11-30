@@ -40,7 +40,8 @@
 .fy-term-h{text-decoration-thickness:2px}
 /* v0.4 integration: a term is inline text, so its BOX is a text line; on touch, padding (which an inline
    element does not add to the line's layout) grows the tap area to 44 px without moving any text. */
-@media (pointer:coarse){.fy-term{padding:15px 3px;margin:-15px -3px;-webkit-tap-highlight-color:transparent}}
+/* O13: a 44 px hit box on every device (was phones only): vertical padding on an inline box moves no line */
+.fy-term{padding:15px 3px;margin:-15px -3px;-webkit-tap-highlight-color:transparent}
 .fy-gloss{margin:4px 0;font-size:13.5px;line-height:1.4}
 .fy-gloss dt{margin-top:8px}
 .fy-gloss dd{margin:2px 0 0}
@@ -79,3 +80,4 @@
 .fy-note{font:12.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);overflow-wrap:anywhere;margin:4px 0}
 .fy-empty{padding:16px 10px;color:var(--muted)}
 .fy-cap{margin:6px 0}
+.fy-disagree{margin:8px 0;padding:8px 10px;border-left:3px solid var(--alarm);background:var(--alarm-bg);border-radius:0 8px 8px 0;font-size:14px;line-height:1.4;overflow-wrap:anywhere}

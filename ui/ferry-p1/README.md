@@ -1,4 +1,4 @@
-# Context Observatory (v0.4) — one mind's context, read-only
+# Context Observatory (v0.5) — one mind's context, read-only
 
 Six views of one mind's context window, each named by the question a visitor brings. Built from the
 Claude Code transcript (the mind's own record of every message, tool call and API usage) and from
@@ -14,21 +14,40 @@ round on top: `design/context-tools/42-v04-spec.md` (from Lupo's L-07 desktop an
 
 ## Run it
 
+From the root of the repository that contains `ui/ferry-p1/` (Ferry's repo, or this one):
+
 ```sh
 python3 ui/ferry-p1/server.py \
   --data-dir ~/ferry-data \
   --transcript ~/.claude/projects/<project>/<session-id>.jsonl \
-  --ferry-port <port> --port 22062          # bind defaults to 127.0.0.1
-# stdout, ONE line: the URL to open, http://127.0.0.1:22062/?t=<token>
-# (Now is the default tab; #tide, #events, #yeeted, #voice, #ferry)
+  --ferry-port <port> --port 22062 \
+  --human <your collaborator's name>        # optional; bind defaults to 127.0.0.1
+# stdout, ONE line: the URL to open, http://127.0.0.1:22062/
+# (with --require-token: http://127.0.0.1:22062/?t=<token>)
+# Now is the default tab; #tide, #events, #yeeted, #voice, #ferry
 ```
 
-### Access token (v0.4.1)
+Quick look with no data at all: `python3 ui/ferry-p1/server.py --data-dir /tmp/empty --port 0` starts,
+prints its URL, and every tab says what it could not read (never a zero).
 
-A TCP port has no uid boundary: every local user, and anyone on the tailnet if you bind there, can
-connect. So every `/api/*` request needs a token; without it the answer is `401 {"error":"auth required"}`
-and nothing else. The static page loads without it and says "Not authorised" instead of breaking.
+### Access: no token by default (opt-in `--require-token`)
 
+**By default the server asks for no token.** Port-level authentication is a known, fleet-wide gap (the
+web mirror and the HACS UI have it too). It will be solved once, for every tool, by HACS API-key
+authentication; a per-tool login built now would be thrown away (fleet decision, 2026-11-29). So v1
+does not claim access control. What it does instead:
+
+- It binds to **127.0.0.1** unless you pass `--bind <addr> --allow-remote`.
+- At start, when no token is required and **other non-system users exist on the machine** (or you bound
+  a non-loopback address), it writes **one note to stderr** saying who can reach the page, and how to
+  gate it. Nothing on stdout changes.
+- Events private by name or diary call (D-01, D.1) are never served, with or without a token. That rule
+  is a match on names, not a guarantee: content can still be private (see Privacy below).
+
+**`--require-token` (optional, interim).** If you want a gate now:
+
+- Every `/api/*` request then needs a token; without it the answer is `401 {"error":"auth required"}`
+  and nothing else. The static page loads without it and says "Not authorised" instead of breaking.
 - The token lives in the **token file**, default `~/ferry-data/ui-token` (`--token-file` to move it).
   The directory must be yours and 0700, the file is 0600; the server refuses a group/other-readable
   directory rather than write a token into it. The token is **reused across restarts**, so open pages
@@ -57,15 +76,41 @@ and nothing else. The static page loads without it and says "Not authorised" ins
   mind's context sizes and, for non-private events, content).
 - `--transcript` is optional. Without it, every transcript view says "not configured" (named, never drawn
   as zero) and the Ferry tab still works.
-- **Names are config, not code.** `--mind`, `--mind-label`, `--glyph`, `--color`, `--profile`
-  (default `~/.claude-mirror/profile.json`), `--human`, `--web-mark` and `--human-match`, each also an
-  env variable (`FERRY_UI_*`). v0.4.1 defaults are **neutral**: `--human` is `human`, `--web-mark` and
-  `--human-match` are empty (those features off until configured), and `--ferry-port` comes from
-  `~/preferences.json` `ferry.port`, else Ferry is shown as "could not look" (never a guessed port). Ids are `mind-*` / `human-*`; /meta publishes the
-  old → new table, and the page still reads the old ids for one version. See `API.md`.
-- **Upgrading a running server:** a v0.3.2 server serves the v0.4 page (it reads the page files from disk),
-  but without `identity` in /meta the mark is an initial on a neutral tile and the human is "the human".
-  Restart with the same flags to get the glyph, colour and names.
+- **Names and pronouns are config, not code.** `--mind`, `--mind-label`, `--glyph`, `--color`, `--profile`
+  (default `~/.claude-mirror/profile.json`), `--pronouns`, `--human`, `--human-pronouns`, `--web-mark`
+  and `--human-match`, each also an env variable (`FERRY_UI_*`). Defaults are **neutral**: `--web-mark`
+  and `--human-match` are empty (those features off until configured), and `--ferry-port` comes from
+  `~/preferences.json` `ferry.port`, else Ferry is shown as "could not look" (never a guessed port).
+  Ids are `mind-*` / `human-*`; v0.5 no longer reads the v0.3 ids. See `API.md`.
+- **Pronouns are the mind's to declare (v0.5).** Put them in the mind's OWN profile:
+
+  ```json
+  { "glyph": "✳", "color": "#05336b",
+    "pronouns": { "subject": "she", "object": "her", "possessive": "her" } }
+  ```
+
+  or pass `--pronouns she/her/her`. **Unset = no pronoun**: the page uses the name ("What's in
+  Crossing's mind right now?"). A subject of "they" takes plural verbs ("How are they sounding?").
+- **The collaborator is named, never "the human".** `--human <name>` (and optionally
+  `--human-pronouns he/him/his`). Unset, the page says "collaborator". A viewer can rename either
+  person for their own browser under Settings.
+- **Colours follow the mind.** The mind's own words and thinking are drawn in a bright variant of its
+  profile colour (same hue, lifted so it reads on black and on white); the collaborator in a bright violet.
+  The hue is kept; per theme the lightness (then saturation) moves the least it must for 3:1 on the surface
+  and OKLab ΔE 15 from every other family's colour. Only when no lightness of that hue passes (measured
+  2026-11-30 over 36 hues: 3 of 36, the reds at 0°, 340°, 350°, which sit on the Others orange) does the
+  page keep the validated default blue, and it says why under Settings.
+- **Upgrading a running server:** an older server serves the v0.5 page (it reads the page files from disk),
+  but without `identity.pronouns` the page uses names in place of pronouns, and without the v0.5
+  `/series` fields the Ferry tab shows no second-witness verdicts. Restart with the same flags.
+- **Main chain (v0.5).** When Ferry's `metrics.csv` has a `stream` column, a request row is on the main
+  chain only if its stream is `main`. An injection into any other stream (a side call, an agent) is shown
+  as "injected into a non-main call", never as relief. Each curation's next main-chain row and curated
+  request are checked against the transcript's main loop, and any disagreement is shown, not resolved.
+- **Windows (v0.5.1).** The server runs without `pwd` / `os.getuid` (Lodestone's fix, feba090): the default
+  `--mind` is your login name (getpass), and the token-directory mode check is skipped there (the profile
+  ACL is the boundary). The access note cannot count other users on Windows and says so.
+  `tests/test_D2_windows.py` simulates this on Linux.
 - **Upgrading from before v0.3:** the page and the server ship together. A server started before v0.3
   does not serve `common.js` or `tabs/*.js`; the page then shows "The page shell did not start" rather
   than going blank. Restart the server with the same flags.
@@ -100,7 +145,7 @@ question-named tabs, "Who put it there", "Open on Events", "Show on chart", "Fol
   a selection" (closed) and "What it's made of" (closed on a phone). A selection chip says "N layers
   selected · Propose yeet / yoink · Clear" and what selecting is for.
 - **Tide:** a **Time ↔ Sequence** toggle (sequence = the readings side by side, a seam where a pause was).
-  The curation card says it plainly: "Ferry curated at HH:MM · <mind> felt it at HH:MM (N min later)", with
+  The curation card says it plainly: "Ferry curated at 05:05 · she felt it at 05:42 (36 min later)", with
   one line of why; the numbers sit under "The details".
 - **Events:** Ferry and drop bars, seams and wicks now **widen with the candles** (one width rule). Chunkier
   candles: a thicker outline, a light fill for growth, solid for a shrink. It opens on the last 30 events
@@ -126,11 +171,11 @@ twisty defaults were saved as if the viewer had chosen them; a private event's m
 
 | tab | group | the question | what it draws |
 |---|---|---|---|
-| **Now** | CAPACITY | *What's in her mind right now?* | The vessel: the current window as a stack of layers, one per event (small ones merged into runs), height ∝ tokens, newest on top. The bottom band is "carried by Ferry: the index of what was yeeted". Trigger, target, window and the measured reading are lines on the vessel. Beside it: what it is made of (by type) and who put it there (by speaker), both with hover/tap highlight and "Select these". |
-| **Tide** | CAPACITY | *How has Ferry been doing?* | Context over time on the **main chain** only, high and low water, each curation as an ebb (wait band, drop, undershoot as regret), and a card per curation with **time to relief** (curation → her first main-chain reading below low water). Compactions and other drops not made by Ferry are labelled as such. |
+| **Now** | CAPACITY | *What's in {Name}'s mind right now?* | The vessel: the current window as a stack of layers, one per event (small ones merged into runs), height ∝ tokens, newest on top. The bottom band is "carried by Ferry: the index of what was yeeted". Trigger, target, window and the measured reading are lines on the vessel. Beside it: what it is made of (by type) and who put it there (by speaker), both with hover/tap highlight and "Select these". |
+| **Tide** | CAPACITY | *How has Ferry been doing?* | Context over time on the **main chain** only, high and low water, each curation as an ebb (wait band, drop, undershoot as regret), and a card per curation with **time to relief** (curation → the mind's first main-chain reading below low water, from the transcript). Compactions and other drops not made by Ferry are labelled as such. |
 | **Events** | CAPACITY | *What happened, one thing at a time?* | Lupo's candle chart on the event axis (x = event #, not time): bottom = context before, top = after. Open box = grew; filled pink = Ferry cleared room; filled grey = a drop Ferry did not make. Click → a detail pane under the chart (type, who, time, size and how it is known, content unless private, Tier A metrics). |
-| **Yeeted** | CAPACITY | *What did she forget?* | What the window holds vs what the archive holds, on one time axis and by type; then the archive line by line with Ferry's one-line note and the exact `ferry-fetch` pointer. Private lines: `[private, N tokens]`, no note. |
-| **Voice** | CHANGE | *How is she sounding, and how am I?* | A seismograph on the same event axis as Events: Zara's lane on top (final text and narration, never pooled), Lupo's below (terminal and web). Up to three Tier A metric lines. Points under 100 words are hollow ("too short to trust"). Seams at Ferry curations, model changes and drops. Labelled **HYPOTHESIS: no noise floor measured yet**. Other minds: opt-in, not enabled. |
+| **Yeeted** | CAPACITY | *What did {Name} forget?* | What the window holds vs what the archive holds, on one time axis and by type; then the archive line by line with Ferry's one-line note and the exact `ferry-fetch` pointer. Private lines: `[private, N tokens]`, no note. |
+| **Voice** | CHANGE | *How is {Name} sounding, and how am I?* | A seismograph on the same event axis as Events: the mind's lane on top (final text and narration, never pooled), the collaborator's below (terminal and web). Up to three Tier A metric lines. Points under 100 words ("too short to trust") are hidden until "Show short ones" is pressed. Seams at Ferry curations, model changes and drops. Labelled **HYPOTHESIS: no noise floor measured yet**. Other minds: opt-in, not enabled. |
 | **Ferry** | DEBUG | *Is Ferry healthy, and what did it do?* | The ledger: every Ferry row (curation, archive_write, gate, restart, error, proxy_start) as receipts, newest first, filterable; health, mode, set-points, the data-format canary, unknown columns. v0.2's detail lives here. |
 
 **Explain** (top right, off by default) adds one plain sentence above each chart, in Lupo's words where
@@ -146,7 +191,7 @@ claim boundary and every REQUIRES. Dark is the default theme; light is one tap a
   and "Open on Events →" takes the last band picked to its details.
 - Cross-links: Voice → "This event on Events"; Events → "This message on Voice", and from a Ferry candle
   to Yeeted and Tide. Links are `#tab?i=N`, so they can be shared.
-- **Colours** come only from `common.js`: one hue per family (Zara, Lupo, others, tools, system, Ferry),
+- **Colours** come only from `common.js`: one hue per family (the mind, the collaborator, others, tools, system, Ferry),
   registers by opacity. Only Ferry's own curation is pink; a drop Ferry did not make is grey and says so.
   Private is a flat grey. In light mode colour alone does not separate every pair for colour-blind
   readers, so type is always also named (legend, tooltip, labels).
@@ -192,9 +237,13 @@ Ferry's "interleaved" label. Confusing the two was v0.2's headline bug.
 
 ## Privacy (D-01)
 
-- **Private by name.** Private events are any whose tool name contains `diary`, or whose tool input or
-  path touches `diary.md` or `private_PIA`. This is a **name match**: diary text arriving another way (a
-  Read, a shell cat, recover_context) is NOT caught, and the page says so wherever it says "private". They are served as type `private` with their size only: no content, no
+- **Private by name or diary call.** Private events are any whose tool name contains `diary` or
+  `recover_context`, or whose tool input (Write content, Bash command, Edit text, any path) contains a HACS
+  diary call (`add_diary_entry`, `get_diary`, `recover_context`), `diary.md`, a `diary-*.py` script or
+  `private_PIA`; and the results of those calls. The script case is Lodestone's: an entry written as a small
+  script, then run by Bash (spec 43 D.1). This is still a **name match**: diary text read back by a call that
+  names none of these (a Read or a shell cat of a file not named like a diary) is NOT caught, and the page
+  says so wherever it counts private events: "N private by name or diary call (content can still be private)". They are served as type `private` with their size only: no content, no
   speaker, no type, no metrics, everywhere (Now, Events, Voice, Yeeted, proposals). The page never even
   requests their content. A private archive line shows `[private, N tokens]` with no note and no role.
 - The server reads the transcript in memory to weigh events (characters) and compute voice metrics.
@@ -220,4 +269,5 @@ Ferry's "interleaved" label. Confusing the two was v0.2's headline bug.
 | `shots-v03/integrate.mjs` | renders every tab at 384×694 and 1440×900 in headless Chrome and checks the key facts against the API: `node --experimental-websocket shots-v03/integrate.mjs <port> shots-v03` |
 | `shots-v04/integrate-shoot.mjs` | v0.4's checks at both sizes: page width, 44 px targets, console, twisty memory, the Ferry status rule, names override, line weights, synthetic two-finger touch on every chart (with an off-chart control), mouse wheel/drag, Yeeted tap, breadcrumbs: `node --experimental-websocket shots-v04/integrate-shoot.mjs <port> shots-v04 [phase]` |
 | `shots-v04/v04-compare-ids.py` | compares every number of two servers' APIs after mapping the old ids to the new |
+| `tests/run_all.py` | **the v1 proof pass**: one test per ship-card row O1..O16 on a SYNTHETIC fixture, each with a control that breaks the product and must make it FAIL; prints `N passed of 16`, exits non-zero on any FAIL, COULD-NOT-RUN or control that does not fail: `python3 ui/ferry-p1/tests/run_all.py` (needs Chrome + node for O9–O14's page halves; `--only O4,O9`, `--no-controls`, `-v`). O1 also checks this mind's live data when `~/ferry-data` and a transcript exist (else COULD-NOT-RUN) |
 | `*-REPORT.md` | build and integration reports |

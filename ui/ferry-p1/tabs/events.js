@@ -20,21 +20,21 @@
 // bars, overview shrink bars, wicks, the selection ring), read from the chunky tokens at draw time, so a zoom
 // widens all of them together. Gap seams are a band in the gutter between two candles, so they scale too.
 // Opens on the last 30 events (desktop) / last 12 (phone). A selection chip says what is selected and why.
-import {
+import { say, sayHTML, sayEl,
   esc, fmt, fmtK, fmtPct, fmtDur, fmtSigned, tUTC, shortModel, tagReq, tagHyp,
   FAMILIES, FAMILY_ORDER, typeInfo, FERRY_COLOR, PRIVATE_COLOR, NOT_FERRY_DROP_COLOR, NOT_FERRY_DROP_LABEL, GAP_SEAM_S,
   svgEl, createSVG, scaleLinear, axisY, axisEvents, hLine, ensureHatch, createTooltip, zoomPan, createLabelPlacer,
   createSelection, mountProposal, chartHeight, observeWidth, swatchHTML, estimateSwatchHTML, pick, arr,
   isEstimate, eventShrinks, eventColor, eventLabel, eventSwatchHTML, eventTipHTML, kvHTML, eventFactRows, eventSizeRows,
   loadContent, failureHTML, VOICE_METRICS, VOICE_REGISTERS, voiceValue,
-  names, weights, privDefHTML,
+  names, weights, privDefHTML, privCountHTML,
 } from "../common.js";
 
 export const id = "events";
 export const label = "Events";
 export const group = "CAPACITY";
 export const question = "What happened, one thing at a time?";
-export const explain = "Each box is one thing that happened, in order, and its height is how much it added to what she holds, or, solid, how much Ferry cleared.";
+export const explain = "Each box is one thing that happened, in order, and its height is how much it added to what {sub} {holds|hold}, or, solid, how much Ferry cleared.";
 
 // Below this many px per event, draw per-pixel-column ranges, not candles. It follows the line weight: candle
 // mode starts where a candle can be candleMin wide with a 1-px gap, so the width never jumps at the switch.
@@ -92,6 +92,7 @@ function prep(d, win) {
     evs, pos, gaps, modelSeams, curByCycle, maxCtx, win,
     boundary: d.boundary || null, latest: d.latest_reading || null, counts: d.counts || {},
     source: d.source || {}, curations: arr(d.curations), generated: num(d.generated_at),
+    metricsState: d.metrics_state ?? "ok",   // O9: an older server has no field; then curations were read
   };
 }
 
@@ -165,7 +166,7 @@ export function mount(el, api) {
     selChip.innerHTML = `<span class="ev-sel-chip"><b class="num">${fmt(n)}</b> ${n === 1 ? "event" : "events"} selected <span class="num co-muted">· ${esc(nums)} · ${fmtK(tok)} tokens</span></span>
       <button type="button" class="co-chip" data-selgo>Propose yeet / yoink ↓</button>
       <button type="button" class="co-chip" data-selclear>Clear</button>
-      <span class="ev-sel-what">Selecting gathers events into a message you can copy to her, asking her to let them go (yeet) or bring them back (yoink). The page never acts on its own.</span>`;
+      <span class="ev-sel-what">${sayHTML("Selecting gathers events into a message you can copy to {obj}, asking {obj} to let them go")} (yeet) or bring them back (yoink). The page never acts on its own.</span>`;
   }
 
   /* ---------- load ---------- */
@@ -272,8 +273,10 @@ export function mount(el, api) {
     head.innerHTML = `
       <div class="ev-now"><span class="co-big num">${fmt(n)}</span><span>events${lr ? ` · now <b class="num">${fmt(lr.ctx)}</b> <span class="num">(${fmtPct(lr.ctx / S.win)} of ${fmtK(S.win)})</span>` : " · no main-chain reading yet"}</span></div>
       <div class="ev-sub num">since the last compaction${D.boundary && D.boundary.ts ? ` (${esc(tUTC(D.boundary.ts, true))})` : ""}${lr ? ` · now = exact reading at ${esc(tUTC(lr.t))}` : ""}
-        · ${fmt(fer)} Ferry ${fer === 1 ? "curation" : "curations"}${oth ? ` · ${fmt(oth)} ${oth === 1 ? "drop" : "drops"} not by Ferry (grey)` : ""}
-        · ${fmt(D.gaps.length)} ${D.gaps.length === 1 ? "gap" : "gaps"} over 10 min · ${fmt(est)} of ${fmt(n)} sized by estimate · ${fmt(priv)} ${privDefHTML()}</div>`;
+        · ${D.metricsState === "ok"
+          ? `${fmt(fer)} Ferry ${fer === 1 ? "curation" : "curations"}${oth ? ` · ${fmt(oth)} ${oth === 1 ? "drop" : "drops"} not by Ferry (grey)` : ""}`
+          : `Ferry curations: could not look (metrics.csv ${esc(D.metricsState)})${oth ? ` · ${fmt(oth)} ${oth === 1 ? "drop" : "drops"}, cause unknown (grey)` : ""}`}
+        · ${fmt(D.gaps.length)} ${D.gaps.length === 1 ? "gap" : "gaps"} over 10 min · ${fmt(est)} of ${fmt(n)} sized by estimate · ${privCountHTML(fmt(priv))}</div>`;
   }
   function paintRanges() {
     if (!S.D) { ranges.innerHTML = ""; return; }
@@ -460,12 +463,13 @@ export function mount(el, api) {
     if (h < Math.max(1.2, ow)) {
       // doji: a zero (or sub-pixel) change: a flat dash as wide as a candle
       // fix round: chunky doji are a 5 px bar (were 3 px, "hairline" on a phone); a zero-token event stays thin
-      svgEl("line", { x1: px - bw / 2, x2: px + bw / 2, y1: yTop, y2: yTop, "stroke-width": e.tokens === 0 ? w.thin : w.outline * (w.name === "chunky" ? 2 : 1) + 0.5,
+      svgEl("line", { "data-i": e.i, x1: px - bw / 2, x2: px + bw / 2, y1: yTop, y2: yTop, "stroke-width": e.tokens === 0 ? w.thin : w.outline * (w.name === "chunky" ? 2 : 1) + 0.5,
         "stroke-dasharray": est ? "3 2" : null, style: { stroke: color, opacity: e.wire === false ? op * 0.5 : op } }, g);
     } else {
       // inset by half the outline so the drawn box is exactly bw wide and spans exactly before..after
       const fill = shrink ? color : est ? hatch : color;
-      svgEl("rect", { x: px - bw / 2 + ow / 2, y: yTop + ow / 2, width: Math.max(0.5, bw - ow), height: Math.max(0.5, h - ow), "stroke-width": ow,
+      // data-i: which event this candle body is (the proof pass maps every drawn candle back to its event)
+      svgEl("rect", { "data-i": e.i, x: px - bw / 2 + ow / 2, y: yTop + ow / 2, width: Math.max(0.5, bw - ow), height: Math.max(0.5, h - ow), "stroke-width": ow,
         "stroke-dasharray": est && !shrink && bw >= 6 ? "4 2" : null,
         style: { stroke: color, fill, opacity: op, fillOpacity: shrink ? 0.85 : est ? 1 : growFill() } }, g);
     }
@@ -633,7 +637,7 @@ export function mount(el, api) {
     if (tok !== detailToken || !box()) return;
     if (S.voiceErr) { box().innerHTML = `<p class="co-note">${S.voiceErr.kind === "not-found" ? "Not served yet (/api/v1/voice)." : "Could not load: " + esc(S.voiceErr.message)}</p>`; return; }
     const p = S.voice.get(e.i);
-    if (!p) { box().innerHTML = `<p class="co-note">None for this event: only ${esc(names().mindLabel)}'s text (final and narration, kept apart) and ${esc(names().human)}'s messages are measured.</p>`; return; }
+    if (!p) { box().innerHTML = `<p class="co-note">None for this event: ${sayHTML("only {Name}'s text (final and narration, kept apart) and {h.Name}'s messages are measured.")}</p>`; return; }
     const vb = detailEl.querySelector('[data-go="voice"]'); if (vb) vb.hidden = false;
     box().innerHTML = `<p class="co-note">${tagHyp()} Register: <b>${esc(VOICE_REGISTERS[p.reg] || p.reg)}</b> · ${fmt(p.n_words)} words${p.valid ? "" : ` · <span class="co-warntext">under 100 words: too short to trust</span>`}</p>
       ${kvHTML(Object.keys(VOICE_METRICS).map(m => [esc(VOICE_METRICS[m].long), esc(voiceValue(m, p[m]))])).replace('<dl class="co-kv">', `<dl class="co-kv" style="${p.valid ? "" : "opacity:.6"}">`)}`;

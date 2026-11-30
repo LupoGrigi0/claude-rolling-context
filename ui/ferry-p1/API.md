@@ -1,4 +1,4 @@
-# Context Observatory v0.4: server API
+# Context Observatory v0.5: server API
 
 The contract the tab modules code against. `server.py` 0.4.0 (v0.3.1 and v0.4 additions listed at the end), Python stdlib only, read-only, one
 instance per mind (D-12). Examples show the SHAPE with made-up but realistic numbers. No content is
@@ -65,8 +65,8 @@ Voice registers `zara-final` → `mind-final`, `zara-narration` → `mind-narrat
 `/voice`, `/archive`, `/series` and `/witness` is identical to v0.3.2 once the ids are mapped (checked
 2026-11-28 against the live transcript, two servers side by side: 36,347 and then 36,564 numbers in two runs, 0 differing paths;
 control: the raw, unmapped `/events` of the two servers differ, so the comparison is not vacuous). The server emits only the
-new ids; `/meta` publishes the old → new table as `type_aliases`, and the page reads either for one
-version (remove in v0.5). No endpoint takes an id as input, so there is nothing else to accept.
+new ids. v0.4 published the old → new table in `/meta` as `type_aliases` for one version; v0.5 removed it
+(a page still reads the key if an older server sends it). No endpoint takes an id as input, so there is nothing else to accept.
 
 How events are classified (from `origin.kind`, then string markers):
 
@@ -84,11 +84,17 @@ How events are classified (from `origin.kind`, then string markers):
 
 ## Privacy (D-01)
 
-An event is `private: true` when one of these holds:
+An event is `private: true` ("private by name or diary call") when one of these holds:
 
-- its tool name contains `diary`;
-- its tool input (which carries any path) contains `diary.md` or `private_PIA`;
+- its tool name contains `diary` or `recover_context`;
+- its tool input (Write content, Bash command, Edit text, and any path) contains a HACS diary call name
+  (`add_diary_entry`, `get_diary`, `recover_context`), `diary.md`, a `diary-*.py` script, or `private_PIA`
+  (spec 43 D.1: Lodestone writes an entry as a small script, then runs it; no tool name says "diary");
 - it is the result of such a call.
+
+**Content can still be private.** A call that names none of these but reads diary text back (a Read or
+a shell cat of a file not named like a diary) is NOT caught. A count of 0 private events never means
+"nothing private".
 
 A private event is served as:
 `{"type": "private", "speaker": null, "chars": null, "private": true, "tokens": <size>, ...}`.
@@ -420,7 +426,7 @@ Declined, with the reason:
 
 A flag beats its env variable; both beat the default. With nothing set, classification is exactly v0.3's.
 
-### `/api/v1/meta`: `identity`, `context`, `type_aliases`
+### `/api/v1/meta`: `identity`, `context`
 
 ```json
 {"identity": {"mind": "Zara-c207", "mind_label": "Zara", "glyph": "✳", "color": "#05336b",
@@ -428,8 +434,7 @@ A flag beats its env variable; both beat the default. With nothing set, classifi
               "web_mark": "[Lupo@web via web-bridge]", "human_match": "lupo",
               "profile": {"path": "/…/.claude-mirror/profile.json", "state": "ok"}},
  "context": {"state": "ok", "t": 1795905553.2, "ctx": 698879, "seq": 7271, "model": "claude-opus-5-5",
-             "basis": "latest exact main-chain reading in the transcript (input + cache_creation + cache_read)"},
- "type_aliases": {"user-lupo-terminal": "human-terminal", "zara": "mind", "…": "…"}}
+             "basis": "latest exact main-chain reading in the transcript (input + cache_creation + cache_read)"}}
 ```
 
 - `identity.profile.state`: `ok` · `absent` · `unreadable` (with `error`, the exception type) ·
@@ -439,3 +444,67 @@ A flag beats its env variable; both beat the default. With nothing set, classifi
   extra parse). `state` is `not_configured` without `--transcript`, otherwise the transcript's state or
   `no_reading`. The title-bar battery and the live favicon read it. A v0.3 server has no `context`; the
   page then asks `/api/v1/events?after_i=999999999&fields=i` for its `latest_reading` (a tiny response).
+
+## v0.5 additions (v1 finish, 2026-11-30)
+
+`server_version` is `0.5.1`. Shapes only grow, with one announced removal: `/meta` `type_aliases` (the v0.3 → v0.4
+id table, promised for one version in v0.4) is gone in 0.5.1. A page that reads it treats it as optional.
+
+0.5.1 (fix round, 2026-11-30): the private rule also matches diary calls and diary scripts in the tool input
+(spec 43 D.1, see Privacy); the server imports and runs without `pwd` / `os.getuid` (Windows, D.2).
+
+### `/api/v1/meta` `identity`: pronouns and the collaborator
+
+```json
+{"identity": {"mind": "Crossing-2d23", "mind_label": "Crossing",
+              "pronouns": null, "pronouns_source": null,
+              "human": null, "human_pronouns": null, "...": "as v0.4"}}
+```
+
+- `pronouns`: `{"subject", "object", "possessive"}` (free text, each <= 24 chars, a slot may be null) or
+  `null`. From `--pronouns a/b/c` / `FERRY_UI_PRONOUNS` (`pronouns_source: "flag/env"`), else the
+  mind's own profile's `"pronouns"` (object, or `"a/b/c"`; `"profile"`), else `null`. **null means no
+  pronoun**: the page uses the name in every slot.
+- `human`: the collaborator's name from `--human` / `FERRY_UI_HUMAN`, or `null` (was `"human"` in v0.4;
+  the page says "collaborator"). `human_pronouns`: same shape as `pronouns`, from `--human-pronouns`.
+
+### Metrics: the `stream` and `session` columns (F3)
+
+`stream` and `session` are understood (`OPTIONAL_COLUMNS`), so they are no longer reported as unknown,
+and their absence is not "missing". Request points grow a seventh element:
+
+```
+[t, ctx or null, model index, seq, flags, unknown columns or null, stream label or null]
+```
+
+- A request row with a non-blank `stream` is on the main chain iff `stream == "main"` (flag 32,
+  `stream_main`), and is never second-guessed by the side-call rule. Any other label (`side`,
+  `agent:<id>:main`, ...) goes to `other_streams`. Rows with a blank stream use the v0.2 rule.
+- `/series` `main_chain_rule` says which rule applied; `counts` adds `main_by_stream_column`,
+  `main_by_note_rule`, `non_main_by_stream_column` ({label: n}).
+- `/witness` `compare` uses the same chain.
+
+### `/api/v1/series` `curations[]`: the second witness
+
+| field | meaning |
+|---|---|
+| `curated_request` | first injected request after the curation that is on the main chain: `stream == "main"` when labelled, else the v0.2 rule |
+| `curated_request_basis` | `"stream column: main"` or `"no stream label: note + side-call rule"` |
+| `injected_non_main`, `first_injected_non_main` | injections into a call Ferry labels NOT main (count; first `{t, ctx, seq, estimate, stream}`): "injected into a non-main call", never relief |
+| `witness` | `{next_main, curated_request, first_injected_non_main}` each `{verdict, witness?}` or null |
+| `witness_disagreements` | `[{field, ferry, transcript}]`: Ferry's label vs the transcript's main loop |
+
+`witness_rule` (top level) states the match: a transcript main-loop reading within 120 s and within
+max(1000 tokens, 1%) of the Ferry row. Verdicts: `witnessed` · `not_witnessed` · `outside_witness_span` ·
+`no_witness`. A disagreement is a Ferry main-chain row (next main, curated request) that is
+`not_witnessed`, or a non-main injection that IS witnessed. The server does not pick a winner; relief
+(Tide, `/witness curations_relief`) comes from the transcript alone, as before.
+
+### v0.5 proof pass (2026-11-30): `metrics_state`
+
+`/events`, `/window` and `/witness` carry `metrics_state`: the state of `ferry-data/metrics.csv` (`ok`,
+`absent`, `unreadable`, `empty`). Curations, set-points and "did Ferry's injection reach the main chain" come
+only from that file, so when it is not `ok` an empty `curations` list means **could not look**, never "Ferry
+has not curated" (ship card O9). A synthetic shrink event's `note` then says the cause is unknown instead of
+"no Ferry curation before it". The page words its curation counts, Tide's headline and the drop label
+("drop, cause unknown (metrics.csv unread)") from this field and from `/meta`'s `sources.metrics.state`.

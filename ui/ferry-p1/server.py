@@ -43,7 +43,7 @@ import json
 import os
 try:
     import pwd          # POSIX only. Windows has no pwd (and no os.getuid): the server died
-except ImportError:     # at import there (a Windows box, 2026-11-30). Privacy there is the profile ACL,
+except ImportError:     # at import there (lupos-lap, 2026-11-30). Privacy there is the profile ACL,
     pwd = None          # the same rule as the proxy's bbf610f hotfix.
 import secrets
 import stat
@@ -58,7 +58,7 @@ from urllib.parse import parse_qs, urlparse
 
 SCHEMA = "ferry-p1.v2"           # v0.2 endpoints (meta, series, witness): unchanged shape
 SCHEMA3 = "ferry-observatory.v3"  # v0.3 endpoints (events, event, window, archive, voice)
-SERVER_VERSION = "0.4.1"
+SERVER_VERSION = "0.5.1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # The metrics.csv contract this UI was written against (proxy/metrics.py).
@@ -66,6 +66,14 @@ EXPECTED_COLUMNS = [
     "ts_iso", "event", "cycle", "context_tokens", "tokens_in", "tokens_evicted",
     "archive_lines", "archive_bytes", "carry_chars", "model", "window", "note", "seq",
 ]
+# v0.5: columns Ferry added later (F3, 2026-11). Understood when present, never required:
+#   stream  -- which call this request was: "main" (the mind's own loop), "side", "agent:<id>:main", ...
+#   session -- Claude Code session id. Read for nothing yet; listed so it is not called "unknown".
+OPTIONAL_COLUMNS = ["session", "stream"]
+# How a request row is put on the main chain, in order of authority:
+#   1. the `stream` column, when the row has one: main iff stream == "main";
+#   2. otherwise (older rows, older Ferry): the v0.2 rule -- note without "interleaved", minus side calls.
+FLAG_STREAM_MAIN = 32       # this chain point is on the chain because Ferry's stream column said "main"
 KNOWN_EVENTS = {
     "proxy_start", "request", "probe", "curation", "archive_write", "fetch",
     "restart", "error", "gate", "alive",
@@ -232,6 +240,12 @@ def split_chain(nonint, model_of):
     return chain, side
 
 
+def request_stream(r):
+    """Ferry's own stream label for a request row (F3), or None when the column is absent or blank."""
+    v = (r.get("stream") or "").strip()
+    return v[:64] if v else None
+
+
 def classify_gate(note):
     head = (note or "").split(":", 1)[0].strip()
     if head in ("held", "locked_out", "cooldown", "skipped"):
@@ -239,10 +253,13 @@ def classify_gate(note):
     return "other"
 
 
-def build_series(m, since=None, max_points=4000):
+def build_series(m, since=None, max_points=4000, witness=None):
+    """/api/v1/series. `witness`: the transcript's main-loop readings [(t, ctx)], or None when there is
+    no usable transcript; it is the second witness for each curation's next-main / curated request."""
     rows = m["rows"]
     header = m["header"]
-    unknown_cols = [c for c in header if c not in EXPECTED_COLUMNS]
+    unknown_cols = [c for c in header if c not in EXPECTED_COLUMNS and c not in OPTIONAL_COLUMNS]
+    has_stream = "stream" in header
     models = []
     model_idx = {}
 
@@ -263,6 +280,7 @@ def build_series(m, since=None, max_points=4000):
     blank_ctx_requests = 0
     est_main = est_other = 0
     unparseable_ts = 0
+    stream_nonmain = {}
 
     for i, r in enumerate(rows):
         ev = r.get("event", "")
@@ -296,9 +314,18 @@ def build_series(m, since=None, max_points=4000):
                 fl |= 2
             if "off" in flags:
                 fl |= 4
-            pt = [t, ctx, midx(r.get("model", "")), s, fl, extra or None]
-            # R2: main stream = request rows whose note does NOT contain "interleaved".
-            if "interleaved" in note:
+            stream = request_stream(r)
+            pt = [t, ctx, midx(r.get("model", "")), s, fl, extra or None, stream]
+            if stream is not None:
+                # v0.5: Ferry's stream column decides, when the row carries one.
+                if stream == "main":
+                    pt[4] |= FLAG_STREAM_MAIN
+                    main.append(pt)
+                else:
+                    other.append(pt)
+                    stream_nonmain[stream] = stream_nonmain.get(stream, 0) + 1
+            # R2 (no stream label): main stream = request rows whose note does NOT contain "interleaved".
+            elif "interleaved" in note:
                 other.append(pt)
             else:
                 main.append(pt)
@@ -327,9 +354,12 @@ def build_series(m, since=None, max_points=4000):
                                  "window": w or None})
         events.append(e)
 
-    # Side calls: short runs of another model on the non-interleaved stream.
+    # Side calls: short runs of another model on the non-interleaved stream. Rows that Ferry's own
+    # stream column put on "main" are not second-guessed by the model-run rule.
     nonint_total = len(main)
-    main, side = split_chain(main, lambda p: models[p[2]])
+    labelled = [p for p in main if p[4] & FLAG_STREAM_MAIN]
+    unlabelled, side = split_chain([p for p in main if not p[4] & FLAG_STREAM_MAIN], lambda p: models[p[2]])
+    main = sorted(labelled + unlabelled, key=lambda p: (p[0], p[3] or 0))
     est_main = sum(1 for p in main if p[4] & FLAG_ESTIMATE)
     est_other = sum(1 for p in other if p[4] & FLAG_ESTIMATE)
     side_by_model = {}
@@ -345,7 +375,7 @@ def build_series(m, since=None, max_points=4000):
             model_changes.append({"t": p[0], "seq": p[3], "from": prev, "to": name})
         prev = name
 
-    curations = build_curations(events, main, other, side, models)
+    curations = build_curations(events, main, other, side, models, witness=witness)
 
     # Unknown-column values (R7: shown, not dropped): last few non-blank per column.
     unknown_samples = {}
@@ -390,6 +420,9 @@ def build_series(m, since=None, max_points=4000):
             "side_call_rule": "a run of <= %d consecutive non-interleaved request rows of a model "
                               "different from its neighbours" % SIDE_CALL_MAX_RUN,
             "injected": sum(1 for p in main + other + side if p[4] & FLAG_INJECTED),
+            "main_by_stream_column": sum(1 for p in main if p[4] & FLAG_STREAM_MAIN),
+            "main_by_note_rule": sum(1 for p in main if not p[4] & FLAG_STREAM_MAIN),
+            "non_main_by_stream_column": stream_nonmain,
             "estimate_rows_main": est_main, "estimate_rows_other": est_other,
             "blank_context_requests": blank_ctx_requests,
             "unparseable_ts": unparseable_ts,
@@ -398,9 +431,20 @@ def build_series(m, since=None, max_points=4000):
         "seq": seq_info,
         "window_column": {"blank": window_blank, "total": len(rows), "values": window_vals},
         "models": models,
+        "main_chain_rule": {
+            "stream_column": has_stream,
+            "rule": ("a request row is on the main chain iff its stream column is \"main\"; rows with a blank "
+                     "stream fall back to: note without \"interleaved\", minus side calls" if has_stream else
+                     "no stream column: note without \"interleaved\", minus side calls (runs of <= %d rows "
+                     "of another model)" % SIDE_CALL_MAX_RUN),
+            "point_format": "[t, ctx or null, model index, seq, flags, unknown columns or null, stream label or null]",
+            "flags": {"estimate": FLAG_ESTIMATE, "injected": FLAG_INJECTED, "off": FLAG_OFF, "side": FLAG_SIDE,
+                      "side_provisional": FLAG_SIDE_PROVISIONAL, "stream_main": FLAG_STREAM_MAIN},
+        },
         "model_changes": model_changes,
         "proxy_starts": proxy_starts,
         "curations": curations,
+        "witness_rule": witness_rule(witness),
         "last_row": None,
         "downsampled": {},
     }
@@ -427,7 +471,48 @@ def build_series(m, since=None, max_points=4000):
     return out
 
 
-def build_curations(events, main, other, side=(), models=()):
+WITNESS_MATCH_TOKENS = 1000      # a transcript reading "is" a Ferry row: within W s and within
+WITNESS_MATCH_FRACTION = 0.01    # max(1000 tokens, 1%) -- Ferry counts the request, the transcript the reply
+
+
+def witness_rule(witness):
+    return {
+        "available": witness is not None,
+        "witness": "the transcript's main-loop usage (non-sidechain, one per requestId)",
+        "match": "a transcript main-loop reading within %d s and within max(%d tokens, %d%%) of the Ferry row"
+                 % (WITNESS_COMPARE_WINDOW_S, WITNESS_MATCH_TOKENS, int(WITNESS_MATCH_FRACTION * 100)),
+        "verdicts": {
+            "witnessed": "the transcript's main loop has a matching call",
+            "not_witnessed": "the transcript's main loop has NO matching call near it",
+            "outside_witness_span": "the row is before or after everything the transcript covers",
+            "no_witness": "no usable transcript (not configured, absent or unreadable)",
+        },
+    }
+
+
+def witness_verdict(p, witness):
+    """Is Ferry row p (t, ctx) seen on the transcript's main loop? Returns {verdict, nearest}."""
+    if p is None:
+        return None
+    if witness is None:
+        return {"verdict": "no_witness"}
+    W = WITNESS_COMPARE_WINDOW_S
+    if not witness or p[0] < witness[0][0] - W or p[0] > witness[-1][0] + W:
+        return {"verdict": "outside_witness_span"}
+    ts = [w[0] for w in witness]
+    lo, hi = bisect.bisect_left(ts, p[0] - W), bisect.bisect_right(ts, p[0] + W)
+    near = None
+    for k in range(lo, hi):
+        w = witness[k]
+        if p[1] is not None and abs(w[1] - p[1]) <= max(WITNESS_MATCH_TOKENS, WITNESS_MATCH_FRACTION * p[1]):
+            if near is None or abs(w[0] - p[0]) < abs(near[0] - p[0]):
+                near = w
+    if near is not None:
+        return {"verdict": "witnessed", "witness": {"t": near[0], "ctx": near[1]}}
+    return {"verdict": "not_witnessed"}
+
+
+def build_curations(events, main, other, side=(), models=(), witness=None):
     """R1: 'did Ferry curate?' and 'did the main stream shrink?' are different questions.
 
     `main` is the CHAIN: non-interleaved request rows minus side calls (see
@@ -439,8 +524,15 @@ def build_curations(events, main, other, side=(), models=()):
       trigger_ctx        -- context_tokens on the curation row (the count that tripped it)
       next_main          -- first chain reading after the event
       curated_request    -- first 'injected' request after the event (and before the next
-                            curation) whose model is chain_model, on any stream (Ferry
-                            may itself mark it interleaved). Candidates are counted.
+                            curation) that is on the main chain: stream == "main" when the row
+                            carries Ferry's stream column; otherwise (no label) the v0.2 rule --
+                            model is chain_model, on any stream (Ferry may itself mark it
+                            interleaved). Candidates are counted.
+      injected_non_main  -- v0.5: injected rows whose stream column says NOT main (a side call,
+                            an agent): "injected into a non-main call", never relief. Count + first.
+      witness            -- v0.5: for next_main, curated_request and the first non-main injection,
+                            does the transcript's main loop agree? (see witness_rule)
+      witness_disagreements -- the cases where Ferry's label and the transcript disagree
       last_main_before_curated -- last chain reading strictly before the curated request
       next_main_after_curated  -- first chain reading strictly after the curated request,
                             or the curated request itself if it IS on the chain
@@ -471,11 +563,13 @@ def build_curations(events, main, other, side=(), models=()):
         before_c = [p for p in valued_main if key(p) < ck]
         chain_model = models[before_c[-1][2]] if before_c and models else None
         nm = next((p for p in valued_main if key(p) > ck), None)
-        cands = [p for p in allreq if key(p) > ck and p[4] & FLAG_INJECTED
-                 and (nxt_cur_t is None or p[0] < nxt_cur_t)
-                 and (chain_model is None or models[p[2]] == chain_model)]
-        cands_other_model = sum(1 for p in allreq if key(p) > ck and p[4] & FLAG_INJECTED
-                                and (nxt_cur_t is None or p[0] < nxt_cur_t)
+        inj = [p for p in allreq if key(p) > ck and p[4] & FLAG_INJECTED
+               and (nxt_cur_t is None or p[0] < nxt_cur_t)]
+        labelled = lambda p: len(p) > 6 and p[6] is not None
+        non_main = [p for p in inj if labelled(p) and p[6] != "main"]
+        cands = [p for p in inj if (labelled(p) and p[6] == "main")
+                 or (not labelled(p) and (chain_model is None or models[p[2]] == chain_model))]
+        cands_other_model = sum(1 for p in inj if not labelled(p)
                                 and chain_model is not None and models[p[2]] != chain_model)
         cr = cands[0] if cands else None
         nmc = lb = None
@@ -501,6 +595,19 @@ def build_curations(events, main, other, side=(), models=()):
                 delta_trig = nmc[1] - trig
         aw = archive_by_cycle.get(c.get("cycle"))
         turns = parse_params(c.get("note", "")).get("turns")
+        nmain0 = non_main[0] if non_main else None
+        wv = {"next_main": witness_verdict(nm, witness),
+              "curated_request": witness_verdict(cr, witness),
+              "first_injected_non_main": witness_verdict(nmain0, witness)}
+        disagree = []
+        for k, what in (("curated_request", "Ferry put this curated request on the main chain"),
+                        ("next_main", "Ferry put this reading on the main chain")):
+            if wv[k] and wv[k]["verdict"] == "not_witnessed":
+                disagree.append({"field": k, "ferry": what, "transcript": "no matching main-loop call within %d s" % WITNESS_COMPARE_WINDOW_S})
+        if wv["first_injected_non_main"] and wv["first_injected_non_main"]["verdict"] == "witnessed":
+            disagree.append({"field": "first_injected_non_main",
+                             "ferry": "Ferry's stream column says %s (not main)" % nmain0[6],
+                             "transcript": "a matching main-loop call exists"})
         out.append({
             "cycle": c.get("cycle"), "t": c["t"], "seq": c.get("seq"),
             "chain_model": chain_model,
@@ -517,6 +624,13 @@ def build_curations(events, main, other, side=(), models=()):
             "curated_request_candidates": len(cands),
             "injected_rows_other_model": cands_other_model,
             "curated_request_on_main": cr_on_main,
+            "curated_request_basis": (None if cr is None else
+                                      "stream column: main" if (len(cr) > 6 and cr[6] == "main") else
+                                      "no stream label: note + side-call rule"),
+            "injected_non_main": len(non_main),
+            "first_injected_non_main": None if nmain0 is None else dict(pt(nmain0), stream=nmain0[6]),
+            "witness": wv,
+            "witness_disagreements": disagree,
             "last_main_before_curated": pt(lb),
             "next_main_after_curated": pt(nmc),
             "main_shrank": shrank,
@@ -710,16 +824,36 @@ def ferry_chain(m):
             continue
         if era_start is None:
             era_start = t
-        if r.get("event") == "request" and "interleaved" not in r.get("note", ""):
-            name = r.get("model", "")
-            if name not in idx:
-                idx[name] = len(models)
-                models.append(name)
-            nonint.append([t, to_int(r.get("context_tokens")), idx[name], to_int(r.get("seq")), 0])
-    chain, side = split_chain(nonint, lambda p: models[p[2]])
+        if r.get("event") != "request":
+            continue
+        stream = request_stream(r)
+        if stream is not None and stream != "main":
+            continue                      # v0.5: Ferry's stream column says not main
+        if stream is None and "interleaved" in r.get("note", ""):
+            continue
+        name = r.get("model", "")
+        if name not in idx:
+            idx[name] = len(models)
+            models.append(name)
+        nonint.append([t, to_int(r.get("context_tokens")), idx[name], to_int(r.get("seq")),
+                       FLAG_STREAM_MAIN if stream == "main" else 0])
+    labelled = [p for p in nonint if p[4] & FLAG_STREAM_MAIN]
+    chain, side = split_chain([p for p in nonint if not p[4] & FLAG_STREAM_MAIN], lambda p: models[p[2]])
+    chain = sorted(labelled + chain, key=lambda p: (p[0], p[3] or 0))
     chain = [(p[0], p[1], p[3], models[p[2]]) for p in chain]
     side = [(p[0], p[1], p[3], models[p[2]]) for p in side]
     return chain, side, era_start
+
+
+def witness_readings(wsrc):
+    """The transcript's main-loop readings as [(t, ctx)], sorted; None when there is no usable transcript."""
+    try:
+        if wsrc.update().get("state") != "ok":
+            return None
+        pts, _ = wsrc.snapshot()
+    except Exception:          # never echo data; the series still answers without its second witness
+        return None
+    return [(p[0], p[1]) for p in pts if p[1] is not None]
 
 
 def build_witness(wsrc, msrc, rng="ferry"):
@@ -740,6 +874,7 @@ def build_witness(wsrc, msrc, rng="ferry"):
         "points_format": "[t, ctx or null, model index, partial 0/1]",
         "range": rng,
         "points": [], "models": [], "model_changes": [], "counts": {}, "compare": None,
+        "metrics_state": msrc.load().get("state"),     # curations_relief needs metrics.csv: not "ok" = could not look
     }
     if st.get("state") != "ok":
         return out
@@ -852,7 +987,7 @@ def build_witness(wsrc, msrc, rng="ferry"):
         nonmatch_deltas.sort()
         out["compare"] = {
             "window_s": W,
-            "against": "Ferry chain rows (not interleaved, not side calls)",
+            "against": "Ferry chain rows (stream == \"main\" when labelled; else not interleaved, not side calls)",
             "witness_points_in_ferry_era": len(era_pts),
             "witness_blank_in_ferry_era": len(era_pts) - len(valued),
             "no_identical_within_window": len(valued) - coincide,
@@ -897,16 +1032,7 @@ WIRE_SYSTEM_SUBTYPES = {"local_command"}   # other system records are bookkeepin
 # values v0.3 hardcoded, so classification is unchanged when nothing is configured.
 HUMAN_WEB_MARK = ""   # --web-mark / FERRY_UI_WEB_MARK; empty = the web-bridge feature is off
 HUMAN_MATCH = ""      # --human-match: a doorbell whose from= contains this is the human's; empty = off
-# v0.3 ids -> v0.4 ids. Served in /meta (type_aliases) so a page can read either; the server itself
-# emits only the new ids. Kept for one version (remove in v0.5).
-LEGACY_IDS = {
-    "user-lupo-terminal": "human-terminal", "user-lupo-web": "human-web",
-    "zara-text-final": "mind-text-final", "zara-text-narration": "mind-text-narration",
-    "zara-thinking": "mind-thinking",
-    "zara-final": "mind-final", "zara-narration": "mind-narration",
-    "lupo-terminal": "human-terminal", "lupo-web": "human-web",
-    "zara": "mind", "lupo": "human",
-}
+# v0.3 -> v0.4 type-id aliases (the zara-*/lupo-* table) were served for one version and removed in v0.5.
 EVENT_TYPES = [
     "human-terminal", "human-web", "doorbell", "peer", "hacs-message-read",
     "task-notification", "system", "mind-text-final", "mind-text-narration", "mind-thinking",
@@ -916,11 +1042,28 @@ EVENT_TYPES = [
 SPEAKERS = ["mind", "human", "other-minds", "tools", "system", "ferry"]
 
 
+# D-01 + spec 43 D.1 (Lodestone, 2026-11-30). A diary can be written by a Write of a small script whose CONTENT
+# is the entry, then a Bash that runs it: no tool name says "diary". So the TOOL INPUT (Write content, Bash
+# command, Edit text, any path) is searched too, for the HACS diary calls and the diary paths.
+# Still NOT caught (the known gap, said on the page): a call whose RESULT reads diary text back
+# (a Read or a shell cat of a file not named like a diary).
+DIARY_CALLS = ("add_diary_entry", "get_diary", "recover_context")
+_DIARY_PATH_RE = re.compile(r"diary\.md|diary-[^\s\"'/\\]*\.py|private_pia")
+PRIVATE_RULE = ("private by name or diary call: a tool whose name contains diary or recover_context, or whose "
+                "input (Write content, Bash command, Edit text, any path) contains add_diary_entry, get_diary, "
+                "recover_context, diary.md, diary-*.py or private_PIA; and the result of such a call. "
+                "Content can still be private: diary text read back by a call that names none of these is not caught.")
+
+
 def private_tool(name, input_json):
-    """D-01: a tool call is private when its name contains 'diary', or its input
-    (which carries any path) touches diary.md or private_PIA."""
+    """D-01 / D.1: a tool call is private when its name contains 'diary' or a diary call name, or its input
+    (Write content, Bash command, Edit text, and any path) contains a diary call name, diary.md, a
+    diary-*.py script, or private_PIA."""
+    n = (name or "").lower()
     s = (input_json or "").lower()
-    return "diary" in (name or "").lower() or "diary.md" in s or "private_pia" in s
+    if "diary" in n or any(c in n for c in DIARY_CALLS):
+        return True
+    return any(c in s for c in DIARY_CALLS) or bool(_DIARY_PATH_RE.search(s))
 
 
 def _result_text_len(content):
@@ -1697,6 +1840,7 @@ def _build_events_core(tev, msrc):
     if d is None:
         return st, None
     curs = _metrics_curations(msrc)
+    mstate = msrc.load().get("state")      # O9: no metrics.csv = we could not look, not "no curation"
     events = []
     ferry_n = 0
     used_curs = set()
@@ -1731,7 +1875,9 @@ def _build_events_core(tev, msrc):
             "private": False, "cycle": None if cyc is None else cyc["cycle"],
             "reading_seq": nxt["first"],
             "note": ("Ferry's curated prefix reached the main chain" if cyc is not None
-                     else "main-chain context shrank with no Ferry curation before it"),
+                     else "main-chain context shrank with no Ferry curation before it" if mstate == "ok"
+                     else "main-chain context shrank; Ferry's metrics.csv could not be read (%s), so the "
+                          "cause is unknown" % mstate),
         })
 
     for r in d["chain"]:
@@ -1801,6 +1947,7 @@ def build_events(tev, msrc, after_i=None, fields=None):
     out = _base3()
     st, core = build_events_core(tev, msrc)
     out["source"] = {k: v for k, v in st.items() if k != "key"}
+    out["metrics_state"] = msrc.load().get("state")   # curations come from metrics.csv: not "ok" = could not look
     if core is None:
         out.update({"events": [], "counts": {}, "curations": []})
         return out
@@ -2047,6 +2194,7 @@ def build_window(tev, msrc, asrc, cfg):
     out = _base3()
     st, core = build_events_core(tev, msrc)
     out["source"] = {k: v for k, v in st.items() if k != "key"}
+    out["metrics_state"] = msrc.load().get("state")   # Ferry's injection is known only from metrics.csv
     if core is None:
         out.update({"layers": []})
         return out
@@ -2471,6 +2619,50 @@ KNOWN_HEALTH_KEYS = {
 }
 
 
+PRONOUN_SLOTS = ("subject", "object", "possessive")
+
+
+def parse_pronouns(v):
+    """{"subject","object","possessive"} (free text, each <= 24 chars) from a dict or "a/b/c", else None.
+    A slot left out stays null: the page uses the name in that slot."""
+    if isinstance(v, str):
+        parts = [x.strip() for x in v.split("/")]
+        v = dict(zip(PRONOUN_SLOTS, parts)) if any(parts) else None
+    if not isinstance(v, dict):
+        return None
+    out = {}
+    for k in PRONOUN_SLOTS:
+        x = v.get(k)
+        x = re.sub(r"[\x00-\x1f\x7f<>]", "", x).strip()[:24] if isinstance(x, str) else ""
+        out[k] = x or None
+    return out if out["subject"] else None
+
+
+def other_login_users():
+    """How many OTHER non-system accounts with a login shell exist on this machine (uid >= 1000).
+    None = could not count (no pwd / os.getuid, i.e. Windows, or the account list is unreadable): never 0."""
+    if pwd is None or not hasattr(os, "getuid"):
+        return None
+    try:
+        me = os.getuid()
+        return sum(1 for u in pwd.getpwall()
+                   if u.pw_uid >= 1000 and u.pw_uid not in (me, 65534)
+                   and not u.pw_shell.endswith(("nologin", "false")))
+    except Exception:
+        return None
+
+
+def default_mind():
+    """The account name, as the default --mind. POSIX: pwd; Windows (no pwd): getpass (spec 43 D.2, feba090)."""
+    try:
+        if pwd is not None and hasattr(os, "getuid"):
+            return pwd.getpwuid(os.getuid()).pw_name
+        import getpass
+        return getpass.getuser()
+    except (KeyError, OSError, ImportError):
+        return "this mind"
+
+
 def read_identity(cfg):
     """v0.4: who this page is about, as config. Glyph and colour come from flags/env, else from the
     mind's web-mirror profile (~/.claude-mirror/profile.json), else blank. The profile's state is
@@ -2496,6 +2688,12 @@ def read_identity(cfg):
     flag_color = hexc(clean(cfg.color, 16))     # only a hex colour reaches the page's CSS
     color = flag_color or hexc(clean(pdata.get("color"), 16))
     glyph = clean(cfg.glyph, 8) or clean(pdata.get("glyph"), 8)
+    # v0.5: pronouns are the mind's to declare, in its OWN profile ("pronouns": {"subject", "object",
+    # "possessive"}), or --pronouns / FERRY_UI_PRONOUNS ("she/her/her"). Unset = none: the page uses the name.
+    flag_pr = parse_pronouns(getattr(cfg, "pronouns", None))
+    prof_pr = parse_pronouns(pdata.get("pronouns"))
+    pronouns = flag_pr or prof_pr
+    human = clean(getattr(cfg, "human", None), 40)
     return {
         "mind": cfg.mind,
         "mind_label": cfg.mind_label,
@@ -2503,7 +2701,10 @@ def read_identity(cfg):
         "color": color,
         "glyph_source": "flag/env" if clean(cfg.glyph, 8) else ("profile" if glyph else None),
         "color_source": "flag/env" if flag_color else ("profile" if color else None),
-        "human": cfg.human,
+        "pronouns": pronouns,
+        "pronouns_source": "flag/env" if flag_pr else ("profile" if prof_pr else None),
+        "human": human,
+        "human_pronouns": parse_pronouns(getattr(cfg, "human_pronouns", None)),
         "web_mark": HUMAN_WEB_MARK,
         "human_match": HUMAN_MATCH,
         "profile": prof,
@@ -2534,7 +2735,6 @@ def build_meta(cfg, msrc, wsrc, health, tev=None):
         "schema": SCHEMA, "server_version": SERVER_VERSION, "generated_at": time.time(),
         "mind": cfg.mind,
         "identity": read_identity(cfg),
-        "type_aliases": dict(LEGACY_IDS),
         "sources": {
             "metrics": {k: m.get(k) for k in ("state", "path", "bytes", "mtime", "torn_last_line", "error")},
             "transcript": {"configured": bool(cfg.transcript)},
@@ -2736,7 +2936,7 @@ def make_handler(cfg, msrc, wsrc, health, tev, asrc):
                             mp = max(0, int(q["max_points"][0]))
                         except ValueError:
                             pass
-                    return self._json(build_series(m, since=since, max_points=mp))
+                    return self._json(build_series(m, since=since, max_points=mp, witness=witness_readings(wsrc)))
                 if u.path == "/api/v1/witness":
                     rng = q.get("range", ["ferry"])[0]
                     rng = rng if rng in ("ferry", "all") else "ferry"
@@ -2798,7 +2998,7 @@ def main(argv=None):
                          "ferry.port; absent = Ferry shown as 'could not look')")
     ap.add_argument("--require-token", action="store_true",
                     help="OPTIONAL interim gate: require a token on /api/*. Off by default: port-level auth is a "
-                         "known fleet-wide gap, solved by HACS API-key authentication (Lupo, 2026-11-29)")
+                         "known fleet-wide gap, to be solved by HACS API-key authentication (fleet decision, 2026-11-29)")
     ap.add_argument("--token-file", default=os.path.expanduser("~/ferry-data/ui-token"),
                     help="where the access token lives (dir 0700, file 0600); reused across restarts")
     ap.add_argument("--new-token", action="store_true",
@@ -2818,8 +3018,14 @@ def main(argv=None):
                     help="the mark's colour, #hex (env FERRY_UI_COLOR; default: from --profile)")
     ap.add_argument("--profile", default=env("FERRY_UI_PROFILE", os.path.expanduser("~/.claude-mirror/profile.json")),
                     help="web-mirror profile with glyph and color (env FERRY_UI_PROFILE; '' = none)")
-    ap.add_argument("--human", default=env("FERRY_UI_HUMAN", "human"),
-                    help="the human's name (env FERRY_UI_HUMAN; default 'human')")
+    ap.add_argument("--pronouns", default=env("FERRY_UI_PRONOUNS"),
+                    help="the mind's pronouns, subject/object/possessive, e.g. she/her/her (env FERRY_UI_PRONOUNS; "
+                         "default: \"pronouns\" in --profile; unset = none, the page uses the name)")
+    ap.add_argument("--human", default=env("FERRY_UI_HUMAN", ""),
+                    help="the collaborator's name (env FERRY_UI_HUMAN; unset = the page says \"collaborator\")")
+    ap.add_argument("--human-pronouns", default=env("FERRY_UI_HUMAN_PRONOUNS"),
+                    help="the collaborator's pronouns, subject/object/possessive (env FERRY_UI_HUMAN_PRONOUNS; "
+                         "unset = none, the page uses the name)")
     ap.add_argument("--web-mark", default=env("FERRY_UI_WEB_MARK"),
                     help="marker that makes a peer message the human's, via the web bridge "
                          "(env FERRY_UI_WEB_MARK; default empty = off)")
@@ -2831,14 +3037,7 @@ def main(argv=None):
     ap.add_argument("--quiet", action="store_true")
     cfg = ap.parse_args(argv)
     if cfg.mind is None:
-        try:
-            if pwd is not None:
-                cfg.mind = pwd.getpwuid(os.getuid()).pw_name
-            else:
-                import getpass
-                cfg.mind = getpass.getuser()
-        except (KeyError, OSError):
-            cfg.mind = "this mind"
+        cfg.mind = default_mind()
     if not cfg.mind_label:
         cfg.mind_label = re.sub(r"-[0-9a-f]{4}$", "", cfg.mind) or cfg.mind
     HUMAN_WEB_MARK = cfg.web_mark or ""
@@ -2868,6 +3067,17 @@ def main(argv=None):
         (":%d" % cfg.ferry_port) if cfg.ferry_port else "not configured",
         how, os.path.abspath(os.path.expanduser(cfg.token_file))))
     host = "[%s]" % cfg.bind if ":" in cfg.bind else cfg.bind
+    if not cfg.require_token:
+        n_other = other_login_users()
+        if n_other or n_other is None or not loop:
+            sys.stderr.write(
+                "ferry-p1: note: no token is required (the default). %s can open this page and read the "
+                "mind's context sizes, and the content of non-private events. Add --require-token to gate "
+                "/api/* (README, \"Access\"). Port-level auth is a fleet-wide gap, to be solved by HACS "
+                "API-key auth.\n" % ("Anyone who can reach %s" % cfg.bind if not loop else
+                                     ("other local users of this machine, if any (this system gives no account list to count)"
+                                      if n_other is None else
+                                      "%d other local user%s on this machine" % (n_other, "" if n_other == 1 else "s"))))
     # The ONE place the token is printed: the URL to open, on stdout.
     sys.stdout.write(("http://%s:%d/?t=%s\n" % (host, srv.server_address[1], cfg.token)) if cfg.require_token
                      else ("http://%s:%d/\n" % (host, srv.server_address[1])))

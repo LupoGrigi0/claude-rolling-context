@@ -20,7 +20,7 @@
 // one-finger horizontal pan; vertical scrolls the page), secondary sections are twisties ("The counts",
 // "How to read it", and the detail pane's metrics and content), names come from names() only (the group
 // bars fit any name), and the breadcrumb hooks snapshot/restore/crumbLabel carry zoom, lines and the open point.
-import {
+import { say, sayHTML, sayEl,
   esc, fmt, fmtDur, tUTC, shortModel, tagHyp,
   typeInfo, FERRY_COLOR, PRIVATE_COLOR, NOT_FERRY_DROP_COLOR, NOT_FERRY_DROP_LABEL, GAP_SEAM_S, SERIES,
   svgEl, createSVG, scaleLinear, axisEvents, createTooltip, zoomPan, createLabelPlacer, chartHeight, observeWidth,
@@ -32,8 +32,8 @@ import {
 export const id = "voice";
 export const label = "Voice";
 export const group = "CHANGE";
-export const question = "How is she sounding, and how am I?";
-export const explain = "These lines follow how she writes and how you write, message by message, and nobody knows yet how much they wobble on their own.";
+export const question = "How {is|are} {sub} sounding, and how am I?";
+export const explain = "These lines follow how {sub} {writes|write} and how you write, message by message, and nobody knows yet how much they wobble on their own.";
 
 // Metric lines use the shared, validated SERIES palette (common.js): three slots, each with its own dash,
 // so colour never carries identity alone. Three is the most the validator passes all-pairs.
@@ -50,14 +50,14 @@ const LINE_BREAK_S = 3600;
 // dashes are designed at the "normal" line token and stretched in proportion when chunkier
 const WEIGHTS_NORMAL_LINE = WEIGHTS.normal.line;
 
-// Lanes: group (speaker) → registers. Weight = relative height. Zara's is bigger (L-06: "your graph is
+// Lanes: group (speaker) → registers. Weight = relative height. The mind's is bigger (L-06: "your graph is
 // more important"), and final text bigger than narration (narration is mostly too short to trust).
 const LANES = [
-// v0.4: ids are mind-* / human-* (names are config); `legacy` = the v0.3 server's key, read for one version.
-  { reg: "mind-final",     legacy: "zara-final",     group: "mind",  name: "final text",  type: "mind-text-final",     w: 1.5 },
-  { reg: "mind-narration", legacy: "zara-narration", group: "mind",  name: "narration",   type: "mind-text-narration", w: 1.0 },
-  { reg: "human-terminal", legacy: "lupo-terminal",  group: "human", name: "terminal",    type: "human-terminal",      w: 1.0 },
-  { reg: "human-web",      legacy: "lupo-web",       group: "human", name: "web bridge",  type: "human-web",           w: 1.0 },
+// v0.4: ids are mind-* / human-* (names are config). v0.5: the v0.3 keys are no longer read.
+  { reg: "mind-final",     group: "mind",  name: "final text",  type: "mind-text-final",     w: 1.5 },
+  { reg: "mind-narration", group: "mind",  name: "narration",   type: "mind-text-narration", w: 1.0 },
+  { reg: "human-terminal", group: "human", name: "terminal",    type: "human-terminal",      w: 1.0 },
+  { reg: "human-web",      group: "human", name: "web bridge",  type: "human-web",           w: 1.0 },
 ];
 const GROUP_LABEL = { get mind() { return names().mindLabel.toUpperCase(); }, get human() { return names().human.toUpperCase(); } };
 
@@ -81,7 +81,7 @@ const median = a => { if (!a.length) return null; const s = a.slice().sort((x, y
 function prepVoice(d) {
   const pts = {};
   for (const L of LANES) {
-    pts[L.reg] = arr(pick(d, "points." + L.reg, null) ?? pick(d, "points." + L.legacy, [])).filter(p => isFinite(+p.i)).map(p => ({ ...p, reg: L.reg, i: +p.i }))
+    pts[L.reg] = arr(pick(d, "points." + L.reg, [])).filter(p => isFinite(+p.i)).map(p => ({ ...p, reg: L.reg, i: +p.i }))
       .sort((a, b) => a.i - b.i);
   }
   // one scale per metric, shared by every register: the range of the VALID points (invalid ones that fall
@@ -141,7 +141,7 @@ export function mount(el, api) {
       <span class="vo-lbl">zoom</span>
       <button type="button" class="vo-btn" data-zx="out" aria-label="Zoom out">−</button>
       <button type="button" class="vo-btn" data-zx="in" aria-label="Zoom in">+</button>
-      <button type="button" class="co-chip" data-short aria-pressed="true" title="Show or hide the hollow points (under 100 words)">Short ones (hollow)</button>
+      <button type="button" class="co-chip" data-short aria-pressed="false" title="Points under 100 words are too short to trust: hidden until you ask for them">Show short ones (under 100 words)</button>
     </div>
     <div data-detail></div>
     <details class="co-twisty vo-tw" data-twisty="how-to-read" data-open-phone="false" open hidden>
@@ -158,7 +158,7 @@ export function mount(el, api) {
   const readTw = $('[data-twisty="how-to-read"]'), readAside = $("[data-read-aside]");
 
   const S = { V: null, E: null, err: null, evErr: null, slots: DEFAULT_METRICS.slice(0, MAX_METRICS), xDom: null, range: "all",
-              showShort: true, focus: null, mtime: null, pendingFocus: null };
+              showShort: false, focus: null, mtime: null, pendingFocus: null };
   while (S.slots.length < MAX_METRICS) S.slots.push(null);
   let chart = null, tip = null, xz = null, geo = null, detailToken = 0, hypEl = null;
   // metric -> colour slot is stable while a metric stays on (removing one never recolours the others)
@@ -188,7 +188,7 @@ export function mount(el, api) {
   function focusI(i) {
     if (!S.V) { S.pendingFocus = i; return; }
     const p = S.V.all.find(q => q.i === +i);
-    if (!p) { statusEl.textContent = `Event #${i} has no voice reading (only ${esc(names().mindLabel)}'s text and ${esc(names().human)}'s messages are measured).`; return; }
+    if (!p) { statusEl.textContent = `Event #${i} has no voice reading (only ${say("{Name}'s text and {h.Name}'s messages are measured")}).`; return; }
     if (!p.valid && !S.showShort) { S.showShort = true; const b = el.querySelector("[data-short]"); if (b) b.setAttribute("aria-pressed", "true"); }
     S.xDom = clampX([p.i - 90, p.i + 90]); S.range = null; paintRangesPressed();
     openDetail(p, true);
@@ -251,7 +251,7 @@ export function mount(el, api) {
     // axis fit a 900 px desktop and a phone can still reach the counts (v0.3 hid them on a phone)
     countsTw.hidden = false;
     countsAside.textContent = `${fmt(total - nValid)} of ${fmt(total)} too short`;
-    countsEl.innerHTML = `<div>too short to trust (hollow): ${esc(names().mindLabel)} final ${c("mind-final")} · narration ${c("mind-narration")} · ${esc(names().human)} terminal ${c("human-terminal")} · web ${c("human-web")}</div>
+    countsEl.innerHTML = `<div>too short to trust (hollow, hidden unless you show them): ${esc(names().mindLabel)} final ${c("mind-final")} · narration ${c("mind-narration")} · ${esc(say("{h.Name}"))} terminal ${c("human-terminal")} · web ${c("human-web")}</div>
       <div>${fmt(nCur)} Ferry ${nCur === 1 ? "curation" : "curations"} · ${fmt(nMod)} model ${nMod === 1 ? "change" : "changes"}
         · lexicon <code>${esc(V.lexicon || "—")}</code></div>`;
   }
@@ -285,7 +285,7 @@ export function mount(el, api) {
       <span><svg class="vo-mk" viewBox="0 0 16 14" aria-hidden="true"><circle cx="8" cy="7" r="${mr}" style="fill:var(--muted)"/></svg>solid point = 100+ words</span>
       <span><svg class="vo-mk" viewBox="0 0 16 14" aria-hidden="true"><circle cx="8" cy="7" r="${mr * 0.82}" style="fill:none;stroke:var(--muted);stroke-width:var(--w-thin)"/></svg>hollow = under 100 words: too short to trust, never joined</span>
       <span><svg class="vo-mk" viewBox="0 0 16 14" aria-hidden="true"><path d="M3,12 L8,3 L13,12 Z" style="fill:none;stroke:var(--muted);stroke-width:var(--w-thin)"/></svg>off the scale (a short one)</span>
-      <span><svg class="vo-mk" viewBox="0 0 16 14" aria-hidden="true"><line x1="8" x2="8" y1="0" y2="14" style="stroke:${FERRY_COLOR};stroke-width:calc(var(--w-seam) * 1.6)"/></svg>Ferry curation reached her</span>
+      <span><svg class="vo-mk" viewBox="0 0 16 14" aria-hidden="true"><line x1="8" x2="8" y1="0" y2="14" style="stroke:${FERRY_COLOR};stroke-width:calc(var(--w-seam) * 1.6)"/></svg>${sayHTML("Ferry curation reached {obj}")}</span>
       <span><svg class="vo-mk" viewBox="0 0 16 14" aria-hidden="true"><line x1="8" x2="8" y1="0" y2="14" style="stroke:var(--model);stroke-width:calc(var(--w-seam) * 1.4)"/></svg>model changed</span>
       <span><svg class="vo-mk" viewBox="0 0 16 14" aria-hidden="true"><line x1="8" x2="8" y1="0" y2="14" stroke-dasharray="3 2" style="stroke:${NOT_FERRY_DROP_COLOR};stroke-width:var(--w-seam)"/></svg>${esc(NOT_FERRY_DROP_LABEL)}</span>
       <span><svg class="vo-mk" viewBox="0 0 16 14" aria-hidden="true"><line x1="8" x2="8" y1="0" y2="14" stroke-dasharray="1 2.5" style="stroke:var(--faint);stroke-width:1.2"/></svg>more than ${esc(fmtDur(GAP_SEAM_S))} passed</span>`;
@@ -305,7 +305,7 @@ export function mount(el, api) {
     hypEl = document.createElement("div");
     hypEl.className = "vo-hyp";
     chartEl.appendChild(hypEl);
-    chart = createSVG(chartEl, { height: chartHeight(), label: `Voice seismograph: ${names().mindLabel}'s registers on top, ${names().human}'s below, metrics per event` });
+    chart = createSVG(chartEl, { height: chartHeight(), label: `Voice seismograph: ${say("{Name}'s registers on top, {h.Name}'s below")}, metrics per event` });
     tip = createTooltip(chartEl);
     xz = zoomPan(chartEl, {
       get: () => S.xDom, set: d => { S.xDom = d; S.range = null; paintRangesPressed(); draw(); },
@@ -341,10 +341,10 @@ export function mount(el, api) {
   function draw() {
     if (!S.V) return;
     ensureChart();
-    hypEl.innerHTML = `${tagHyp()}<span class="vo-hyp-long">Each reading is a state at one moment, not who she is. With no noise floor, no change here is yet known to be real.</span>`;
+    hypEl.innerHTML = `${tagHyp()}<span class="vo-hyp-long">Each reading is a state at one moment, not who ${esc(say("{name}"))} is. With no noise floor, no change here is yet known to be real.</span>`;
     chart.resize(Math.max(300, chartHeight({ frac: 0.62 })));     // the plot itself is >= 60% of the viewport
     chart.clear();
-    chart.svg.setAttribute("aria-label", `Voice seismograph: ${names().mindLabel}'s registers on top, ${names().human}'s below, metrics per event`);
+    chart.svg.setAttribute("aria-label", `Voice seismograph: ${say("{Name}'s registers on top, {h.Name}'s below")}, metrics per event`);
     const w = weights();          // read at DRAW time: a weight change + resize() redraws with the new tokens
     const W = chart.width, H = chart.height;
     const Lo = layout(W, H), M = Lo.M, pw = W - M.l - M.r;
@@ -670,7 +670,7 @@ export function mount(el, api) {
     restore(snap) {
       if (!snap) return;
       if (Array.isArray(snap.slots) && snap.slots.length === MAX_METRICS) S.slots = snap.slots.map(m => (m && METRICS[m] ? m : null));
-      S.showShort = snap.showShort !== false;
+      S.showShort = snap.showShort === true;
       const sb = el.querySelector("[data-short]"); if (sb) sb.setAttribute("aria-pressed", String(S.showShort));
       S.range = snap.range || null;
       S.xDom = snap.xDom && !S.range ? clampX(snap.xDom) : null;

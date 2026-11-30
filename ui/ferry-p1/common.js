@@ -5,7 +5,7 @@
 // Explain-mode registry, and the proposal composer (D-03).
 // SHELL.md documents every export. Change an export = change SHELL.md.
 
-export const UI_VERSION = "0.4.1";
+export const UI_VERSION = "0.5.1";
 
 /* =========================================================================
    1. Fetch with schema check (Cairn's canary)
@@ -179,8 +179,15 @@ export const tagHyp = (what = "no noise floor measured yet") => `<span class="ta
 // v0.4: the mind and the human are "mind" and "human" (names are config: the labels are filled in
 // from /api/v1/meta identity by applyNames(); see section 8). Never write a name into a tab.
 export const FAMILIES = {
-  mind:    { label: "The mind (her own words and thinking)", short: "Mind", dark: "#c4b5fd", light: "#231a63" },
-  human:   { label: "The human",                       short: "Human",  dark: "#3987e5", light: "#58a6f0" },
+  // v0.5 (spec 43 B): the mind is a BRIGHT variant of its own profile colour (identityColors() below; the
+  // default here is that variant of a deep blue), the collaborator a bright violet. Validated with the
+  // dataviz validator 2026-11-30, --pairs all with the six family hues:
+  //   dark  #3d9bff,#d8b4fe + the rest on #0d0e10: CVD worst 9.4 (deutan, existing aqua/orange) PASS,
+  //         normal-vision worst 16.5 PASS, contrast >= 3:1 PASS.
+  //   light #2a8af0 vs #6d28d9 on #fff: CVD 12.1, normal 20.7, contrast PASS (the light set keeps its
+  //         documented magenta<->aqua CVD 5.4 -> secondary encoding, as before).
+  mind:    { label: "The mind (its own words and thinking)", short: "Mind", dark: "#3d9bff", light: "#2a8af0" },
+  human:   { label: "Collaborator",                    short: "Collaborator", dark: "#d8b4fe", light: "#6d28d9" },
   others:  { label: "Other minds and messages",          short: "Others", dark: "#d95926", light: "#c2410c" },
   tools:   { label: "Tools (calls and results)",         short: "Tools",  dark: "#199e70", light: "#13a372" },
   system:  { label: "System and harness",                short: "System", dark: "#f0c000", light: "#ecbc00" },
@@ -191,10 +198,10 @@ export const FAMILIES = {
 export const FAMILY_ORDER = ["mind", "human", "others", "tools", "system", "ferry", "other", "private"];
 
 // Event types from the spec's /api/v1/events list. alpha separates registers
-// inside one family (e.g. Zara final vs narration vs thinking) WITHOUT a new hue.
+// inside one family (e.g. the mind's final text vs narration vs thinking) WITHOUT a new hue.
 export const TYPES = {
-  "human-terminal":      { family: "human",  label: "Human, terminal",           alpha: 1 },
-  "human-web":           { family: "human",  label: "Human, web bridge",         alpha: 0.7 },
+  "human-terminal":      { family: "human",  label: "Collaborator, terminal",    alpha: 1 },
+  "human-web":           { family: "human",  label: "Collaborator, web bridge",  alpha: 0.7 },
   "doorbell":            { family: "others", label: "Doorbell (HACS channel)",   alpha: 0.6 },
   "peer":                { family: "others", label: "Peer message",              alpha: 1 },
   "hacs-message-read":   { family: "others", label: "HACS message read",         alpha: 0.8 },
@@ -204,27 +211,22 @@ export const TYPES = {
   "compact-summary":     { family: "system", label: "Compaction summary",        alpha: 0.7 },
   "mind-text-final":     { family: "mind",   label: "Mind, final text",          alpha: 1 },
   "mind-text-narration": { family: "mind",   label: "Mind, narration",           alpha: 0.7 },
-  "mind-thinking":       { family: "mind",   label: "Mind, thinking",            alpha: 0.6 },   // .45 read as private grey on black
+  "mind-thinking":       { family: "mind",   label: "Mind, thinking",            alpha: 0.75 },  // .45 read as private grey on black; v0.5 brighter still
   "tool-call":           { family: "tools",  label: "Tool call",                 alpha: 0.65 },
   "tool-result":         { family: "tools",  label: "Tool result",               alpha: 1 },
   "ferry-index":         { family: "ferry",  label: "Carried by Ferry: index of what was yeeted", alpha: 1 },
   "other":               { family: "other",  label: "Other",                     alpha: 1 },
   "private":             { family: "private", label: "Private by name (D-01)",           alpha: 1 },
 };
-// Speakers (Now's "who put it there") map onto the same families. zara/lupo: v0.3 ids, kept one version.
-export const SPEAKERS = { mind: "mind", human: "human", zara: "mind", lupo: "human", "other-minds": "others", others: "others", tools: "tools", system: "system", ferry: "ferry" };
+// Speakers (Now's "who put it there") map onto the same families.
+export const SPEAKERS = { mind: "mind", human: "human", "other-minds": "others", others: "others", tools: "tools", system: "system", ferry: "ferry" };
 
 /**
- * ID_ALIASES: v0.3 type / register / speaker ids -> v0.4 ids. A v0.3.2 server (still running somewhere)
- * sends the old ids; the page reads both for ONE version (remove in v0.5). The v0.4 server publishes the
- * same table as /api/v1/meta type_aliases. canonId(id) -> the v0.4 id ("tool-call:X" keeps its suffix).
+ * ID_ALIASES: older type / register / speaker ids -> current ids. v0.5 removed the v0.3 names (read for one
+ * version, as promised); the table is filled from /api/v1/meta type_aliases when a server sends one, so the
+ * page never carries a name of its own. canonId(id) -> the current id ("tool-call:X" keeps its suffix).
  */
-export const ID_ALIASES = {
-  "user-lupo-terminal": "human-terminal", "user-lupo-web": "human-web",
-  "zara-text-final": "mind-text-final", "zara-text-narration": "mind-text-narration", "zara-thinking": "mind-thinking",
-  "zara-final": "mind-final", "zara-narration": "mind-narration", "lupo-terminal": "human-terminal", "lupo-web": "human-web",
-  zara: "mind", lupo: "human",
-};
+export const ID_ALIASES = {};
 export const canonId = id => (id === null || id === undefined ? id : (ID_ALIASES[id] || id));
 
 /**
@@ -248,14 +250,22 @@ export const typeColor = (type, opts) => typeInfo(type, opts).color;
 export const FERRY_COLOR = "var(--fam-ferry)";
 export const PRIVATE_COLOR = "var(--fam-private)";
 /** "private" is a NAME match, not a guarantee. PRIVATE_DEF says exactly what is and is not caught. */
-export const PRIVATE_DEF = "Matched by tool or path name (diary, diary.md, private_PIA). Diary text arriving another way (a Read, a shell cat, recover_context) is NOT caught.";
+export const PRIVATE_DEF = "Matched by tool name, or by a diary call or diary path in the tool input (diary, add_diary_entry, get_diary, recover_context, diary.md, diary-*.py, private_PIA), and the results of those calls. Content can still be private: diary text read back by a call that names none of these (a Read or a shell cat of another file) is NOT caught.";
+/** privCountHTML(n): the ONE wording for a count of private events (spec 43 D.1). A 0 is never "nothing private". */
+export const privCountHTML = n => `${n} ${privDefHTML("private by name or diary call")} (content can still be private)`;
 /** privDefHTML(text): "private by name" with its definition on hover (title) and on tap (toggles). */
 export const privDefHTML = (text = "private by name") =>
   `<span class="co-privdef" tabindex="0" role="button" aria-expanded="false" title="${PRIVATE_DEF}" onclick="this.classList.toggle('open');this.setAttribute('aria-expanded',this.classList.contains('open'))">${text}<span class="co-privdef-x">${PRIVATE_DEF}</span></span>`;
 export const ALARM_COLOR = "var(--alarm)";
 /** A main-chain drop that no Ferry curation explains (compaction, or unknown). Never painted Ferry pink. */
 export const NOT_FERRY_DROP_COLOR = "var(--fam-other)";
-export const NOT_FERRY_DROP_LABEL = "drop, not Ferry";
+// O9: "not Ferry" is a claim only Ferry's own rows (metrics.csv) can back. setIdentity() reads /meta's
+// metrics state; when the rows could not be read the label says the cause is unknown (a live binding:
+// importers see the change).
+export let NOT_FERRY_DROP_LABEL = "drop, not Ferry";
+let ferryRowsState = "ok";
+/** ferryRows() -> metrics.csv's state from /meta ("ok", "absent", "unreadable", "empty", ...). */
+export const ferryRows = () => ferryRowsState;
 /** Spec: a gap between consecutive events longer than this is drawn as a seam (Events, Voice). */
 export const GAP_SEAM_S = 600;
 
@@ -834,7 +844,7 @@ export function eventColor(e) {
 /** eventLabel(e): the type label, or the not-Ferry drop label for a synthetic shrink. */
 export function eventLabel(e) {
   if (e.private) return TYPES.private.label;
-  if (e.synthetic && e.type !== "ferry-index") return "Context drop, not by Ferry";
+  if (e.synthetic && e.type !== "ferry-index") return ferryRowsState === "ok" ? "Context drop, not by Ferry" : "Context drop, cause unknown (metrics.csv unread)";
   return typeInfo(e.type).label;
 }
 /** eventSwatchHTML(e, {hollow}) */
@@ -917,7 +927,7 @@ export function renderParts(box, parts, d = {}) {
 }
 /** loadContent(box, api, e, isCurrent) — fetch /api/v1/event/<seq> and render it; never for private. */
 export async function loadContent(box, api, e, isCurrent = () => true) {
-  if (e.private) { box.innerHTML = `<div class="co-priv">${privDefHTML("Private by name")} (D-01): this event's tool or path names the diary or private_PIA. Its content is never requested or shown; only its size and place in the sequence.</div>`; return; }
+  if (e.private) { box.innerHTML = `<div class="co-priv">${privDefHTML("Private by name")} (D-01): this event's tool, its input or its path names the diary, a diary call or private_PIA. Its content is never requested or shown; only its size and place in the sequence.</div>`; return; }
   if (e.seq === null || e.seq === undefined) { box.innerHTML = `<p class="co-note">None: a synthetic event (a drop seen between two exact readings) has no transcript record.</p>`; return; }
   box.innerHTML = `<p class="co-note">Loading…</p>`;
   const r = await api.get(`api/v1/event/${encodeURIComponent(e.seq)}`);
@@ -941,7 +951,7 @@ export const VOICE_METRICS = {
 };
 export const VOICE_REGISTERS = {
   "mind-final": "Mind, final text", "mind-narration": "Mind, narration",
-  "human-terminal": "Human, terminal", "human-web": "Human, web bridge",
+  "human-terminal": "Collaborator, terminal", "human-web": "Collaborator, web bridge",
 };
 /** voiceValue(metric, v): formatted, or a dash for blank. */
 export const voiceValue = (m, v) => (v === null || v === undefined || !isFinite(+v) ? BLANK : VOICE_METRICS[m].f(+v));
@@ -1021,10 +1031,12 @@ export const Explain = {
   node(keyOrText, tag = "p") {
     const el = document.createElement(tag);
     el.className = "explain";
-    el.textContent = explainTexts.get(keyOrText) || keyOrText;
+    const tpl = explainTexts.get(keyOrText) || keyOrText;
+    el.dataset.say = tpl;                 // v0.5: copy is a say() template; re-filled when the names change
+    el.textContent = say(tpl);
     return el;
   },
-  html: (keyOrText) => `<p class="explain">${esc(explainTexts.get(keyOrText) || keyOrText)}</p>`,
+  html: (keyOrText) => { const tpl = explainTexts.get(keyOrText) || keyOrText; return `<p class="explain" data-say="${esc(tpl)}">${esc(say(tpl))}</p>`; },
 };
 
 /* =========================================================================
@@ -1067,7 +1079,7 @@ export function composeProposal(kind, events, opts = {}) {
     return `- ${ref}: ${ti.label}${when} · ${size}${ptr}`;
   });
   const out = [];
-  out.push(`${requester} is requesting the following ${evs.length === 1 ? "event" : evs.length + " events"} be ${verb}:`);
+  out.push(`${cap(requester)} is requesting the following ${evs.length === 1 ? "event" : evs.length + " events"} be ${verb}:`);
   out.push(...lines);
   const known = evs.some(e => e.tokens !== null && e.tokens !== undefined);
   out.push(`Total: ${evs.length} ${evs.length === 1 ? "event" : "events"}, ${!known ? "size unknown" : (anyBlank ? "at least " : "") + fmt(total) + " tokens" + (anyEst ? " (includes estimates)" : "")}.`);
@@ -1115,7 +1127,7 @@ export function composeArchiveYoink(items, opts = {}) {
     if (it.kind === "range") return `- ${it.pointer} · ${span} archived lines${it.privateLines ? ` (${it.privateLines} private by name)` : ""} · ${size}`;
     return `- ${it.pointer} · ${it.role || "role unknown"} · ${size}`;
   });
-  const out = [`${requester} is requesting that ${its.length === 1 ? "this archived item" : `these ${its.length} archived items`} be yoinked back into your context (restored from Ferry's archive):`, ...list];
+  const out = [`${cap(requester)} is requesting that ${its.length === 1 ? "this archived item" : `these ${its.length} archived items`} be yoinked back into your context (restored from Ferry's archive):`, ...list];
   out.push("To fetch them:", ...fetchCommands(its, opts.cmd || "ferry-fetch"));
   const known = its.length > blank;
   out.push(`Total: ${lines} archive ${lines === 1 ? "line" : "lines"}, ${known ? (blank ? "at least " : "") + "≈" + fmt(Math.round(total)) + " tokens (estimated: characters ÷ 2.7)" : "size unknown"}.`);
@@ -1257,31 +1269,163 @@ function applyWeight() {
 export const onWeight = fn => Settings.subscribe((k) => { if (k === "weight") fn(weights()); });
 
 /* ---- names: config, not code ---- */
-const identity = { mind: null, mindLabel: "the mind", human: "the human", glyph: null, color: null, server: null };
+// v0.5 (spec 43 B): names AND pronouns come from config. The mind's pronouns are its own to declare
+// (its profile.json "pronouns", or --pronouns); unset = NO pronoun, the copy uses the name. The
+// collaborator is named by --human, never called "the human"; unset = "collaborator".
+const identity = { mind: null, mindLabel: "this mind", human: "", glyph: null, color: null, server: null,
+                   pronouns: null, humanPronouns: null };
 const nameSubs = new Set();
 /**
- * names() -> {mind, mindLabel, human, glyph, color}. From /api/v1/meta identity (setIdentity), overridden
- * per viewer by Settings mindName / humanName. Before meta arrives: "the mind" / "the human".
+ * names() -> {mind, mindLabel, human, glyph, color, pronouns, humanPronouns}. From /api/v1/meta identity
+ * (setIdentity), overridden per viewer by Settings mindName / humanName.
  */
 export function names() {
   const m = (settingsCache.mindName || "").trim(), h = (settingsCache.humanName || "").trim();
-  return { mind: identity.mind, mindLabel: m || identity.mindLabel, human: h || identity.human, glyph: identity.glyph, color: identity.color };
+  return { mind: identity.mind, mindLabel: m || identity.mindLabel, human: h || identity.human || "collaborator",
+           humanNamed: !!(h || identity.human), glyph: identity.glyph, color: identity.color,
+           pronouns: m ? null : identity.pronouns, humanPronouns: h ? null : identity.humanPronouns };
 }
-/** setIdentity(meta.data): reads identity (v0.4) or falls back to meta.mind (v0.3 server). */
+const cap = x => (x ? x.charAt(0).toUpperCase() + x.slice(1) : x);
+const possName = n => (/s$/i.test(n) ? `${n}'` : `${n}'s`);
+// "they" (and any subject the mind declares as plural) takes plural verbs: {has|have}.
+const PLURAL_SUBJECTS = new Set(["they", "we", "you"]);
+/**
+ * who() -> the words for the two people on this page, built from config ONCE per call:
+ *   who().mind  = {name, sub, obj, pos, Sub, Pos, plural}   e.g. Zara: she / her / her ; unset: Crossing / Crossing / Crossing's
+ *   who().human = the same for the collaborator.
+ * say(template) is the ONE copy helper every tab uses; see below.
+ */
+export function who() {
+  const n = names();
+  const person = (name, pr) => {
+    const sub = (pr && pr.subject) || name, obj = (pr && pr.object) || name, pos = (pr && pr.possessive) || possName(name);
+    return { name, sub, obj, pos, Sub: cap(sub), Obj: cap(obj), Pos: cap(pos), Name: cap(name),
+             plural: !!(pr && pr.subject && PLURAL_SUBJECTS.has(pr.subject.toLowerCase())) };
+  };
+  return { mind: person(n.mindLabel, n.pronouns), human: person(n.human, n.humanPronouns) };
+}
+/**
+ * say(template, {html}) -> copy with the people filled in. THE one copy helper (spec 43 B, O12).
+ *   {name} {Name} {sub} {Sub} {obj} {Obj} {pos} {Pos}         the mind (pronoun, or the name when unset)
+ *   {h.name} {h.Name} {h.sub} {h.Sub} {h.obj} {h.pos} {h.Pos}  the collaborator
+ *   {is|are} {has|have} {was|were} ...                          verb agreement with the mind's subject
+ * html:true escapes the filled-in values (the template itself is trusted markup). Unknown tokens are kept.
+ */
+export function say(tpl, opts = {}) {
+  const w = who(), e = opts.html ? esc : (x => x);
+  return String(tpl).replace(/\{(h\.)?([A-Za-z]+)(?:\|([A-Za-z' ]+))?\}/g, (all, h, k, alt) => {
+    if (alt !== undefined) return (h ? w.human : w.mind).plural ? alt : k;
+    const p = h ? w.human : w.mind;
+    return Object.prototype.hasOwnProperty.call(p, k) && typeof p[k] === "string" ? e(p[k]) : all;
+  });
+}
+/** sayEl(template, tag="span", cls="") -> markup for a static piece of copy that follows the names (re-filled by applyNames). */
+export const sayEl = (tpl, tag = "span", cls = "") => `<${tag}${cls ? ` class="${cls}"` : ""} data-say="${esc(tpl)}">${esc(say(tpl))}</${tag}>`;
+/** sayHTML(template): say() with the names escaped, for innerHTML. */
+export const sayHTML = tpl => say(tpl, { html: true });
+/**
+ * Identity colours (spec 43 B): the mind's family colour is a BRIGHT variant of its own profile colour (same
+ * hue, lifted: dark hsl(h,100%,62%), light hsl(h,87%,55%)). Guard: if that variant sits closer than OKLab
+ * ΔE 15 (×100) to any other family colour, or under 3:1 against the surface, the validated default is kept
+ * and identityColors().fallback says why. Collaborator: its own validated bright violet.
+ */
+function hexRgb(h) { h = h.replace("#", ""); if (h.length === 3) h = h.split("").map(c => c + c).join(""); const n = parseInt(h, 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+function rgbHex(r) { return "#" + r.map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join(""); }
+function hueOf(hex) { const [r, g, b] = hexRgb(hex).map(v => v / 255); const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn; if (!d) return null; let h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; h *= 60; return h < 0 ? h + 360 : h; }
+function hsl(h, s, l) { s /= 100; l /= 100; const k = n => (n + h / 30) % 12, a = s * Math.min(l, 1 - l); return rgbHex([0, 8, 4].map(n => 255 * (l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)))))); }
+function lin(c) { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
+function oklab(hex) { const [r, g, b] = hexRgb(hex).map(lin); const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b), m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b), s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b); return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s]; }
+/** deltaE(a, b): OKLab distance ×100 (the dataviz validator's scale). */
+export function deltaE(a, b) { const x = oklab(a), y = oklab(b); return 100 * Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]); }
+/** contrast(a, b): WCAG contrast ratio. */
+export function contrast(a, b) { const L = h => { const [r, g, bb] = hexRgb(h).map(lin); return 0.2126 * r + 0.7152 * g + 0.0722 * bb; }; const p = L(a), q = L(b); return (Math.max(p, q) + 0.05) / (Math.min(p, q) + 0.05); }
+const MIND_DEFAULT = { dark: FAMILIES.mind.dark, light: FAMILIES.mind.light };
+const SURFACE = { dark: "#0d0e10", light: "#ffffff" };
+let identityColorState = { source: "default", fallback: null, dark: MIND_DEFAULT.dark, light: MIND_DEFAULT.light };
+/**
+ * brightVariant(hex) -> {dark, light, ok, why, shift}: the mind's colour lifted, KEEPING ITS HUE. Per mode, start at
+ * the nominal lift (dark hsl(h,100,62), light hsl(h,87,55)) and walk lightness (then saturation) the least
+ * distance that passes BOTH guards: >= 3:1 against that mode's surface, and OKLab ΔE >= 15 from every other
+ * family colour. v0.5.1 (verifier defect 3): the fixed lift refused 34 of 36 hues (every yellow..cyan is under
+ * 3:1 on white at L55), so almost every mind was drawn in the default blue, close to Zara's. Fallback only
+ * when no lightness of that hue passes in a mode: then `why` names the guard that failed.
+ */
+const LIFT = { dark: { s: [100, 85, 70, 55], l0: 62, lo: 45, hi: 88 }, light: { s: [87, 75, 62, 50], l0: 55, lo: 20, hi: 62 } };
+function guardFail(c, mode) {
+  if (contrast(c, SURFACE[mode]) < 3) return `under 3:1 on the ${mode} surface`;
+  for (const f of FAMILY_ORDER) {
+    if (f === "mind" || f === "private" || f === "other") continue;
+    const d = deltaE(c, FAMILIES[f][mode]);
+    if (d < 15) return `too close to the ${f} colour in ${mode} mode (ΔE ${d.toFixed(1)} < 15)`;
+  }
+  return null;
+}
+export function brightVariant(hex) {
+  const h = hueOf(hex);
+  if (h === null) return { ok: false, why: "the profile colour has no hue (grey)" };
+  const out = { dark: hsl(h, 100, 62), light: hsl(h, 87, 55), shift: {} };
+  for (const mode of ["dark", "light"]) {
+    const P = LIFT[mode];
+    const nominalWhy = guardFail(out[mode], mode);
+    if (!nominalWhy) continue;
+    let best = null;
+    P.s.forEach((sat, si) => {
+      for (let l = P.lo; l <= P.hi; l++) {
+        const c = hsl(h, sat, l), cost = Math.abs(l - P.l0) + 6 * si;
+        if ((!best || cost < best.cost) && !guardFail(c, mode)) best = { c, cost, sat, l };
+      }
+    });
+    if (!best) return { ...out, ok: false, why: nominalWhy + "; no lightness of this hue passes" };
+    out[mode] = best.c;
+    out.shift[mode] = `hsl(${Math.round(h)},${best.sat}%,${best.l}%)`;
+  }
+  return { ...out, ok: true, why: null };
+}
+function applyIdentityColors() {
+  const c = identity.color;
+  let st = { source: "default", fallback: null, ...MIND_DEFAULT };
+  if (c) {
+    const v = brightVariant(c);
+    st = v.ok ? { source: "profile", fallback: null, dark: v.dark, light: v.light }
+              : { source: "default", fallback: `the profile colour ${c} was not used: ${v.why}`, ...MIND_DEFAULT };
+  }
+  identityColorState = st;
+  TOKENS.dark["--fam-mind"] = st.dark; TOKENS.light["--fam-mind"] = st.light;
+  if (typeof document === "undefined") return;
+  let el = document.getElementById("co-identity-tokens");
+  if (!el) { el = document.createElement("style"); el.id = "co-identity-tokens"; document.head.appendChild(el); }
+  el.textContent = `:root{--fam-mind:${st.dark}}:root[data-theme="light"]{--fam-mind:${st.light}}`;
+}
+/** identityColors() -> {source: "profile"|"default", fallback: why the profile colour was not used, dark, light}. */
+export const identityColors = () => ({ ...identityColorState });
+/** setIdentity(meta.data): reads identity (v0.4+) or falls back to meta.mind (v0.3 server). */
 export function setIdentity(meta) {
   const id = meta && meta.identity;
   identity.server = id || null;
+  const prevColor = identity.color;
+  const pr = p => (p && typeof p === "object" && typeof p.subject === "string" && p.subject.trim()) ? {
+    subject: p.subject.trim(), object: (p.object || "").trim() || null, possessive: (p.possessive || "").trim() || null } : null;
   if (id) {
     identity.mind = id.mind || meta.mind || null;
     identity.mindLabel = id.mind_label || id.mind || identity.mindLabel;
-    identity.human = id.human || identity.human;
+    identity.human = typeof id.human === "string" ? id.human.trim() : "";
     identity.glyph = id.glyph || null;
-    identity.color = id.color && /^#[0-9a-f]{3,6}$/i.test(id.color) ? id.color : null;
+    identity.color = id.color && /^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(id.color) ? id.color : null;
+    identity.pronouns = pr(id.pronouns);
+    identity.humanPronouns = pr(id.human_pronouns);
   } else if (meta && meta.mind) {
     identity.mind = meta.mind;
     identity.mindLabel = String(meta.mind).replace(/-[0-9a-f]{4}$/, "");
   }
+  if (meta && meta.type_aliases && typeof meta.type_aliases === "object") Object.assign(ID_ALIASES, meta.type_aliases);
+  const ms = meta && meta.sources && meta.sources.metrics && meta.sources.metrics.state;
+  if (typeof ms === "string") {
+    ferryRowsState = ms;
+    NOT_FERRY_DROP_LABEL = ms === "ok" ? "drop, not Ferry" : "drop, cause unknown (metrics.csv unread)";
+  }
+  applyIdentityColors();
   applyNames();
+  if (prevColor !== identity.color) themeSubs.forEach(fn => { try { fn(getTheme()); } catch (e) { console.error(e); } });
 }
 /** serverIdentity() -> the raw /meta identity block (null on a v0.3 server). */
 export const serverIdentity = () => identity.server;
@@ -1289,19 +1433,21 @@ export const serverIdentity = () => identity.server;
 export function onNames(fn) { nameSubs.add(fn); return () => nameSubs.delete(fn); }
 function applyNames() {
   const n = names();
-  FAMILIES.mind.label = `${n.mindLabel} (her own words and thinking)`;
+  FAMILIES.mind.label = say("{Name} ({pos} own words and thinking)");
   FAMILIES.mind.short = n.mindLabel;
-  FAMILIES.human.label = n.human;
-  FAMILIES.human.short = n.human;
-  TYPES["human-terminal"].label = `${n.human}, terminal`;
-  TYPES["human-web"].label = `${n.human}, web bridge`;
+  FAMILIES.human.label = cap(n.human);
+  FAMILIES.human.short = cap(n.human);
+  TYPES["human-terminal"].label = `${cap(n.human)}, terminal`;
+  TYPES["human-web"].label = `${cap(n.human)}, web bridge`;
   TYPES["mind-text-final"].label = `${n.mindLabel}, final text`;
   TYPES["mind-text-narration"].label = `${n.mindLabel}, narration`;
   TYPES["mind-thinking"].label = `${n.mindLabel}, thinking`;
   VOICE_REGISTERS["mind-final"] = `${n.mindLabel}, final text`;
   VOICE_REGISTERS["mind-narration"] = `${n.mindLabel}, narration`;
-  VOICE_REGISTERS["human-terminal"] = `${n.human}, terminal`;
-  VOICE_REGISTERS["human-web"] = `${n.human}, web bridge`;
+  VOICE_REGISTERS["human-terminal"] = `${cap(n.human)}, terminal`;
+  VOICE_REGISTERS["human-web"] = `${cap(n.human)}, web bridge`;
+  // static copy written with data-say="<template>" (sayEl) is re-filled in place
+  if (typeof document !== "undefined") document.querySelectorAll("[data-say]").forEach(el => { el.textContent = say(el.dataset.say); });
   nameSubs.forEach(fn => { try { fn(n); } catch (e) { console.error(e); } });
 }
 // legacy register keys read the same labels (one version)

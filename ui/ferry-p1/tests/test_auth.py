@@ -201,7 +201,7 @@ class AuthTests(unittest.TestCase):
         st, _, body = self.s.req("/api/v1/meta", self.bearer())
         m = json.loads(body)
         idn = m["identity"]
-        self.assertEqual(idn["human"], "human")
+        self.assertIsNone(idn["human"])   # v0.5: unset = null; the page says "collaborator", never "the human"
         self.assertEqual(idn["web_mark"], "")
         self.assertEqual(idn["human_match"], "")
         self.assertEqual(m["sources"]["health"]["state"], "not_configured")   # no prefs, no flag: not 5626
