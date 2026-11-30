@@ -45,7 +45,7 @@ function Initialize-FerryPython {
             # Collect ALL output, THEN take the first line. Piping a native
             # command into Select-Object -First 1 stops the pipeline early and
             # kills it: on Windows PowerShell 5.1 $LASTEXITCODE is then -1, and
-            # a good Python was refused (measured on greywolf, 2026-11-25).
+            # a good Python was refused (measured on Windows, 2026-11-25).
             $out = @(& $exe @pre -c $probe 2>$null)
             $code = $LASTEXITCODE
             $real = $out | Select-Object -First 1
