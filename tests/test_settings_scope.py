@@ -117,11 +117,16 @@ check("existing env keys kept", s.get("env", {}).get("MINE") == "1")
 
 print("=== uninstall paths act on the PROJECT file ===")
 code, out = conf("withdraw")
-check("withdraw removes the base URL from the project file",
-      "ANTHROPIC_BASE_URL" not in (read(PROJ_S) or {}).get("env", {}), out)
+# Since a81c1c5-era master, withdraw WRITES the direct URL instead of deleting the key:
+# removing a key never reaches a running session (Lantern, 2026-11-26), setting one does.
+DIRECT = "https://api.anthropic.com"
+check("withdraw points the PROJECT file direct (set, not delete)",
+      (read(PROJ_S) or {}).get("env", {}).get("ANTHROPIC_BASE_URL") == DIRECT, out)
+check("and still no USER file", not USER_S.exists())
 conf("point")
 code, out = conf("unpoint")
-check("unpoint removes it too", "ANTHROPIC_BASE_URL" not in (read(PROJ_S) or {}).get("env", {}), out)
+check("unpoint leaves the project file direct too, never Ferry's port",
+      (read(PROJ_S) or {}).get("env", {}).get("ANTHROPIC_BASE_URL") in (None, DIRECT), out)
 code, out = conf("unregister-hook")
 check("unregister-hook removes Ferry's hook from the project file", len(ferry_hooks(read(PROJ_S))) == 0, out)
 check("and still leaves the project's own keys", (read(PROJ_S) or {}).get("worktree") == {"bgIsolation": "none"})
