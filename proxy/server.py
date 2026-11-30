@@ -1525,19 +1525,31 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     if _t is not None and _t.is_alive():
                         log.info("[FERRY] waiting for the in-flight curation before the emergency one")
                         _t.join(timeout=60)
+                        if _t.is_alive():
+                            log.warning("[FERRY] in-flight curation still running after 60 s; "
+                                        "curating anyway")
                 log.warning(f"[FERRY] upstream 400 on a full-history turn ({len(messages)} "
                             f"messages, ~{est:,} tokens {est_src}); curating NOW and retrying once")
                 retry = None
                 # An in-flight curation that has now finished: promote and try it first.
+                _promoted = False
                 for _e in store.compressions:
                     if _e.get("pending") is not None:
                         _e["prefix"], _e["original_hashes"] = _e["pending"], _e["pending_hashes"]
                         _e["pending"] = _e["pending_hashes"] = None
+                        _promoted = True
+                if _promoted:
+                    # Durable NOW (Forge): a promote that is not on disk is lost
+                    # at the next restart -- and the mind is back on the raw
+                    # history, i.e. Zara's deadlock again.
+                    store.persist()
                 _m0, _end0 = store.find_match(msg_hashes, messages)
                 if _m0 is not None and _end0 > 0 and _m0.get("prefix") is not None:
                     _r0 = _validate_tool_pairs(_m0["prefix"] + messages[_end0:])
                     if compressor._count_chars(_r0) < msg_chars:
                         retry = _r0
+                        _convergence["awaiting"] = True   # a landing is now expected
+                        _hysteresis_note_cycle(est, time.monotonic())
                 try:
                     entry = store.add() if retry is None else None
                     if entry is None:
