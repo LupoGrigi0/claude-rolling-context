@@ -1,6 +1,6 @@
 """Spec 43 D.2 -- the server imports and serves on a Python with no `pwd` and no `os.getuid` (Windows).
 
-Lodestone's first Windows run (lupos-lap, 2026-11-30) died at `import pwd`; his fix feba090 (guarded import,
+Lodestone's first Windows run (a Windows box, 2026-11-30) died at `import pwd`; his fix feba090 (guarded import,
 getpass fallback, uid checks only where os.getuid exists) is carried on this branch. Here Windows is SIMULATED
 on POSIX in a child process: sys.modules["pwd"] = None (so `import pwd` raises ImportError) and os.getuid
 deleted, BEFORE server.py is imported. Then:

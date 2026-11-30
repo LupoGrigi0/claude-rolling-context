@@ -43,7 +43,7 @@ import json
 import os
 try:
     import pwd          # POSIX only. Windows has no pwd (and no os.getuid): the server died
-except ImportError:     # at import there (lupos-lap, 2026-11-30). Privacy there is the profile ACL,
+except ImportError:     # at import there (a Windows box, 2026-11-30). Privacy there is the profile ACL,
     pwd = None          # the same rule as the proxy's bbf610f hotfix.
 import secrets
 import stat
