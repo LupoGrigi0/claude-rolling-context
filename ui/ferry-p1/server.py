@@ -41,7 +41,10 @@ import re
 import ipaddress
 import json
 import os
-import pwd
+try:
+    import pwd          # POSIX only. Windows has no pwd (and no os.getuid): the server died
+except ImportError:     # at import there (lupos-lap, 2026-11-30). Privacy there is the profile ACL,
+    pwd = None          # the same rule as the proxy's bbf610f hotfix.
 import secrets
 import stat
 import sys
@@ -2384,6 +2387,14 @@ class Health:
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{32,256}$")
 
 
+def _posix_private_ok(st):
+    """st is ours and not group/other-accessible. Where there is no os.getuid (Windows) the
+    mode bits mean nothing and the profile ACL is the boundary, so there is nothing to check."""
+    if not hasattr(os, "getuid"):
+        return True
+    return st.st_uid == os.getuid() and not stat.S_IMODE(st.st_mode) & 0o077
+
+
 def _private_dir(d):
     """Create d as 0700, or check an existing d is ours and not group/other-accessible."""
     if not os.path.isdir(d):
@@ -2393,7 +2404,7 @@ def _private_dir(d):
         finally:
             os.umask(old)
     st = os.stat(d)
-    if st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) & 0o077:
+    if not _posix_private_ok(st):
         raise SystemExit("token directory %s must be owned by you and mode 0700 (is %o); "
                          "refusing to write a token there" % (d, stat.S_IMODE(st.st_mode)))
 
@@ -2412,8 +2423,7 @@ def load_or_create_token(path, new=False):
                 raw = os.read(fd, 1024).decode("ascii", "replace").strip()
             finally:
                 os.close(fd)
-            if st.st_uid == os.getuid() and stat.S_ISREG(st.st_mode) \
-                    and not stat.S_IMODE(st.st_mode) & 0o077 and TOKEN_RE.match(raw):
+            if _posix_private_ok(st) and stat.S_ISREG(st.st_mode) and TOKEN_RE.match(raw):
                 return raw, "reused"
         except FileNotFoundError:
             pass
@@ -2822,8 +2832,12 @@ def main(argv=None):
     cfg = ap.parse_args(argv)
     if cfg.mind is None:
         try:
-            cfg.mind = pwd.getpwuid(os.getuid()).pw_name
-        except KeyError:
+            if pwd is not None:
+                cfg.mind = pwd.getpwuid(os.getuid()).pw_name
+            else:
+                import getpass
+                cfg.mind = getpass.getuser()
+        except (KeyError, OSError):
             cfg.mind = "this mind"
     if not cfg.mind_label:
         cfg.mind_label = re.sub(r"-[0-9a-f]{4}$", "", cfg.mind) or cfg.mind
