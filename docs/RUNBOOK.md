@@ -34,18 +34,21 @@ Also: `[FERRY] ERROR: ...` at the top of the mind's session is the hook failing 
 
 ## 2. Rollback: take the mind off Ferry
 
-1. Remove Ferry's `ANTHROPIC_BASE_URL` from `S` — or run `bash ~/claude-rolling-context/uninstall.sh`
-   (removes only what Ferry wrote; if a non-Anthropic `ferry.upstream` is declared it puts that route back).
-   By hand: delete `env.ANTHROPIC_BASE_URL` and `env.ROLLING_CONTEXT_WROTE_BASE_URL`.
+> **The emergency off-switch for Ferry is to SET ANTHROPIC_BASE_URL to https://api.anthropic.com (or your real upstream). Never DELETE it: a running session ignores a deleted key and keeps sending to the dead port.**
+
+1. Run `bash ~/claude-rolling-context/uninstall.sh` (it replaces only what Ferry wrote with your
+   real route: `https://api.anthropic.com`, or a declared non-Anthropic `ferry.upstream`).
+   By hand: SET `env.ANTHROPIC_BASE_URL` to `https://api.anthropic.com`. Do NOT delete it:
+   a running session ignores the deletion (measured 2026-11-26, 14 h of ECONNREFUSED).
    **Not on Anthropic?** Set `env.ANTHROPIC_BASE_URL` to the `ferry.upstream` value instead of deleting — deleting sends that key to Anthropic.
 2. Stop the hook re-pointing it next session: uninstall (above), or remove Ferry's
    `SessionStart` entry from `S` (`hooks` → the command running `.../hooks/start-proxy.sh`).
-3. **No restart needed:** Claude Code re-reads `S` when it changes — the next request
-   goes direct. (Cairn's metrics show requests through the proxy 25 s after install
-   wrote `S`, before any relaunch, 2026-11-16 — inferred from the receiver's record.)
-   If in doubt, restart the session. Never `claude --bg --resume` a running session — it forks.
+3. **No restart needed, because step 1 SETS the key:** Claude Code picks up a set or changed
+   value live (install: 25 s on Linux 2026-11-16, 8 s on Windows 2026-11-25; a set to
+   api.anthropic.com: seconds, Crossing 2026-11-26). It does NOT pick up a deletion. n=1 per
+   direction, Claude Code 2.1.285; if in doubt, read the receiver (metrics.csv stops growing). Never `claude --bg --resume` a running session — it forks.
 
-Restore later: `bash install.sh` again, canary, restart the session.
+Restore later: `bash install.sh` again, canary. No restart.
 
 ## 3. Restart the proxy — the mind can do this itself
 
@@ -78,6 +81,36 @@ curates; `target` (default `600000`) is about where it curates down to. Must be
 curl -s 127.0.0.1:<port>/health | grep -oE '"(curation_mode|trigger_tokens|target_tokens)": [^,]+'
 ```
 `curation_mode` must be `"ferry"`. Anything else **summarises** (paraphrases).
+
+### File modes are owner-only on purpose
+Every file Ferry's scripts create -- ~/ferry-data/*, the watchdog log and lock,
+and `settings.json` when Ferry rewrites it -- is 0600 (dirs 0700). That includes
+`settings.json` going from 0644 to 0600: the same user reads it, so it is
+harmless and intentional. **Do not "fix" it back.** (Forge, 2026-11-27.)
+
+### metrics.csv columns are append-only, so rollback is safe
+New columns are only ever APPENDED (seq, then session and stream). A newer
+proxy upgrades an older file's header in place, once, atomically. After a
+rollback to older code, new rows simply leave the newer columns blank. Do not
+insert or reorder columns. (Forge, fixture drill, 2026-11-29.)
+
+### Exit codes, so a 3am log reads right
+| tool | 0 | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|---|
+| `tools/ferry-canary` | OK | FAIL (Ferry broken) | COULD-NOT-LOOK | -- | UPSTREAM-DOWN (Ferry fine; wait) |
+| `bin/ferry-restart` | serving new code | WITHDRAWN (mind direct, uncurated) | -- | ROLLED BACK (serving old commit) | -- |
+
+### Automatic repair (tools/ferry-watchdog, run from the mind's own cron)
+`*/5 * * * * <clone>/tools/ferry-watchdog` -- no `>> log`: it writes its own
+`~/ferry-data/watchdog.log`, owner-only (a shell redirect would create it world-readable).
+- **Healthy:** silent. **Upstream down** (canary exit 4, `UPSTREAM-DOWN`): it
+  WAITS -- a network blip is not Ferry's fault and never triggers a restart.
+- **Ferry broken:** `ferry-restart` restarts; if the new code fails it **rolls
+  back** to the last good commit; if nothing works it **withdraws** Ferry (the
+  mind goes direct, uncurated). Each outcome ALERTS the mind and `alert_to`.
+- **After a rollback** the mind runs fine on an OLD commit, on a detached HEAD,
+  and looks healthy. The watchdog alerts once; recover with
+  `git -C <clone> checkout master && <clone>/bin/ferry-restart`.
 
 ## 4. Thrash lockout ("curation disabled")
 

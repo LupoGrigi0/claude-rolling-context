@@ -1,0 +1,223 @@
+# Context Observatory (v0.4) — one mind's context, read-only
+
+Six views of one mind's context window, each named by the question a visitor brings. Built from the
+Claude Code transcript (the mind's own record of every message, tool call and API usage) and from
+Ferry's `metrics.csv`, archive and `proxy-state.json`. The page reads; it never writes, never acts.
+
+> **Claim boundary (it is on the page too, under "What this can't show").** These views show what a
+> mind was *given* to think with, and what Ferry did to it. They cannot show that the mind is still
+> thinking, or that it is fine. A flat or quiet page is not evidence about the mind at all. Ask the mind.
+
+The spec is `design/context-tools/40-ui-v03-concept-and-spec.md` (Zara-c207, 2026-11-26), with the v0.4
+round on top: `design/context-tools/42-v04-spec.md` (from Lupo's L-07 desktop and L-08 phone reviews).
+`SHELL.md` is the contract for tab modules; `API.md` is the server contract.
+
+## Run it
+
+```sh
+python3 ui/ferry-p1/server.py \
+  --data-dir ~/ferry-data \
+  --transcript ~/.claude/projects/<project>/<session-id>.jsonl \
+  --ferry-port <port> --port 22062          # bind defaults to 127.0.0.1
+# stdout, ONE line: the URL to open, http://127.0.0.1:22062/?t=<token>
+# (Now is the default tab; #tide, #events, #yeeted, #voice, #ferry)
+```
+
+### Access token (v0.4.1)
+
+A TCP port has no uid boundary: every local user, and anyone on the tailnet if you bind there, can
+connect. So every `/api/*` request needs a token; without it the answer is `401 {"error":"auth required"}`
+and nothing else. The static page loads without it and says "Not authorised" instead of breaking.
+
+- The token lives in the **token file**, default `~/ferry-data/ui-token` (`--token-file` to move it).
+  The directory must be yours and 0700, the file is 0600; the server refuses a group/other-readable
+  directory rather than write a token into it. The token is **reused across restarts**, so open pages
+  and bookmarks survive; `--new-token` replaces it (every open page then needs the new link).
+- At start the server prints **one line to stdout**: `http://<bind>:<port>/?t=<token>`. Open it once:
+  the server sets an HttpOnly, SameSite=Strict cookie (`obs_token_<port>`, 30 days) and redirects to `/`,
+  so the token is not left in the address bar or history. The token is never logged (the request log
+  redacts `?t=`) and never appears in any API response.
+- Lost the line? Build the link from your own shell, which is the only place that can read the file:
+
+  ```sh
+  echo "http://HOST:PORT/?t=$(cat ~/ferry-data/ui-token)"
+  ```
+- Scripts send the token as a header: `Authorization: Bearer <t>` or `X-Observatory-Token: <t>`.
+- Cookies are scoped by host, not port: any other web server on the same host that your browser visits
+  receives this cookie. Do not open pages served by people you do not trust on the same host name
+  (see `AUTH-REPORT.md`).
+
+- Python 3 standard library only. No pip, no build step, no CDN, no external libraries. The browser loads
+  `index.html`, `common.js` and `tabs/<id>.js` / `tabs/<id>.css` as native ES modules and stylesheets.
+- It runs as **its own process**, never inside the proxy, so a bug here cannot break the mind's
+  connection. The only thing it asks Ferry is `GET /health`.
+- `--window N` is the **declared** model window (default 1,000,000 for `opus[1m]`), drawn as "declared,
+  not measured": Ferry does not know the window.
+- `--bind` refuses a non-loopback address unless you also pass `--allow-remote` (the page serves this
+  mind's context sizes and, for non-private events, content).
+- `--transcript` is optional. Without it, every transcript view says "not configured" (named, never drawn
+  as zero) and the Ferry tab still works.
+- **Names are config, not code.** `--mind`, `--mind-label`, `--glyph`, `--color`, `--profile`
+  (default `~/.claude-mirror/profile.json`), `--human`, `--web-mark` and `--human-match`, each also an
+  env variable (`FERRY_UI_*`). v0.4.1 defaults are **neutral**: `--human` is `human`, `--web-mark` and
+  `--human-match` are empty (those features off until configured), and `--ferry-port` comes from
+  `~/preferences.json` `ferry.port`, else Ferry is shown as "could not look" (never a guessed port). Ids are `mind-*` / `human-*`; /meta publishes the
+  old → new table, and the page still reads the old ids for one version. See `API.md`.
+- **Upgrading a running server:** a v0.3.2 server serves the v0.4 page (it reads the page files from disk),
+  but without `identity` in /meta the mark is an initial on a neutral tile and the human is "the human".
+  Restart with the same flags to get the glyph, colour and names.
+- **Upgrading from before v0.3:** the page and the server ship together. A server started before v0.3
+  does not serve `common.js` or `tabs/*.js`; the page then shows "The page shell did not start" rather
+  than going blank. Restart the server with the same flags.
+
+## What's new in v0.4
+
+From Lupo's desktop (L-07) and phone (L-08) reviews of v0.3.2. Everything he praised stays: the
+question-named tabs, "Who put it there", "Open on Events", "Show on chart", "Follow now", the copy.
+
+**Every tab (the shell, `common.js`)**
+- A title bar on every tab: the mind's own glyph on its colour and its name, a **baby battery** (context
+  share of the declared window: calm below the target, amber past it, red past the trigger) with its
+  percentage, and a **Ferry status dot** (green healthy / amber held or stale / red down or locked out /
+  grey could not look). The browser tab's **favicon is the same battery**, redrawn on every reading.
+- A **gear** opens settings: theme, Explain at start, line weight (normal / **chunky**, the default) and
+  names (per browser; blank = the server's).
+- **Chunky** is one set of tokens (`weights()` and CSS `--w-*`): lines, marks, candles, seams and strips
+  about twice as heavy; every chart reads them when it draws.
+- **Touch, the same on every chart** (`gestures()` / `zoomPan()`): two-finger pinch zooms, two-finger
+  drag pans, one finger along the chart pans; one finger across it scrolls the page, and two fingers on
+  a chart never scroll or zoom the page.
+- **Twisties** (▸/▾) on every secondary section, each remembered per tab. Only the viewer's own clicks are
+  remembered; a first-visit default is not.
+- **Breadcrumbs:** "Open on Events" and the other cross-tab jumps leave a "← back to Now · #1498" chip.
+  The chip and the phone's back button return to the same tab, view and scroll.
+- A narrower desktop rail (200 px). No "Zara" or "Lupo" in tab code: names come from the server.
+
+**Per tab**
+- **Now:** a smaller number with a **battery bar** as the headline graphic (the part written since the
+  last reading is striped). Zoom and "Newest ↑" anchor on the **newest layer**, never on the empty top of
+  the window. Pinch and two-finger pan on the vessel. "Who put it there" sits right under it, then "Act on
+  a selection" (closed) and "What it's made of" (closed on a phone). A selection chip says "N layers
+  selected · Propose yeet / yoink · Clear" and what selecting is for.
+- **Tide:** a **Time ↔ Sequence** toggle (sequence = the readings side by side, a seam where a pause was).
+  The curation card says it plainly: "Ferry curated at HH:MM · <mind> felt it at HH:MM (N min later)", with
+  one line of why; the numbers sit under "The details".
+- **Events:** Ferry and drop bars, seams and wicks now **widen with the candles** (one width rule). Chunkier
+  candles: a thicker outline, a light fill for growth, solid for a shrink. It opens on the last 30 events
+  on desktop and the last 12 on a phone. A selection chip with a count; the legend and "Act on a selection"
+  are twisties.
+- **Yeeted:** the headline is **one bar**, archive left and window right of Ferry's cut, split by type. The
+  by-date chart is replaced by the **memory strip**: the whole conversation since the boundary, width =
+  size, each piece coloured by where it lives now. Tap a piece for its archive group and fetch pointer, or
+  "Open #i on Events" for a piece still in the window.
+- **Ferry:** a **big status light** with one plain sentence (the same rule as the title-bar dot). "curated
+  request" is now **"curated & sent"**. Every receipt kind, and the word "receipts", has a tap/hover
+  definition. The strip is taller and chunkier; real errors are red crosses. An "upstream 404; not a
+  turn" error is drawn as a muted paired side event, never a red error, and only when the note says
+  "not a turn"; the raw row stays.
+- **Voice:** no new metrics; chunky lines, the shared touch, twisties and config names.
+
+**Fixed in the integration** (`V04-INTEGRATION-REPORT.md`): a chart redrawn under the fingers could strand a
+finger and kill the next pinch (Yeeted and Ferry); a mode other than `ferry` read as "healthy and curating";
+twisty defaults were saved as if the viewer had chosen them; a private event's missing time printed as
+"1/1" on the event axis (since v0.3).
+
+## The six tabs, and the question each answers
+
+| tab | group | the question | what it draws |
+|---|---|---|---|
+| **Now** | CAPACITY | *What's in her mind right now?* | The vessel: the current window as a stack of layers, one per event (small ones merged into runs), height ∝ tokens, newest on top. The bottom band is "carried by Ferry: the index of what was yeeted". Trigger, target, window and the measured reading are lines on the vessel. Beside it: what it is made of (by type) and who put it there (by speaker), both with hover/tap highlight and "Select these". |
+| **Tide** | CAPACITY | *How has Ferry been doing?* | Context over time on the **main chain** only, high and low water, each curation as an ebb (wait band, drop, undershoot as regret), and a card per curation with **time to relief** (curation → her first main-chain reading below low water). Compactions and other drops not made by Ferry are labelled as such. |
+| **Events** | CAPACITY | *What happened, one thing at a time?* | Lupo's candle chart on the event axis (x = event #, not time): bottom = context before, top = after. Open box = grew; filled pink = Ferry cleared room; filled grey = a drop Ferry did not make. Click → a detail pane under the chart (type, who, time, size and how it is known, content unless private, Tier A metrics). |
+| **Yeeted** | CAPACITY | *What did she forget?* | What the window holds vs what the archive holds, on one time axis and by type; then the archive line by line with Ferry's one-line note and the exact `ferry-fetch` pointer. Private lines: `[private, N tokens]`, no note. |
+| **Voice** | CHANGE | *How is she sounding, and how am I?* | A seismograph on the same event axis as Events: Zara's lane on top (final text and narration, never pooled), Lupo's below (terminal and web). Up to three Tier A metric lines. Points under 100 words are hollow ("too short to trust"). Seams at Ferry curations, model changes and drops. Labelled **HYPOTHESIS: no noise floor measured yet**. Other minds: opt-in, not enabled. |
+| **Ferry** | DEBUG | *Is Ferry healthy, and what did it do?* | The ledger: every Ferry row (curation, archive_write, gate, restart, error, proxy_start) as receipts, newest first, filterable; health, mode, set-points, the data-format canary, unknown columns. v0.2's detail lives here. |
+
+**Explain** (top right, off by default) adds one plain sentence above each chart, in Lupo's words where
+possible, for someone who has never seen a mind's context. **What this can't show** (footer) holds the
+claim boundary and every REQUIRES. Dark is the default theme; light is one tap away.
+
+### One vocabulary, one set of rules, across tabs
+
+- **#i** is the event number (the x axis on Events and Voice, the label on Now). **line N** is the
+  transcript line it came from. Every tab shows both the same way.
+- **Hover** (or a first tap on a phone) shows the same tooltip for an event on Now, Events and Voice.
+  **Click** opens the detail pane on Events and Voice; on Now it selects (the vessel's job is choosing),
+  and "Open on Events →" takes the last band picked to its details.
+- Cross-links: Voice → "This event on Events"; Events → "This message on Voice", and from a Ferry candle
+  to Yeeted and Tide. Links are `#tab?i=N`, so they can be shared.
+- **Colours** come only from `common.js`: one hue per family (Zara, Lupo, others, tools, system, Ferry),
+  registers by opacity. Only Ferry's own curation is pink; a drop Ferry did not make is grey and says so.
+  Private is a flat grey. In light mode colour alone does not separate every pair for colour-blind
+  readers, so type is always also named (legend, tooltip, labels).
+- **An estimate never looks like a measurement:** estimates are hatched or dashed, and named once in
+  each legend. Blank is never drawn as zero.
+- Gaps of more than 10 minutes between events are seams on both Events and Voice.
+
+### Vocabulary (proposed; Lupo decides)
+
+These words are **proposed, not settled**. They are on the page because they are short and Lupo used
+the first two himself; Lupo decides whether they stay.
+
+- **yeet**: move content out of the window into the archive. **yoink**: bring archived content back.
+- **ka-thunk / re-thunk**: yeet / yoink a whole tagged set in one move.
+- **curate**: Ferry's automatic yeet at the high watermark. **fetch**: the mind yoinks one pointer.
+  **rehydrate**: a query-driven yoink of a whole thread. **plop**: one mind hands another a packaged set.
+
+**"Propose yeet" / "Propose yoink" never act.** Selecting layers (Now), candles (Events) or archive lines
+(Yeeted) composes a message *to the mind*: sequence numbers or pointers, types and sizes, never content.
+A person copies it and sends it; Lupo decides to ask, and the mind agrees or says why not (D-03, D-11).
+Carrying it out in Ferry REQUIRES F4 (tags) and F9 (control).
+
+## API
+
+`API.md` is the contract. In short (D-12: one server per mind; a fleet view would aggregate these):
+
+| path | schema | for |
+|---|---|---|
+| `/api/v1/meta` | ferry-p1.v2 | sources and their states, set-points, declared window, REQUIRES |
+| `/api/v1/series` | ferry-p1.v2 | Ferry's rows (Ferry tab; Tide's set-point history and gate rows) |
+| `/api/v1/witness[?range=ferry\|all]` | ferry-p1.v2 | the main chain (transcript usage), curations with time to relief, compactions, shrinks |
+| `/api/v1/events[?after_i=N&fields=…]` | ferry-observatory.v3 | one record per event since the last compaction, with tokens and how they are known |
+| `/api/v1/event/<seq>` | ferry-observatory.v3 | the content of one event; never for a private one |
+| `/api/v1/window` | ferry-observatory.v3 | the current window's layers, totals and the residual |
+| `/api/v1/archive` | ferry-observatory.v3 | Ferry's archive summary, notes (gists) and pointers; private lines have no note |
+| `/api/v1/voice` | ferry-observatory.v3 | Tier A metrics per message, registers kept apart, seams and the event axis |
+
+Every response carries `schema` and `server_version`; the page draws nothing from a schema it does not
+know and says so in the footer canary.
+
+**Main chain** means the transcript's own main-loop API calls (non-sidechain, one per requestId), not
+Ferry's "interleaved" label. Confusing the two was v0.2's headline bug.
+
+## Privacy (D-01)
+
+- **Private by name.** Private events are any whose tool name contains `diary`, or whose tool input or
+  path touches `diary.md` or `private_PIA`. This is a **name match**: diary text arriving another way (a
+  Read, a shell cat, recover_context) is NOT caught, and the page says so wherever it says "private". They are served as type `private` with their size only: no content, no
+  speaker, no type, no metrics, everywhere (Now, Events, Voice, Yeeted, proposals). The page never even
+  requests their content. A private archive line shows `[private, N tokens]` with no note and no role.
+- The server reads the transcript in memory to weigh events (characters) and compute voice metrics.
+  It serves content only through `/api/v1/event/<seq>`, one non-private event at a time, tool inputs and
+  results cut at 20,000 characters. Thinking is not recoverable from the transcript and is never shown.
+- The injected index (Ferry's prefix) is not served raw, because it carries notes for private lines; the
+  archive endpoint serves the notes with private ones withheld.
+- Nothing from the transcript or the archive is logged. The request log has method, path and status only.
+  Error responses carry an exception class name only.
+- Screenshots in `shots-v03/` and `shots-v04/` blur all content and notes before capture. The v0.4
+  screenshots still carry context sizes, times and tool names, so they are **not committed**; only the
+  scripts that take them are.
+
+## Files
+
+| file | what it is |
+|---|---|
+| `server.py` | the read-only server (stdlib) |
+| `index.html` | the shell: nav, routing (`#tab?i=N`), Explain, theme, the "can't show" sheet, shared CSS |
+| `common.js` | the shared module: fetch + schema check, colours, formats, chart toolkit, event helpers, the proposal composer |
+| `tabs/<id>.js`, `tabs/<id>.css` | one module and one stylesheet per tab |
+| `SHELL.md`, `API.md` | the contracts |
+| `shots-v03/integrate.mjs` | renders every tab at 384×694 and 1440×900 in headless Chrome and checks the key facts against the API: `node --experimental-websocket shots-v03/integrate.mjs <port> shots-v03` |
+| `shots-v04/integrate-shoot.mjs` | v0.4's checks at both sizes: page width, 44 px targets, console, twisty memory, the Ferry status rule, names override, line weights, synthetic two-finger touch on every chart (with an off-chart control), mouse wheel/drag, Yeeted tap, breadcrumbs: `node --experimental-websocket shots-v04/integrate-shoot.mjs <port> shots-v04 [phase]` |
+| `shots-v04/v04-compare-ids.py` | compares every number of two servers' APIs after mapping the old ids to the new |
+| `*-REPORT.md` | build and integration reports |

@@ -38,14 +38,17 @@ if ($null -eq $cfg) { Write-Host '  ERROR: ferry_config.py env failed. Install N
 $ClaudeDir = $cfg['FERRY_CONFIG_DIR']
 
 # 3. Register the SessionStart hook in settings.json -- that is what restarts a
-# dead proxy. Twin of install.sh: a plugin link is NOT loaded by this Claude Code
-# (Cairn measured it, 2026-11-16), so the old junction is removed, not made.
+# dead proxy. (A plugin link is NOT loaded by this Claude Code: Cairn measured
+# it, 2026-11-16; install.sh switched then, this twin had not.) An old junction
+# from an earlier install is removed only if it is a link into a Ferry repo.
 Write-Host "[3/4] Registering Ferry's SessionStart hook..."
 $r = Invoke-FerryConf @('register-hook')
 $r.Output | ForEach-Object { Write-Host $_ }
 if ($r.Code -ne 0) { Write-Host '  could not register the hook. Install NOT complete.'; exit 1 }
-$PluginLink = Join-Path (Join-Path $ClaudeDir 'plugins') 'rolling-context'
-if ((Test-Path -LiteralPath $PluginLink) -and (Test-Path -LiteralPath (Join-Path $PluginLink 'hooks\start-proxy.ps1'))) {
+$PluginLink = Join-Path $ClaudeDir 'plugins\rolling-context'
+$old = Get-Item -LiteralPath $PluginLink -Force -ErrorAction SilentlyContinue
+if ($old -and ($old.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+        (Test-Path -LiteralPath (Join-Path $PluginLink 'hooks\start-proxy.ps1'))) {
     Remove-FerryLink $PluginLink | Out-Null
     Write-Host '  removed the old, unloaded plugin link'
 }
@@ -86,4 +89,4 @@ Write-Host "  FERRY_DATA               = $($cfg['FERRY_DATA'])"
 Write-Host "  settings.json            = $(Join-Path $ClaudeDir 'settings.json')"
 Write-Host ''
 Write-Host "Prove it once:  `"$($Script:FerryPy)`" `"$(Join-Path $ScriptDir 'tools\ferry-canary')`""
-Write-Host 'Start a new Claude Code session to route through Ferry.'
+Write-Host "No restart needed: the running session re-reads settings.json; check $(Join-Path $cfg['FERRY_DATA'] 'metrics.csv')."

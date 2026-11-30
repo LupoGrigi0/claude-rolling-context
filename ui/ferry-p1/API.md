@@ -1,0 +1,441 @@
+# Context Observatory v0.4: server API
+
+The contract the tab modules code against. `server.py` 0.4.0 (v0.3.1 and v0.4 additions listed at the end), Python stdlib only, read-only, one
+instance per mind (D-12). Examples show the SHAPE with made-up but realistic numbers. No content is
+reproduced here.
+
+## Conventions (all endpoints)
+
+- **Auth (v0.4.1).** Every `/api/*` request needs the token from `--token-file` (default
+  `~/ferry-data/ui-token`): header `Authorization: Bearer <t>` or `X-Observatory-Token: <t>`, or the
+  HttpOnly cookie `obs_token_<port>` set by opening `/?t=<t>` (302 to `/`). Missing or wrong token:
+  `401 {"error":"auth required"}`, no `schema`, nothing else. The page treats 401 as kind `"auth"`
+  ("Not authorised"), never as a broken server. Static files need no token.
+- **Version canary.** Every JSON response carries `schema` and `server_version`. v0.3 endpoints send
+  `"schema": "ferry-observatory.v3"`. The v0.2 endpoints (`meta`, `series`, `witness`) keep
+  `"schema": "ferry-p1.v2"` so the v0.2 page still works. Check `schema` before drawing. If it doesn't
+  match, say "this page's server speaks X, this page expects Y" and draw nothing.
+- **Times** are epoch seconds (float, UTC). **Tokens** are floats rounded to 0.1, because a share is a
+  fraction. Round them for display.
+- **Blank is not zero.** `null` means "not known / not applicable", never 0.
+- **Errors**: `{"schema", "server_version", "error": "<short reason>"}` with HTTP 400/404/500. A 500
+  returns the exception TYPE only, never data.
+- **gzip**: responses over 8 KB are gzipped when the request sends `Accept-Encoding: gzip`, which
+  browsers do on their own.
+- **Read-only**: POST/PUT/DELETE/PATCH return 405.
+- **Source state** (`source.state`): `ok` · `absent` · `unreadable` · `not_configured` (no
+  `--transcript`). Name each one differently on the page.
+- **Caching**: the transcript is parsed incrementally, line by line, and every derived view is cached on
+  (inode, mtime, size). A cold parse of a 16 MB transcript takes about 0.5 s. A warm request takes
+  about 25 ms. Polling every 5 to 10 s is fine.
+
+## Static files
+
+| path | serves |
+|---|---|
+| `/` | `index.html` |
+| `/tabs/<name>.js` (`.css`, `.html`, `.json`, `.svg`) | files in `ui/ferry-p1/tabs/`. One flat level only. Names must match `[A-Za-z0-9_][A-Za-z0-9_.-]*`. |
+| `/<name>.js`, `/<name>.css` | top-level files in `ui/ferry-p1/` (e.g. `/common.js`) |
+| `/favicon.ico` | 204 No Content (the page carries its own inline SVG icon; this stops a console 404) |
+
+JS is served as `text/javascript`, so `import` works as a native ES module. The CSP is
+`default-src 'self'`, which allows no CDN.
+
+---
+
+## Event types and speakers
+
+`type` is one of:
+`human-terminal`, `human-web`, `doorbell`, `peer`, `hacs-message-read`, `task-notification`,
+`system`, `mind-text-final`, `mind-text-narration`, `mind-thinking`, `tool-call:<tool name>`,
+`tool-result`, `agent-return`, `compact-summary`, `ferry-index`, `other`, `private`.
+
+- `private` replaces the real type of every D-01 event (see below).
+- `ferry-index` appears as ONE synthetic event per Ferry injection that reached the main chain, and as
+  one layer in `/window`.
+- `tool-call:<name>`: group these by prefix in the legend (`tool-call:*`). Names are open-ended.
+
+`speaker` is one of: `mind`, `human`, `other-minds`, `tools`, `system`, `ferry`, or `null` (private).
+
+**v0.4 renamed the ids** (names are config, not code): `user-lupo-terminal` → `human-terminal`,
+`user-lupo-web` → `human-web`, `zara-text-final` → `mind-text-final`, `zara-text-narration` →
+`mind-text-narration`, `zara-thinking` → `mind-thinking`; speakers `zara` → `mind`, `lupo` → `human`;
+Voice registers `zara-final` → `mind-final`, `zara-narration` → `mind-narration`, `lupo-terminal` →
+`human-terminal`, `lupo-web` → `human-web`. **No number changed**: every number in `/events`, `/window`,
+`/voice`, `/archive`, `/series` and `/witness` is identical to v0.3.2 once the ids are mapped (checked
+2026-11-28 against the live transcript, two servers side by side: 36,347 and then 36,564 numbers in two runs, 0 differing paths;
+control: the raw, unmapped `/events` of the two servers differ, so the comparison is not vacuous). The server emits only the
+new ids; `/meta` publishes the old → new table as `type_aliases`, and the page reads either for one
+version (remove in v0.5). No endpoint takes an id as input, so there is nothing else to accept.
+
+How events are classified (from `origin.kind`, then string markers):
+
+- `human-terminal`: human typed.
+- `human-web`: a peer message carrying the web-bridge marker (`--web-mark`; default empty = off).
+- `doorbell`: a HACS channel push. Its speaker is `human` if the `from` attribute contains `--human-match` (default empty = off), otherwise
+  `other-minds`.
+- `hacs-message-read`: the result of a HACS read tool (`drain_events`, `read_message`, `get_message`,
+  …). Speaker `other-minds`.
+- `agent-return`: the result of `Agent`/`Task`/`Workflow`. Speaker `other-minds`.
+- `tool-result`: any other tool result. Speaker `tools`.
+- `mind-text-final`: text in an API call that ended `end_turn`.
+- `mind-text-narration`: text in an API call that ended `tool_use`.
+- Slash/local commands, interrupts, and system records: `system`.
+
+## Privacy (D-01)
+
+An event is `private: true` when one of these holds:
+
+- its tool name contains `diary`;
+- its tool input (which carries any path) contains `diary.md` or `private_PIA`;
+- it is the result of such a call.
+
+A private event is served as:
+`{"type": "private", "speaker": null, "chars": null, "private": true, "tokens": <size>, ...}`.
+Its position (`i`, `seq`, `ts`) and size are kept. It has no content, no tool name, no model and no
+voice metrics. Draw it as an opaque grey layer with its size only. `/event/<seq>` returns
+`content: null` for it. In `/archive`, a private line has `gist: null`. Render it as
+"[private, N tokens]".
+
+The rule over-includes on purpose. A Bash command or a brief that only mentions `diary.md` is private
+too.
+
+---
+
+## `GET /api/v1/events[?after_i=N]`
+
+One record per transcript **event** on the live leaf chain since the last compaction boundary.
+Attachments, abandoned branches and sidechains are excluded. Two kinds of synthetic event are added: a
+`ferry-index` event wherever a main-chain reading dropped after a Ferry curation, and an `other` event
+for a drop with no curation before it.
+
+`after_i=N` returns only events with `i > N`, for incremental polling. Use `i` as the x-axis: it is
+the ordinal on the event axis. `seq` is the jsonl line number, and it is `null` on synthetic events.
+
+```json
+{
+  "schema": "ferry-observatory.v3", "server_version": "0.3.0", "generated_at": 1795736124.6,
+  "source": {"state": "ok", "bytes": 16432231, "mtime": 1795735652.9, "lines": 6649, "partial_tail_bytes": 0},
+  "boundary": {"seq": 2894, "ts": 1789175409.8},
+  "leaf": {"seq": 6649, "ts": 1795735652.7},
+  "last_prompt_leaf_on_chain": true,
+  "definitions": {"event": "...", "main_chain": "...", "tokens": "...", "seq": "...", "i": "..."},
+  "counts": {
+    "events": 1399, "events_synthetic": 2,
+    "by_type": {"tool-call:Bash": 200, "mind-thinking": 315, "private": 26, "ferry-index": 1},
+    "by_provenance": {"measured-share": 1355, "estimate:2.7": 42, "measured: main-chain readings": 2},
+    "private": 26, "attachments_weighed_not_listed": 422, "attachment_tokens": 103294.0,
+    "readings": 379,
+    "intervals_by_kind": {"measured": 375, "shrink": 2, "model-change": 1, "before-first-reading": 1, "after-last-reading": 1},
+    "unattributed_tokens": 0.0, "chain_records": 1819,
+    "transcript": {"lines": 6649, "parse_errors": 0, "conversation_records": 3507}
+  },
+  "latest_reading": {"t": 1795735644.9, "ctx": 563714, "seq": 6638, "model": "claude-opus-5-5"},
+  "model_changes": [{"t": 1795650120.2, "seq": 4822, "from": "claude-opus-5", "to": "claude-opus-5-5"}],
+  "curations": [{
+    "cycle": 1, "t": 1795669540.0, "seq": 396, "trigger_ctx": 816522, "evicted_estimate": 331452,
+    "target": 600000, "trigger": 800000, "basis": "main chain = ...",
+    "main_before":            {"t": 1795669355.3, "ctx": 814167, "seq": 5879, "model": "claude-opus-5-5"},
+    "peak_while_waiting":     {"t": 1795670762.2, "ctx": 876520, "seq": 6129, "model": "claude-opus-5-5"},
+    "last_main_before_relief":{"t": 1795670762.2, "ctx": 876520, "seq": 6129, "model": "claude-opus-5-5"},
+    "relief":                 {"t": 1795671726.4, "ctx": 390836, "seq": 6135, "model": "claude-opus-5-5"},
+    "time_to_relief_s": 2186.4, "growth_while_waiting": 62353, "undershoot": 209164,
+    "relief_after_next_curation": false,
+    "planned_landing": null, "planned_landing_requires": "F2 (a planned-landing column in metrics.csv)"
+  }],
+  "events": [
+    {"i": 17, "seq": 2924, "ts": 1789175500.1, "type": "tool-call:Agent", "speaker": "mind",
+     "chars": 1652, "tokens": 611.8, "provenance": "measured-share",
+     "ctx_before": 80211.0, "ctx_after": 80822.8, "private": false,
+     "model": "claude-opus-5", "reading": 80211, "dur_s": 41.3},
+    {"i": 18, "seq": 2925, "ts": 1789175541.4, "type": "agent-return", "speaker": "other-minds",
+     "chars": 1071, "tokens": 396.6, "provenance": "measured-share",
+     "ctx_before": 80822.8, "ctx_after": 81219.4, "private": false, "tool": "Agent", "dur_s": 2.0},
+    {"i": 510, "seq": 4476, "ts": 1791500000.0, "type": "private", "speaker": null, "chars": null,
+     "tokens": 912.4, "provenance": "measured-share", "ctx_before": 401000.0, "ctx_after": 401912.4,
+     "private": true, "dur_s": 3.1},
+    {"i": 1208, "seq": null, "id": "ferry-2", "synthetic": true, "ts": 1795671726.4,
+     "type": "ferry-index", "speaker": "ferry", "chars": null, "tokens": null,
+     "provenance": "measured: main-chain readings", "ctx_before": 880384.4, "ctx_after": 390836,
+     "delta": -489548.4, "private": false, "cycle": 1, "reading_seq": 6135,
+     "note": "Ferry's curated prefix reached the main chain", "dur_s": 0.0}
+  ]
+}
+```
+
+Per-event fields:
+
+| field | meaning |
+|---|---|
+| `i` | ordinal on the event axis (0..n-1). Use it for the x-axis. |
+| `seq` | jsonl line number (1-based). `null` on synthetic events. This is the key for `/event/<seq>`. |
+| `ts` | record timestamp. |
+| `type`, `speaker` | see above. |
+| `chars` | visible characters weighed (text, tool input JSON, tool result text). Thinking is 0, because its text is not in the file. `null` when private. |
+| `tokens` | the event's size (see weigh-the-truck below). `null` on synthetic events. |
+| `provenance` | `measured-share`: the interval total is exact and the split is estimated by chars. `estimate:2.7`: chars/2.7, used when no usable pair of readings brackets the event. `measured: main-chain readings`: synthetic events, where both ends are readings. |
+| `ctx_before`, `ctx_after` | running context around the event. Within a measured interval this runs from one exact reading to the next and lands on it exactly. |
+| `reading` | present only when this event starts an API call: the EXACT main-chain reading for that call. Use it for a candle's wick and for solid markers. |
+| `delta` | synthetic events only: `ctx_after - ctx_before`. Negative means a shrink. |
+| `model` | assistant events: the model. Use it for D-07 seams (also in `model_changes`). |
+| `tool` | tool-result / hacs-message-read / agent-return: the name of the paired call. |
+| `images` | number of images in the record. Their tokens are NOT in `chars`. |
+| `weight_basis` | mind-thinking: how its weight was set (`output_tokens - visible/2.7`, or `none`). |
+| `wire: false` | system bookkeeping records (turn_duration, away_summary, …) that never reach the model. They weigh 0. |
+| `dur_s` | seconds until the next event on the chain. For a tool call, that is roughly its run time. |
+| `private` | D-01 flag. |
+
+**Weigh the truck.** Main-chain readings are the non-sidechain assistant records on the live chain,
+one per `requestId`: `input + cache_creation + cache_read`. Each transcript record belongs to the
+interval that ends at the first reading whose API call **starts after** it. When the readings at both
+ends of an interval are the same model and the delta is ≥ 0, the delta is shared over the interval's
+records by weight. Weight is visible chars. For thinking, weight is `(output_tokens - visible
+chars/2.7) × 2.7`. Attachments take their share of the delta but are not listed as events. The
+interval is `estimate:2.7` (chars/2.7) when any of these holds:
+
+- it is before the first reading after the boundary (anchored back from that reading);
+- it is after the latest reading (tail);
+- a model change sits between its readings (D-07);
+- the context shrank across it.
+
+**Curations / time-to-relief** are computed on the MAIN CHAIN, which is the transcript's own main-loop
+usage. Ferry's `interleaved` label is not used. The fields:
+
+- `relief`: the first main-chain reading after the curation row that is below `target`;
+- `time_to_relief_s`: `relief.t - t`;
+- `growth_while_waiting`: `peak_while_waiting.ctx - main_before.ctx`;
+- `undershoot`: `target - relief.ctx` (draw it as regret).
+
+While relief is pending, `relief` is `null` and `relief_state` says so. The same list is also in
+`/api/v1/witness` as `curations_relief`, built from all witness points, for the Tide tab.
+
+## `GET /api/v1/event/<seq>`
+
+The content of one event, re-read from disk on request. It is never cached and never logged.
+
+```json
+{"schema": "ferry-observatory.v3", "server_version": "0.3.0", "generated_at": 1795736200.0,
+ "seq": 6288, "ts": 1795700000.0, "private": false, "type": "tool-result", "tokens": 15601.2,
+ "provenance": "measured-share", "tool": "Bash",
+ "parts": [{"kind": "tool_result", "text": "<up to 20000 chars>", "chars": 42098,
+            "truncated": true, "note": "truncated at 20000 of 42098 chars"}]}
+```
+
+- `parts[].kind` is one of `text`, `tool_input` (pretty JSON), `tool_result`, `thinking` (`text: null`,
+  note "not recoverable"), or `image` (`text: null`). A tool result can carry `is_error: true`. System
+  records carry `subtype`.
+- Tool inputs and results are cut at 20,000 chars. Other text is cut at 100,000. `truncated` and `note`
+  say so.
+- **Private**: `{"private": true, "type": "private", "content": null, "note": "private (D-01): ...", "tokens": N}`.
+  There are no `parts`.
+- 404: no such event on the live chain since the boundary (that includes attachments). 400: `seq` is
+  not an integer.
+
+## `GET /api/v1/window`
+
+What the window holds now: the **Now** tab's vessel.
+
+After a Ferry injection has reached the main chain, the window is:
+
+- the injected index as ONE layer (`ferry-index`, drawn as the bottom band "carried by Ferry: the index
+  of what was yeeted");
+- every event after the **archive cut**, which is the newest transcript record whose tool id appears in
+  Ferry's archive.
+
+Before any injection reaches the main chain, the window is every event since the compaction boundary.
+
+```json
+{"schema": "ferry-observatory.v3", "server_version": "0.3.0", "generated_at": 1795736153.0,
+ "source": {"state": "ok", "...": "..."},
+ "basis": "events after the newest transcript record whose tool id is in Ferry's archive ...",
+ "archive_cut_seq": 4858, "ferry_injection_reached_main_chain": true, "start_after_seq": 4858,
+ "latest_reading": {"t": 1795735644.9, "ctx": 563714, "seq": 6638, "model": "claude-opus-5-5"},
+ "declared_window": 1000000, "pct_of_declared_window": 0.5637,
+ "setpoints": {"trigger": 800000, "target": 600000, "source": "last proxy_start note in metrics.csv"},
+ "totals": {
+   "events_tokens_to_latest_reading": 565563.1, "harness_attachments_tokens": 22911.0,
+   "ferry_index_tokens_estimate": 22230.7, "sum_of_layers": 610704.8,
+   "residual": -46990.8, "residual_label": "...", "residual_negative": true,
+   "thinking_before_injection_tokens": 156824.2,
+   "residual_if_thinking_before_injection_dropped": 109833.4, "thinking_hypothesis": "HYPOTHESIS ...",
+   "tail_events_tokens_estimate": 1294.0, "tail_attachments_tokens_estimate": 0.0,
+   "now_estimate": 565008.0, "now_label": "latest reading + chars/2.7 for records written after it"},
+ "by_type":    {"mind-thinking": {"n": 203, "tokens": 184288.4, "share_of_latest_reading": 0.3269}},
+ "by_speaker": {"mind": {"n": 450, "tokens": 334828.2, "share_of_latest_reading": 0.594},
+                "private": {"n": 16, "tokens": 24923.6, "share_of_latest_reading": 0.0442}},
+ "layers": [
+   {"type": "ferry-index", "speaker": "ferry", "seq": null, "i": null, "tokens": 22230.7,
+    "provenance": "estimate:2.7", "private": false, "note": "carried by Ferry: the index of what was yeeted"},
+   {"i": 667, "seq": 4860, "ts": 1795650187.8, "type": "mind-thinking", "speaker": "mind",
+    "tokens": 812.0, "provenance": "measured-share", "private": false, "before_injection": true}
+ ]}
+```
+
+- `layers` are oldest first. Newest-at-top is a drawing choice. Merging small runs is the page's job.
+  Every layer carries `i`/`seq`, so a click can call `/event/<seq>`.
+- **Residual** = latest reading − sum of layers. It stands for the frame (system prompt + tool
+  definitions) plus whatever the transcript cannot see. It is **not measured**. When it is
+  **negative** (it is, today), the layers over-count. The leading hypothesis is that thinking written
+  before the injection was not carried into the full-history request. Those layers carry
+  `before_injection: true`. Draw them hatched or ghosted and label them HYPOTHESIS. Never hide a
+  negative residual.
+- `by_*` `share_of_latest_reading` is tokens divided by the latest exact reading. Shares can sum past 1
+  when the residual is negative.
+- The `private` key in `by_speaker` collects private layers, whose speaker is withheld.
+
+## `GET /api/v1/archive`
+
+Ferry's archive summary plus the pointer index. Archive bodies are never served. Gists come from
+`proxy-state.json` (Ferry's own 80-char index lines). Private lines get no gist.
+
+```json
+{"schema": "ferry-observatory.v3", "server_version": "0.3.0", "generated_at": 1795736174.8,
+ "state": "ok",
+ "files": [{"name": "archive_20261126.jsonl", "bytes": 1331173, "mtime": 1795669540.8, "lines": 594,
+            "roles": {"user": 204, "assistant": 204, "system": 186}, "private_lines": 10,
+            "archived_ts_min": 1795669540.0, "archived_ts_max": 1795669540.0, "parse_errors": 0,
+            "batches": [{"first": 1, "last": 594, "batch_chars": 1325808, "ts": "2026-11-26T05:05:40Z"}],
+            "tokens_estimate": 322827.8,
+            "by_kind": {"user:tool_result": {"n": 175, "tokens_estimate": 90000.0}}}],
+ "index": {"state": "ok", "bytes": 74383, "mtime": 1795669576.9, "compressions": 1, "original_hashes": 594,
+           "prefix_chars": 60023, "prefix_tokens_estimate": 22230.7, "unparsed_lines": 0, "error": null,
+           "source": "proxy-state.json ..."},
+ "entries": [{"file": "archive_20261126.jsonl", "line": 12, "role": "user", "gist": "<<=80 chars>",
+              "private": false, "tokens_estimate": 410.2, "in_archive": true,
+              "pointer": "archive_20261126.jsonl#L12", "fetch": "ferry-fetch 'archive_20261126.jsonl#L12'"},
+             {"file": "archive_20261126.jsonl", "line": 40, "role": "assistant", "gist": null,
+              "private": true, "tokens_estimate": 233.0, "in_archive": true, "pointer": "...", "fetch": "..."}],
+ "ranges": [{"file": "archive_20261126.jsonl", "from": 1, "to": 200, "n": 200, "pointer": "...#L1-L200",
+             "fetch": "ferry-fetch '...#L1-L200'", "private_lines": 3}],
+ "transcript": {
+   "archive_cut_seq": 4858, "basis": "...",
+   "archived":  {"n": 683, "tokens": 380753.4, "first_ts": 1789174960.9, "last_ts": 1795650156.9,
+                 "first_seq": 2895, "last_seq": 4858, "by_type": {"tool-call:Bash": {"n": 109, "tokens": 51000.0}}},
+   "in_window": {"n": 714, "tokens": 566857.1, "first_ts": 1795650187.8, "last_ts": 1795735652.7,
+                 "first_seq": 4860, "last_seq": 6649, "by_type": {}},
+   "check_tool_events_before_cut_missing_from_archive": 0, "check_tool_events_before_cut": 375}}
+```
+
+- `state` is `ok`, `not-yet-created` (Ferry has never curated), or `unreadable`. `index.state` uses the
+  same values.
+- `ranges` appear only when Ferry collapsed older index lines into `[archived] N turn(s)` ranges
+  (beyond `FERRY_INDEX_DETAIL_LINES`).
+- Archive `tokens_estimate` is the visible chars of each archived wire message divided by 2.7. It
+  excludes thinking signatures, so it is lower than Ferry's own `batch_chars`. The `transcript` side is
+  weighed by the same method as `/events`. Use `transcript.archived` against `transcript.in_window`
+  for the two bars of the Yeeted tab on one time axis.
+
+## `GET /api/v1/voice`
+
+Tier A metrics per event. They are deterministic: the same text gives the same numbers, with no LLM
+(D-09). There are four registers, and they are **never pooled** (D-06).
+
+```json
+{"schema": "ferry-observatory.v3", "server_version": "0.3.0", "generated_at": 1795736200.0,
+ "label": "HYPOTHESIS: no noise floor measured yet (D-02, D-06). Per-event readings are state, not trait.",
+ "lexicon": "voice-lex-1", "method": "...", "registers": {"mind-final": "...", "...": "..."},
+ "never_pooled": "...", "other_minds": "not shown (D-01: opt-in)",
+ "points": {
+   "mind-final": [{"i": 40, "seq": 3068, "ts": 1789180000.0, "n_words": 291, "n_sentences": 19,
+                   "valid": true, "mattr": 0.8412, "mean_sentence_len": 15.32, "question_rate": 0.0526,
+                   "hedge_density": 0.344, "booster_density": 0.687, "i_rate": 2.405, "we_rate": 0.344,
+                   "you_rate": 1.718, "modal_density": 1.031}],
+   "mind-narration": [{"i": 52, "seq": 3115, "ts": 1789181000.0, "n_words": 28, "valid": false, "...": "..."}],
+   "human-terminal": [], "human-web": []},
+ "seams": [{"kind": "shrink", "i": 443, "ts": 1791001678.3, "cycle": null},
+           {"kind": "model-change", "i": 668, "ts": 1795650120.2, "from": "claude-opus-5", "to": "claude-opus-5-5"},
+           {"kind": "curation", "i": 1208, "ts": 1795671726.4, "cycle": 1}],
+ "counts": {"mind-final": {"points": 67, "valid": 56}, "mind-narration": {"points": 106, "valid": 3}}}
+```
+
+- `i` is the same axis as `/events`, so Voice and Events line up.
+- `valid: false` means fewer than 100 words. Draw it hollow ("too short to trust"), never solid. When
+  `n_words` is 0, every metric is `null`.
+- Densities and rates are per 100 words. `question_rate` is the share of sentences ending in `?`.
+  `mean_sentence_len` is words per sentence. MATTR uses a 50-word window. Under 50 words it falls back
+  to plain TTR, and such a point is invalid anyway.
+- Before counting, the text drops fenced code, inline code, URLs/emails and `<tags>`. For `human-web`,
+  only the text after the web-bridge marker is used. Word lists are in `server.py` under
+  `VOICE_LEXICON_VERSION`. If they change, the version changes.
+- Seams: `curation` is a Ferry injection reaching the main chain (D-08). `model-change` is D-07.
+  `shrink` is a main-chain drop with no curation before it. Draw all three through both lanes.
+- Private events never get metrics. Other minds are not shown.
+
+## v0.2 endpoints (unchanged shape)
+
+`/api/v1/meta`, `/api/v1/series`, `/api/v1/witness`: see `README.md`. Two additions:
+
+- `server_version` on every response;
+- `witness.curations_relief`: the same shape as `events.curations`, built from the witness's main-loop
+  points.
+
+The Tide and Ferry tabs use these.
+
+---
+
+## v0.3.1 additions (integration, 2026-11-27)
+
+All additive. The schema strings are unchanged; `server_version` is `0.3.1`. Each one answers a "needs"
+item from a tab builder's report.
+
+| where | field | what it is | asked for by |
+|---|---|---|---|
+| `/events` | `events[].gap_before_s` | seconds since the previous event started (`null` on the first). A gap over `definitions.gap_seam_s` (600 s, the spec's 10 min) is drawn as a seam. | Events, Voice |
+| `/events` | `?fields=a,b,c` | return only these fields per event (`i` always included); the response says `fields`. Names must match `[a-z_]{1,32}`. | Voice |
+| `/window` | `layers[].chars`, `layers[].dur_s` | the event's weighed characters (`null` when private) and its duration, so a tooltip needs no second call | Now |
+| `/archive` | `entries[].seq`, `entries[].ts` | the transcript record the archive line came from, matched by tool id and role (assistant `tool_use` id, user `tool_result` id). Plain-text lines carry no tool id, so they stay `null`: today 350 of 594 match. `entries_matched_to_transcript` counts them. | Yeeted |
+| `/archive` | `ranges[].tokens_estimate` | characters ÷ 2.7 over the range's lines; `null` if any line of the range is missing from the archive file | Yeeted |
+| `/witness` | `compactions[]` | `{t}` for each `compact_boundary` system record (main chain only). Timestamps only: the line is decoded, the timestamp copied, the rest dropped. | Tide |
+| `/witness` | `shrinks[]`, `shrinks_rule` | every main-chain drop: consecutive same-model readings, the later below 75% of the earlier and at least 20,000 lower. `{t, t_prev, from, to, kind}`, `kind` = `curation` (it is a curation's relief reading), `compaction` (a boundary falls between the two readings) or `unexplained`. | Tide |
+| `/voice` | `axis` | `{n_events, i0, i1, t0, t1, gap_seam_s, gaps:[{i, gap_s, ts}]}`: the event axis and its seams, so Voice draws without `/events` | Voice |
+
+Declined, with the reason:
+
+- **The injected index text for a Ferry candle** (`/event?id=ferry-N`). The index carries Ferry's one-line
+  note for every archived line, including the private (D-01) ones, which `/archive` withholds. Serving it
+  raw would leak those notes. The Events tab's Ferry candle links to the Yeeted tab, which shows the notes
+  with private ones withheld.
+- **Per-interval attachment positions in `/window`.** Attachments stay one total ("spread through, not
+  listed"). Placing them would need one layer per attachment record; not needed for any question the spec asks.
+
+
+---
+
+## v0.4 additions (foundation, 2026-11-28)
+
+`server_version` is `0.4.0`; the schema strings are unchanged. Additive, except the id rename above.
+
+### Names and identity are config
+
+| flag | env | default (= the value v0.3 hardcoded) | what it sets |
+|---|---|---|---|
+| `--mind` | `FERRY_UI_MIND` | the unix user (`Zara-c207`) | the mind's full name |
+| `--mind-label` | `FERRY_UI_MIND_LABEL` | `--mind` without a trailing `-xxxx` (`Zara`) | the short name in labels |
+| `--glyph` | `FERRY_UI_GLYPH` | from `--profile` | the mind's mark |
+| `--color` | `FERRY_UI_COLOR` | from `--profile` | the mark's colour; only `#rgb` / `#rrggbb` is served |
+| `--profile` | `FERRY_UI_PROFILE` | `~/.claude-mirror/profile.json` (`''` = none) | the web mirror's `{glyph, color}` |
+| `--human` | `FERRY_UI_HUMAN` | `human` | the human's name |
+| `--web-mark` | `FERRY_UI_WEB_MARK` | empty (off) | marks a peer message as the human's (`human-web`) |
+| `--human-match` | `FERRY_UI_HUMAN_MATCH` | empty (off) | a doorbell whose `from=` contains it is the human's |
+
+A flag beats its env variable; both beat the default. With nothing set, classification is exactly v0.3's.
+
+### `/api/v1/meta`: `identity`, `context`, `type_aliases`
+
+```json
+{"identity": {"mind": "Zara-c207", "mind_label": "Zara", "glyph": "✳", "color": "#05336b",
+              "glyph_source": "profile", "color_source": "profile", "human": "Lupo",
+              "web_mark": "[Lupo@web via web-bridge]", "human_match": "lupo",
+              "profile": {"path": "/…/.claude-mirror/profile.json", "state": "ok"}},
+ "context": {"state": "ok", "t": 1795905553.2, "ctx": 698879, "seq": 7271, "model": "claude-opus-5-5",
+             "basis": "latest exact main-chain reading in the transcript (input + cache_creation + cache_read)"},
+ "type_aliases": {"user-lupo-terminal": "human-terminal", "zara": "mind", "…": "…"}}
+```
+
+- `identity.profile.state`: `ok` · `absent` · `unreadable` (with `error`, the exception type) ·
+  `not_configured`. An absent profile is a state, not a fault: glyph and colour are then `null` and the
+  page shows the name's initial.
+- `context` is the number `/events` and `/window` call `latest_reading`, from the cached derivation (no
+  extra parse). `state` is `not_configured` without `--transcript`, otherwise the transcript's state or
+  `no_reading`. The title-bar battery and the live favicon read it. A v0.3 server has no `context`; the
+  page then asks `/api/v1/events?after_i=999999999&fields=i` for its `latest_reading` (a tiny response).

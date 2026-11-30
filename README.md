@@ -131,11 +131,15 @@ The installer registers the plugin and starts the proxy through the
 SessionStart hook. The hook reuses a proxy of this user already on the port, or
 starts one and **verifies its own process holds the port** before pointing
 `ANTHROPIC_BASE_URL` at it; if not, it fails loudly and takes back only a base
-URL Ferry wrote. Start a new Claude Code session afterwards. Requires Python
+URL Ferry wrote. No restart is needed: current Claude Code re-reads `settings.json`
+live, so the next request goes through Ferry. Requires Python
 3.7+ (pure stdlib).
 
-**Rollback:** remove Ferry's `ANTHROPIC_BASE_URL` from `settings.json` (or run
-`uninstall.sh`), restart the session. See `docs/RUNBOOK.md`.
+**Rollback:** run `uninstall.sh` (or `uninstall.ps1`): it *replaces* Ferry's
+`ANTHROPIC_BASE_URL` with your real route, and the next request goes direct, no restart.
+**Never delete the key by hand:** a running session ignores a deleted key and keeps
+sending to the dead port (measured: 14 h of ECONNREFUSED, 2026-11-26).
+**The emergency off-switch for Ferry is to SET ANTHROPIC_BASE_URL to https://api.anthropic.com (or your real upstream). Never DELETE it: a running session ignores a deleted key and keeps sending to the dead port.** See `docs/RUNBOOK.md`.
 
 ### Windows
 
@@ -147,8 +151,9 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 # then run the canary command install.ps1 prints, once
 ```
 
-Same design, same `hooks/ferry_config.py`; needs Python 3.8+. **Ported, untested
-on a Windows machine as of 2026-11-03.**
+Same design, same `hooks/ferry_config.py`; needs Python 3.8+. **Ported; was untested
+on a Windows machine as of 2026-11-03.** First real Windows install: 2026-11-25
+(three `install.ps1` fixes; see git log).
 
 ## How Compression Works
 

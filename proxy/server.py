@@ -15,6 +15,12 @@ Pure stdlib — no external dependencies needed.
 import hashlib
 import json
 import os
+
+# PRIVACY: everything this proxy writes -- the verbatim archive, proxy-state.json
+# (carry + gists), metrics, the debug log -- is the mind's own session. With the
+# box's default umask 0002 under a 0755 home it was readable by EVERY local user
+# (Zara, 2026-11-26). Owner-only for all files and dirs this process creates.
+os.umask(0o077)
 from collections import OrderedDict
 import sys
 import logging
@@ -93,6 +99,23 @@ def _log_filename():
 
 
 _log_path = _log_filename()
+# umask covers NEW files; an existing log keeps its old mode (0664 under the box
+# default). It can hold message content, so make it owner-only too.
+# POSIX only: Windows Python has no os.getuid, and the proxy died AT IMPORT
+# there (Lodestone/Lantern, 2026-11-26 -- a mind lost its route for hours).
+# Windows privacy is the user profile's ACL, not mode bits.
+_POSIX_UID = os.getuid() if hasattr(os, "getuid") else None
+# Every Ferry debug log in this dir, not only the current one: old test-run logs
+# (rolling-context-debug-tmp*.log) were found 0644 on Den (Forge, 2026-11-29).
+import glob as _glob
+for _lp in set([_log_path] + _glob.glob(os.path.join(os.path.dirname(_log_path),
+                                                     "rolling-context-debug*.log*"))):
+    try:
+        if (_POSIX_UID is not None and not os.path.islink(_lp)
+                and os.stat(_lp).st_uid == _POSIX_UID and os.stat(_lp).st_mode & 0o077):
+            os.chmod(_lp, 0o600)
+    except OSError:
+        pass
 # encoding is explicit: without it Windows falls back to cp1252 and the em
 # dashes in these log messages land as mojibake.
 _log_handler = FlushFileHandler(_log_path, mode="a", encoding="utf-8",
@@ -819,6 +842,19 @@ _ferry_data = os.environ.get("FERRY_DATA") or os.path.join(
 _persist_path = os.path.join(_ferry_data, "proxy-state.json") if _ferry_curation else None
 if _persist_path:
     os.makedirs(_ferry_data, exist_ok=True)
+    # Tighten a data dir an earlier Ferry created world-readable. The dir is the
+    # gate: 0700 here keeps every file under it private, old modes or not.
+    # ...and every file already under it (metrics.csv, proxy-state.json, the
+    # archive): umask cannot touch existing files (Forge, 2026-11-26).
+    _uid = _POSIX_UID
+    for _root, _dirs, _files in ([] if _uid is None else os.walk(_ferry_data)):
+        for _name, _mode in [(_root, 0o700)] + [(os.path.join(_root, f), 0o600) for f in _files]:
+            try:
+                _st = os.lstat(_name)
+                if _st.st_uid == _uid and not os.path.islink(_name) and _st.st_mode & 0o077:
+                    os.chmod(_name, _mode)
+            except OSError:
+                pass
 store = CompressionStore(persist_path=_persist_path)
 
 # Ferry metrics: None in default mode, and every call site is guarded — the
@@ -843,6 +879,94 @@ def _metrics_off_reason():
 # set FERRY_WINDOW to record it (blank otherwise — a guessed window would
 # turn every "% of context used" chart into fiction).
 _window = os.environ.get("FERRY_WINDOW") or None
+DEBUG_ENDPOINTS = os.environ.get("FERRY_DEBUG_ENDPOINTS") == "1"
+
+# ---------------------------------------------------------------------------
+# F13 -- ANY 400 ON A FULL-HISTORY TURN: CURATE NOW AND RETRY ONCE; A SECOND
+# 400 RAISES AN ALARM. (Zara, 2026-11-30: after a reattach the stored curation
+# no longer matched, the raw 1,386-message history went out, Anthropic said 400,
+# and since a 400 carries no token count the trigger could never fire again --
+# a deadlock. Lupo's design: do not parse the wording, which can change and
+# differs per provider; curating early is Ferry's normal, lossless operation.)
+# The alarm needs nothing but this mind's disk: ~/ferry-data/status.json,
+# /health "alarm", and an "alarm" metrics row -- not HACS, which may be dead.
+_alarm = None
+
+
+def _estimate_tokens_from_400(body_bytes, total_chars):
+    """N from 'N tokens > M' if the error says so (any provider wording that
+    contains it), else a CONSERVATIVE chars estimate: 2.5 chars/token (lower
+    than any ratio measured on a real mind, 2.6-2.8), so the cut is not short."""
+    try:
+        m = re.search(r"(\d[\d,]{3,})\s*tokens?\s*>\s*(\d[\d,]{3,})",
+                      body_bytes.decode("utf-8", "replace"))
+        if m:
+            return int(m.group(1).replace(",", "")), "from the error"
+    except Exception:
+        pass
+    return int(total_chars / 2.5), "estimated at 2.5 chars/token"
+
+
+def _write_status(state):
+    """~/ferry-data/status.json -- the place a human or the Observatory looks.
+    Never raises; failing to write the alarm must not break the request."""
+    if not _ferry_curation:
+        return
+    try:
+        tmp = os.path.join(_ferry_data, "status.json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2)
+            f.write("\n")
+        os.replace(tmp, os.path.join(_ferry_data, "status.json"))
+    except Exception as e:
+        log.error(f"[FERRY] could not write status.json: {e}")
+
+
+def _raise_alarm(why, **detail):
+    global _alarm
+    _alarm = dict(alarm=why, at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **detail)
+    log.error(f"[FERRY] ALARM: {why} {detail}")
+    _write_status({"ok": False, **_alarm})
+    if _metrics:
+        _metrics.row("alarm", note=f"{why}; " + "; ".join(f"{k}={v}" for k, v in detail.items()))
+
+
+def _clear_alarm():
+    global _alarm
+    if _alarm is not None:
+        log.info(f"[FERRY] alarm cleared (was: {_alarm.get('alarm')})")
+        _write_status({"ok": True, "cleared": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                       "previous_alarm": _alarm})
+        _alarm = None
+# F3: the largest tool set seen per session. The main loop carries the full set;
+# side calls (titles, post-turn calls) carry fewer or none (measured on Crossing,
+# 2026-11-29: main 187 tools streaming; side 0 tools, not streaming). A subagent
+# with the IDENTICAL tool set would read as main -- a known limit, not a claim.
+_session_tools = {}
+
+
+def classify_stream(agent_id, n_tools, streaming, session_id, model):
+    """-> (stream label, delta-chain key). F3.
+
+    A SUBAGENT says so: its requests carry x-claude-code-agent-id, the main
+    loop's do not (measured 2026-11-29, Claude Code 2.1.285: a probe subagent
+    sent it; 1,230-message main-loop requests did not). Decisive, and
+    independent of tool sets -- Zara's workflows are 74% of her rows and may
+    carry the main loop's tools. Each agent gets its own chain.
+    Without it: "main" = the session's largest tool set AND streaming; "side"
+    = fewer/no tools or not streaming (titles, post-turn calls)."""
+    # A subagent has side calls too (Forge, Den: 0- and 1-tool requests carry
+    # the agent id), so the main/side rule applies INSIDE each agent as well --
+    # one chain per agent would mix them, the poisoning F3 exists to stop.
+    owner = f"agent:{agent_id}" if agent_id else session_id
+    top = _session_tools.get(owner, 0)
+    if n_tools > top:
+        _session_tools[owner] = top = n_tools
+    kind = "main" if (n_tools and n_tools == top and streaming) else "side"
+    shape = f"{model}/{n_tools}t/{'s' if streaming else 'n'}"
+    if agent_id:
+        return f"agent:{agent_id[:12]}:{kind}", f"agent:{agent_id}|{shape}"
+    return kind, shape
 if _metrics and store.compressions:
     # Restored state, not a cold boot: the pointer index survived, so the
     # token curve continues rather than starting over.
@@ -967,6 +1091,13 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
             # Nothing worth compressing — don't leave an empty entry behind
             store.remove(entry)
             return
+        # F2: the PLANNED landing, as a metrics row (the UI reads metrics.csv,
+        # never the debug log, which can hold content -- Zara, 2026-11-26). The
+        # ACTUAL landing is the next injected request's context_tokens.
+        _plan = getattr(compressor, "planned_landing", None)
+        if _metrics and _plan:
+            _metrics.row("plan", context_tokens=real_token_count,
+                         note=f"planned_landing={_plan}; target={TARGET_TOKENS}")
         # compressed = [summary, ack] + recent_verbatim
         # Prefix = ONLY [summary, ack] — verbatim messages come from the
         # original request during injection, so including them in the prefix
@@ -1089,7 +1220,19 @@ class ProxyHandler(BaseHTTPRequestHandler):
         if normalized_path == "/health":
             self._handle_health()
         elif normalized_path == "/debug/compressions":
-            self._handle_debug_compressions()
+            # Returns the full curated prefix (carry + verbatim gists). A loopback
+            # port has no uid boundary, so this was readable by any local user.
+            # Off unless FERRY_DEBUG_ENDPOINTS=1 (Zara, 2026-11-26). Answered
+            # HERE either way -- never forwarded upstream.
+            if DEBUG_ENDPOINTS:
+                self._handle_debug_compressions()
+            else:
+                msg = b"disabled (set FERRY_DEBUG_ENDPOINTS=1)\n"
+                self.send_response(404)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(msg)))
+                self.end_headers()
+                self.wfile.write(msg)
         elif normalized_path == "/lean/status":
             self._handle_lean_status()
         else:
@@ -1185,6 +1328,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             "stored_compressions": len(store.compressions),
             "active_compressions": active,
             "curation_locked_out": _convergence["locked_out"],
+            "alarm": _alarm,
             "lockout_note": _convergence.get("lockout_note"),
         }
         body = json.dumps(data).encode()
@@ -1230,6 +1374,18 @@ class ProxyHandler(BaseHTTPRequestHandler):
             f"[MSG] model={model} stream={is_streaming} "
             f"messages={len(messages)} chars={msg_chars:,} "
             f"session={session_id[:8] or '(none)'}"
+        )
+        # Which stream is this? (2026-11-26: on one mind the 1-2 message requests
+        # grew with the turns and the full-history ones did not -- the reverse of
+        # another mind on the same Claude Code.) anthropic-beta and the
+        # x-claude-code-* names carry no secret; log them so streams can be told
+        # apart by measurement. Auth headers are never logged.
+        log.info(
+            f"[STREAM] path={self.path} beta={self.headers.get('anthropic-beta', '')} "
+            f"cc_headers={sorted(k.lower() for k in self.headers.keys() if k.lower().startswith(('x-claude', 'x-stainless-helper', 'anthropic-')) and k.lower() != 'anthropic-beta')} "
+            f"first_role={(messages[0].get('role') if messages else '-')} "
+            f"system_chars={len(json.dumps(payload.get('system', '')))} "
+            f"tools={len(payload.get('tools') or [])}"
         )
 
         # /rolling-context:off — resolved fresh per request so the toggle is
@@ -1348,6 +1504,73 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
             log.info(f"[MSG] Upstream response: {resp.status} {resp.reason}")
             _upstream_status = resp.status
+
+            if (resp.status == 400 and not disabled and _ferry_curation
+                    and _is_turn_path(self.path) and len(messages) >= 6):
+                first_body = resp.read()
+                conn.close()
+                est, est_src = _estimate_tokens_from_400(first_body, msg_chars)
+                log.warning(f"[FERRY] upstream 400 on a full-history turn ({len(messages)} "
+                            f"messages, ~{est:,} tokens {est_src}); curating NOW and retrying once")
+                retry = None
+                try:
+                    entry = store.add()
+                    _do_background_compression(entry, messages, auth_headers,
+                                               real_token_count=est, payload=payload)
+                    if entry.get("pending") is not None:
+                        entry["prefix"], entry["original_hashes"] = entry["pending"], entry["pending_hashes"]
+                        entry["pending"] = entry["pending_hashes"] = None
+                        store.persist()
+                        _convergence["awaiting"] = True
+                        _hysteresis_note_cycle(est, time.monotonic())
+                        m2, end2 = store.find_match(msg_hashes, messages)
+                        if m2 is not None and end2 > 0:
+                            for msg in m2["prefix"]:
+                                c = msg.get("content", "")
+                                if isinstance(c, list):
+                                    for b in c:
+                                        if isinstance(b, dict):
+                                            b.pop("cache_control", None)
+                            retry = _validate_tool_pairs(m2["prefix"] + messages[end2:])
+                            if compressor._count_chars(retry) >= msg_chars:
+                                retry = None   # nothing evicted: not a size problem,
+                                               # and an identical resend helps nobody
+                    else:
+                        store.remove(entry)
+                except Exception as e:
+                    log.error(f"[FERRY] emergency curation failed: {e}", exc_info=True)
+                if retry is None:
+                    _raise_alarm("upstream 400 and curation could not shrink this request "
+                                 "(not a size problem, or nothing evictable)",
+                                 messages=len(messages), chars=msg_chars, tokens=est)
+                    self.send_response(400)
+                    for key, value in resp.getheaders():
+                        if key.lower() not in ("connection", "transfer-encoding", "content-length"):
+                            self.send_header(key, value)
+                    self.send_header("Content-Length", str(len(first_body)))
+                    self.end_headers()
+                    self.wfile.write(first_body)
+                    return
+                payload["messages"] = retry
+                current_messages = retry
+                injected = True
+                body = json.dumps(payload).encode()
+                headers = _forward_headers(req_headers, body, strip_encoding=True)
+                log.warning(f"[FERRY] retrying curated: {len(messages)} -> {len(retry)} messages "
+                            f"({len(body):,} bytes)")
+                conn = _upstream_conn()
+                conn.request("POST", upstream_full_path, body=body, headers=headers)
+                resp = conn.getresponse()
+                _upstream_status = resp.status
+                log.info(f"[MSG] Upstream response (curated retry): {resp.status} {resp.reason}")
+                if resp.status == 400:
+                    _raise_alarm("upstream 400 TWICE: once raw, once curated -- needs a human",
+                                 messages=len(messages), retried_messages=len(retry),
+                                 chars=msg_chars, tokens=est)
+                elif resp.status == 200:
+                    _clear_alarm()
+            elif resp.status == 200 and _alarm is not None and _is_turn_path(self.path):
+                _clear_alarm()
 
             self.send_response(resp.status)
             resp_headers = resp.getheaders()
@@ -1525,11 +1748,17 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 # the same fix: record it, never as a conversation turn.
                 _status = locals().get("_upstream_status")
                 if _status is not None and _status != 200:
-                    _metrics.row("error", model=model, window=_window,
+                    _metrics.row("error", session=session_id, model=model, window=_window,
                                  note=f"upstream {_status}; not a turn; "
+                                      f"path={urlparse(self.path).path}; "
+                                      f"messages={len(messages)}; "
                                       + ", ".join(marks))
                 elif _is_turn_path(self.path):
+                    _stream, _skey = classify_stream(
+                        self.headers.get("x-claude-code-agent-id") or "",
+                        len(payload.get("tools") or []), is_streaming, session_id, model)
                     _metrics.row("request", session=session_id,
+                                 stream_key=_skey, stream=_stream,
                                  context_tokens=total_input or None,
                                  model=model, window=_window,
                                  note=", ".join(marks))
@@ -1580,7 +1809,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 _now = time.monotonic()
                 _gate_ok, _gate_why = _hysteresis_gate(total_input, _now, log)
                 if already_compressing:
-                    pass
+                    log.info(f"[MSG] {total_input:,} over trigger but HOLDING -- "
+                             f"a compression is already running")
+                    _note_gate("held: compression already running", total_input,
+                               model=model, window=_window)
                 elif not _gate_ok:
                     # Not an error and not a defect — this is the system
                     # declining to do useless work. INFO, and say WHY, because
@@ -1615,6 +1847,26 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     )
                     t.start()
                     entry["thread"] = t
+
+            # The one remaining SILENT way past the trigger (production, Zara,
+            # 2026-11-26: 802k, no curation, no log line, no gate row). Every
+            # "over trigger and did nothing" must say why.
+            _pending = any(e.get("prefix") is not None for e in store.compressions)
+            if (not disabled and total_input > TRIGGER_TOKENS
+                    and len(current_messages) < 6 and _pending):
+                # Expected: a curated prefix is stored and takes effect at the
+                # next FULL-history request. Newer Claude Code sends 1-2 message
+                # requests within a turn (Zara, 2026-11-26), so this would
+                # otherwise warn on every in-turn step.
+                log.debug(f"[MSG] {total_input:,} over trigger, {len(current_messages)} "
+                          f"message(s): curation pending at the next full request")
+            elif (not disabled and total_input > TRIGGER_TOKENS
+                    and len(current_messages) < 6):
+                log.warning(f"[MSG] {total_input:,} over trigger but NOT curating -- "
+                            f"only {len(current_messages)} message(s) in the request "
+                            f"(minimum 6): the bulk is in too few messages to evict")
+                _note_gate(f"skipped: only {len(current_messages)} messages (min 6)",
+                           total_input, model=model, window=_window)
 
         except Exception as e:
             log.error(f"[MSG] Upstream error: {e}", exc_info=True)

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+umask 077   # anything this writes into ferry-data / the config dir: owner-only
 # Ensure THIS mind's Ferry proxy is running, on THIS mind's port, AS THIS USER.
 # Claude Code's SessionStart hook runs it; install.sh runs it too. Pure stdlib.
 #
@@ -109,6 +110,8 @@ for _ in $(seq 60); do
     if $CONF holds-port "$PID" "$PORT"; then
         echo "$PID" > "$PIDFILE"
         log "Proxy started with PID $PID, verified on port $PORT"
+        # Which code is serving, for bin/ferry-restart's rollback (F10).
+        git -C "$SCRIPT_DIR/.." rev-parse HEAD > "$FERRY_DATA/started-commit" 2>/dev/null || true
         point_settings
         exit 0
     fi

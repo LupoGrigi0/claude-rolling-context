@@ -59,6 +59,7 @@ FIELDS = {
     "port": "ROLLING_CONTEXT_PORT",
     "data_dir": "FERRY_DATA",
     "upstream": "ROLLING_CONTEXT_UPSTREAM",
+    "alert_to": "FERRY_ALERT_TO",           # a HUMAN steward for watchdog alerts
     "trigger": "ROLLING_CONTEXT_TRIGGER",   # curate when context passes this (tokens)
     "target": "ROLLING_CONTEXT_TARGET",     # ...down to about this
 }
@@ -409,9 +410,23 @@ def _withdraw(env):
         if restore:
             env["ANTHROPIC_BASE_URL"] = restore
             print(f"Restored ANTHROPIC_BASE_URL to {restore}")
+        elif current == DEFAULT_UPSTREAM:
+            # Already the explicit Anthropic route a previous withdraw wrote. LEAVE
+            # it: withdraw is idempotent and never deletes. A failed restart
+            # withdraws twice in milliseconds; if the settings watcher coalesces
+            # SET-then-DELETE, the session sees only the deletion, ignores it, and
+            # stays on the dead port (Forge, Den drill T5, 2026-11-27). An
+            # explicit api.anthropic.com is equivalent to no key.
+            print(f"ANTHROPIC_BASE_URL already {DEFAULT_UPSTREAM} (direct); left as is")
         else:
-            del env["ANTHROPIC_BASE_URL"]
-            print("Removed ANTHROPIC_BASE_URL")
+            # NEVER delete a pointer at Ferry's port: a RUNNING Claude Code ignores
+            # a deleted key and keeps sending to the dead port (Lantern: 14 hours of
+            # ECONNREFUSED; reproduced on Crossing 2026-11-26 -- delete ignored, a
+            # CHANGED value picked up within seconds). Write the real route instead,
+            # marked as ours so a later install re-points it and uninstall clears it.
+            env["ANTHROPIC_BASE_URL"] = DEFAULT_UPSTREAM
+            env[MARK] = DEFAULT_UPSTREAM
+            print(f"Set ANTHROPIC_BASE_URL to {DEFAULT_UPSTREAM} (direct; takes effect in a running session)")
     elif current:
         print(f"Left ANTHROPIC_BASE_URL={current} (Ferry did not write it)")
 

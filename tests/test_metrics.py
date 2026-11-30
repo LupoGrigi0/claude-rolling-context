@@ -23,6 +23,7 @@ import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+from _isolate import home_env, home_keys  # HOME alone is not isolation on Windows
 sys.path.insert(0, str(REPO / "proxy"))
 
 # Keep the suite OUT of the production debug log: importing server.py installs
@@ -31,7 +32,7 @@ sys.path.insert(0, str(REPO / "proxy"))
 # of them were sitting above a genuine strike on 2026-08-28.
 # Set BEFORE the proxy modules are imported -- the handler is installed at
 # import time, so doing this afterwards would be far too late.
-os.environ.setdefault("ROLLING_CONTEXT_LOG", "/tmp/.ferry-test-debug.log")
+os.environ.setdefault("ROLLING_CONTEXT_LOG", __import__("os").path.join(__import__("tempfile").gettempdir(), ".ferry-test-debug.log"))
 
 import metrics  # noqa: E402
 from metrics import (EVENTS, HEADER, HEADER_LINE, ArchiveTotals,  # noqa: E402
@@ -49,7 +50,7 @@ from metrics import (EVENTS, HEADER, HEADER_LINE, ArchiveTotals,  # noqa: E402
 # Adjacency to ts_iso is a preference; not breaking them is not.
 CONTRACT_HEADER = ("ts_iso,event,cycle,context_tokens,tokens_in,tokens_evicted,"
                    "archive_lines,archive_bytes,carry_chars,model,window,note,"
-                   "seq")
+                   "seq,session,stream")   # session/stream appended 2026-11-29 (F3)
 
 passed = failed = 0
 
@@ -92,6 +93,12 @@ check("the contract events are the ones the module knows",
                       # positive trace a correct hold and a broken trigger
                       # are the same absence on the graph.
                       "gate",
+                      # "plan": the PLANNED landing of a curation (F2), set
+                      # against the next injected request's actual landing.
+                      "plan",
+                      # "alarm": Ferry needs a human (F13: a 400 twice, or a
+                      # 400 it could not curate). Also in status.json + /health.
+                      "alarm",
                       # "alive": a pulse on a timer, independent of traffic.
                       # Added 2026-09-04. ferry's trace held 10,944 request
                       # rows and ELEVEN probe rows, with its 7.6h and 3.2h
@@ -233,8 +240,11 @@ check("session B's delta ignores session A entirely",
       s[3]["tokens_in"] == "1000", s[3])
 check("no session's row was fabricated as 0",
       all(r["tokens_in"] != "0" for r in s), s)
-check("session id is NOT written into the CSV (it is not a column)",
-      all("sess-" not in ",".join(row) for row in read_rows(p3s)), read_rows(p3s))
+# Changed 2026-11-29 (F3, Zara): the session id IS a column now -- the UI must
+# tell streams apart. The August rule recorded an implementation, not a safety
+# property; ids are opaque and the file is owner-only.
+check("session id is written into its own column (F3)",
+      any("sess-A" in ",".join(row) for row in read_rows(p3s)), read_rows(p3s))
 ws.row("probe", note="non-turn POST /v1/messages/count_tokens")
 ws.row("request", session="sess-A", context_tokens=104500)
 s2 = [dict(zip(HEADER, row)) for row in read_rows(p3s)[1:]]
@@ -434,7 +444,7 @@ check("internal state was pruned, not just the sum",
 # ── gating: default upstream mode writes nothing ────────────────────────
 print("\nmode gating (upstream parity):")
 saved_env = {k: os.environ.get(k) for k in ("ROLLING_CONTEXT_CURATION",
-                                            "FERRY_DATA", "HOME")}
+                                            "FERRY_DATA", *home_keys())}
 gate_dir = tmp / "gate"
 os.environ.pop("ROLLING_CONTEXT_CURATION", None)
 os.environ["FERRY_DATA"] = str(gate_dir)
@@ -460,7 +470,7 @@ check("enabled -> no disabled reason to print",
 # turning them off left the one config a first-time user runs uninstrumented.
 fake_home = tmp / "home"
 fake_home.mkdir()
-os.environ["HOME"] = str(fake_home)
+os.environ.update(home_env(fake_home))
 os.environ.pop("FERRY_DATA", None)
 check("curation on, FERRY_DATA unset -> metrics still enabled",
       metrics_enabled())
@@ -483,16 +493,26 @@ check("an un-normalized path does not get a second writer",
       all(get_writer(s) is gh for s in spellings),
       [(s, get_writer(s).path) for s in spellings if get_writer(s) is not gh])
 link = tmp / "linked-data"
-os.symlink(fake_home / "ferry-data", link)
-check("a symlinked spelling of the same file shares the writer too",
-      get_writer(str(link)) is gh, get_writer(str(link)).path)
+try:
+    os.symlink(fake_home / "ferry-data", link)
+except OSError as e:
+    # Windows without Developer Mode / admin: WinError 1314, this box cannot create
+    # a symlink at all. The property is then UNMEASURED -- a FAIL, never a pass --
+    # but it must not abort the suite and take every later check's verdict with it.
+    check("a symlinked spelling of the same file shares the writer too "
+          "[COULD NOT MEASURE: this box cannot create a symlink]", False,
+          f"{type(e).__name__}: {e}")
+else:
+    check("a symlinked spelling of the same file shares the writer too",
+          get_writer(str(link)) is gh, get_writer(str(link)).path)
 
 # HOME is restored right here: the end-to-end block below resolves FERRY_CORE
 # through ~, and a fake home would send it looking for a core that isn't there.
-if saved_env["HOME"] is None:
-    os.environ.pop("HOME", None)
-else:
-    os.environ["HOME"] = saved_env["HOME"]
+for _k in home_keys():
+    if saved_env[_k] is None:
+        os.environ.pop(_k, None)
+    else:
+        os.environ[_k] = saved_env[_k]
 
 # ── cycle numbering survives a restart ──────────────────────────────────
 print("\ncycle numbering:")

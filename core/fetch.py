@@ -42,6 +42,9 @@ METRICS_HEADER = [
     # blank ("no seq"), never 0. Added when core/ moved into the repo
     # (2026-11-03) and this test could finally run against the real header.
     "seq",
+    # F3 (2026-11-29): appended after seq, like seq. A fetch row leaves them
+    # blank -- it is a command, not a request on a stream.
+    "session", "stream",
 ]
 
 POINTER_RE = re.compile(
@@ -120,7 +123,7 @@ def _log_fetch(data_dir, pointer, turn_count):
             w.writerow([time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                         "fetch", "", "", "", "", "", "", "", "", "",
                         f"{pointer}, turns={turn_count}, by={_whoami()}",
-                        ""])  # seq: blank (proxy-only), never 0
+                        "", "", ""])  # seq, session, stream: blank, never 0
             f.flush()
     except Exception as e:
         # NEVER FATAL — but never SILENT either.

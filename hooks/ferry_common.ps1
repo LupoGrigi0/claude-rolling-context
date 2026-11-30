@@ -42,13 +42,13 @@ function Initialize-FerryPython {
         $eap = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
         try {
-            # Collect FIRST, then take line 1. Piping a native command into
-            # `Select-Object -First 1` stops the pipeline early, and on Windows
-            # PowerShell 5.1 $LASTEXITCODE then reads -1 though Python exited 0
-            # (measured on lupos-lap, 2026-11-23: no Python was ever "found").
-            $out = & $exe @pre -c $probe 2>$null
+            # Collect ALL output, THEN take the first line. Piping a native
+            # command into Select-Object -First 1 stops the pipeline early and
+            # kills it: on Windows PowerShell 5.1 $LASTEXITCODE is then -1, and
+            # a good Python was refused (measured on greywolf, 2026-11-25).
+            $out = @(& $exe @pre -c $probe 2>$null)
             $code = $LASTEXITCODE
-            $real = @($out)[0]
+            $real = $out | Select-Object -First 1
         } catch {
             $real = $null; $code = 1
         } finally {

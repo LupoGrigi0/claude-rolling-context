@@ -20,6 +20,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
+from _isolate import home_env  # HOME alone is not isolation on Windows
 CANARY = REPO / "tools" / "ferry-canary"
 FORBIDDEN = [(5588, 5588), (5610, 5613), (21000, 21005), (21097, 21097),
              (21099, 21099), (22000, 22999)]
@@ -66,7 +67,8 @@ os.makedirs(os.path.join(home, ".claude"))
 for k in ("ROLLING_CONTEXT_CURATION", "FERRY_UPSTREAM_KEY", "FERRY_UPSTREAM_KEY_FILE",
           "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR"):
     os.environ.pop(k, None)
-os.environ.update(HOME=home, FERRY_DATA=data, ROLLING_CONTEXT_PORT="5799",
+os.environ.update(home_env(home))
+os.environ.update(FERRY_DATA=data, ROLLING_CONTEXT_PORT="5799",
                   ROLLING_CONTEXT_UPSTREAM=f"http://127.0.0.1:{stub_port}",
                   ROLLING_CONTEXT_LOG=os.path.join(work, "debug.log"))
 
@@ -129,7 +131,7 @@ try:
 
     Stub.status = 503
     code, out = canary("--port", str(proxy_port), "--data", data)
-    check("upstream 5xx -> exit 1", code, 1)
+    check("upstream 5xx -> exit 4 (UPSTREAM-DOWN, not a Ferry fault)", code, 4)
     Stub.status = 401
 
     # Upstream gone entirely: the proxy answers 502 itself.
@@ -137,7 +139,7 @@ try:
     srv._parsed_upstream = srv.urlparse(f"http://127.0.0.1:{free_closed_port()}")
     code, out = canary("--port", str(proxy_port), "--data", data)
     srv._parsed_upstream = saved
-    check("upstream unreachable -> exit 1", code, 1)
+    check("upstream unreachable -> exit 4 (UPSTREAM-DOWN, not a Ferry fault)", code, 4)
     check("upstream unreachable -> 'HTTP 502'", "HTTP 502" in out, True)
 
     # COULD-NOT-LOOK: no flags, and no ~/preferences.json declares a port.

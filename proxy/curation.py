@@ -507,7 +507,10 @@ class FerryCurationProducer:
                        context_tokens=at_tokens,
                        tokens_evicted=batch_chars // 4,
                        carry_chars=len(carry or ""),
-                       note=f"estimate:chars/4, turns={len(evicted)}"
+                       # names the COLUMN it qualifies: tokens_evicted is chars/4.
+                       # The cut itself is sized on the measured ruler (F2) --
+                       # see the plan row. (Crossing misread this 2026-11-28.)
+                       note=f"tokens_evicted=estimate:chars/4, turns={len(evicted)}"
                             + (f"; carry=FAILED: {self.carry_error}"
                                if self.carry_error else ""))
             if self._archive_totals is None and ArchiveTotals is not None:
