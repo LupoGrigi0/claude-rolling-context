@@ -27,6 +27,8 @@ SAFETY GUARD (install and point): if this mind is already routed somewhere
 that is not Anthropic -- a non-Ferry ANTHROPIC_BASE_URL in settings.json or the
 launcher env, an apiKeyHelper, or an ANTHROPIC_AUTH_TOKEN/ANTHROPIC_API_KEY --
 and preferences declares no "upstream", refuse, and say which value to put there. Otherwise Ferry would forward that key to Anthropic.
+With "settings" set, the guard reads the USER settings.json as well as the named
+file: Claude Code merges both into the session, and the key follows the URL.
 preferences.json is never written by Ferry.
 
     ferry_config.py env              shell `export` lines (FERRY_CONFIG_ERROR set
@@ -89,8 +91,8 @@ def settings_path():
 
     Default: Claude Code's user file, config_dir()/settings.json -- right when
     each mind is its own unix user. preferences "settings" overrides it with one
-    absolute path, for a box where ONE user runs more than this mind (Windows,
-    lupos-lap): a project's .claude/settings.local.json routes only the sessions
+    absolute path, for a box where ONE user runs more than this mind (a single-user
+    Windows box): a project's .claude/settings.local.json routes only the sessions
     launched in that directory, and leaves the user's other Claude processes
     (sentinel probes, ringers, a human's own sessions) going direct.
     A path that fails settings_error() never gets here: _checked refuses first."""
@@ -100,7 +102,7 @@ def settings_path():
         p = None
     if p:
         return os.path.abspath(os.path.expanduser(str(p)))
-    return os.path.join(config_dir(), "settings.json")
+    return user_settings_path()
 
 
 def settings_error():
@@ -121,9 +123,21 @@ def settings_error():
     return ""
 
 
-def load_settings():
+def user_settings_path():
+    """Claude Code's USER settings.json -- merged into EVERY session of this user,
+    whichever file "settings" names."""
+    return os.path.join(config_dir(), "settings.json")
+
+
+def scoped():
+    """True when "settings" names a file other than the user settings.json."""
+    norm = lambda p: os.path.normcase(os.path.abspath(p))
+    return norm(settings_path()) != norm(user_settings_path())
+
+
+def load_settings(path=None):
     try:
-        with open(settings_path(), encoding="utf-8") as f:
+        with open(path or settings_path(), encoding="utf-8") as f:
             s = json.load(f)
     except (OSError, ValueError):
         s = {}
@@ -212,12 +226,14 @@ def adopt_legacy(env):
         env[MARK] = env["ANTHROPIC_BASE_URL"]
 
 
-def route_guard(s, prefs, port):
+def route_guard(s, prefs, port, path=None):
     """'' if Ferry may take this mind's route, else why not and what to do.
 
     The one case refused: settings.json already sends this mind somewhere that is
     not Anthropic and preferences.json does not say where Ferry should forward.
-    Proceeding would forward that mind's key to DEFAULT_UPSTREAM."""
+    Proceeding would forward that mind's key to DEFAULT_UPSTREAM.
+    `path` names the file `s` was read from (default: settings_path())."""
+    path = path or settings_path()
     if prefs.get("upstream") not in (None, ""):
         return ""
     env = s["env"]
@@ -241,17 +257,33 @@ def route_guard(s, prefs, port):
     # replaced (or never saw): without "upstream" it would go to Anthropic.
     keyvar = next((k for k in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")
                    if env.get(k) or os.environ.get(k)), "")
+    if keyvar:
+        keyvar += f" in {path}" if env.get(keyvar) else " in the launcher env"
     if not route and not helper and not keyvar:
         return ""
     why = (f"this mind is routed to {route}" if route else
-           "settings.json has an apiKeyHelper (a key that may not be Anthropic's)"
+           f"{path} has an apiKeyHelper (a key that may not be Anthropic's)"
            if helper else
            f"{keyvar} is set (a key that may not be Anthropic's)")
     want = route or "<the URL that key belongs to; https://api.anthropic.com if it is an Anthropic key>"
     return (f"{why}, and ~/preferences.json declares no ferry \"upstream\". Ferry "
             f"would forward this mind's key to {DEFAULT_UPSTREAM}. Add  "
             f"\"upstream\": \"{want}\"  to the \"ferry\" block of "
-            f"{prefs_path()}, then run it again. ({settings_path()})")
+            f"{prefs_path()}, then run it again. ({path})")
+
+
+def guard_all(s, prefs, port):
+    """route_guard over the chosen file AND, when "settings" names another file,
+    over the USER settings.json too: Claude Code MERGES user + project + local
+    settings into one session, and the key follows the URL. A helper, key or
+    foreign route in the user file reaches this mind as surely as one in the
+    project file (Crossing-2d23, review of settings-scope)."""
+    err = route_guard(s, prefs, port)
+    if err or not scoped():
+        return err
+    u = load_settings(user_settings_path())
+    adopt_legacy(u["env"])
+    return route_guard(u, prefs, port, user_settings_path())
 
 
 def cmd_env():
@@ -261,7 +293,7 @@ def cmd_env():
         if not err:      # refuse BEFORE the hook starts anything
             s = load_settings()
             adopt_legacy(s["env"])
-            err = route_guard(s, prefs, vals["port"])
+            err = guard_all(s, prefs, vals["port"])
     except Exception as e:  # malformed preferences.json, mostly
         vals, err = {k: "" for k in FIELDS}, f"config unreadable: {e}"
     out = {var: vals[key] for key, var in FIELDS.items()}
@@ -284,7 +316,7 @@ def _checked():
         sys.exit(1)
     s = load_settings()
     adopt_legacy(s["env"])
-    err = err or route_guard(s, prefs, vals["port"])
+    err = err or guard_all(s, prefs, vals["port"])
     if err:
         print(f"  ERROR: {err}")
         sys.exit(1)
@@ -302,8 +334,54 @@ def cmd_install():
             del env[key]
     if os.path.exists(settings_path()):
         save_settings(s)
+    if scoped():
+        _move_out_of_user_file()
     for key, var in FIELDS.items():
         print(f"  {key} = {vals[key]}")
+
+
+def _move_out_of_user_file():
+    """"settings" names another file: take Ferry's OWN entries out of the USER
+    settings.json, where an install from before "settings" existed put them.
+    Otherwise every process of this user keeps routing through this mind's proxy
+    and starting it. Only what Ferry wrote: the base URL only if it equals the
+    marker -- and then SET to the direct route, never deleted (a running session
+    ignores a deleted key; a changed one reaches it, see _withdraw) -- the
+    marker, Ferry's SessionStart hook, and the legacy keys install drops anyway."""
+    path = user_settings_path()
+    if not os.path.exists(path):
+        return
+    u = load_settings(path)
+    env = u["env"]
+    adopt_legacy(env)
+    moved = []
+    base = env.get("ANTHROPIC_BASE_URL", "")
+    if base and base == env.get(MARK):
+        if base != DEFAULT_UPSTREAM:
+            env["ANTHROPIC_BASE_URL"] = DEFAULT_UPSTREAM
+            moved.append(f"ANTHROPIC_BASE_URL {base} -> {DEFAULT_UPSTREAM} (direct)")
+    if env.pop(MARK, None) is not None:
+        moved.append(f"{MARK} removed")
+    for key in LEGACY_KEYS:
+        if env.pop(key, None) is not None:
+            moved.append(f"{key} removed")
+    for key, seeded in LEGACY_SEEDED.items():
+        if env.get(key) == seeded:
+            del env[key]
+            moved.append(f"{key} removed")
+    n = _drop_ferry_hooks(u)
+    if n:
+        moved.append(f"Ferry's SessionStart hook removed ({n})")
+    if not env:
+        del u["env"]
+    if not moved:
+        return                       # never rewrite a file Ferry did not change
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(u, f, indent=2)
+        f.write("\n")
+    print(f"  moved Ferry out of the user settings ({path}); it now lives in {settings_path()}:")
+    for m in moved:
+        print(f"    {m}")
 
 
 # --- the SessionStart hook ------------------------------------------------
