@@ -1505,16 +1505,43 @@ class ProxyHandler(BaseHTTPRequestHandler):
             log.info(f"[MSG] Upstream response: {resp.status} {resp.reason}")
             _upstream_status = resp.status
 
-            if (resp.status == 400 and not disabled and _ferry_curation
+            # 413 too: a request too large in BYTES (Forge). Same remedy.
+            if (resp.status in (400, 413) and not disabled and _ferry_curation
                     and _is_turn_path(self.path) and len(messages) >= 6):
                 first_body = resp.read()
                 conn.close()
-                est, est_src = _estimate_tokens_from_400(first_body, msg_chars)
+                # Count what the API counts: messages AND system + tools (Forge:
+                # messages alone under-estimate, so the cut could come up short).
+                try:
+                    from compressor import scaffolding_chars as _scf
+                    _sc, _tc, _ = _scf(payload)
+                except Exception:
+                    _sc = _tc = 0
+                est, est_src = _estimate_tokens_from_400(first_body, msg_chars + _sc + _tc)
+                # Never race a curation already in flight for this chain (Forge):
+                # let it finish, and use it if it now matches.
+                for _e in list(store.compressions):
+                    _t = _e.get("thread")
+                    if _t is not None and _t.is_alive():
+                        log.info("[FERRY] waiting for the in-flight curation before the emergency one")
+                        _t.join(timeout=60)
                 log.warning(f"[FERRY] upstream 400 on a full-history turn ({len(messages)} "
                             f"messages, ~{est:,} tokens {est_src}); curating NOW and retrying once")
                 retry = None
+                # An in-flight curation that has now finished: promote and try it first.
+                for _e in store.compressions:
+                    if _e.get("pending") is not None:
+                        _e["prefix"], _e["original_hashes"] = _e["pending"], _e["pending_hashes"]
+                        _e["pending"] = _e["pending_hashes"] = None
+                _m0, _end0 = store.find_match(msg_hashes, messages)
+                if _m0 is not None and _end0 > 0 and _m0.get("prefix") is not None:
+                    _r0 = _validate_tool_pairs(_m0["prefix"] + messages[_end0:])
+                    if compressor._count_chars(_r0) < msg_chars:
+                        retry = _r0
                 try:
-                    entry = store.add()
+                    entry = store.add() if retry is None else None
+                    if entry is None:
+                        raise StopIteration
                     _do_background_compression(entry, messages, auth_headers,
                                                real_token_count=est, payload=payload)
                     if entry.get("pending") is not None:
@@ -1537,6 +1564,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                                # and an identical resend helps nobody
                     else:
                         store.remove(entry)
+                except StopIteration:
+                    pass                   # the in-flight curation already serves
                 except Exception as e:
                     log.error(f"[FERRY] emergency curation failed: {e}", exc_info=True)
                 if retry is None:
@@ -1563,8 +1592,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 resp = conn.getresponse()
                 _upstream_status = resp.status
                 log.info(f"[MSG] Upstream response (curated retry): {resp.status} {resp.reason}")
-                if resp.status == 400:
-                    _raise_alarm("upstream 400 TWICE: once raw, once curated -- needs a human",
+                if resp.status in (400, 413):
+                    _raise_alarm(f"upstream {resp.status} TWICE: once raw, once curated -- needs a human",
                                  messages=len(messages), retried_messages=len(retry),
                                  chars=msg_chars, tokens=est)
                 elif resp.status == 200:

@@ -35,6 +35,7 @@ def check(desc, cond, ctx=None):
 class Up(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     limit = 30          # refuse requests with more messages than this
+    status = 400        # what "too long" answers with (413 = too large in bytes)
     seen = []
     error_text = b'{"type":"error","error":{"type":"invalid_request_error","message":"some wording we do not parse"}}'
 
@@ -44,7 +45,7 @@ class Up(BaseHTTPRequestHandler):
         k = len(body.get("messages", []))
         Up.seen.append(k)
         if Up.limit is not None and k > Up.limit:
-            self.send_response(400)
+            self.send_response(Up.status)
             self.send_header("content-type", "application/json")
             self.send_header("content-length", str(len(Up.error_text)))
             self.end_headers()
@@ -125,6 +126,23 @@ check("too-long turn: the CLIENT gets 200 (curated retry succeeded)", code == 20
 check("...upstream saw exactly 2 requests: raw, then curated and smaller",
       len(Up.seen) == 2 and Up.seen[1] < Up.seen[0], Up.seen)
 check("...no alarm", health().get("alarm") is None, health().get("alarm"))
+
+# F. 413 (too large in BYTES) gets the same remedy (Forge)
+Up.seen.clear(); Up.status = 413
+code = turn(30, "F")
+check("413 on a full-history turn: curated retry, client gets 200",
+      code == 200 and len(Up.seen) == 2 and Up.seen[1] < Up.seen[0], (code, Up.seen))
+Up.status = 400
+
+# G. the estimate counts system + tools, not messages alone (Forge)
+_seen_total = []
+_real_est = srv._estimate_tokens_from_400
+srv._estimate_tokens_from_400 = lambda b, total: (_seen_total.append(total), _real_est(b, total))[1]
+Up.seen.clear()
+turn(30, "G")
+srv._estimate_tokens_from_400 = _real_est
+check("estimate is given messages + system chars (system here is 2,000 chars)",
+      _seen_total and _seen_total[0] >= 2000 + 30 * 2 * 3000, _seen_total)
 
 # C. control: a short request's 400 is passed through, never retried
 Up.seen.clear(); Up.limit = 0
