@@ -44,7 +44,7 @@ ROWS = [
     ("O15", "test_O15_separate", "A separate process: killing it changes nothing for Ferry"),
     ("O16", "test_O16_deployed", "Deployed equals the repo"),
 ]
-SUITES = [("auth", "test_auth"), ("identity", "test_identity"), ("main chain", "test_main_chain"),
+SUITES = [("identity", "test_identity"), ("main chain", "test_main_chain"),
           ("windows D.2", "test_D2_windows")]
 
 

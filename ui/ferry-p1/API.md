@@ -6,11 +6,7 @@ reproduced here.
 
 ## Conventions (all endpoints)
 
-- **Auth (v0.4.1).** Every `/api/*` request needs the token from `--token-file` (default
-  `~/ferry-data/ui-token`): header `Authorization: Bearer <t>` or `X-Observatory-Token: <t>`, or the
-  HttpOnly cookie `obs_token_<port>` set by opening `/?t=<t>` (302 to `/`). Missing or wrong token:
-  `401 {"error":"auth required"}`, no `schema`, nothing else. The page treats 401 as kind `"auth"`
-  ("Not authorised"), never as a broken server. Static files need no token.
+- No authentication: per-mind tools rely on the fleet-wide HACS authentication planned after Independence V2.
 - **Version canary.** Every JSON response carries `schema` and `server_version`. v0.3 endpoints send
   `"schema": "ferry-observatory.v3"`. The v0.2 endpoints (`meta`, `series`, `witness`) keep
   `"schema": "ferry-p1.v2"` so the v0.2 page still works. Check `schema` before drawing. If it doesn't

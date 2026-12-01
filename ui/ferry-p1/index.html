@@ -612,9 +612,7 @@ async function canary() {
     el.textContent = `UI ${C.UI_VERSION} · server: ${r.kind}`;
   }
   const errs = Object.values(C.seen.errors).filter(e => e.kind === "schema" || e.kind === "unreachable" || e.kind === "not-json");
-  // v0.4.1: a 401 is ONE banner, said plainly, not one error per chart
-  $("banners").innerHTML = (C.seen.auth ? `<div class="banner" id="authBanner" style="overflow-wrap:anywhere"><b>Not authorised.</b> ${C.esc(C.AUTH_MESSAGE.replace(/^Not authorised\. /, ""))}</div>` : "")
-    + errs.map(e => `<div class="banner">${C.esc(e.message)}</div>`).join("");
+  $("banners").innerHTML = errs.map(e => `<div class="banner">${C.esc(e.message)}</div>`).join("");
   await refreshStatus(r);
 }
 setInterval(() => {

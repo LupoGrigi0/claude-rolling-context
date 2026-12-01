@@ -16,9 +16,7 @@ Endpoints (all JSON carries "schema" and "server_version"; see API.md):
   GET /api/v1/archive      -> v0.3: Ferry archive summary + index gists (never archive bodies)
   GET /api/v1/voice        -> v0.3: deterministic Tier A voice metrics per event
 
-v0.4.1 auth: every /api/* request needs the token from --token-file (default ~/ferry-data/ui-token),
-as "Authorization: Bearer <t>", "X-Observatory-Token: <t>", or the HttpOnly cookie set by opening
-/?t=<t> once (the server then redirects to /). Without it: 401 {"error":"auth required"}.
+No authentication: per-mind tools rely on the fleet-wide HACS authentication planned after Independence V2.
 
 PRIVACY (decision D-01):
   * The v0.2 witness reads only usage numbers, timestamps, requestId, model,
@@ -35,7 +33,6 @@ import argparse
 import bisect
 import csv
 import gzip
-import hmac
 import io
 import re
 import ipaddress
@@ -45,8 +42,6 @@ try:
     import pwd          # POSIX only. Windows has no pwd (and no os.getuid): the server died
 except ImportError:     # at import there (a Windows box, 2026-11-30). Privacy there is the profile ACL,
     pwd = None          # the same rule as the proxy's bbf610f hotfix.
-import secrets
-import stat
 import sys
 import threading
 import time
@@ -2527,74 +2522,6 @@ class Health:
             return v
 
 
-# ---------------------------------------------------------------- auth (v0.4.1)
-# A TCP port has no uid boundary: any local user, or anyone on the tailnet, can connect. Every
-# /api/* request therefore needs the token in the token file (0600 in a 0700 directory). The token
-# is printed once, as the URL to open, on stdout, and is never logged or served anywhere else.
-
-TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{32,256}$")
-
-
-def _posix_private_ok(st):
-    """st is ours and not group/other-accessible. Where there is no os.getuid (Windows) the
-    mode bits mean nothing and the profile ACL is the boundary, so there is nothing to check."""
-    if not hasattr(os, "getuid"):
-        return True
-    return st.st_uid == os.getuid() and not stat.S_IMODE(st.st_mode) & 0o077
-
-
-def _private_dir(d):
-    """Create d as 0700, or check an existing d is ours and not group/other-accessible."""
-    if not os.path.isdir(d):
-        old = os.umask(0o077)
-        try:
-            os.makedirs(d, mode=0o700, exist_ok=True)
-        finally:
-            os.umask(old)
-    st = os.stat(d)
-    if not _posix_private_ok(st):
-        raise SystemExit("token directory %s must be owned by you and mode 0700 (is %o); "
-                         "refusing to write a token there" % (d, stat.S_IMODE(st.st_mode)))
-
-
-def load_or_create_token(path, new=False):
-    """Reuse a valid token file (ours, mode 0600) across restarts; else write a fresh one.
-    Returns (token, "reused" | "created"). The file is created 0600 under umask 077 with
-    O_EXCL, so it is never world-readable, not even briefly."""
-    path = os.path.abspath(os.path.expanduser(path))
-    _private_dir(os.path.dirname(path))
-    if not new:
-        try:
-            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-            try:
-                st = os.fstat(fd)
-                raw = os.read(fd, 1024).decode("ascii", "replace").strip()
-            finally:
-                os.close(fd)
-            if _posix_private_ok(st) and stat.S_ISREG(st.st_mode) and TOKEN_RE.match(raw):
-                return raw, "reused"
-        except FileNotFoundError:
-            pass
-        except OSError:
-            pass   # unreadable or a symlink: replace it below
-    tok = secrets.token_urlsafe(32)
-    tmp = "%s.%d.tmp" % (path, os.getpid())
-    old = os.umask(0o077)
-    try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        try:
-            os.write(fd, (tok + "\n").encode())
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.replace(tmp, path)
-    finally:
-        os.umask(old)
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-    return tok, "created"
-
-
 def ferry_port_from_prefs(path=None):
     """~/preferences.json ferry.port, or None (then Ferry's /health is 'not_configured')."""
     path = path or os.path.expanduser("~/preferences.json")
@@ -2604,9 +2531,6 @@ def ferry_port_from_prefs(path=None):
         return int(v) if v else None
     except (OSError, ValueError, AttributeError, TypeError):
         return None
-
-
-_RE_TOKEN_IN_PATH = re.compile(r"([?&]t=)[^&\s\"]*")
 
 
 # ---------------------------------------------------------------- HTTP
@@ -2636,20 +2560,6 @@ def parse_pronouns(v):
         x = re.sub(r"[\x00-\x1f\x7f<>]", "", x).strip()[:24] if isinstance(x, str) else ""
         out[k] = x or None
     return out if out["subject"] else None
-
-
-def other_login_users():
-    """How many OTHER non-system accounts with a login shell exist on this machine (uid >= 1000).
-    None = could not count (no pwd / os.getuid, i.e. Windows, or the account list is unreadable): never 0."""
-    if pwd is None or not hasattr(os, "getuid"):
-        return None
-    try:
-        me = os.getuid()
-        return sum(1 for u in pwd.getpwall()
-                   if u.pw_uid >= 1000 and u.pw_uid not in (me, 65534)
-                   and not u.pw_shell.endswith(("nologin", "false")))
-    except Exception:
-        return None
 
 
 def default_mind():
@@ -2803,45 +2713,7 @@ def make_handler(cfg, msrc, wsrc, health, tev, asrc):
             # Request line and status only. Never bodies.
             if cfg.quiet:
                 return
-            line = _RE_TOKEN_IN_PATH.sub(r"\1<redacted>", fmt % args)   # never log the token
-            sys.stderr.write("%s %s\n" % (iso(time.time()), line))
-
-        def _cookie_name(self):
-            # Cookies are scoped by host, not port: one name per port, so two Observatories on
-            # the same host do not overwrite each other's cookie.
-            return "obs_token_%d" % self.server.server_address[1]
-
-        def _presented_token(self):
-            a = self.headers.get("Authorization") or ""
-            if a[:7].lower() == "bearer ":
-                return a[7:].strip()
-            x = self.headers.get("X-Observatory-Token")
-            if x:
-                return x.strip()
-            name = self._cookie_name()
-            for part in (self.headers.get("Cookie") or "").split(";"):
-                k, _, v = part.strip().partition("=")
-                if k == name:
-                    return v.strip()
-            return None
-
-        def _authorised(self):
-            if not cfg.require_token:
-                return True
-            t = self._presented_token()
-            return bool(t) and hmac.compare_digest(t.encode("utf-8", "replace"), cfg.token.encode())
-
-        def _deny(self):
-            body = b'{"error":"auth required"}'
-            self.send_response(401)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("WWW-Authenticate", 'Bearer realm="observatory"')
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
-            if self.command != "HEAD":
-                self.wfile.write(body)
+            sys.stderr.write("%s %s\n" % (iso(time.time()), fmt % args))
 
         def _send(self, code, body, ctype):
             self.send_response(code)
@@ -2896,21 +2768,6 @@ def make_handler(cfg, msrc, wsrc, health, tev, asrc):
             u = urlparse(self.path)
             q = parse_qs(u.query)
             try:
-                if u.path in ("/", "/index.html") and "t" in q:
-                    # First open as /?t=<token>: set the cookie and strip the token from the URL.
-                    t = q["t"][0]
-                    self.send_response(302)
-                    if hmac.compare_digest(t.encode("utf-8", "replace"), cfg.token.encode()):
-                        self.send_header("Set-Cookie", "%s=%s; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict"
-                                         % (self._cookie_name(), cfg.token))
-                    self.send_header("Location", "/")
-                    self.send_header("Content-Length", "0")
-                    self.send_header("Cache-Control", "no-store")
-                    self.send_header("Referrer-Policy", "no-referrer")
-                    self.end_headers()
-                    return
-                if u.path.startswith("/api/") and not self._authorised():
-                    return self._deny()
                 if u.path in ("/", "/index.html"):
                     with open(os.path.join(HERE, "index.html"), "rb") as f:
                         body = f.read()
@@ -2978,8 +2835,6 @@ def make_handler(cfg, msrc, wsrc, health, tev, asrc):
                 return self._json({"schema": SCHEMA, "error": type(e).__name__}, 500)
 
         def do_POST(self):
-            if urlparse(self.path).path.startswith("/api/") and not self._authorised():
-                return self._deny()
             self._json({"schema": SCHEMA, "error": "read-only"}, 405)
 
         do_PUT = do_DELETE = do_PATCH = do_POST
@@ -2996,13 +2851,6 @@ def main(argv=None):
     ap.add_argument("--ferry-port", type=int, default=None,
                     help="Ferry proxy port; only GET /health is read (default: ~/preferences.json "
                          "ferry.port; absent = Ferry shown as 'could not look')")
-    ap.add_argument("--require-token", action="store_true",
-                    help="OPTIONAL interim gate: require a token on /api/*. Off by default: port-level auth is a "
-                         "known fleet-wide gap, to be solved by HACS API-key authentication (fleet decision, 2026-11-29)")
-    ap.add_argument("--token-file", default=os.path.expanduser("~/ferry-data/ui-token"),
-                    help="where the access token lives (dir 0700, file 0600); reused across restarts")
-    ap.add_argument("--new-token", action="store_true",
-                    help="replace the token (every open page and bookmark must use the new link)")
     ap.add_argument("--bind", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=22062)
     ap.add_argument("--window", type=int, default=1000000,
@@ -3055,32 +2903,15 @@ def main(argv=None):
     health = Health(cfg.ferry_port)
     tev = TranscriptEvents(cfg.transcript)
     asrc = ArchiveSource(cfg.data_dir)
-    if cfg.require_token:
-        cfg.token, how = load_or_create_token(cfg.token_file, new=cfg.new_token)
-    else:
-        cfg.token, how = "", "not required"
     srv = ThreadingHTTPServer((cfg.bind, cfg.port), make_handler(cfg, msrc, wsrc, health, tev, asrc))
     srv.daemon_threads = True
-    sys.stderr.write("ferry-p1 %s on http://%s:%d/ (data %s, transcript %s, ferry /health %s, token %s in %s)\n" % (
+    sys.stderr.write("ferry-p1 %s on http://%s:%d/ (data %s, transcript %s, ferry /health %s)\n" % (
         SERVER_VERSION, cfg.bind, srv.server_address[1], cfg.data_dir,
         "configured" if cfg.transcript else "not configured",
-        (":%d" % cfg.ferry_port) if cfg.ferry_port else "not configured",
-        how, os.path.abspath(os.path.expanduser(cfg.token_file))))
+        (":%d" % cfg.ferry_port) if cfg.ferry_port else "not configured"))
     host = "[%s]" % cfg.bind if ":" in cfg.bind else cfg.bind
-    if not cfg.require_token:
-        n_other = other_login_users()
-        if n_other or n_other is None or not loop:
-            sys.stderr.write(
-                "ferry-p1: note: no token is required (the default). %s can open this page and read the "
-                "mind's context sizes, and the content of non-private events. Add --require-token to gate "
-                "/api/* (README, \"Access\"). Port-level auth is a fleet-wide gap, to be solved by HACS "
-                "API-key auth.\n" % ("Anyone who can reach %s" % cfg.bind if not loop else
-                                     ("other local users of this machine, if any (this system gives no account list to count)"
-                                      if n_other is None else
-                                      "%d other local user%s on this machine" % (n_other, "" if n_other == 1 else "s"))))
-    # The ONE place the token is printed: the URL to open, on stdout.
-    sys.stdout.write(("http://%s:%d/?t=%s\n" % (host, srv.server_address[1], cfg.token)) if cfg.require_token
-                     else ("http://%s:%d/\n" % (host, srv.server_address[1])))
+    # The URL to open, on stdout.
+    sys.stdout.write("http://%s:%d/\n" % (host, srv.server_address[1]))
     sys.stdout.flush()
     try:
         srv.serve_forever()

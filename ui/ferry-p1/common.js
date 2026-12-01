@@ -25,12 +25,10 @@ export const seen = { schema: null, server_version: null, errors: {} };
  *   opts.accept: schema list (default ACCEPTED_SCHEMAS); opts.timeoutMs (15000)
  * Result, success:  {ok:true,  data, schema, status}
  * Result, failure:  {ok:false, kind, message, status, schema, data}
- *   kind: "unreachable" | "timeout" | "not-json" | "not-found" | "http" | "schema" | "auth"
- *   "auth" (HTTP 401) means this browser has not presented the access token: see AUTH_MESSAGE.
+ *   kind: "unreachable" | "timeout" | "not-json" | "not-found" | "http" | "schema"
  *   "not-found" (HTTP 404) means the endpoint is not served by this server
  *   (yet): show it as "not built yet", never as zero.
  */
-export const AUTH_MESSAGE = "Not authorised. Open the link the server printed when it started, or build it from your token file: http://HOST:PORT/?t=$(cat ~/ferry-data/ui-token). Nothing is wrong with the mind or Ferry.";
 export async function getJSON(path, opts = {}) {
   const accept = opts.accept || ACCEPTED_SCHEMAS;
   const url = String(path).replace(/^\/+/, "");
@@ -56,12 +54,6 @@ export async function getJSON(path, opts = {}) {
   if (j === null || typeof j !== "object") {
     return fail(url, "not-json", `${url}: HTTP ${r.status} (${r.headers.get("content-type") || "no content-type"}) but not JSON`, r.status);
   }
-  if (r.status === 401) {
-    // v0.4.1: every /api/* needs the token. Not a broken server: this browser has no valid cookie.
-    seen.auth = true;
-    return fail(url, "auth", AUTH_MESSAGE, r.status);
-  }
-  seen.auth = false;
   const schema = j.schema ?? null;
   if (schema) seen.schema = schema;
   if (j.server_version) seen.server_version = j.server_version;
@@ -972,7 +964,6 @@ export function failureHTML(r, endpoint = "") {
   let msg;
   if (r.kind === "loading") msg = "Loading…";
   else if (r.kind === "not-found") msg = `<b>Not served yet.</b> This server has no <code>${esc(endpoint)}</code> (an older server?).`;
-  else if (r.kind === "auth") return `<b>Not authorised.</b> This browser has no access token for this page; the banner at the top says how to open it.`;
   else if (r.kind === "source") msg = `<b>No transcript to read:</b> ${esc(sourceStateText(r.state))}.`;
   else msg = `<b>${esc(r.kind === "unreachable" ? "Unreachable." : r.kind === "timeout" ? "No answer." : r.kind === "schema" ? "Wrong API version." : "Failed.")}</b> ${esc(r.message || "")}`;
   return `${msg}<span class="co-small">Nothing is drawn rather than drawing a blank as zero.</span>`;

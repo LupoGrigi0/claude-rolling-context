@@ -3,7 +3,7 @@
 sha256 over every file (name, mode, size, bytes) under the fixture's ferry-data, the transcript and the
 profile, before and after a full crawl of every endpoint (every GET, /event/<seq> for every seq, and
 POST/PUT/DELETE/PATCH, which must answer 405), with the server stopped in between: identical, same file count.
-The server's temp HOME must also be left empty (no token file, no cache, no log).
+The server's temp HOME must also be left empty (no cache, no log).
 Synthetic only: on live data Ferry itself appends to metrics.csv, so a hash cannot isolate the UI.
 CONTROL O6: the server writes a marker file into ferry-data on /api/v1/meta.
 """

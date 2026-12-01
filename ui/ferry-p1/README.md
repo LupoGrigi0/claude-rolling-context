@@ -23,48 +23,15 @@ python3 ui/ferry-p1/server.py \
   --ferry-port <port> --port 22062 \
   --human <your collaborator's name>        # optional; bind defaults to 127.0.0.1
 # stdout, ONE line: the URL to open, http://127.0.0.1:22062/
-# (with --require-token: http://127.0.0.1:22062/?t=<token>)
 # Now is the default tab; #tide, #events, #yeeted, #voice, #ferry
 ```
 
 Quick look with no data at all: `python3 ui/ferry-p1/server.py --data-dir /tmp/empty --port 0` starts,
 prints its URL, and every tab says what it could not read (never a zero).
 
-### Access: no token by default (opt-in `--require-token`)
+### Access
 
-**By default the server asks for no token.** Port-level authentication is a known, fleet-wide gap (the
-web mirror and the HACS UI have it too). It will be solved once, for every tool, by HACS API-key
-authentication; a per-tool login built now would be thrown away (fleet decision, 2026-11-29). So v1
-does not claim access control. What it does instead:
-
-- It binds to **127.0.0.1** unless you pass `--bind <addr> --allow-remote`.
-- At start, when no token is required and **other non-system users exist on the machine** (or you bound
-  a non-loopback address), it writes **one note to stderr** saying who can reach the page, and how to
-  gate it. Nothing on stdout changes.
-- Events private by name or diary call (D-01, D.1) are never served, with or without a token. That rule
-  is a match on names, not a guarantee: content can still be private (see Privacy below).
-
-**`--require-token` (optional, interim).** If you want a gate now:
-
-- Every `/api/*` request then needs a token; without it the answer is `401 {"error":"auth required"}`
-  and nothing else. The static page loads without it and says "Not authorised" instead of breaking.
-- The token lives in the **token file**, default `~/ferry-data/ui-token` (`--token-file` to move it).
-  The directory must be yours and 0700, the file is 0600; the server refuses a group/other-readable
-  directory rather than write a token into it. The token is **reused across restarts**, so open pages
-  and bookmarks survive; `--new-token` replaces it (every open page then needs the new link).
-- At start the server prints **one line to stdout**: `http://<bind>:<port>/?t=<token>`. Open it once:
-  the server sets an HttpOnly, SameSite=Strict cookie (`obs_token_<port>`, 30 days) and redirects to `/`,
-  so the token is not left in the address bar or history. The token is never logged (the request log
-  redacts `?t=`) and never appears in any API response.
-- Lost the line? Build the link from your own shell, which is the only place that can read the file:
-
-  ```sh
-  echo "http://HOST:PORT/?t=$(cat ~/ferry-data/ui-token)"
-  ```
-- Scripts send the token as a header: `Authorization: Bearer <t>` or `X-Observatory-Token: <t>`.
-- Cookies are scoped by host, not port: any other web server on the same host that your browser visits
-  receives this cookie. Do not open pages served by people you do not trust on the same host name
-  (see `AUTH-REPORT.md`).
+No authentication: per-mind tools rely on the fleet-wide HACS authentication planned after Independence V2.
 
 - Python 3 standard library only. No pip, no build step, no CDN, no external libraries. The browser loads
   `index.html`, `common.js` and `tabs/<id>.js` / `tabs/<id>.css` as native ES modules and stylesheets.
@@ -108,8 +75,7 @@ does not claim access control. What it does instead:
   as "injected into a non-main call", never as relief. Each curation's next main-chain row and curated
   request are checked against the transcript's main loop, and any disagreement is shown, not resolved.
 - **Windows (v0.5.1).** The server runs without `pwd` / `os.getuid` (Lodestone's fix, feba090): the default
-  `--mind` is your login name (getpass), and the token-directory mode check is skipped there (the profile
-  ACL is the boundary). The access note cannot count other users on Windows and says so.
+  `--mind` is your login name (getpass).
   `tests/test_D2_windows.py` simulates this on Linux.
 - **Upgrading from before v0.3:** the page and the server ship together. A server started before v0.3
   does not serve `common.js` or `tabs/*.js`; the page then shows "The page shell did not start" rather

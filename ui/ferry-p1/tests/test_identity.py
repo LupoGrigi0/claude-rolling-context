@@ -8,7 +8,6 @@
    the collaborator from --human / --human-pronouns; unset = null (never "the human").
 3. say(): the one copy helper, run in node (skipped if node is absent): unset -> the name;
    she/her; "they" takes plural verbs; the collaborator falls back to "collaborator".
-4. The stderr note: printed without --require-token when other users can reach the page; not with it.
 """
 import glob
 import http.client
@@ -206,21 +205,6 @@ class SayHelper(unittest.TestCase):
         self.assertEqual(self.out["walk"]["source"], "profile", self.out["walk"].get("fallback"))
         for de in self.out["walkDE"]:
             self.assertGreaterEqual(de, 15)
-
-
-class StderrNote(unittest.TestCase):
-    def test_note_only_without_the_token(self):
-        others = server.other_login_users()
-        s = Server({})
-        err = s.stop()
-        if others:
-            self.assertIn("no token is required", err)
-        else:
-            self.assertNotIn("no token is required", err)
-        s = Server({}, ["--require-token", "--token-file", os.path.join(tempfile.gettempdir(), "obs-ident-tok-%d" % os.getpid(), "t")])
-        err = s.stop()
-        shutil.rmtree(os.path.join(tempfile.gettempdir(), "obs-ident-tok-%d" % os.getpid()), ignore_errors=True)
-        self.assertNotIn("no token is required", err)
 
 
 if __name__ == "__main__":
