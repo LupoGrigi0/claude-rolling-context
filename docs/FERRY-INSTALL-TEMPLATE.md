@@ -132,6 +132,15 @@ the output.** A refusal names its reason and changes nothing.
   receiver: `tail ~/ferry-data/metrics.csv`. (The old "start a new session" advice came from
   historical Claude Code behaviour.) A relaunch is only needed to *test* step 5.
 
+> **Expect a bigger floor on Claude Code < 2.1.304.** Before v2.1.304, Claude Code turns
+> *tool search* (deferred tool loading) OFF whenever `ANTHROPIC_BASE_URL` points anywhere but
+> Anthropic, so installing Ferry loads every tool definition up front, on every request.
+> Measured 2026-12-02 on two minds on 2.1.285: ~+77k tokens of tool definitions (`/context`:
+> nothing deferred after install). Ferry's floor and curation numbers include them. Fix: Claude
+> Code >= 2.1.305 (tool search on behind a gateway, with its own fallback). `ENABLE_TOOL_SEARCH`
+> on an older version is untested with Ferry: tool-search blocks live inside messages, and
+> curation has not been tested against them.
+
 ## 4. Prove the route — the canary
 ```bash
 python3 FERRY/tools/ferry-canary
