@@ -148,6 +148,18 @@ try:
     code, out = wd()
     check("...watchdog WAITS, same pid, no alert", code == 0 and "waiting" in out
           and holder() == before and not alerts.exists(), (code, out[-200:]))
+    # Forge's follow-up: a proxy whose forwarding is HUNG also reads
+    # UPSTREAM-DOWN. Never a restart, but after 6 in a row, ONE alert.
+    (home / "ferry-data" / "upstream-down-count").write_text("4\n")
+    wd()                                      # 5th: no alert yet
+    check("UPSTREAM-DOWN x5: still no alert", not alerts.exists())
+    code, out = wd()                          # 6th: alert once, still no restart
+    a = alerts.read_text() if alerts.exists() else ""
+    check("UPSTREAM-DOWN x6: ONE alert 'proxy may be hung', still the same pid",
+          "may be hung" in a and holder() == before, a[:160])
+    alerts.unlink(missing_ok=True)
+    wd()                                      # 7th: no repeat
+    check("...not repeated on the 7th run", not alerts.exists())
     Stub.slow = 0
     stub.shutdown(); stub.server_close()
     _c = subprocess.run([sys.executable, str(REPO / "tools" / "ferry-canary")], env=env,

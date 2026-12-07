@@ -52,8 +52,21 @@ if [ $canary_rc -eq 4 ]; then
     # Proxy healthy, UPSTREAM down. Restarting Ferry cannot fix that, and the
     # rollback chain would end by WITHDRAWING Ferry over a network blip. Wait.
     echo "[ferry-watchdog] $(date -u +%FT%TZ): $canary_out (waiting)"
+    # Never a restart over this -- but a proxy whose FORWARDING has hung also
+    # reads UPSTREAM-DOWN, and would wait forever, unrepaired and silent
+    # (Forge, 2026-12-07). After N in a row, tell a human ONCE.
+    n=$(( $(cat "$DATA/upstream-down-count" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > "$DATA/upstream-down-count"
+    if [ "$n" -eq 6 ] && [ -x "$HACS" ]; then
+        msg="[ferry-watchdog] the canary has said UPSTREAM-DOWN on $n runs in a row. If Anthropic is up, this proxy's forwarding may be HUNG: run $HERE/bin/ferry-restart by hand. Last: $canary_out"
+        for to in $("$HACS" whoami 2>/dev/null) ${FERRY_ALERT_TO:-}; do
+            printf '%s\n' "$msg" | "$HACS" send "$to" "[ferry-watchdog] UPSTREAM-DOWN for $n runs: proxy may be hung" - >/dev/null 2>&1 \
+                || echo "ferry-watchdog: alert to $to FAILED" >&2
+        done
+    fi
     exit 0
 fi
+[ $canary_rc -eq 4 ] || rm -f "$DATA/upstream-down-count"   # any other verdict resets the streak
 if [ $canary_rc -eq 0 ]; then
     [ -z "${DETACHED:-}" ] && exit 0
     msg="[ferry-watchdog] $(date -u +%FT%TZ): $DETACHED"
