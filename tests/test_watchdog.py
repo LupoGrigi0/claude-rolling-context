@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -38,7 +39,11 @@ def check(desc, cond, ctx=None):
 
 
 class Stub(BaseHTTPRequestHandler):
+    slow = 0          # seconds to stall before answering (a SLOW upstream)
+
     def _a(self):
+        if Stub.slow:
+            time.sleep(Stub.slow)
         n = int(self.headers.get("Content-Length") or 0)
         if n:
             self.rfile.read(n)
@@ -66,7 +71,8 @@ def free_port():
     raise SystemExit("no free port")
 
 
-stub = HTTPServer(("127.0.0.1", 0), Stub)
+from http.server import ThreadingHTTPServer as _THS
+stub = _THS(("127.0.0.1", 0), Stub)
 threading.Thread(target=stub.serve_forever, daemon=True).start()
 port = free_port()
 root = Path(tempfile.mkdtemp(prefix="ferry-wd-"))
@@ -130,7 +136,19 @@ try:
 
     # Forge's blocker: the UPSTREAM dies (network blip), Ferry is fine. The
     # watchdog must wait -- no restart, no rollback, no withdraw, no alert.
+    # Forge, Den 2026-12-07: a SLOW upstream (no answer within the canary's
+    # 30 s) must read as UPSTREAM-DOWN, not FAIL -- else a healthy proxy is
+    # restarted, and if it lasts, rolled back and withdrawn.
     before = holder()
+    Stub.slow = 45
+    _cs = subprocess.run([sys.executable, str(REPO / "tools" / "ferry-canary")], env=env,
+                         capture_output=True, text=True, timeout=120)
+    check("SLOW upstream (no answer in 30 s): canary exit 4 UPSTREAM-DOWN, not FAIL",
+          _cs.returncode == 4, (_cs.returncode, (_cs.stdout + _cs.stderr)[-200:]))
+    code, out = wd()
+    check("...watchdog WAITS, same pid, no alert", code == 0 and "waiting" in out
+          and holder() == before and not alerts.exists(), (code, out[-200:]))
+    Stub.slow = 0
     stub.shutdown(); stub.server_close()
     _c = subprocess.run([sys.executable, str(REPO / "tools" / "ferry-canary")], env=env,
                         capture_output=True, text=True, timeout=120)

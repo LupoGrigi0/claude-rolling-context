@@ -68,6 +68,7 @@ if [ $canary_rc -eq 0 ]; then
 fi
 
 ts=$(date -u +%FT%TZ)
+echo "[ferry-watchdog] $ts: restarting because the canary said (exit $canary_rc): $canary_out"
 # 9>&- : the proxy ferry-restart starts would otherwise INHERIT the lock fd and
 # hold it for its whole life -- every later watchdog run would see "busy" and
 # exit 0 silently. Measured in this suite, 2026-11-26: the watchdog died after
@@ -79,6 +80,8 @@ case $rc in
     *) verdict="WITHDRAWN -- no good Ferry; this mind now goes DIRECT and is UNCURATED (heading for its wall)" ;;
 esac
 msg="[ferry-watchdog] $ts on port ${ROLLING_CONTEXT_PORT:-?}: $verdict
+
+canary said (exit $canary_rc): $canary_out
 
 ferry-restart said:
 $(printf '%s\n' "$out" | tail -8)

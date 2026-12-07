@@ -155,7 +155,14 @@ def main():
     try:
         status, headers, _ = ask(port, "GET", "/v1/models", nonce, timeout=30)
     except OSError as e:
-        done(FAIL, f"forwarded request via port {port} failed: {type(e).__name__}")
+        # /health already answered: the proxy is alive. A timeout or reset on
+        # the FORWARDED probe means the upstream is slow or gone -- not Ferry.
+        # (Forge, Den 2026-12-07: api.anthropic.com took 20-30 s on /v1/models,
+        # the 30 s timeout read as FAIL, and the watchdog restarted a healthy
+        # proxy. Had it lasted, it would have rolled back and WITHDRAWN.)
+        done(UPSTREAM_DOWN, f"proxy on port {port} is healthy, but the forwarded "
+                            f"request got no answer ({type(e).__name__}) -- upstream "
+                            f"slow or unreachable; not Ferry; wait, do not restart")
     if nonce not in headers.get("x-ferry-canary", []):
         done(FAIL, f"forwarded request via port {port} was not answered by the proxy")
     if status == 502:
