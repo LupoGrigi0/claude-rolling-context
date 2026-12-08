@@ -37,10 +37,49 @@ DESCRIPTION = {
     "O10-hatch": "the Events chart dashes/hatches the MEASURED candles and draws estimates solid",
     "O12-colour": "the mind's colour is the fixed lift (no lightness walk): a non-blue profile falls back to the default blue",
     "D2": "server.py with a bare `import pwd` (Lodestone's feba090 guard removed)",
+    # v2 declared privacy (ship card 60, rows P1-P6)
+    "P1": "the declared rules are ignored: only the v1 by-name rule makes anything private",
+    "P2": "a rule that could not be read withholds nothing (fail OPEN)",
+    "P3": "the archive ignores the declaration (only the line's own by-name flag hides a gist)",
+    "P4": "the rules are read once, at the first request, and never again (not retroactive)",
+    "P5": "private_events ignored",
+    "P6": "the map gate keeps only the declared private paths (no allow-list, no built-in never-list)",
+    "P1-prefix": "paths compared as STRING prefixes (~/client-a swallows ~/client-a-work)",
+    "P1-symlink": "no symlink-resolved form (a link into ~/client-a passes as the safe dir it sits in)",
+    "P1-relative": "relative paths dropped (cat client-a/x and '.' are not resolved against the cwd)",
+    "P1-withhold": "withhold mode treated as show (default-deny off)",
+    "P1-result": "a tool RESULT that names a private path is not caught",
+    # privacy fix round (PRIV-VERIFY.md items 1-11): one control per leak fixed
+    "P1-implicit": "the cwd a command (ls, git log -p, cat secrets) or a path-less Grep/Glob acts on is ignored",
+    "P1-glob": "a glob judged by its fixed root only (~/cl*/x passes as ~)",
+    "P1-fileurl": "file:// URLs skipped as URLs",
+    "P1-cd": "cd inside a command not followed (cd ~ && cat client-a/x judged from the old cwd)",
+    "P1-glued": "an option glued to a path (-tf/x) dropped whole",
+    "P2-result": "once the rules fail closed, a result that NAMES a path is no longer withheld",
+    "P2-echo": "the fail-closed reason repeats the unknown keys (a path written as a key is served)",
+    "P2-fifo": "preferences.json read with a blocking open() (a FIFO hangs every request)",
+    # PR #5 review: who fails closed (a mind that declared privacy) and who shows (a mind that never did)
+    "P2-required": "--privacy-required / FERRY_UI_PRIVACY_REQUIRED ignored (a broken file at startup shows)",
+    "P2-seen": "the server forgets it ever read a valid block (declared, then corrupted, shows)",
+    "P2-blank": "every broken file fails closed, the old rule (a mind that never declared privacy goes blank)",
+    "P3-crossfile": "an archive call and its result linked only within one archive file",
+    "P3-nocwd": "an archive line (no cwd recorded) judged as if it ran in ~",
+    "P4-ctime": "the rules' cache key ignores the ctime (same-size edit, mtime restored, never re-read)",
+    "P5-archive": "hand-marked text events never matched to the archive's text lines",
 }
 # extra controls: (control id, the row module it must make FAIL)
 EXTRA = [("O4-D1", "test_O04_private"), ("O10-hatch", "test_O10_blank_estimate"),
-         ("O12-colour", "test_O12_names"), ("D2", "test_D2_windows")]
+         ("O12-colour", "test_O12_names"), ("D2", "test_D2_windows"),
+         ("P1-prefix", "test_P1_declared"), ("P1-symlink", "test_P1_declared"),
+         ("P1-relative", "test_P1_declared"), ("P1-withhold", "test_P1_declared"),
+         ("P1-result", "test_P1_declared"),
+         ("P1-implicit", "test_P1_declared"), ("P1-glob", "test_P1_declared"), ("P1-fileurl", "test_P1_declared"),
+         ("P1-cd", "test_P1_declared"), ("P1-glued", "test_P1_declared"),
+         ("P2-result", "test_P2_fail_closed"), ("P2-echo", "test_P2_fail_closed"), ("P2-fifo", "test_P2_fail_closed"),
+         ("P2-required", "test_P2_fail_closed"), ("P2-seen", "test_P2_fail_closed"),
+         ("P2-blank", "test_P2_fail_closed"),
+         ("P3-crossfile", "test_P3_archive"), ("P3-nocwd", "test_P3_archive"),
+         ("P4-ctime", "test_P4_retroactive"), ("P5-archive", "test_P5_mark_event")]
 
 
 def _sub(path, old, new, count=1):
@@ -97,6 +136,11 @@ def _inject_before_body_end(path, snippet):
         f.write(s)
 
 
+def _lines_as_flagged(files, tools, chain=None, line_src=None):
+    """archive_lines_private broken back to each line's own per-file flag (no transcript, no cross-file, no marks)."""
+    return {(f["name"], ln["line"]): bool(ln["private"]) for f in files for ln in f.get("lines", ())}
+
+
 def apply(row, server):
     if not row:
         return
@@ -130,6 +174,8 @@ def apply(row, server):
                 ln["private"] = False
             return s
         server.ArchiveSource._file = f
+        server.archive_entry_private = lambda ln, src, gist, rules: bool(ln and ln["private"])
+        server.archive_lines_private = _lines_as_flagged
     elif row == "O6":
         orig = server.build_meta
 
@@ -247,5 +293,110 @@ def apply(row, server):
                                         "    if (!nominalWhy) continue;\n    return { ...out, ok: false, why: nominalWhy };\n"))
     elif row == "D2":
         pass                     # D2 breaks the server SOURCE the test imports: see server_source()
+    elif row == "P1":
+        server.PrivacyRules.tool_private = lambda self, name, inp, cwd=None: False
+        server.PrivacyRules.text_private = lambda self, text, cwd=None: False
+    elif row == "P1-prefix":
+        server._under = lambda p, root: "/".join(p).startswith("/".join(root))
+    elif row == "P1-symlink":
+        server._forms = lambda c: () if c is None else (c,)
+    elif row == "P1-relative":
+        orig = server.path_comps
+
+        def pc(p, base=None, home=None):
+            if isinstance(p, str) and not p.strip().startswith(("/", "~", "$")) and not server._WIN_ABS.match(p.strip()):
+                return None
+            return orig(p, base, home)
+        server.path_comps = pc
+    elif row == "P1-withhold":
+        orig = server.PrivacyRules.tool_private
+
+        def tp(self, name, inp, cwd=None):
+            m, self.mode = self.mode, "show"
+            try:
+                return orig(self, name, inp, cwd)
+            finally:
+                self.mode = m
+        server.PrivacyRules.tool_private = tp
+    elif row == "P1-result":
+        server.PrivacyRules.text_private = lambda self, text, cwd=None: False
+    elif row == "P1-implicit":
+        server.implicit_cwd = lambda name, args: False
+        server.TREE_TOOLS = set()
+    elif row == "P1-glob":
+        server.glob_could_match = lambda pc, root: False
+        server.glob_expand = lambda pc, budget=2000: []
+    elif row == "P1-fileurl":
+        server.strip_file_url = lambda s: s
+    elif row == "P1-cd":
+        server.follow_cd = lambda segs, base, home: [[base] for _ in segs]
+    elif row == "P1-glued":
+        server._option_path = lambda t: None
+    elif row == "P2-result":
+        orig = server.PrivacyRules.text_private
+        server.PrivacyRules.text_private = lambda self, text, cwd=None: (
+            False if self.fail_closed else orig(self, text, cwd))
+    elif row == "P2-echo":
+        server.unknown_keys_reason = lambda unknown: "unknown key(s) in \"observatory\": %s" % ", ".join(
+            repr(k)[:40] for k in unknown)
+    elif row == "P2-required":
+        orig = server.PrivacySource.__init__
+        server.PrivacySource.__init__ = lambda self, path, required=False: orig(self, path, False)
+    elif row == "P2-seen":
+        orig = server.privacy_policy
+        server.privacy_policy = lambda r, required, seen: orig(r, required, False)
+    elif row == "P2-blank":
+        orig = server.privacy_policy
+        server.privacy_policy = lambda r, required, seen: r if r.fail_closed else orig(r, required, seen)
+    elif row == "P2-fifo":
+        def rp(path, limit):
+            with open(path, "rb") as f:
+                return f.read(limit)
+        server.read_prefs = rp
+    elif row == "P3-crossfile":
+        orig = server.archive_lines_private
+
+        def alp(files, tools, chain=None, line_src=None):
+            out = {}
+            for f in files:
+                out.update(orig([f], tools, chain, line_src))
+            return out
+        server.archive_lines_private = alp
+    elif row == "P3-nocwd":
+        orig = server.PrivacyRules.tool_private
+        server.PrivacyRules.tool_private = lambda self, name, inp, cwd=None: orig(
+            self, name, inp, None if cwd is server.CWD_UNKNOWN else cwd)
+    elif row == "P4-ctime":
+        server.prefs_key = lambda st, home: (st.st_ino, st.st_mtime_ns, st.st_size, home)
+    elif row == "P5-archive":
+        server.archive_text_marks = lambda files, chain, line_src: set()
+    elif row == "P2":
+        orig = server.PrivacyRules.tool_private
+        server.PrivacyRules.tool_private = lambda self, name, inp, cwd=None: (
+            False if self.fail_closed else orig(self, name, inp, cwd))
+    elif row == "P3":
+        orig = server.ArchiveSource.__init__
+        server.ArchiveSource.__init__ = lambda self, data_dir, privacy=None: orig(self, data_dir, None)
+        server.archive_entry_private = lambda ln, src, gist, rules: bool(ln and ln["private"])
+        server.archive_lines_private = _lines_as_flagged
+    elif row == "P4":
+        orig = server.PrivacySource.get
+
+        def get(self):
+            if getattr(self, "_first", None) is None:
+                self._first = orig(self)
+            return self._first
+        server.PrivacySource.get = get
+    elif row == "P5":
+        orig = server.parse_observatory
+
+        def po(*a, **k):
+            r = orig(*a, **k)
+            r.events = frozenset()
+            return r
+        server.parse_observatory = po
+    elif row == "P6":
+        server.map_ingest_allowed = lambda path, rules: (
+            not rules.fail_closed and not rules.is_private_path(server.path_comps(path, None, rules.home)), "")
     else:
         raise SystemExit("unknown control %r" % row)

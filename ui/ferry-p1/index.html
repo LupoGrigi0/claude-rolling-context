@@ -612,7 +612,12 @@ async function canary() {
     el.textContent = `UI ${C.UI_VERSION} · server: ${r.kind}`;
   }
   const errs = Object.values(C.seen.errors).filter(e => e.kind === "schema" || e.kind === "unreachable" || e.kind === "not-json");
-  $("banners").innerHTML = errs.map(e => `<div class="banner">${C.esc(e.message)}</div>`).join("");
+  // P2: a declaration the server could not read withholds (or, for a mind that never declared privacy, shows:
+  // pv.degraded); either way the page says so, first, every refresh
+  const pv = r.ok && r.data ? r.data.privacy : null;
+  const pban = pv && pv.fail_closed ? [`<div class="banner" role="alert">${C.esc(pv.message || "privacy rules could not be read — withholding")}${pv.why ? ": " + C.esc(pv.why) : ""}</div>`]
+    : pv && pv.degraded ? [`<div class="banner" role="status">${C.esc(pv.message || "privacy rules could not be read; this mind has no declared privacy, showing")}${pv.why ? ": " + C.esc(pv.why) : ""}</div>`] : [];
+  $("banners").innerHTML = pban.concat(errs.map(e => `<div class="banner">${C.esc(e.message)}</div>`)).join("");
   await refreshStatus(r);
 }
 setInterval(() => {

@@ -27,6 +27,10 @@ PRIVACY (decision D-01):
     disk, one line, only when /api/v1/event/<seq> is asked for a non-private
     event. Private events (diary, private_PIA) are opaque everywhere: type
     "private", size only, no content, no metrics.
+  * v2 (ship card 60, P1-P6): the mind declares private and safe paths, a mode
+    (withhold = default-deny, or show) and single private events in its own
+    ~/preferences.json "observatory" block. Fail closed; retroactive. See README
+    "Declaring private paths".
 """
 
 import argparse
@@ -53,7 +57,7 @@ from urllib.parse import parse_qs, urlparse
 
 SCHEMA = "ferry-p1.v2"           # v0.2 endpoints (meta, series, witness): unchanged shape
 SCHEMA3 = "ferry-observatory.v3"  # v0.3 endpoints (events, event, window, archive, voice)
-SERVER_VERSION = "0.5.1"
+SERVER_VERSION = "0.6.1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # The metrics.csv contract this UI was written against (proxy/metrics.py).
@@ -1079,6 +1083,840 @@ def _result_text_len(content):
     return n, imgs
 
 
+# ---------------------------------------------------------------- declared privacy (v2 ship card P1-P6)
+#
+# The mind declares, in its OWN ~/preferences.json:
+#   "observatory": {"default": "withhold" | "show", "safe_paths": [...], "private_paths": [...],
+#                   "private_events": [seq, ...]}
+# withhold (default-deny): an event that touches any path is private UNLESS every path it touches is
+#   under a safe path. Events that touch no path (conversation text, thinking) keep the rules above.
+# show: the v1 behaviour, plus private_paths.
+# private_paths ALWAYS win over safe_paths. Matching is by path COMPONENTS (~/client-a never covers ~/client-a-work),
+# after ~ / $HOME expansion, relative-to-cwd resolution and lexical normalisation, and against the symlink-
+# resolved form too (private if ANY form is under a private path; safe only if EVERY form is under a safe one).
+# No block (or no file) = show. A block that is present and invalid, or a file that cannot be read or parsed (or
+# is not a regular file), FAILS CLOSED: every event that has a path or a command is withheld, and so is every
+# result or gist that names an absolute or ~ path; the page says so (the reason gives counts, never a key).
+# WHO fails closed (privacy_policy): a mind that declared privacy stays fail-closed; a mind that never declared it
+# does not go blank on a transient parse error. Fail closed if --privacy-required (then a missing file or block is
+# withheld too, from startup), or if this server has EVER read a valid "observatory" block since it started.
+# Otherwise an unreadable/invalid file shows, and the page says PRIVACY_SHOW_MESSAGE (state "degraded").
+# What a call touches (fix round, PRIV-VERIFY.md): the cwd a command or a path-less Grep/Glob acts on without naming
+# it; each cd within one command line; globs (any private path the pattern could name); file:// URLs; options glued
+# to a path (-f/x, --opt=/x); brace sets. In withhold, a directory that holds a private path is not safe to walk.
+# Archive lines record no cwd: a call the transcript has keeps the transcript's verdict, any other relative call is
+# private while anything is declared; a call and its result are linked across archive files; hand-marked text
+# events reach the archive's text lines (by content, else by position between tool-id anchors, else the stretch).
+# Retroactive: the rules are re-read whenever preferences.json changes (inode, mtime, ctime, size), and every cache
+# built under the old rules is dropped (the transcript and the archive are re-weighed from scratch).
+
+OBS_KEYS = ("default", "safe_paths", "private_paths", "private_events")
+OBS_MODES = ("withhold", "show")
+PRIVACY_FAIL_MESSAGE = "privacy rules could not be read — withholding"
+PRIVACY_SHOW_MESSAGE = "privacy rules could not be read; this mind has no declared privacy, showing"
+PATH_KEYS = {"file_path", "path", "notebook_path", "directory", "dir", "cwd", "filename", "file", "paths",
+             "file_paths", "source", "destination", "target_path"}
+# tools that search a directory TREE; with no path they search the cwd
+TREE_TOOLS = {"Grep", "Glob", "LS"}
+_WIN_ABS = re.compile(r"^[A-Za-z]:[\\/]")
+_GLOBCH = re.compile(r"[*?\[]")
+_SH_SPLIT = re.compile(r"[\s;|&<>()`'\"=,{}]+")
+_URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+_FILE_URL = re.compile(r"file://(?:localhost)?(?=/)", re.I)
+_FILE_LIKE = re.compile(r"^[\w.-]+\.[A-Za-z0-9]{1,8}$")
+_MENTION = re.compile(r"(?:~|\$HOME|\$\{HOME\}|[A-Za-z]:\\|/)[^\s'\"`<>|;&(){},]*")
+# a RELATIVE path named in a result (client-a/scan.txt:12: ...), resolved against the record's cwd
+_REL_MENTION = re.compile(r"(?<![\w~$/.:@-])(?:\.{1,2}/|[\w][\w.-]*/)[^\s'\"`<>|;&(){},:]*")
+_GLUED = re.compile(r"(~|/|\$HOME|\$\{HOME\})")
+_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_RESULT_SCAN = 4 << 20            # chars of one tool result scanned for paths it names
+# A shell command whose every simple command is one of these touches no file (and not its cwd) unless it names
+# a path. Anything else is taken to act on its cwd when it names no path (ls, git log -p, cat secrets, make).
+PURE_CMDS = frozenset("echo printf true false : date sleep whoami id uname hostname uptime exit export unset "
+                      "seq expr nproc wait jobs clear tput sync alias unalias type which hash return break "
+                      "continue shift read".split())
+WRAPPER_CMDS = frozenset("sudo env time nohup nice exec command builtin stdbuf ionice chrt doas".split())
+CD_CMDS = frozenset(("cd", "pushd", "popd"))
+CWD_UNKNOWN = object()            # an archive line: the cwd it ran in is not recorded
+
+
+def _home():
+    return os.path.expanduser("~")
+
+
+def _expand(p, home):
+    """~ and $HOME expanded; backslashes as slashes. Returns (string, is_windows)."""
+    p = p.strip()
+    win = bool(_WIN_ABS.match(p))
+    p = p.replace("\\", "/")
+    for pre in ("${HOME}", "$HOME"):
+        if p == pre or p.startswith(pre + "/"):
+            p = home + p[len(pre):]
+    if p == "~" or p.startswith("~/"):
+        p = home + p[1:]
+    return p, win
+
+
+def _fold(parts):
+    out = []
+    for c in parts:
+        if c in ("", "."):
+            continue
+        if c == "..":
+            if out:
+                out.pop()
+            continue
+        out.append(c)
+    return out
+
+
+def path_comps(p, base=None, home=None):
+    """A path as a tuple of components (absolute, lexically normalised), or None when it cannot be placed.
+    Windows paths start with the lower-cased drive ('c:') and are compared case-insensitively."""
+    if not isinstance(p, str) or not p.strip():
+        return None
+    home = home if home is not None else _home()
+    s, win = _expand(p, home)
+    if win:
+        return tuple([s[:2].lower()] + [c.lower() for c in _fold(s[2:].split("/"))])
+    if s.startswith("~"):
+        return None                       # ~otheruser: another account's home, not placed
+    if not s.startswith("/"):
+        if base is None:
+            return None
+        b = base if isinstance(base, tuple) else path_comps(base, None, home)
+        if b is None:
+            return None
+        if b and b[0].endswith(":"):     # a Windows cwd
+            return tuple(_fold(list(b) + [c.lower() for c in s.split("/")]))
+        return tuple(_fold(list(b) + s.split("/")))
+    return tuple(_fold(s.split("/")))
+
+
+def _under(p, root):
+    return len(p) >= len(root) and p[:len(root)] == root
+
+
+_REAL = {}
+
+
+def _forms(c):
+    """The lexical form and the symlink-resolved form (POSIX, cached)."""
+    if c is None:
+        return ()
+    if c and c[0].endswith(":"):
+        return (c,)
+    r = _REAL.get(c)
+    if r is None:
+        if len(_REAL) > 50000:
+            _REAL.clear()
+        try:
+            r = tuple(_fold(os.path.realpath("/" + "/".join(c)).split("/")))
+        except (OSError, ValueError):
+            r = c
+        _REAL[c] = r
+    return (c,) if r == c else (c, r)
+
+
+def strip_file_url(s):
+    """file:///x and file://localhost/x name the local path /x; any other URL is not a path."""
+    return _FILE_URL.sub("", s)
+
+
+def _braces(s, cap=64):
+    """Shell brace expansion of {a,b} sets (not nested ranges), at most cap results."""
+    m = re.search(r"\{([^{}]*,[^{}]*)\}", s)
+    if not m:
+        return [s]
+    out = []
+    for alt in m.group(1).split(","):
+        for x in _braces(s[:m.start()] + alt + s[m.end():], cap):
+            out.append(x)
+            if len(out) >= cap:
+                return out
+    return out
+
+
+def glob_could_match(pc, root):
+    """Could the component pattern pc name root itself, a path under root, or a directory above it?
+    (fnmatch per component; ** matches any number of components.)"""
+    import fnmatch
+    for i, pat in enumerate(pc):
+        if pat == "**":
+            return True
+        if i >= len(root):
+            return True                   # the pattern goes below root: every match there is under it
+        if not fnmatch.fnmatchcase(root[i], pat):
+            return False
+    return True                           # the pattern names root or a directory above it
+
+
+def glob_expand(pc, budget=2000):
+    """The existing paths a component pattern matches (POSIX, level by level, no **), or None if over budget."""
+    import fnmatch
+    if pc and pc[0].endswith(":"):
+        return None
+    cur = [()]
+    for part in pc:
+        if part == "**":
+            return None
+        if not _GLOBCH.search(part):
+            cur = [c + (part,) for c in cur]
+            continue
+        nxt = []
+        for c in cur:
+            try:
+                with os.scandir("/" + "/".join(c)) as it:
+                    for e in it:
+                        budget -= 1
+                        if budget < 0:
+                            return None
+                        if fnmatch.fnmatchcase(e.name, part) and (part.startswith(".") or not e.name.startswith(".")):
+                            nxt.append(c + (e.name,))
+            except OSError:
+                continue
+        cur = nxt
+        if not cur:
+            return []
+    return cur
+
+
+_ISDIR = {}
+
+
+def _isdir(c):
+    if not c or c[0].endswith(":"):
+        return False
+    r = _ISDIR.get(c)
+    if r is None:
+        if len(_ISDIR) > 50000:
+            _ISDIR.clear()
+        r = _ISDIR[c] = os.path.isdir("/" + "/".join(c))
+    return r
+
+
+class PrivacyRules:
+    """One reading of the mind's declaration. Immutable; a new one is built when the file changes."""
+
+    def __init__(self, state="absent", mode="show", fail_closed=False, why=None, safe=(), private=(),
+                 events=(), key=None, home=None):
+        self.state, self.mode, self.fail_closed, self.why = state, mode, fail_closed, why
+        self.home = home if home is not None else _home()
+        self.safe = [f for c in safe for f in _forms(c)]
+        self.private = [f for c in private for f in _forms(c)]
+        self.n_safe, self.n_private = len(safe), len(private)
+        self.events = frozenset(events)
+        self.key = key
+
+    # -- matching
+    def is_private_path(self, c):
+        return any(_under(f, r) for f in _forms(c) for r in self.private)
+
+    def is_safe_path(self, c):
+        fs = _forms(c)
+        return bool(fs) and all(any(_under(f, r) for r in self.safe) for f in fs) and not self.is_private_path(c)
+
+    def holds_private(self, c):
+        """A private path lies strictly BELOW c (a tree walk of c reaches it)."""
+        return any(len(r) > len(f) and _under(r, f) for f in _forms(c) for r in self.private)
+
+    def is_safe_touch(self, c, tree):
+        """withhold: safe if under a safe path, not private, and -- when the call may walk c as a tree (a
+        directory, a cwd, a search root; tree None = decide by whether c is a directory now; False = the call only
+        enters it, like cd) -- no private path lies inside it."""
+        if not self.is_safe_path(c):
+            return False
+        walks = _isdir(c) if tree is None else tree
+        return not (walks and self.holds_private(c))
+
+    def glob_private(self, pc):
+        return any(glob_could_match(pc, r) for r in self.private)
+
+    def tool_private(self, name, inp, cwd=None):
+        """Is a tool call private under the declaration? (The by-name rule, private_tool, is separate.)
+        cwd is the record's cwd; CWD_UNKNOWN for an archive line, which records none."""
+        if self.state in ("absent", "no_block", "degraded") and not self.fail_closed:
+            return False
+        tp = tool_paths(name, inp, cwd, self.home)
+        if self.fail_closed:
+            return tp.any                 # a rule that cannot be read withholds everything it might cover
+        if any(self.is_private_path(c) for c, _ in tp.touch) or any(self.is_private_path(c) for c in tp.mention):
+            return True
+        if any(self.glob_private(g) for g in tp.globs):
+            return True
+        if tp.rel_unknown and (self.private or self.mode == "withhold"):
+            return True                   # a relative path (or the cwd itself) with no cwd to place it in
+        if self.mode == "withhold":
+            if tp.opaque or any(not self.is_safe_touch(c, tree) for c, tree in tp.touch):
+                return True
+        return False
+
+    def text_private(self, text, cwd=None):
+        """Does a text (a tool result, an index gist) NAME a path under a private path? When the rules failed
+        closed: does it name ANY absolute or ~ path (fail closed is never less strict than working rules)."""
+        if not isinstance(text, str) or not text:
+            return False
+        if not self.fail_closed and not self.private:
+            return False
+        t = strip_file_url(text[:_RESULT_SCAN])
+        base = (path_comps(cwd, None, self.home) if isinstance(cwd, str) and cwd
+                else path_comps(self.home, None, self.home))
+        for m in _MENTION.finditer(t):
+            tok = m.group(0).rstrip(".:,")
+            if "://" in t[max(0, m.start() - 3):m.start() + 3]:
+                continue
+            c = path_comps(tok, base, self.home)
+            if c is None:
+                continue
+            if self.fail_closed and (len(c) >= 2 or tok.startswith("~")):
+                return True
+            if not self.fail_closed and self.is_private_path(c):
+                return True
+        if self.fail_closed or base is None:
+            return False
+        for m in _REL_MENTION.finditer(t):
+            c = path_comps(m.group(0).rstrip(".:,"), base, self.home)
+            if c is not None and self.is_private_path(c):
+                return True
+        return False
+
+    def describe(self):
+        d = {"state": self.state, "mode": self.mode, "fail_closed": self.fail_closed,
+             "declared": {"safe_paths": self.n_safe, "private_paths": self.n_private,
+                          "private_events": len(self.events)},
+             "source": "the mind's own ~/preferences.json, block \"observatory\" (counts only; the paths are not served)",
+             "rule": ("withhold: every event that touches a path is private unless every path it touches is under a "
+                      "safe path; private paths always win" if self.mode == "withhold" else
+                      "show: private by name or diary call, plus the declared private paths and events")}
+        if self.fail_closed:
+            d["message"] = PRIVACY_FAIL_MESSAGE
+            d["why"] = self.why
+        elif self.state == "degraded":
+            d["degraded"] = True
+            d["message"] = PRIVACY_SHOW_MESSAGE
+            d["why"] = self.why
+        return d
+
+
+def _shell_tokens(cmd):
+    toks = set(t for t in _SH_SPLIT.split(cmd) if t)
+    try:
+        import shlex
+        for t in shlex.split(cmd, posix=True):
+            toks.add(t)
+            if "=" in t:
+                toks.add(t.split("=", 1)[1])
+    except ValueError:
+        pass
+    return toks
+
+
+def shell_segments(cmd):
+    """The simple commands of a command line, in order, as word lists; None when it cannot be split."""
+    import shlex
+    try:
+        lx = shlex.shlex(cmd.replace("\n", " ; "), posix=True, punctuation_chars=True)
+        lx.whitespace_split = True
+        toks = list(lx)
+    except ValueError:
+        return None
+    segs, cur, sep = [], [], None
+    for t in toks:
+        if t and set(t) <= set("();|&<>"):
+            if "<" in t or ">" in t:
+                cur.append(t)             # a redirection stays inside its command
+                continue
+            if cur:
+                segs.append(Segment(cur, sep))
+                cur, sep = [], t
+            elif sep is None or t in "()":
+                sep = t if (sep is None or t in "()") else sep
+        else:
+            cur.append(t)
+    if cur:
+        segs.append(Segment(cur, sep))
+    return segs
+
+
+class Segment(list):
+    """One simple command's words. .sep is the operator before it (None first; ( or ) when a subshell starts or
+    ends there); .piped when it reads the previous command's output (after a |)."""
+
+    def __init__(self, words, sep=None):
+        super().__init__(words)
+        self.sep = sep
+        self.piped = sep in ("|", "|&")
+
+
+def _command_word(words):
+    """(index of the command name, name) after assignments and wrappers (sudo, env, nohup, timeout N...)."""
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if _ASSIGN.match(w):
+            i += 1
+            continue
+        b = os.path.basename(w)
+        if b in WRAPPER_CMDS:
+            i += 1
+            while i < len(words) and words[i].startswith("-"):
+                i += 1
+            continue
+        if b == "timeout":
+            i += 1
+            while i < len(words) and words[i].startswith("-"):
+                i += 1
+            i += 1                        # the duration
+            continue
+        return i, b
+    return None, None
+
+
+def _is_pathy(t):
+    return ("/" in t or "\\" in t or t.startswith("~") or t in (".", "..")
+            or bool(_FILE_LIKE.match(t)) or bool(_WIN_ABS.match(t)))
+
+
+def _option_path(t):
+    """An option glued to a path (-tf/x, -I~/inc, --file=/x): the path part, or None."""
+    if "=" in t:
+        return t.split("=", 1)[1] or None
+    m = _GLUED.search(t)
+    return t[m.start():] if (m and m.start() > 0) else None
+
+
+def implicit_cwd(name, args):
+    """Does a simple command act on its cwd without naming it? Any command outside PURE_CMDS that names no path."""
+    if name is None or name in PURE_CMDS or name in CD_CMDS:
+        return False
+    return not any(_is_pathy(a) or (a.startswith("-") and _option_path(a)) for a in args)
+
+
+def follow_cd(segs, base, home):
+    """The directories each simple command may be running in: [bases of segment 0, bases of segment 1, ...].
+    A cd/pushd changes them for what follows: after `cd X &&` the next command runs in X only; after `cd X ;`
+    (the cd may have failed) in X or the old cwd. With a subshell anywhere, cwds only accumulate (conservative).
+    None in a list = a cwd that cannot be placed (cd -, cd $X, or no cwd recorded)."""
+    sub = any(sg.sep in ("(", ")") for sg in segs)
+    cur, out = [base], []
+    for k, words in enumerate(segs):
+        out.append(list(cur))
+        i, name = _command_word(words)
+        if name not in ("cd", "pushd", "popd"):
+            continue
+        args = [a for a in words[i + 1:] if not a.startswith("-") or a == "-"]
+        tgt = args[0] if args else "~"
+        new = []
+        for b in cur:
+            if name == "popd" or tgt == "-" or "`" in tgt or "$" in tgt.replace("${HOME}", "").replace("$HOME", ""):
+                nb = None
+            elif b is None and _is_rel(tgt):
+                nb = None
+            else:
+                nb = path_comps(tgt, b, home)
+            if nb not in new:
+                new.append(nb)
+        nxt = segs[k + 1].sep if k + 1 < len(segs) else None
+        cur = new if (nxt == "&&" and not sub) else cur + [b for b in new if b not in cur]
+    return out
+
+
+def _is_rel(s):
+    s = s.strip()
+    return not (s.startswith(("/", "~", "$HOME", "${HOME}")) or _WIN_ABS.match(s))
+
+
+class ToolPaths:
+    """What one tool call touches.
+    touch: (components, tree) for every path the call acts on -- tree when it may walk it as a directory tree;
+    mention: every other token that resolves to a path (bare words, paths named in text fields): checked ONLY
+             against private paths;
+    globs: component patterns (wildcards kept), checked for any private path they could name;
+    opaque: a word that cannot be evaluated ($VAR, `...`): withheld in withhold mode;
+    rel_unknown: a relative path, or the cwd itself, with no cwd to place it in (an archive line);
+    any: the call has a path or a command at all (what a failed-closed rule withholds)."""
+
+    def __init__(self):
+        self.touch, self.mention, self.globs = [], [], []
+        self.opaque = self.rel_unknown = self.any = False
+
+
+def tool_paths(name, inp, cwd, home):
+    tp = ToolPaths()
+    if cwd is CWD_UNKNOWN:
+        base = None
+    else:
+        base = path_comps(cwd, None, home) if isinstance(cwd, str) and cwd else path_comps(home, None, home)
+
+    def add(touch, s, bases, tree=None):
+        if not isinstance(s, str) or not s.strip():
+            return
+        s = strip_file_url(s.strip())
+        if _URL.match(s):
+            return
+        for s1 in _braces(s):
+            for b in bases:
+                if b is None and _is_rel(s1):
+                    if touch:
+                        tp.rel_unknown = True
+                    continue
+                if _GLOBCH.search(s1):
+                    pc = path_comps(s1, b, home)
+                    if pc is None:
+                        if touch:
+                            tp.opaque = True
+                        continue
+                    tp.globs.append(pc)
+                    fixed = []
+                    for part in pc:
+                        if _GLOBCH.search(part):
+                            break
+                        fixed.append(part)
+                    (tp.touch.append((tuple(fixed), True)) if touch else tp.mention.append(tuple(fixed)))
+                    for m in glob_expand(pc) or ():
+                        (tp.touch.append((m, None)) if touch else tp.mention.append(m))
+                    continue
+                c = path_comps(s1, b, home)
+                if c is not None:
+                    (tp.touch.append((c, tree)) if touch else tp.mention.append(c))
+                elif touch:
+                    tp.opaque = True
+
+    def token(t, bases, tree=None):
+        if t.startswith("-"):
+            t = _option_path(t)
+            if not t:
+                return
+        if _URL.match(t) and not t.lower().startswith("file://"):
+            return
+        if "$" in t.replace("${HOME}", "").replace("$HOME", "") or "`" in t:
+            tp.opaque = True
+            return
+        add(_is_pathy(t) or t.lower().startswith("file://"), t, bases, tree)
+
+    def command(cmd):
+        tp.any = True
+        segs = shell_segments(cmd)
+        if segs is None:                      # cannot be split: every token, against the cwd; opaque
+            tp.opaque = True
+            for t in _shell_tokens(cmd):
+                token(t, [base])
+            return
+        per = follow_cd(segs, base, home)
+        for words, bases in zip(segs, per):
+            i, nm = _command_word(words)
+            for w in words:                   # each word, and the pieces of a quoted string (python -c "...")
+                if set(w) <= set("<>&0123456789"):
+                    continue
+                for t in _shell_tokens(w):
+                    token(t, bases, False if nm in CD_CMDS else None)
+            if i is None:
+                continue
+            args = words[i + 1:]
+            # the cwd a command acts on without naming it (ls, git log -p, cat secrets), after any cd
+            if not words.piped and implicit_cwd(nm, args):
+                for b in bases:
+                    if b is None:
+                        tp.rel_unknown = True
+                    else:
+                        tp.touch.append((b, True))
+                for a in args:              # bare words of a command that acts on its cwd: paths under it
+                    if a.startswith("-") or "$" in a or "`" in a or _URL.match(a) or set(a) <= set("<>&0123456789"):
+                        continue
+                    add(True, a, [b for b in bases if b is not None])
+
+    def walk(v, key=None):
+        if isinstance(v, dict):
+            for k, x in v.items():
+                walk(x, k)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x, key)
+        elif isinstance(v, str):
+            if key == "command":
+                command(v)
+            elif key in PATH_KEYS:
+                tp.any = True
+                add(True, v, [base], tree=True if name in TREE_TOOLS else None)
+            elif key == "pattern" and name == "Glob":
+                pass                          # below, against the Glob's own path
+            else:
+                t = strip_file_url(v[:_RESULT_SCAN])
+                for m in _MENTION.finditer(t):
+                    tok = m.group(0).rstrip(".:,")
+                    if "://" in t[max(0, m.start() - 3):m.start() + 3]:
+                        continue
+                    tp.any = True
+                    add(False, tok, [base])
+    d = inp if isinstance(inp, dict) else {}
+    walk(inp if inp is not None else {})
+    if name in TREE_TOOLS:
+        p = d.get("path")
+        root = base
+        if isinstance(p, str) and p.strip():
+            root = None if (base is None and _is_rel(p)) else path_comps(p, base, home)
+        elif base is not None:
+            tp.any = True
+            tp.touch.append((base, True))     # no path: the tool searches its cwd
+        else:
+            tp.any = tp.rel_unknown = True
+        if name == "Glob" and isinstance(d.get("pattern"), str):
+            tp.any = True
+            if root is None:
+                if _is_rel(d["pattern"]):
+                    tp.rel_unknown = True
+                else:
+                    add(True, d["pattern"], [None])
+            else:
+                add(True, d["pattern"], [root])
+    return tp
+
+
+def _decl_path(s, home):
+    """A declared path -> components, or raise ValueError (the rule cannot be evaluated)."""
+    if not isinstance(s, str) or not s.strip():
+        raise ValueError("a declared path must be a non-empty string")
+    t = s.strip()
+    for tail in ("/**", "/*", "/"):
+        if t.endswith(tail) and len(t) > len(tail):
+            t = t[:-len(tail)]
+            break
+    if _GLOBCH.search(t):
+        raise ValueError("a wildcard inside a declared path cannot be evaluated (only a trailing /** is accepted)")
+    c = path_comps(t, None, home)
+    if c is None:
+        raise ValueError("a declared path must be absolute or start with ~ (relative paths cannot be placed)")
+    return c
+
+
+def unknown_keys_reason(unknown):
+    """The fail-closed reason for keys that are not ours. Counts only: a mind may have written a PATH as a key,
+    and the reason is served on /meta, /events, /archive and the page."""
+    return ("%d unknown key(s) in \"observatory\" (only default, safe_paths, private_paths, private_events are "
+            "read; a misspelt key would protect nothing)" % len(unknown))
+
+
+def prefs_key(st, home):
+    """The cache key of one reading of preferences.json. ctime too: an in-place edit with the old mtime and size
+    restored (cp -p, touch -r) still changes the ctime."""
+    return (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size, home)
+
+
+def read_prefs(path, limit):
+    """Read at most limit bytes of a REGULAR file, never blocking (a FIFO or a device fails closed, it does not
+    hang every request)."""
+    import stat as _stat
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0))
+    try:
+        if not _stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("not a regular file")
+        chunks, n = [], 0
+        while n < limit:
+            b = os.read(fd, min(1 << 16, limit - n))
+            if not b:
+                break
+            chunks.append(b)
+            n += len(b)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def parse_observatory(raw, home=None, key=None):
+    """preferences.json bytes -> PrivacyRules. Never raises: anything wrong fails closed."""
+    home = home if home is not None else _home()
+
+    def closed(why, state="invalid"):
+        return PrivacyRules(state=state, mode="withhold", fail_closed=True, why=why, key=key, home=home)
+    try:
+        d = json.loads(raw)
+    except (ValueError, UnicodeDecodeError) as e:
+        return closed("preferences.json is not valid JSON (%s)" % type(e).__name__)
+    if not isinstance(d, dict):
+        return closed("preferences.json is not a JSON object")
+    if "observatory" not in d:
+        return PrivacyRules(state="no_block", key=key, home=home)
+    b = d["observatory"]
+    if not isinstance(b, dict):
+        return closed("\"observatory\" is not an object")
+    unknown = [k for k in b if k not in OBS_KEYS]
+    if unknown:
+        return closed(unknown_keys_reason(unknown))
+    mode = b.get("default", "withhold")
+    if mode not in OBS_MODES:
+        return closed("\"default\" must be \"withhold\" or \"show\"")
+    lists = {}
+    for k in ("safe_paths", "private_paths"):
+        v = b.get(k, [])
+        if not isinstance(v, list):
+            return closed("\"%s\" must be a list of paths" % k)
+        try:
+            lists[k] = [_decl_path(x, home) for x in v]
+        except ValueError as e:
+            return closed("%s: %s" % (k, e))
+    ev = b.get("private_events", [])
+    if not isinstance(ev, list) or not all(isinstance(x, int) and not isinstance(x, bool) and x > 0 for x in ev):
+        return closed("\"private_events\" must be a list of positive event seq numbers")
+    return PrivacyRules(state="ok", mode=mode, safe=lists["safe_paths"], private=lists["private_paths"],
+                        events=ev, key=key, home=home)
+
+
+def privacy_policy(r, required, seen):
+    """Who fails closed. r: the rules as read from the file; required: --privacy-required; seen: this server has
+    read a valid "observatory" block at some point since it started (r itself included).
+    A mind that declared privacy (required, or seen) stays fail-closed; a mind that never declared it is shown,
+    with the page saying the rules could not be read (state "degraded")."""
+    if r.fail_closed:
+        if required:
+            return PrivacyRules(state=r.state, mode="withhold", fail_closed=True, key=r.key, home=r.home,
+                                why="%s (--privacy-required)" % r.why)
+        if seen:
+            return PrivacyRules(state=r.state, mode="withhold", fail_closed=True, key=r.key, home=r.home,
+                                why="%s (this mind declared privacy earlier, since the server started)" % r.why)
+        return PrivacyRules(state="degraded", mode="show", fail_closed=False, key=r.key, home=r.home,
+                            why="%s (no \"observatory\" block has been read since the server started)" % r.why)
+    if required and r.state in ("absent", "no_block"):
+        return PrivacyRules(state=r.state, mode="withhold", fail_closed=True, key=r.key, home=r.home,
+                            why=("preferences.json %s (--privacy-required)"
+                                 % ("is absent" if r.state == "absent" else "has no \"observatory\" block")))
+    return r
+
+
+class PrivacySource:
+    """The mind's preferences.json, re-read whenever it changes. get() -> PrivacyRules.
+    required (--privacy-required): any rule that cannot be read, or no rule at all, withholds. Without it, a rule
+    that cannot be read withholds only once a valid block has been seen (privacy_policy)."""
+
+    def __init__(self, path, required=False):
+        self.path = path
+        self.required = bool(required)
+        self.seen_block = False
+        self.lock = threading.Lock()
+        self._key, self._rules = None, None
+
+    def get(self):
+        with self.lock:
+            home = _home()
+            if not self.path:
+                key = ("not_configured", home)
+            else:
+                try:
+                    st = os.stat(self.path)
+                    key = prefs_key(st, home)
+                except FileNotFoundError:
+                    key = ("absent", home)
+                except OSError as e:
+                    key = ("stat-error", type(e).__name__, home)
+            if key == self._key and self._rules is not None:
+                return self._rules
+            if key[0] in ("not_configured", "absent"):
+                r = PrivacyRules(state="absent", key=key, home=home)
+            elif key[0] == "stat-error":
+                r = PrivacyRules(state="unreadable", mode="withhold", fail_closed=True, key=key, home=home,
+                                 why="preferences.json could not be examined (%s)" % key[1])
+            else:
+                try:
+                    raw = read_prefs(self.path, (1 << 20) + 1)
+                    if len(raw) > (1 << 20):
+                        r = PrivacyRules(state="invalid", mode="withhold", fail_closed=True, key=key, home=home,
+                                         why="preferences.json is larger than 1 MiB")
+                    else:
+                        r = parse_observatory(raw, home, key)
+                except OSError as e:
+                    r = PrivacyRules(state="unreadable", mode="withhold", fail_closed=True, key=key, home=home,
+                                     why="preferences.json could not be read (%s)" % type(e).__name__)
+            if r.state == "ok":
+                self.seen_block = True
+            r = privacy_policy(r, self.required, self.seen_block)
+            self._key, self._rules = key, r
+            return r
+
+
+NO_RULES = PrivacyRules(state="absent", key=("none",))
+
+
+class _NoRules:
+    def get(self):
+        return NO_RULES
+
+
+# ---- P6: the knowledge map's ingest gate (the map itself is not built yet; this is the gate it must call)
+MAP_NEVER_NAMES = {"diary.md", "private_pia", ".claude", ".ssh", ".gnupg", ".aws", ".netrc", ".pgpass",
+                   ".git-credentials", ".env", "id_rsa", "id_ed25519", "id_ecdsa", "credentials",
+                   "credentials.json", "preferences.json", "memory-books", "keepsakes", "gestalt.md",
+                   "handoffs", "wake", "mail"}
+_MAP_NEVER_RE = re.compile(r"diary|private_pia|credential|secret|token|passw|\.pem$|\.key$|\.p12$|\.pfx$|^\.env\.",
+                           re.I)
+
+
+def map_ingest_allowed(path, rules):
+    """(allowed, reason) for one file the knowledge map wants to read. An ALLOW-list: only files under a declared
+    safe path (in both modes), never under a private path, never a diary / private_PIA / credential / a mind's
+    own private stores (built in), never anything when the rules failed closed."""
+    if rules.fail_closed:
+        return False, "rules failed closed"
+    c = path_comps(path, None, rules.home)
+    if c is None:
+        return False, "not placeable"
+    if rules.is_private_path(c):
+        return False, "declared private"
+    if not rules.is_safe_path(c):
+        return False, "not under a safe path (allow-list)"
+    home = path_comps(rules.home, None, rules.home) or ()
+    for f in _forms(c):
+        below = f[len(home):] if (home and _under(f, home)) else f     # the account's own home name is not judged
+        for part in below:
+            if part.lower() in MAP_NEVER_NAMES or _MAP_NEVER_RE.search(part):
+                return False, "built-in never-list"
+    return True, "safe path"
+
+
+def map_ingest_files(rules, limit=100000):
+    """Every file the map may ingest: a walk of the safe paths only (symlinks not followed), each file gated."""
+    out = []
+    if rules.fail_closed:
+        return out
+    seen = set()
+    for root in rules.safe:
+        top = "/" + "/".join(root) if not (root and root[0].endswith(":")) else None
+        if top is None or top in seen or not os.path.isdir(top):
+            continue
+        seen.add(top)
+        for d, dirs, files in os.walk(top, followlinks=False):
+            dirs.sort()
+            for fn in sorted(files):
+                p = os.path.join(d, fn)
+                if os.path.islink(p):
+                    continue
+                if map_ingest_allowed(p, rules)[0] and p not in out:
+                    out.append(p)
+                    if len(out) >= limit:
+                        return out
+    return out
+
+
+def _record_text(o):
+    """The plain text of a user / assistant record (in memory only, hashed then dropped)."""
+    msg = o.get("message") if isinstance(o.get("message"), dict) else {}
+    ct = msg.get("content")
+    if isinstance(ct, str):
+        return ct
+    if isinstance(ct, list):
+        return "\n".join(b["text"] for b in ct
+                         if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str))
+    return ""
+
+
+def _result_text(content):
+    """The text of a tool_result, in memory only (scanned for paths it names, then dropped)."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(b["text"] for b in content
+                         if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str))
+    return ""
+
+
 # ---------------------------------------------------------------- voice (Tier A, deterministic, D-09)
 
 VOICE_LEXICON_VERSION = "voice-lex-1"
@@ -1173,10 +2011,13 @@ class TranscriptEvents:
     small dict of SIZES, ids, types and (for voice registers) deterministic
     numbers -- never content. Derived views are cached on (inode, mtime, size)."""
 
-    def __init__(self, path):
+    def __init__(self, path, privacy=None):
         self.path = path
         self.lock = threading.Lock()
         self.view_lock = threading.Lock()
+        self.privacy = privacy or _NoRules()
+        self.rules = NO_RULES
+        self.rules_key = None
         self._reset()
 
     def _reset(self):
@@ -1196,6 +2037,12 @@ class TranscriptEvents:
     def update(self):
         if not self.path:
             return {"state": "not_configured"}
+        # Retroactive (P4): a change to the declaration re-weighs the whole transcript under the new rules;
+        # nothing decided under the old rules survives it.
+        rules = self.privacy.get()
+        if rules.key != self.rules_key:
+            self._reset()
+            self.rules, self.rules_key = rules, rules.key
         try:
             st = os.stat(self.path)
         except FileNotFoundError:
@@ -1229,7 +2076,7 @@ class TranscriptEvents:
                 return {"state": "unreadable", "error": type(e).__name__}
         return {"state": "ok", "bytes": st.st_size, "mtime": st.st_mtime,
                 "lines": self.seq, "partial_tail_bytes": len(self.pending),
-                "key": (st.st_ino, st.st_mtime_ns, st.st_size)}
+                "key": (st.st_ino, st.st_mtime_ns, st.st_size, self.rules_key)}
 
     def _line(self, seq, off, raw):
         if not raw.strip():
@@ -1251,6 +2098,7 @@ class TranscriptEvents:
             if t not in CONV_TYPES or not isinstance(o.get("uuid"), str):
                 return
             self.c["conversation_records"] += 1
+            self._cwd = o.get("cwd") if isinstance(o.get("cwd"), str) else None
             r = {"seq": seq, "off": off, "ln": len(raw), "rt": t, "u": o["uuid"],
                  "p": o.get("parentUuid"), "lp": o.get("logicalParentUuid"),
                  "side": bool(o.get("isSidechain")),
@@ -1284,6 +2132,14 @@ class TranscriptEvents:
                 else:
                     r["chars"] = len(json.dumps(a, ensure_ascii=False))
                 r["w"] = float(r["chars"])
+            if seq in self.rules.events:          # P5: marked private by hand, by its seq
+                r["private"] = True
+                if not r.get("tids") and t in ("user", "assistant"):
+                    r["th"] = text_hash(_record_text(o))      # to find it among Ferry's archive lines
+                r.pop("voice", None)
+                for tid in r.get("tids", ()):
+                    if tid in self.tools:
+                        self.tools[tid] = (self.tools[tid][0], True)
             self.recs.append(r)
             self.by_uuid[r["u"]] = r
         finally:
@@ -1323,7 +2179,7 @@ class TranscriptEvents:
                 name = b.get("name") if isinstance(b.get("name"), str) else "?"
                 inp = json.dumps(b.get("input", {}), ensure_ascii=False)
                 chars += len(name) + len(inp)
-                priv = private_tool(name, inp)
+                priv = private_tool(name, inp) or self.rules.tool_private(name, b.get("input"), self._cwd)
                 tid = b.get("id")
                 if isinstance(tid, str):
                     tids.append(tid)
@@ -1366,6 +2222,8 @@ class TranscriptEvents:
                     n, i = _result_text_len(b.get("content"))
                     chars += n
                     imgs += i
+                    if self.rules.text_private(_result_text(b.get("content")), self._cwd):
+                        priv = True                # the result NAMES a declared-private path
                     if isinstance(tid, str):
                         tids.append(tid)
                         nm, pv = self.tools.get(tid, (None, False))
@@ -1559,6 +2417,12 @@ class TranscriptEvents:
                 "last_prompt_leaf_on_chain": lp_on_chain,
                 "counts": dict(self.c)}
 
+    def tools_snapshot(self):
+        """tool_use id -> (name, private), as the transcript judged it (with each record's cwd)."""
+        with self.lock:
+            self.update()
+            return dict(self.tools)
+
     def read_line(self, off, ln):
         with open(self.path, "rb") as f:
             f.seek(off)
@@ -1576,7 +2440,8 @@ class ArchiveSource:
     RE_FETCH = re.compile(r"(/[^\s'\"`()]+/bin/ferry-fetch)\b")
     RE_RANGE = re.compile(r"^- \[archived\] (\d+) turn\(s\) → (archive_\d{8}\.jsonl)#L(\d+)-L(\d+)\s*$")
 
-    def __init__(self, data_dir):
+    def __init__(self, data_dir, privacy=None):
+        self.privacy = privacy or _NoRules()
         self.dir = os.path.join(data_dir, "archive")
         self.state_path = os.path.join(data_dir, "proxy-state.json")
         self.lock = threading.Lock()
@@ -1586,7 +2451,8 @@ class ArchiveSource:
     def _file(self, name):
         path = os.path.join(self.dir, name)
         st = os.stat(path)
-        key = (st.st_ino, st.st_mtime_ns, st.st_size)
+        rules = self.privacy.get()
+        key = (st.st_ino, st.st_mtime_ns, st.st_size, rules.key)     # a rule change re-reads every file (P4)
         old = self._files.get(name)
         if old and old[0] == key:
             return old[1]
@@ -1603,15 +2469,17 @@ class ArchiveSource:
                 except ValueError:
                     parse_errors += 1
                     lines.append({"line": n, "role": None, "chars": 0, "kinds": [], "private": False,
-                                  "tids": [], "res_ids": []})
+                                  "tids": [], "res_ids": [], "calls": [], "p_text": False, "th": None})
                     continue
                 role = o.get("role") if isinstance(o.get("role"), str) else None
                 roles[role] = roles.get(role, 0) + 1
                 ct = o.get("content")
                 chars, kinds, tids, res_ids, priv = 0, [], [], [], False
+                calls, p_text, texts = [], False, []
                 if isinstance(ct, str):
                     chars = len(ct)
                     kinds = ["str"]
+                    texts.append(ct)
                 elif isinstance(ct, list):
                     for b in ct:
                         if not isinstance(b, dict):
@@ -1620,19 +2488,27 @@ class ArchiveSource:
                         kinds.append(bt)
                         if bt == "text" and isinstance(b.get("text"), str):
                             chars += len(b["text"])
+                            texts.append(b["text"])
                         elif bt == "tool_use":
                             nm = b.get("name") if isinstance(b.get("name"), str) else ""
                             inp = json.dumps(b.get("input", {}), ensure_ascii=False)
                             chars += len(inp)
+                            # an archive line records no cwd: judged with the cwd unknown here; build_archive
+                            # uses the transcript's own verdict (with its cwd) when the call is in the transcript
+                            p_name = private_tool(nm, inp)
+                            p_nocwd = rules.tool_private(nm, b.get("input"), CWD_UNKNOWN)
                             if isinstance(b.get("id"), str):
                                 tids.append(b["id"])
-                            if private_tool(nm, inp):
+                                calls.append((b["id"], p_name, p_nocwd))
+                            if p_name or p_nocwd:
                                 priv = True
                                 if isinstance(b.get("id"), str):
                                     priv_ids.add(b["id"])
                         elif bt == "tool_result":
                             c, _ = _result_text_len(b.get("content"))
                             chars += c
+                            if rules.text_private(_result_text(b.get("content"))):
+                                priv = p_text = True
                             if isinstance(b.get("tool_use_id"), str):
                                 res_ids.append(b["tool_use_id"])
                 t = parse_ts(o.get("archived_ts")) if isinstance(o.get("archived_ts"), str) else None
@@ -1642,7 +2518,9 @@ class ArchiveSource:
                 tool_ids.update(tids)
                 tool_ids.update(res_ids)
                 lines.append({"line": n, "role": role, "chars": chars, "kinds": sorted(set(k for k in kinds if k)),
-                              "private": priv, "tids": tids, "res_ids": res_ids})
+                              "private": priv, "tids": tids, "res_ids": res_ids, "calls": calls,
+                              "p_text": p_text, "th": text_hash("\n".join(texts)) if (texts and not tids
+                                                                                      and not res_ids) else None})
                 del o
         for ln in lines:                       # a result of a private call is private
             if any(i in priv_ids for i in ln["res_ids"]):
@@ -1943,6 +2821,7 @@ def build_events(tev, msrc, after_i=None, fields=None):
     st, core = build_events_core(tev, msrc)
     out["source"] = {k: v for k, v in st.items() if k != "key"}
     out["metrics_state"] = msrc.load().get("state")   # curations come from metrics.csv: not "ok" = could not look
+    out["privacy"] = tev.rules.describe()
     if core is None:
         out.update({"events": [], "counts": {}, "curations": []})
         return out
@@ -2028,6 +2907,14 @@ def render_event(tev, seq):
     if r["private"]:
         out.update({"content": None, "note": "private (D-01): content is never served; size only"})
         return 200, out
+    # P5: how the mind marks THIS event private. The server is read-only: it never writes the file.
+    out["mark_private"] = {
+        "file": "~/preferences.json",
+        "line": '"observatory": {"private_events": [%d]}' % seq,
+        "note": "add this seq to the observatory block of the mind's own ~/preferences.json (merge into an existing "
+                "private_events list); the page re-reads the file and withholds the event everywhere, including "
+                "its result. This server never writes the file.",
+    }
     raw = tev.read_line(r["off"], r["ln"])
     o = json.loads(raw)
     parts = []          # [{kind, text, truncated, chars}]
@@ -2278,10 +3165,115 @@ def build_window(tev, msrc, asrc, cfg):
     return out
 
 
+def archive_entry_private(ln, src, gist, rules):
+    """P3: one index entry (gist) is private when its archive line is, when the transcript event it came from is
+    (a declared path, a marked seq), when the gist itself NAMES a declared-private path, or when the rules failed
+    closed and the line cannot be found to judge."""
+    return bool((ln and ln["private"]) or (src is not None and src["private"])
+                or rules.text_private(gist) or (rules.fail_closed and ln is None))
+
+
+def text_hash(s):
+    """A short hash of a text, whitespace-normalised (to find a marked text event among archive lines)."""
+    import hashlib
+    t = " ".join((s or "").split())
+    return hashlib.sha1(t.encode("utf-8", "replace")).hexdigest()[:20] if t else None
+
+
+def archive_lines_private(files, tools, chain=None, line_src=None):
+    """P3: the effective private flag of every archive line, ACROSS files: {(file, line): bool}.
+    A call line is private by name, or by the transcript's own verdict on that call (which knows its cwd) when the
+    transcript has it, else by the rules with the cwd unknown. A result line is private when it names a private
+    path, or when its call is private -- wherever that call is (another archive file, or the transcript).
+    A text line is private when it is a hand-marked (P5) text event: see archive_text_marks."""
+    priv_calls = set()
+    for f in files:
+        for ln in f.get("lines", ()):
+            for tid, p_name, p_nocwd in ln.get("calls", ()):
+                known = tools.get(tid)
+                if p_name or (known[1] if known is not None else p_nocwd):
+                    priv_calls.add(tid)
+    for tid, (_nm, pv) in tools.items():
+        if pv:
+            priv_calls.add(tid)
+    marks = archive_text_marks(files, chain or [], line_src or {})
+    out = {}
+    for f in files:
+        for ln in f.get("lines", ()):
+            k = (f["name"], ln["line"])
+            out[k] = bool(ln.get("p_text") or k in marks
+                          or any(t in priv_calls for t in ln.get("tids", ()))
+                          or any(t in priv_calls for t in ln.get("res_ids", ())))
+    return out
+
+
+def archive_text_marks(files, chain, line_src):
+    """P5 on the archive: which TEXT lines (a human line, a mind reply: no tool id to match by) are hand-marked
+    events. First by content (whitespace-normalised hash). Otherwise by position: lines matched by tool id are
+    anchors; between two anchors (or before the first / after the last) the text lines of one role are paired in
+    order with the transcript's text records of that role in the same stretch -- only when the counts agree.
+    When they do not, and a marked record of that role is in the stretch, EVERY text line of that role in the
+    stretch is withheld (it cannot be told which one it is). A marked mind text that shares its request with a
+    call shares that call's archive line."""
+    marked = [r for r in chain if r["private"] and r["rt"] in ("user", "assistant") and not r.get("tids")]
+    if not marked:
+        return set()
+    out = set()
+    alines = [(f["name"], ln) for f in files for ln in f.get("lines", ())]
+    hashes = {r["th"] for r in marked if r.get("th")}
+    hit = set()
+    for fn, ln in alines:
+        if ln.get("th") and ln["th"] in hashes:
+            out.add((fn, ln["line"]))
+            hit.add(ln["th"])
+    rids = {r["rid"] for r in marked if r["rt"] == "assistant" and r.get("rid")}
+    pos = {id(r): i for i, r in enumerate(chain)}
+    anchors = []
+    for k, (fn, ln) in enumerate(alines):
+        src = line_src.get((fn, ln["line"]))
+        if src is not None and id(src) in pos:
+            anchors.append((k, pos[id(src)]))
+            if src.get("rid") in rids:
+                out.add((fn, ln["line"]))
+    edges = [(-1, -1)] + anchors + [(len(alines), len(chain))]
+    for (ka, ca), (kb, cb) in zip(edges, edges[1:]):
+        lo, hi = min(ca, cb), max(ca, cb)
+        for role in ("user", "assistant"):
+            T = [r for r in chain[lo + 1:hi] if r["rt"] == role and not r.get("tids")]
+            pending = [r for r in T if r["private"] and not (r.get("th") and r["th"] in hit)]
+            if not pending:
+                continue
+            A = [(fn, ln) for fn, ln in alines[ka + 1:kb]
+                 if ln.get("role") == role and not ln.get("tids") and not ln.get("res_ids")]
+            if len(T) == len(A):
+                out.update((fn, ln["line"]) for r, (fn, ln) in zip(T, A) if r["private"])
+            else:
+                out.update((fn, ln["line"]) for fn, ln in A)
+    return out
+
+
 def build_archive(asrc, tev, msrc):
     out = _base3()
     arch = asrc.load()
     out["state"] = arch.get("state")
+    # archive line -> the transcript record it came from, by tool id and role (numbers only)
+    st_ev, core = build_events_core(tev, msrc)
+    by_tid = {}
+    chain = core["d"]["chain"] if core is not None else []
+    for r in chain:
+        if r["rt"] in ("assistant", "user"):
+            for t in r.get("tids", ()):
+                by_tid.setdefault((r["rt"], t), r)
+    line_src = {}
+    for f in arch.get("files", []):
+        for ln in f.get("lines", ()):
+            for t in list(ln.get("tids", ())) + list(ln.get("res_ids", ())):
+                r = by_tid.get((ln.get("role"), t))
+                if r is not None:
+                    line_src[(f["name"], ln["line"])] = r
+                    break
+    tools = tev.tools_snapshot() if hasattr(tev, "tools_snapshot") else {}
+    eff = archive_lines_private([f for f in arch.get("files", []) if "lines" in f], tools, chain, line_src)
     files = []
     priv_lines = {}
     all_ids = set()
@@ -2293,6 +3285,7 @@ def build_archive(asrc, tev, msrc):
         by_kind = {}
         np = 0
         for ln in f["lines"]:
+            ln = dict(ln, private=eff.get((f["name"], ln["line"]), ln["private"]))
             key = (ln["role"] or "?") + ":" + ("+".join(ln["kinds"]) or "empty")
             a = by_kind.setdefault(key, {"n": 0, "tokens_estimate": 0.0})
             a["n"] += 1
@@ -2309,22 +3302,6 @@ def build_archive(asrc, tev, msrc):
                       "tokens_estimate": _r1(sum(l["chars"] for l in f["lines"]) / CHARS_PER_TOKEN),
                       "by_kind": by_kind})
     out["files"] = files
-    # archive line -> the transcript record it came from, by tool id and role (numbers only)
-    st_ev, core = build_events_core(tev, msrc)
-    by_tid = {}
-    if core is not None:
-        for r in core["d"]["chain"]:
-            if r["rt"] in ("assistant", "user"):
-                for t in r.get("tids", ()):
-                    by_tid.setdefault((r["rt"], t), r)
-    line_src = {}
-    for f in arch.get("files", []):
-        for ln in f.get("lines", ()):
-            for t in list(ln.get("tids", ())) + list(ln.get("res_ids", ())):
-                r = by_tid.get((ln.get("role"), t))
-                if r is not None:
-                    line_src[(f["name"], ln["line"])] = r
-                    break
     pre = arch.get("prefix", {})
     # the command exactly as Ferry's own framing tells the mind to run it (absolute path), else bare
     fetch_cmd = pre.get("fetch_cmd") or "ferry-fetch"
@@ -2332,19 +3309,25 @@ def build_archive(asrc, tev, msrc):
                         if pre.get("fetch_cmd") else "not found in Ferry's framing: bare name, may not resolve"}
     out["fetch_format"] = "%s '<file>#L<n>'  or  '<file>#L<a>-L<b>'" % fetch_cmd
     entries = []
+    rules = asrc.privacy.get()
     for e in pre.get("entries", []):
         ln = priv_lines.get((e["file"], e["line"]))
-        priv = bool(ln and ln["private"])
+        src = line_src.get((e["file"], e["line"]))
+        # P3: the same marks cover the gists -- the line's own rule, the transcript event it came from (a declared
+        # path, a marked seq), a gist that NAMES a declared-private path, and a failed-closed rule
+        priv = archive_entry_private(ln, src, e["gist"], rules)
         tok = None if ln is None else _r1(ln["chars"] / CHARS_PER_TOKEN)
         ptr = "%s#L%d" % (e["file"], e["line"])
-        src = line_src.get((e["file"], e["line"]))
-        entries.append({"file": e["file"], "line": e["line"], "role": e["role"],
+        entries.append({"file": e["file"], "line": e["line"], "role": e["role"] if not priv else None,
                         "gist": None if priv else e["gist"], "private": priv,
+                        "gist_withheld": ("[private, %s tokens]" % ("?" if tok is None else int(round(tok))))
+                        if priv else None,
                         "tokens_estimate": tok, "in_archive": ln is not None,
                         "seq": None if src is None else src["seq"],
                         "ts": None if (src is None or priv) else src["ts"],
                         "pointer": ptr, "fetch": "%s '%s'" % (fetch_cmd, ptr)})
     out["entries_matched_to_transcript"] = sum(1 for e in entries if e["seq"] is not None)
+    out["privacy"] = rules.describe()
 
     def range_tokens(r):
         lns = [priv_lines.get((r["file"], n)) for n in range(r["from"], r["to"] + 1)]
@@ -2696,6 +3679,7 @@ def build_meta(cfg, msrc, wsrc, health, tev=None):
             meta["sources"]["transcript"].update({"state": "unreadable", "error": type(e).__name__})
     if tev is not None:
         meta["context"] = context_now(tev)
+        meta["privacy"] = tev.privacy.get().describe()
     return meta
 
 
@@ -2880,6 +3864,15 @@ def main(argv=None):
     ap.add_argument("--human-match", default=env("FERRY_UI_HUMAN_MATCH"),
                     help="a doorbell whose from= contains this (case-insensitive) is the human's "
                          "(env FERRY_UI_HUMAN_MATCH; default empty = off)")
+    ap.add_argument("--preferences", default=env("FERRY_UI_PREFERENCES", os.path.expanduser("~/preferences.json")),
+                    help="the mind's own preferences.json, whose \"observatory\" block declares private and safe paths "
+                         "(env FERRY_UI_PREFERENCES; default ~/preferences.json; absent = show)")
+    ap.add_argument("--privacy-required", action="store_true",
+                    default=(env("FERRY_UI_PRIVACY_REQUIRED") or "").strip().lower() not in ("", "0", "false", "no"),
+                    help="this mind declared privacy: a preferences.json or \"observatory\" block that is missing, "
+                         "unreadable or invalid withholds (fail closed), always, from startup (env "
+                         "FERRY_UI_PRIVACY_REQUIRED=1). Without it, an unreadable block withholds only once a valid "
+                         "block has been read since the server started")
     ap.add_argument("--allow-remote", action="store_true",
                     help="permit a non-loopback --bind (the page serves this mind's context sizes)")
     ap.add_argument("--quiet", action="store_true")
@@ -2901,8 +3894,10 @@ def main(argv=None):
     msrc = MetricsSource(os.path.join(cfg.data_dir, "metrics.csv"))
     wsrc = WitnessSource(cfg.transcript)
     health = Health(cfg.ferry_port)
-    tev = TranscriptEvents(cfg.transcript)
-    asrc = ArchiveSource(cfg.data_dir)
+    privacy = PrivacySource(cfg.preferences, required=cfg.privacy_required)
+    privacy.get()                      # read at startup: "ever seen a block" counts from the server's start
+    tev = TranscriptEvents(cfg.transcript, privacy)
+    asrc = ArchiveSource(cfg.data_dir, privacy)
     srv = ThreadingHTTPServer((cfg.bind, cfg.port), make_handler(cfg, msrc, wsrc, health, tev, asrc))
     srv.daemon_threads = True
     sys.stderr.write("ferry-p1 %s on http://%s:%d/ (data %s, transcript %s, ferry /health %s)\n" % (

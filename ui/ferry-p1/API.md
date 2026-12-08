@@ -104,6 +104,54 @@ too.
 
 ---
 
+## Declaring private paths
+
+*(v2 ship card rows P1-P6, 2026-12-08.)* A mind declares what is private in its **own** `~/preferences.json`
+(or `--preferences PATH` / `FERRY_UI_PREFERENCES`), next to the `ferry` block. The server only reads it; it never
+writes it.
+
+```json
+"observatory": {
+  "default": "withhold",
+  "safe_paths": ["~/documents", "~/projects"],
+  "private_paths": ["~/documents/private_PIA/**", "~/diary.md", "~/handoffs/**", "~/wake/**",
+                    "~/.claude/**", "~/mail/**"],
+  "private_events": [1234]
+}
+```
+
+- **`default: "withhold"`** (default-deny): every event that touches a path (a tool's `file_path`/`path`, a Glob
+  pattern, any path-like word in a Bash command) is private **unless every path it touches is under a safe path**.
+  Events that touch no path (conversation, thinking) follow the v1 rules. **`default: "show"`**: the v1 rules plus
+  `private_paths`. A block with no `default` means `withhold`.
+- **`private_paths` always win**, over a safe path and in both modes. A path named anywhere in a tool's input (an
+  agent prompt, a Write's content) or in a tool's **result** makes that record private.
+- Matching is by **path components**, after `~`/`$HOME` expansion, relative paths resolved against the record's
+  `cwd`, `..`/`.`/`//` folded, and against the symlink-resolved form as well: `~/client-a` never covers `~/client-a-work`;
+  a link into `~/client-a` is private; a link out of a safe dir is not safe. A trailing `/` or `/**` is accepted; any
+  other wildcard is not.
+- **`private_events`**: single events by `seq` (the transcript line number). A marked tool call takes its result
+  with it. Every non-private `/api/v1/event/<seq>` carries `mark_private.line`, the exact line to add.
+- **Fail closed.** No file, or no `observatory` block: `show` (v1 behaviour). A block that is present and invalid
+  (bad JSON, a misspelt or unknown key, an unknown mode, a relative path, a mid-path wildcard, a non-integer seq)
+  or a file that cannot be read: every event with a path or a command is withheld, and the page says
+  "privacy rules could not be read — withholding" with the reason.
+  Only for a mind that declared privacy: `--privacy-required` (env `FERRY_UI_PRIVACY_REQUIRED=1`; then a missing
+  file or block withholds too), or a valid block read since the server started. Otherwise a broken file shows,
+  with `privacy.degraded: true` and "privacy rules could not be read; this mind has no declared privacy, showing".
+- **Retroactive.** The file is re-read whenever it changes; the transcript and the archive are re-weighed from
+  scratch under the new rules. Declaring later protects the past.
+- **Archive gists.** An index gist is withheld (`gist: null`, `role: null`, `gist_withheld: "[private, N tokens]"`)
+  when its archive line, the transcript event it came from, or the gist's own text falls under the rules.
+- **Private means size only**: no content, time, duration, speaker, tool, metrics or gist. `/meta`, `/events` and
+  `/archive` carry `privacy: {state, mode, fail_closed, degraded?, declared: {counts}, message?, why?}`; the declared paths
+  themselves are never served.
+- **The knowledge map** (not built yet) must ingest through `map_ingest_files(rules)`: only files under a safe path
+  (in both modes), never a declared private path, never a diary, `private_PIA`, credential-like name, `.claude`,
+  `.ssh`, `mail`, `handoffs`, `wake`, `keepsakes`, `memory-books`, `gestalt.md` or `preferences.json`, and nothing
+  when the rules failed closed.
+- Proof: `python3 tests/run_all.py --only P1,P2,P3,P4,P5,P6` (each row with a control that must fail).
+
 ## `GET /api/v1/events[?after_i=N]`
 
 One record per transcript **event** on the live leaf chain since the last compaction boundary.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The v1 proof pass: one command, every MUST row of the ship card that a machine can judge (O1..O16).
+"""The proof pass: one command, every MUST row a machine can judge (v1 card O1..O16, v2 card P1..P6).
 
     python3 ui/ferry-p1/tests/run_all.py                 # rows + the three earlier suites + every control
     python3 ui/ferry-p1/tests/run_all.py --only O4,O9    # some rows (and their controls)
@@ -43,6 +43,13 @@ ROWS = [
     ("O14", "test_O14_touch", "A pinch zooms the chart, not the page; outside charts the page scrolls"),
     ("O15", "test_O15_separate", "A separate process: killing it changes nothing for Ferry"),
     ("O16", "test_O16_deployed", "Deployed equals the repo"),
+    # v2 ship card (60): declared privacy, rows P1-P6 (P7 and the K rows wait for the map)
+    ("P1", "test_P1_declared", "Declared privacy in the mind's own preferences.json, withhold and show modes"),
+    ("P2", "test_P2_fail_closed", "Fail closed: an unreadable or invalid rule withholds, and the page says why"),
+    ("P3", "test_P3_archive", "The same marks cover Ferry's archive gists"),
+    ("P4", "test_P4_retroactive", "Retroactive: declaring protects the existing transcript, archive and map"),
+    ("P5", "test_P5_mark_event", "Mark a single event private by hand (private_events)"),
+    ("P6", "test_P6_map_gate", "The map's ingest is an allow-list; never-list and declared paths never enter"),
 ]
 SUITES = [("identity", "test_identity"), ("main chain", "test_main_chain"),
           ("windows D.2", "test_D2_windows")]
@@ -99,7 +106,7 @@ def main():
     out = {"row": {}, "suite": {}, "control": {}}
     for (kind, rid, mod, _), r in res.items():
         out[kind][rid] = r
-    print("Context Observatory v1 proof pass (ship card rows O1..O16); %s" % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    print("Context Observatory proof pass (v1 rows O1..O16, v2 privacy rows P1..P6); %s" % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     print()
     for rid, mod, claim in rows:
         r = out["row"][rid]

@@ -5,7 +5,7 @@
 // Explain-mode registry, and the proposal composer (D-03).
 // SHELL.md documents every export. Change an export = change SHELL.md.
 
-export const UI_VERSION = "0.5.1";
+export const UI_VERSION = "0.6.1";
 
 /* =========================================================================
    1. Fetch with schema check (Cairn's canary)
@@ -242,7 +242,7 @@ export const typeColor = (type, opts) => typeInfo(type, opts).color;
 export const FERRY_COLOR = "var(--fam-ferry)";
 export const PRIVATE_COLOR = "var(--fam-private)";
 /** "private" is a NAME match, not a guarantee. PRIVATE_DEF says exactly what is and is not caught. */
-export const PRIVATE_DEF = "Matched by tool name, or by a diary call or diary path in the tool input (diary, add_diary_entry, get_diary, recover_context, diary.md, diary-*.py, private_PIA), and the results of those calls. Content can still be private: diary text read back by a call that names none of these (a Read or a shell cat of another file) is NOT caught.";
+export const PRIVATE_DEF = "Matched by tool name, or by a diary call or diary path in the tool input (diary, add_diary_entry, get_diary, recover_context, diary.md, diary-*.py, private_PIA), and the results of those calls. Also private: whatever the mind declared in its own ~/preferences.json (its observatory block: private paths, a default of withhold, single marked events). Content can still be private: diary text read back by a call that names none of these (a Read or a shell cat of another file) is NOT caught.";
 /** privCountHTML(n): the ONE wording for a count of private events (spec 43 D.1). A 0 is never "nothing private". */
 export const privCountHTML = n => `${n} ${privDefHTML("private by name or diary call")} (content can still be private)`;
 /** privDefHTML(text): "private by name" with its definition on hover (title) and on tap (toggles). */
@@ -926,7 +926,18 @@ export async function loadContent(box, api, e, isCurrent = () => true) {
   if (!isCurrent()) return;
   if (!r.ok) box.innerHTML = `<p class="co-note">${r.kind === "not-found" ? "Not served: no such record on the live chain (or an older server)." : "Could not load: " + esc(r.message)}</p>`;
   else if (r.data.private || (r.data.content === null && !r.data.parts)) box.innerHTML = `<div class="co-priv">Private by name (D-01): content withheld by the server.</div>`;
-  else renderParts(box, arr(r.data.parts), r.data);
+  else {
+    renderParts(box, arr(r.data.parts), r.data);
+    // P5: how the mind marks THIS event private (the server is read-only: it never writes the file)
+    const mk = r.data.mark_private;
+    if (mk && mk.line) {
+      const p = document.createElement("p");
+      p.className = "co-note";
+      p.style.overflowWrap = "anywhere";
+      p.textContent = `To make this event private: add ${mk.line} to ${mk.file || "~/preferences.json"}. This page never writes that file.`;
+      box.appendChild(p);
+    }
+  }
 }
 
 /** Tier A voice metrics: one definition, used by Voice (lines) and Events (detail pane). */
