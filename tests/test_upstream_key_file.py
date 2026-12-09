@@ -181,5 +181,22 @@ subprocess.run([sys.executable, str(REPO / "hooks" / "ferry_config.py"), "withdr
 check("control: a mind WITHOUT a key file still withdraws to its declared upstream",
       json.loads(S.read_text())["env"].get("ANTHROPIC_BASE_URL") == "https://openrouter.ai/api")
 
+# --- Forge's re-review: the most likely trigger is the key file EMPTIED after install.
+# ferry-restart dies in its config check -- that path must also say DEAF (exit 5).
+kd = home / ".secrets" / "drill.txt"
+kd.write_text("")
+prefs({"upstream": "https://openrouter.ai/api", "upstream_key_file": "~/.secrets/drill.txt",
+       "data_dir": str(root / "wd2-data")})
+S.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:5799",
+                                 "ROLLING_CONTEXT_WROTE_BASE_URL": "http://127.0.0.1:5799"}}))
+r = subprocess.run(["bash", str(REPO / "bin" / "ferry-restart")], env=env, capture_output=True, text=True, timeout=60)
+check("key file emptied after install: ferry-restart exits 5 DEAF (not 1 'withdrawn')",
+      r.returncode == 5 and "DEAF" in r.stderr, (r.returncode, r.stderr[-200:]))
+check("...with the config reason in the message", "EMPTY" in r.stderr, r.stderr[-200:])
+check("...route still on Ferry, never OpenRouter + dummy",
+      json.loads(S.read_text())["env"].get("ANTHROPIC_BASE_URL") == "http://127.0.0.1:5799")
+st2 = root / "wd2-data" / "status.json"
+check("...DEAF alarm in status.json", st2.exists() and "DEAF" in json.loads(st2.read_text())["alarm"])
+
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

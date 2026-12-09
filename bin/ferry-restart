@@ -42,7 +42,18 @@ die() { echo "ferry-restart: $1" >&2; exit 1; }
 
 conf=$($CONF env) || die "could not read Ferry config"
 eval "$conf"
-[ -z "${FERRY_CONFIG_ERROR:-}" ] || die "config: $FERRY_CONFIG_ERROR"
+if [ -n "${FERRY_CONFIG_ERROR:-}" ]; then
+    # A mind whose upstream key lives only in Ferry cannot go direct: a config
+    # error here (most likely the key file emptied or lost) leaves it DEAF, and
+    # must say so -- not exit 1, which reads as "withdrawn, going direct"
+    # (Forge's fixture drill, 2026-12-09).
+    if [ -n "${FERRY_UPSTREAM_KEY_FILE:-}" ]; then
+        $CONF withdraw >/dev/null 2>&1      # keeps the route on Ferry; writes the DEAF alarm
+        echo "ferry-restart: DEAF -- config: $FERRY_CONFIG_ERROR. This mind's upstream key lives only in Ferry, so it CANNOT go direct; it is DEAF until a human fixes the key file. See docs/RUNBOOK.md." >&2
+        exit 5
+    fi
+    die "config: $FERRY_CONFIG_ERROR"
+fi
 PORT="$ROLLING_CONTEXT_PORT"
 
 PID=$($CONF who-holds "$PORT" 2>/dev/null) || PID=""
