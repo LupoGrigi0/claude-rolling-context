@@ -146,6 +146,28 @@ the output.** A refusal names its reason and changes nothing.
 > (735,829 -> 829,700 with ~1k of new content). Above ~700k on 4.8, the first 5.5 request crosses an
 > 800k trigger and Ferry curates at once. That is correct behaviour, not a fault; expect it.
 
+## Running a mind on OpenRouter
+
+Two fields in the mind's `~/preferences.json` "ferry" block, nothing else:
+
+```json
+"upstream": "https://openrouter.ai/api",
+"upstream_key_file": "~/.secrets/openrouter-key.txt"
+```
+
+- The key file holds ONLY the mind's own key, is created by the human, and is
+  readable by the mind's user only (`chmod 600`). Ferry reads it and sends it upstream
+  itself (it overrides whatever the client sends), so the key never enters the mind's
+  context, `settings.json` or environment. Secrets by path, never by value.
+- A named key file that is missing, empty or relative is a configuration ERROR: install
+  and the hook refuse, and the proxy will not start. It never falls through to sending
+  no key or the wrong one.
+- `ferry-canary` reports FAIL if the upstream refuses Ferry's key (401/403). It probes
+  `/v1/models`, which some providers answer without auth, so a passing canary does NOT
+  prove the key: prove it with one real request and read the receiver (`metrics.csv`).
+- The model is Claude Code's choice, not Ferry's (`ANTHROPIC_MODEL` and friends in
+  settings `env`, or `/model`). Back to Anthropic: remove both fields, re-run install.
+
 ## 4. Prove the route — the canary
 ```bash
 python3 FERRY/tools/ferry-canary

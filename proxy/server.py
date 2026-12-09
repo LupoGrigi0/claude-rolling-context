@@ -1002,6 +1002,14 @@ def _upstream_key():
     return os.environ.get("FERRY_UPSTREAM_KEY", "").strip() or None
 
 
+# A NAMED key file that cannot be used is a refusal to start, not a fallback:
+# falling through would send the caller's own credentials (or none) upstream
+# (Lupo's requirement for OpenRouter minds, via Cairn, 2026-12-09).
+if os.environ.get("FERRY_UPSTREAM_KEY_FILE") and not _upstream_key():
+    log.error("[FERRY] FERRY_UPSTREAM_KEY_FILE is set but gives no key -- refusing to start")
+    sys.exit(2)
+
+
 def _forward_headers(req_headers: dict, body: bytes = None, strip_encoding: bool = False) -> dict:
     headers = {}
     for key, value in req_headers.items():

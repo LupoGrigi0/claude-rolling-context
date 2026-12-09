@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""ferry.upstream_key_file: the proxy holds a mind's OWN upstream key (OpenRouter).
+
+Lupo's requirement (via Cairn, 2026-12-09), the gate for moving OpenRouter minds
+to v2: each mind's key lives in a file under ~/.secrets; Ferry reads it and sends
+it upstream itself, so the key never reaches the mind's context, settings.json
+or env. Named-but-unusable must REFUSE, never fall through to no key / the
+caller's key.
+"""
+import http.client
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _isolate import home_env  # noqa: E402
+
+passed = failed = 0
+
+
+def check(desc, cond, ctx=None):
+    global passed, failed
+    if cond:
+        passed += 1
+        print(f"  ok   {desc}")
+    else:
+        failed += 1
+        print(f"  FAIL {desc}" + (f"  ({ctx})" if ctx else ""))
+
+
+root = Path(tempfile.mkdtemp(prefix="ferry-ukf-"))
+home = root / "home"
+(home / ".secrets").mkdir(parents=True)
+(home / ".claude").mkdir()
+env = {k: v for k, v in os.environ.items()
+       if not k.startswith(("ROLLING_CONTEXT_", "FERRY_", "ANTHROPIC_")) and k != "CLAUDE_CONFIG_DIR"}
+env.update(home_env(home), CLAUDE_CONFIG_DIR=str(home / ".claude"))
+
+
+def prefs(block):
+    (home / "preferences.json").write_text(json.dumps({"ferry": {"port": 5799, **block}}))
+
+
+def conf_env():
+    r = subprocess.run([sys.executable, str(REPO / "hooks" / "ferry_config.py"), "env"],
+                       env=env, capture_output=True, text=True)
+    out = {}
+    for line in r.stdout.splitlines():
+        if "=" in line:
+            k, _, v = line.partition("=")
+            out[k.replace("export ", "").strip()] = v.strip().strip("'\"")
+    return out
+
+
+key = home / ".secrets" / "openrouter-key.txt"
+key.write_text("sk-or-test-KEY-123\n")
+key.chmod(0o600)
+
+# --- config ---------------------------------------------------------------
+prefs({"upstream": "https://openrouter.ai/api", "upstream_key_file": "~/.secrets/openrouter-key.txt"})
+e = conf_env()
+check("a good key file: env carries its ABSOLUTE path, no error",
+      e.get("FERRY_UPSTREAM_KEY_FILE") == str(key) and not e.get("FERRY_CONFIG_ERROR"), e)
+check("...and the key VALUE appears nowhere in the config output",
+      "sk-or-test-KEY-123" not in json.dumps(e))
+
+for label, val, setup in (("empty", "~/.secrets/empty.txt", lambda: (home / ".secrets" / "empty.txt").write_text("\n")),
+                          ("missing", "~/.secrets/nope.txt", lambda: None),
+                          ("relative", ".secrets/openrouter-key.txt", lambda: None)):
+    setup()
+    prefs({"upstream": "https://openrouter.ai/api", "upstream_key_file": val})
+    e = conf_env()
+    check(f"{label} key file -> a config error (refuse, never fall through)",
+          bool(e.get("FERRY_CONFIG_ERROR")), e.get("FERRY_CONFIG_ERROR"))
+
+prefs({"upstream": "https://openrouter.ai/api"})
+check("control: no key file named -> no error, no env var",
+      not conf_env().get("FERRY_UPSTREAM_KEY_FILE") and not conf_env().get("FERRY_CONFIG_ERROR"))
+
+# --- the proxy --------------------------------------------------------------
+seen = []
+
+
+class Up(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def _a(self):
+        seen.append((self.headers.get("Authorization"), self.headers.get("x-api-key")))
+        n = int(self.headers.get("content-length") or 0)
+        if n:
+            self.rfile.read(n)
+        body = b'{"data":[]}'
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST = _a
+
+    def log_message(self, *a):
+        pass
+
+
+up = ThreadingHTTPServer(("127.0.0.1", 0), Up)
+threading.Thread(target=up.serve_forever, daemon=True).start()
+pport = 0
+import socket  # noqa: E402
+for p in range(5700, 5800):
+    s = socket.socket()
+    try:
+        s.bind(("127.0.0.1", p)); pport = p; break
+    except OSError:
+        continue
+    finally:
+        s.close()
+
+penv = dict(env, ROLLING_CONTEXT_PORT=str(pport), ROLLING_CONTEXT_UPSTREAM=f"http://127.0.0.1:{up.server_port}",
+            ROLLING_CONTEXT_CURATION="ferry", FERRY_DATA=str(root / "data"),
+            ROLLING_CONTEXT_LOG=str(root / "debug.log"))
+
+# a named-but-empty key file: the proxy must REFUSE to start
+(home / ".secrets" / "empty.txt").write_text("")
+bad = subprocess.run([sys.executable, "server.py"], cwd=str(REPO / "proxy"),
+                     env=dict(penv, FERRY_UPSTREAM_KEY_FILE=str(home / ".secrets" / "empty.txt")),
+                     capture_output=True, text=True, timeout=30)
+check("proxy with an EMPTY named key file refuses to start (exit != 0)", bad.returncode != 0, bad.returncode)
+
+# a good key file: the proxy terminates credentials with THAT key
+proc = subprocess.Popen([sys.executable, "server.py"], cwd=str(REPO / "proxy"),
+                        env=dict(penv, FERRY_UPSTREAM_KEY_FILE=str(key)),
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+try:
+    for _ in range(60):
+        try:
+            c = http.client.HTTPConnection("127.0.0.1", pport, timeout=2); c.request("GET", "/health")
+            c.getresponse().read(); c.close(); break
+        except OSError:
+            time.sleep(0.25)
+    c = http.client.HTTPConnection("127.0.0.1", pport, timeout=10)
+    c.request("GET", "/v1/models", headers={"x-api-key": "the-MINDS-dummy", "Authorization": "Bearer the-MINDS-dummy"})
+    c.getresponse().read(); c.close()
+    auth, xkey = seen[-1] if seen else (None, None)
+    check("upstream receives Ferry's key from the FILE, overriding the mind's dummy",
+          auth == "Bearer sk-or-test-KEY-123" and xkey == "sk-or-test-KEY-123", (auth, xkey))
+finally:
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+    up.shutdown()
+
+print(f"\n{passed} passed, {failed} failed")
+sys.exit(1 if failed else 0)

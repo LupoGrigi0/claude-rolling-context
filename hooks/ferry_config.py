@@ -64,6 +64,10 @@ FIELDS = {
     "alert_to": "FERRY_ALERT_TO",           # a HUMAN steward for watchdog alerts
     "trigger": "ROLLING_CONTEXT_TRIGGER",   # curate when context passes this (tokens)
     "target": "ROLLING_CONTEXT_TARGET",     # ...down to about this
+    # A PATH to a file holding the upstream key (e.g. ~/.secrets/openrouter-key.txt).
+    # Ferry reads it and sends it upstream itself, so the key never reaches the
+    # mind's context, settings.json or env. Secrets by PATH, never by value.
+    "upstream_key_file": "FERRY_UPSTREAM_KEY_FILE",
 }
 DEFAULTS = {
     "data_dir": os.path.join(os.path.expanduser("~"), "ferry-data"),
@@ -203,6 +207,19 @@ def config_error(vals):
     if int(vals["target"]) >= int(vals["trigger"]):
         return (f'ferry "target" ({vals["target"]}) must be below "trigger" '
                 f'({vals["trigger"]}) -- curation reduces context FROM trigger TO target')
+    kf = vals.get("upstream_key_file", "")
+    if kf:
+        kp = os.path.expanduser(kf)
+        if not os.path.isabs(kp):
+            return f'ferry "upstream_key_file" {kf!r} must be an absolute path (or start with ~)'
+        try:
+            with open(kp, encoding="utf-8") as f:
+                if not f.read().strip():
+                    return f'ferry "upstream_key_file" {kf!r} is EMPTY -- no key, refusing'
+        except OSError as e:
+            return (f'ferry "upstream_key_file" {kf!r} cannot be read ({type(e).__name__}) '
+                    "-- refusing rather than sending no key")
+        vals["upstream_key_file"] = kp      # the proxy gets the absolute path
     u = urlparse(vals["upstream"])
     if u.scheme not in ("http", "https") or not u.hostname:
         return f'ferry "upstream" {vals["upstream"]!r} is not an http(s) URL'

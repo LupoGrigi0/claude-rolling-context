@@ -44,6 +44,7 @@ import uuid
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, "..", "hooks", "ferry_config.py")
 OK, FAIL, COULD_NOT_LOOK = 0, 1, 2
+_ENV = {}            # the resolved Ferry config, filled by config()
 # The proxy answered and is healthy, but its UPSTREAM is unreachable or failing.
 # Not Ferry's fault, and restarting Ferry cannot fix it: a watchdog must WAIT on
 # this, never restart, roll back or withdraw (Forge, 2026-11-26 -- otherwise one
@@ -77,6 +78,7 @@ def resolve_config():
         done(COULD_NOT_LOOK, f"config: {env['FERRY_CONFIG_ERROR']}")
     if not env.get("ROLLING_CONTEXT_PORT") or not env.get("FERRY_DATA"):
         done(COULD_NOT_LOOK, "ferry_config.py gave no port or data dir")
+    _ENV.update(env)
     return int(env["ROLLING_CONTEXT_PORT"]), env["FERRY_DATA"]
 
 
@@ -165,6 +167,11 @@ def main():
                             f"slow or unreachable; not Ferry; wait, do not restart")
     if nonce not in headers.get("x-ferry-canary", []):
         done(FAIL, f"forwarded request via port {port} was not answered by the proxy")
+    # A proxy holding its OWN key (preferences ferry.upstream_key_file) that the
+    # upstream refuses: Ferry's configuration is wrong, not the network.
+    if status in (401, 403) and _ENV.get("FERRY_UPSTREAM_KEY_FILE"):
+        done(FAIL, f"upstream refused Ferry's own key (HTTP {status}) -- check "
+                   f"ferry.upstream_key_file")
     if status == 502:
         done(UPSTREAM_DOWN, f"proxy on port {port} is healthy but could not reach its "
                             f"upstream (HTTP 502) -- not Ferry; wait, do not restart")
