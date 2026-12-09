@@ -90,6 +90,7 @@ out=$(bash "$HERE/bin/ferry-restart" 9>&- 2>&1); rc=$?
 case $rc in
     0) verdict="RESTARTED: Ferry was unhealthy and is serving again" ;;
     3) verdict="ROLLED BACK to the last good commit -- Ferry serving, but NOT on the code you pulled" ;;
+    5) verdict="DEAF -- no good Ferry, and this mind's key lives only in Ferry: it CANNOT go direct and hears nothing until Ferry is fixed" ;;
     *) verdict="WITHDRAWN -- no good Ferry; this mind now goes DIRECT and is UNCURATED (heading for its wall)" ;;
 esac
 msg="[ferry-watchdog] $ts on port ${ROLLING_CONTEXT_PORT:-?}: $verdict

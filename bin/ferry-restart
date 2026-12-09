@@ -98,5 +98,9 @@ if [ -n "$PREV" ] && [ "$PREV" != "$NOW" ] && git -C "$HERE" cat-file -e "$PREV^
     stop_ours
 fi
 $CONF withdraw >/dev/null 2>&1
+if [ -n "${FERRY_UPSTREAM_KEY_FILE:-}" ]; then
+    echo "ferry-restart: DEAF -- no good Ferry could be brought up, and this mind's upstream key lives only in Ferry, so it CANNOT go direct. It is DEAF until Ferry is fixed. See docs/RUNBOOK.md." >&2
+    exit 5
+fi
 echo "ferry-restart: WITHDRAWN -- no good Ferry could be brought up; Ferry's base URL is removed and the mind goes DIRECT to its upstream. See docs/RUNBOOK.md." >&2
 exit 1

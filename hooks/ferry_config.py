@@ -46,6 +46,7 @@ preferences.json is never written by Ferry.
                                      one of this uid's processes
 """
 import json
+import time
 import os
 import shlex
 import subprocess
@@ -488,12 +489,45 @@ def cmd_point():
     print(result)
 
 
+def _deaf_alarm(key_file):
+    """status.json alarm, the place the Observatory and a human look (no HACS)."""
+    try:
+        d = resolve().get("data_dir") or ""
+        if not d:
+            return
+        os.makedirs(d, exist_ok=True)
+        tmp = os.path.join(d, "status.json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"ok": False, "alarm": "DEAF: Ferry is down and this mind's upstream "
+                       "key lives only in Ferry, so it cannot go direct",
+                       "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                       "upstream_key_file": key_file}, f, indent=2)
+            f.write("\n")
+        os.replace(tmp, os.path.join(d, "status.json"))
+    except Exception:
+        pass
+
+
 def _withdraw(env):
     """Take back the base URL only if Ferry wrote it. If the mind had its own
     route, put it back: preferences' "upstream" (the one source), else the one
     an older Ferry chained into settings."""
     adopt_legacy(env)
     current = env.get("ANTHROPIC_BASE_URL", "")
+    # A mind whose upstream key lives ONLY in Ferry (upstream_key_file) has no
+    # working direct route: "direct" would carry its dummy key and 401 forever,
+    # while every message said it was talking. So leave the route on Ferry's
+    # port (it fails fast and honestly) and say DEAF, loudly. (Forge, 2026-12-09.)
+    try:
+        _kf = load_prefs().get("upstream_key_file")
+    except Exception:
+        _kf = None
+    if _kf and current and current == env.get(MARK):
+        _deaf_alarm(_kf)
+        print("NOT withdrawn: this mind's upstream key lives only in Ferry "
+              "(upstream_key_file), so it CANNOT go direct -- it is DEAF until "
+              "Ferry is fixed (bin/ferry-restart, or a human)")
+        return
     try:
         declared = load_prefs().get("upstream") or ""
     except Exception:

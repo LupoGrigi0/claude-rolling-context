@@ -75,5 +75,8 @@ if [ -z "${FERRY_ALERT_TO:-}" ]; then
     echo "        mind -- which, if its Ferry is broken, may not be able to act. Name a human"
     echo "        steward (their HACS id) as \"alert_to\"."
 fi
+if [ -n "${FERRY_UPSTREAM_KEY_FILE:-}" ] && [ -n "$(find "$FERRY_UPSTREAM_KEY_FILE" -perm /044 2>/dev/null)" ]; then
+    echo "  WARNING: $FERRY_UPSTREAM_KEY_FILE is readable by other users. It is a secret: chmod 600 it."
+fi
 echo "Prove it once:  python3 $SCRIPT_DIR/tools/ferry-canary"
 echo "No restart needed: the running session re-reads settings.json; check tail $FERRY_DATA/metrics.csv."

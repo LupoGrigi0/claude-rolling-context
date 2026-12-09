@@ -95,10 +95,10 @@ rollback to older code, new rows simply leave the newer columns blank. Do not
 insert or reorder columns. (Forge, fixture drill, 2026-11-29.)
 
 ### Exit codes, so a 3am log reads right
-| tool | 0 | 1 | 2 | 3 | 4 |
-|---|---|---|---|---|---|
-| `tools/ferry-canary` | OK | FAIL (Ferry broken) | COULD-NOT-LOOK | -- | UPSTREAM-DOWN (Ferry fine; wait) |
-| `bin/ferry-restart` | serving new code | WITHDRAWN (mind direct, uncurated) | -- | ROLLED BACK (serving old commit) | -- |
+| tool | 0 | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|---|
+| `tools/ferry-canary` | OK | FAIL (Ferry broken) | COULD-NOT-LOOK | -- | UPSTREAM-DOWN (Ferry fine; wait) | -- |
+| `bin/ferry-restart` | serving new code | WITHDRAWN (mind direct, uncurated) | -- | ROLLED BACK (serving old commit) | -- | DEAF (key-file mind: cannot go direct; needs a human) |
 
 ### Automatic repair (tools/ferry-watchdog, run from the mind's own cron)
 `*/5 * * * * <clone>/tools/ferry-watchdog` -- no `>> log`: it writes its own

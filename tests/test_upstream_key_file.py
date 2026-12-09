@@ -158,5 +158,28 @@ finally:
         proc.kill()
     up.shutdown()
 
+# --- Forge's blocker: a key-file mind must never be "withdrawn" to a dead direct route
+prefs({"upstream": "https://openrouter.ai/api", "upstream_key_file": "~/.secrets/openrouter-key.txt",
+       "data_dir": str(root / "wd-data")})
+S = home / ".claude" / "settings.json"
+S.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:5799",
+                                 "ROLLING_CONTEXT_WROTE_BASE_URL": "http://127.0.0.1:5799"}}))
+w = subprocess.run([sys.executable, str(REPO / "hooks" / "ferry_config.py"), "withdraw"],
+                   env=env, capture_output=True, text=True)
+sj = json.loads(S.read_text())["env"]
+check("key-file mind: withdraw does NOT point it at OpenRouter with its dummy key",
+      sj.get("ANTHROPIC_BASE_URL") == "http://127.0.0.1:5799", sj)
+check("...and SAYS DEAF, not 'direct'", "DEAF" in w.stdout and "direct" not in w.stdout.split("CANNOT go direct")[0],
+      w.stdout)
+st = root / "wd-data" / "status.json"
+check("...and raises the alarm in status.json", st.exists() and "DEAF" in json.loads(st.read_text())["alarm"],
+      st.read_text() if st.exists() else "absent")
+prefs({"upstream": "https://openrouter.ai/api"})
+S.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:5799",
+                                 "ROLLING_CONTEXT_WROTE_BASE_URL": "http://127.0.0.1:5799"}}))
+subprocess.run([sys.executable, str(REPO / "hooks" / "ferry_config.py"), "withdraw"], env=env, capture_output=True)
+check("control: a mind WITHOUT a key file still withdraws to its declared upstream",
+      json.loads(S.read_text())["env"].get("ANTHROPIC_BASE_URL") == "https://openrouter.ai/api")
+
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
