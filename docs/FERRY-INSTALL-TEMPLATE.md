@@ -141,6 +141,11 @@ the output.** A refusal names its reason and changes nothing.
 > on an older version is untested with Ferry: tool-search blocks live inside messages, and
 > curation has not been tested against them.
 
+> **A model switch can cross the trigger by itself.** Measured 2026-12-09 (one mind, inferred
+> from metrics.csv, not a tokenizer): switching Opus 4.8 -> 5.5 counted the same context ~13% higher
+> (735,829 -> 829,700 with ~1k of new content). Above ~700k on 4.8, the first 5.5 request crosses an
+> 800k trigger and Ferry curates at once. That is correct behaviour, not a fault; expect it.
+
 ## 4. Prove the route — the canary
 ```bash
 python3 FERRY/tools/ferry-canary
