@@ -251,10 +251,10 @@ export const privDefHTML = (text = "private by name") =>
 export const ALARM_COLOR = "var(--alarm)";
 /** A main-chain drop that no Ferry curation explains (compaction, or unknown). Never painted Ferry pink. */
 export const NOT_FERRY_DROP_COLOR = "var(--fam-other)";
-// O9: "not Ferry" is a claim only Ferry's own rows (metrics.csv) can back. setIdentity() reads /meta's
-// metrics state; when the rows could not be read the label says the cause is unknown (a live binding:
-// importers see the change).
-export let NOT_FERRY_DROP_LABEL = "drop, not Ferry";
+// v0.6.2: an unmatched drop is UNEXPLAINED, never a claim about who made it (the server's classify_shrinks
+// is the one judge). O9: when Ferry's rows could not be read, setIdentity() switches the label to "cause
+// unknown (could not look)" (a live binding: importers see the change).
+export let NOT_FERRY_DROP_LABEL = "unexplained drop";
 let ferryRowsState = "ok";
 /** ferryRows() -> metrics.csv's state from /meta ("ok", "absent", "unreadable", "empty", ...). */
 export const ferryRows = () => ferryRowsState;
@@ -833,10 +833,10 @@ export function eventColor(e) {
   if (e.synthetic || eventShrinks(e)) return NOT_FERRY_DROP_COLOR;
   return typeInfo(e.type).color;
 }
-/** eventLabel(e): the type label, or the not-Ferry drop label for a synthetic shrink. */
+/** eventLabel(e): the type label, or the drop label (compaction / unexplained / unknown) for a synthetic shrink. */
 export function eventLabel(e) {
   if (e.private) return TYPES.private.label;
-  if (e.synthetic && e.type !== "ferry-index") return ferryRowsState === "ok" ? "Context drop, not by Ferry" : "Context drop, cause unknown (metrics.csv unread)";
+  if (e.synthetic && e.type !== "ferry-index") return e.kind === "compaction" ? "Context drop: compaction" : ferryRowsState === "ok" ? "Context drop, unexplained" : "Context drop, cause unknown (could not look)";
   return typeInfo(e.type).label;
 }
 /** eventSwatchHTML(e, {hollow}) */
@@ -1423,7 +1423,7 @@ export function setIdentity(meta) {
   const ms = meta && meta.sources && meta.sources.metrics && meta.sources.metrics.state;
   if (typeof ms === "string") {
     ferryRowsState = ms;
-    NOT_FERRY_DROP_LABEL = ms === "ok" ? "drop, not Ferry" : "drop, cause unknown (metrics.csv unread)";
+    NOT_FERRY_DROP_LABEL = ms === "ok" ? "unexplained drop" : "drop, cause unknown (could not look)";
   }
   applyIdentityColors();
   applyNames();

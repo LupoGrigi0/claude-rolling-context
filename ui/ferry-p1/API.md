@@ -408,7 +408,7 @@ Tier A metrics per event. They are deterministic: the same text gives the same n
   only the text after the web-bridge marker is used. Word lists are in `server.py` under
   `VOICE_LEXICON_VERSION`. If they change, the version changes.
 - Seams: `curation` is a Ferry injection reaching the main chain (D-08). `model-change` is D-07.
-  `shrink` is a main-chain drop with no curation before it. Draw all three through both lanes.
+  `shrink` is a main-chain drop no curation was matched to (classify_shrinks). Draw all three through both lanes.
 - Private events never get metrics. Other minds are not shown.
 
 ## v0.2 endpoints (unchanged shape)
@@ -436,7 +436,10 @@ item from a tab builder's report.
 | `/archive` | `entries[].seq`, `entries[].ts` | the transcript record the archive line came from, matched by tool id and role (assistant `tool_use` id, user `tool_result` id). Plain-text lines carry no tool id, so they stay `null`: today 350 of 594 match. `entries_matched_to_transcript` counts them. | Yeeted |
 | `/archive` | `ranges[].tokens_estimate` | characters ÷ 2.7 over the range's lines; `null` if any line of the range is missing from the archive file | Yeeted |
 | `/witness` | `compactions[]` | `{t}` for each `compact_boundary` system record (main chain only). Timestamps only: the line is decoded, the timestamp copied, the rest dropped. | Tide |
-| `/witness` | `shrinks[]`, `shrinks_rule` | every main-chain drop: consecutive same-model readings, the later below 75% of the earlier and at least 20,000 lower. `{t, t_prev, from, to, kind}`, `kind` = `curation` (it is a curation's relief reading), `compaction` (a boundary falls between the two readings) or `unexplained`. | Tide |
+| `/witness` | `shrinks[]`, `shrinks_rule`, `shrinks_kinds` | every main-chain drop: consecutive same-model readings, the later more than 20,000 lower; a drop a curation explains counts at any size (a landing above target may take off less than a quarter), any other drop only when the later is also below 75% of the earlier. `{t, t_prev, from, to, kind, label, curation_ts, cycle, target, landed_vs_target}`. v0.6.2: ONE classifier (`classify_shrinks`) for witness, Tide and Events. `kind` = `ferry` (a curation row in `(t_prev, t]`, or the most recent unmatched curation since the previous shrink: the curated prefix lands on the next full-history request, maybe many minutes later; `curation_ts` names it), `compaction` (a boundary in `(t_prev, t]`), `unknown` (metrics.csv unread: could not look) or `unexplained` (nothing explains it; NOT a claim about who made it). `label` is what every surface prints: `Ferry`, `compaction`, `cause unknown (could not look)`, `unexplained drop`. | Tide, Events |
+| `/witness` | `curations_relief[].relief`, `landed`, `landed_vs_target` | v0.6.2: "felt it" = the FIRST shrink attributed to that curation (above or below target). `landed_vs_target` = landing − target (+ above, − under); `undershoot` = its negative. `/events` `curations[]` carries the same. | Tide, Events |
+| `/witness` | `model_changes[].jump`, `.label`, `model_jump_rule` | D-07: within one request of a model change, a reading ≥ 5% and ≥ 5,000 above the one before it. `label` = "model changed — tokenizer may count differently", else null. A label only: no size is claimed. | Tide |
+| `/events` | synthetic events: `kind`, `curation_ts`, `label` | the same classifier's answer for that drop (`/witness` `shrinks[]`, matched by reading time). A drop under the shrink rule is `kind: "dip"`, not classified. | Events |
 | `/voice` | `axis` | `{n_events, i0, i1, t0, t1, gap_seam_s, gaps:[{i, gap_s, ts}]}`: the event axis and its seams, so Voice draws without `/events` | Voice |
 
 Declined, with the reason:

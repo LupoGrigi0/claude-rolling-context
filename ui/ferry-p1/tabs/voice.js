@@ -402,7 +402,7 @@ export function mount(el, api) {
       }
     }
 
-    // seams: curations, model changes, drops not by Ferry — through every lane. Gaps > 10 min: faint dotted.
+    // seams: curations, model changes, drops no curation explains — through every lane. Gaps > 10 min: faint dotted.
     const placeLabel = createLabelPlacer({ x0: M.l, x1: M.l + pw, rows: 2 });   // shared with Tide and Events
     for (const g of (S.V.gaps.length || !S.E ? S.V.gaps : S.E.gaps)) {
       const px = x(g.i - 0.5); if (px < M.l || px > M.l + pw) continue;

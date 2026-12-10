@@ -344,7 +344,7 @@ const LIMITS = `
 <ul>
   <li><b>Measured vs estimated.</b> Context totals come from the API's own usage numbers. Per-event token sizes share a measured change out by characters ("measured total, split estimated") or fall back to chars ÷ 2.7 (estimate). An estimate is drawn hollow or hatched, never like a measurement.</li>
   <li><b>Blank is not zero.</b> A missing reading is shown as missing.</li>
-  <li><b>Main chain only.</b> "{Pos} context" means the transcript's own main-loop calls, not Ferry's "interleaved" label and not short side calls (e.g. haiku title calls). Confusing the two was v0.2's headline bug.</li>
+  <li><b>Main chain only.</b> "{Pos} context" means the transcript's own main-loop calls, never Ferry's "interleaved" label and not short side calls (e.g. haiku title calls). Confusing the two was v0.2's headline bug.</li>
   <li><b>Model changes</b> are marked on every chart (D-07). Anything compared across one is confounded.</li>
   <li><b>Voice</b> metrics are a <b>hypothesis</b>: no noise floor has been measured (D-02, D-06). Points under 100 words are drawn hollow, "too short to trust". Axes are never combined into one score (D-05). Ferry's curations are seams in those lines, because Ferry is also a possible cause of change (D-08).</li>
   <li><b>Times</b> are UTC.</li>

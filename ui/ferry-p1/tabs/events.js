@@ -3,7 +3,7 @@
 // Each candle: bottom = context before the event, top = context after it.
 //   light   = the event grew the context (thick outline in its type colour, a light tint of it inside;
 //             hatched + dashed if estimated). v0.4: was hollow; L-07 "human eyes like the info bigger".
-//   solid   = the context shrank (Ferry's colour; a shrink Ferry did not cause is filled in "other" grey
+//   solid   = the context shrank (Ferry's colour; a shrink no curation explains is filled in "other" grey
 //             and says so: the data has one, and pretending it was Ferry would be a lie)
 //   wick    = the max main-chain reading during the event, when one exceeds the candle (rare: readings
 //             land at event starts, so most events have none)
@@ -274,7 +274,7 @@ export function mount(el, api) {
       <div class="ev-now"><span class="co-big num">${fmt(n)}</span><span>events${lr ? ` · now <b class="num">${fmt(lr.ctx)}</b> <span class="num">(${fmtPct(lr.ctx / S.win)} of ${fmtK(S.win)})</span>` : " · no main-chain reading yet"}</span></div>
       <div class="ev-sub num">since the last compaction${D.boundary && D.boundary.ts ? ` (${esc(tUTC(D.boundary.ts, true))})` : ""}${lr ? ` · now = exact reading at ${esc(tUTC(lr.t))}` : ""}
         · ${D.metricsState === "ok"
-          ? `${fmt(fer)} Ferry ${fer === 1 ? "curation" : "curations"}${oth ? ` · ${fmt(oth)} ${oth === 1 ? "drop" : "drops"} not by Ferry (grey)` : ""}`
+          ? `${fmt(fer)} Ferry ${fer === 1 ? "curation" : "curations"}${oth ? ` · ${fmt(oth)} unexplained ${oth === 1 ? "drop" : "drops"} (grey)` : ""}`
           : `Ferry curations: could not look (metrics.csv ${esc(D.metricsState)})${oth ? ` · ${fmt(oth)} ${oth === 1 ? "drop" : "drops"}, cause unknown (grey)` : ""}`}
         · ${fmt(D.gaps.length)} ${D.gaps.length === 1 ? "gap" : "gaps"} over 10 min · ${fmt(est)} of ${fmt(n)} sized by estimate · ${privCountHTML(fmt(priv))}</div>`;
   }

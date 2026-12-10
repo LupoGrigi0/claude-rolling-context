@@ -39,6 +39,7 @@
 .tide-card .tide-plain{margin:8px 0 4px;font-size:17px;line-height:1.4;color:var(--ink)}
 .tide-card .tide-plain b{font-size:19px}
 .tide-card .tide-plain .tide-later{color:var(--fam-ferry);font-weight:650;white-space:nowrap}
+.tide-landing{color:var(--muted);white-space:normal}
 .tide-card .tide-why{margin:0 0 8px;line-height:1.45}
 .tide-card .tide-def{margin:4px 0 6px;line-height:1.4}
 .tide-card .tide-pending,.tide-head .tide-pending{color:var(--warn)}

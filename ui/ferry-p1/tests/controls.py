@@ -66,6 +66,12 @@ DESCRIPTION = {
     "P3-nocwd": "an archive line (no cwd recorded) judged as if it ran in ~",
     "P4-ctime": "the rules' cache key ignores the ctime (same-size edit, mtime restored, never re-read)",
     "P5-archive": "hand-marked text events never matched to the archive's text lines",
+    # one classifier for every shrink (rows T1-T4 + TA)
+    "T1": "the shrink classifier looks for a curation only between the two readings (no look-back)",
+    "T2": "the unexplained-drop label goes back to \"drop, not Ferry\"",
+    "T3": "\"felt it\" back to the first main-chain reading below target",
+    "T4": "jumps next to a model change not detected",
+    "TA": "Events derives its own attribution (pre-fix rule: any unused curation at or before the drop)",
 }
 # extra controls: (control id, the row module it must make FAIL)
 EXTRA = [("O4-D1", "test_O04_private"), ("O10-hatch", "test_O10_blank_estimate"),
@@ -155,8 +161,8 @@ def apply(row, server):
     elif row == "O2":
         orig = server.curation_relief
 
-        def cr(curs, readings):
-            out = orig(curs, readings)
+        def cr(curs, readings, *a, **k):
+            out = orig(curs, readings, *a, **k)
             for o in out:
                 o["time_to_relief_s"] = 180.0
             return out
@@ -398,5 +404,53 @@ def apply(row, server):
     elif row == "P6":
         server.map_ingest_allowed = lambda path, rules: (
             not rules.fail_closed and not rules.is_private_path(server.path_comps(path, None, rules.home)), "")
+    elif row == "T1":
+        orig = server.classify_shrinks
+
+        def cs(*a, **k):
+            out = orig(*a, **k)
+            for sh in out:
+                if sh["kind"] == "ferry" and sh["curation_ts"] <= sh["t_prev"]:
+                    sh.update(kind="unexplained", label=server.SHRINK_LABELS["unexplained"], curation_ts=None,
+                              cycle=None, target=None, landed_vs_target=None)
+            return out
+        server.classify_shrinks = cs
+    elif row == "T2":
+        server.SHRINK_LABELS["unexplained"] = "drop, not Ferry"
+    elif row == "T3":
+        orig = server.curation_relief
+
+        def cr(curs, readings, *a, **k):
+            out = orig(curs, readings, *a, **k)
+            for o in out:
+                if o["relief"] is not None and o["target"] is not None and o["relief"]["ctx"] >= o["target"]:
+                    o.update(relief=None, time_to_relief_s=None, landed=None, landed_vs_target=None,
+                             undershoot=None, relief_state="pending: no main-chain reading below target yet")
+            return out
+        server.curation_relief = cr
+    elif row == "T4":
+        server.MODEL_JUMP_FRACTION = 1e9
+    elif row == "TA":
+        orig = server._build_events_core
+
+        def bec(tev, msrc):
+            st, core = orig(tev, msrc)
+            if core is None:
+                return st, core
+            curs, used = core["curations"], set()
+            for e in core["events"]:
+                if not e.get("synthetic"):
+                    continue
+                cyc = None
+                for j, c in enumerate(curs):
+                    if j not in used and e["ts"] is not None and c["t"] <= e["ts"]:
+                        cyc = j
+                if cyc is not None:
+                    used.add(cyc)
+                    e.update(type="ferry-index", kind="ferry", cycle=curs[cyc]["cycle"], curation_ts=curs[cyc]["t"])
+                else:
+                    e.update(type="other", kind="unexplained", cycle=None, curation_ts=None)
+            return st, core
+        server._build_events_core = bec
     else:
         raise SystemExit("unknown control %r" % row)

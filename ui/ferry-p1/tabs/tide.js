@@ -1,6 +1,6 @@
 // tabs/tide.js — "How has Ferry been doing?"  (v0.4)
 // Context on the MAIN CHAIN only (the transcript's own main-loop usage, one reading per requestId:
-// /api/v1/witness). NOT Ferry's "interleaved" label: that was v0.2's headline bug.
+// /api/v1/witness). Never Ferry's "interleaved" label: that was v0.2's headline bug.
 // Draws: high water (trigger) and low water (target) as step lines from Ferry's proxy_start rows,
 // each curation as an ebb (shaded wait band + the drop), undershoot below low water as regret,
 // and one card per curation that says it in plain words ("Ferry curated at 05:05 · she felt it at 05:42,
@@ -12,7 +12,7 @@
 // Privacy (D-01): this tab reads numbers only (usage, timestamps, model). No content anywhere.
 import { say, sayHTML, sayEl,
   esc, fmt, fmtK, fmtPct, fmtDur, fmtSigned, tUTC, tShort, shortModel, numHTML, tagReq, TAG_OK,
-  FERRY_COLOR, ALARM_COLOR, NOT_FERRY_DROP_COLOR, NOT_FERRY_DROP_LABEL, svgEl, createSVG, scaleLinear, axisY, axisX, hLine,
+  FERRY_COLOR, ALARM_COLOR, NOT_FERRY_DROP_COLOR, svgEl, createSVG, scaleLinear, axisY, axisX, hLine,
   createTooltip, createLabelPlacer, zoomPan, chartHeight, observeWidth, pick, arr, weights,
 } from "../common.js";
 
@@ -23,7 +23,7 @@ export const question = "How has Ferry been doing?";
 export const explain = "It fills as the conversation goes on until it reaches the top line, and then Ferry clears the oldest part, the way sleep clears yesterday's details, so {sub} can keep going.";
 
 const GAP_S = 30 * 60;           // no main-chain reading for this long: a gap (time view: dotted; sequence view: a seam)
-const NOT_FERRY_DROP = 0.75;     // a fall to < 75% of the previous reading with no curation = "drop, not Ferry"
+const NOT_FERRY_DROP = 0.75;     // (older servers only) a fall to < 75% of the previous reading = a shrink
 const MODE_KEY = "co-tide:xmode"; // per viewer: "time" | "seq"
 const C = {                      // colours: shell tokens only
   line: "var(--ink)", high: "var(--trigger)", low: "var(--target)", win: "var(--window)",
@@ -40,7 +40,8 @@ function prep(w, s, meta) {
     .filter(p => isFinite(p.t)).sort((a, b) => a.t - b.t);
   const measured = pts.filter(p => p.c !== null);
   const curations = arr(w.curations_relief).slice().sort((a, b) => a.t - b.t);
-  const modelChanges = arr(w.model_changes);
+  // D-07: a model change; with a jump next to it, the server's label ("tokenizer may count differently")
+  const modelChanges = arr(w.model_changes).map(m => ({ ...m, label: m.label || null }));
   // Set-point history: Ferry's own proxy_start rows (series). Fallback: the last one (meta).
   let sp = arr(s && s.proxy_starts).map(p => ({
     t: +p.t, mode: pick(p, "params.mode", null),
@@ -58,18 +59,19 @@ function prep(w, s, meta) {
   sp = sp.filter((p, i) => !(i > 0 && p.mode === sp[i - 1].mode && p.trigger === sp[i - 1].trigger && p.target === sp[i - 1].target));
   const tEnd = pts.length ? pts[pts.length - 1].t : null;
   const segs = sp.map((p, i) => ({ ...p, t1: i + 1 < sp.length ? sp[i + 1].t : Infinity }));
-  // Drops on the main chain that no curation explains. The server classifies them (v0.3.1 witness.shrinks):
-  // "compaction" when a compact_boundary record falls between the two readings, else "unexplained".
-  // An older server has no list: then the same rule is applied here and every such drop is unexplained.
+  // Drops on the main chain that no curation explains. The SERVER classifies every shrink (classify_shrinks,
+  // the one table /witness and /events share): "ferry" (drawn as the curation's ebb), "compaction",
+  // "unexplained" or "unknown" (metrics.csv unread). Its label is printed as given; an unmatched drop is never called anyone's.
+  // An older server has no list: then every such drop is unexplained (a shape, not a cause).
   const otherDrops = [];
   if (Array.isArray(w.shrinks)) {
-    for (const sh of w.shrinks) if (sh.kind !== "curation") otherDrops.push({ t: +sh.t, from: +sh.from, to: +sh.to, tPrev: +sh.t_prev, kind: sh.kind });
+    for (const sh of w.shrinks) if (sh.kind !== "ferry" && sh.kind !== "curation") otherDrops.push({ t: +sh.t, from: +sh.from, to: +sh.to, tPrev: +sh.t_prev, kind: sh.kind, label: sh.label || "unexplained drop" });
   } else {
     const reliefTs = curations.map(c => pick(c, "relief.t", null)).filter(x => x !== null);
     for (let i = 1; i < measured.length; i++) {
       const a = measured[i - 1], b = measured[i];
       if (a.m === b.m && b.c < NOT_FERRY_DROP * a.c && a.c - b.c > 20000 && !reliefTs.some(r => Math.abs(r - b.t) < 2)) {
-        otherDrops.push({ t: b.t, from: a.c, to: b.c, tPrev: a.t, kind: "unexplained" });
+        otherDrops.push({ t: b.t, from: a.c, to: b.c, tPrev: a.t, kind: "unexplained", label: "unexplained drop" });
       }
     }
   }
@@ -490,14 +492,14 @@ export function mount(el, api) {
       }
       svgEl("circle", { cx: xr, cy: y(c.relief.ctx), r: wt.mark * 0.8, "stroke-width": wt.thin + 0.5, style: { fill: "var(--bg)", stroke: FERRY_COLOR } }, gMark);
     }
-    // 6. vertical seams: curations (ferry), model changes (D-07), drops Ferry did not make
+    // 6. vertical seams: curations (ferry), model changes (D-07), drops no curation explains
     const marks = [];
     for (const c of d.curations) {
       marks.push({ t: c.t, color: FERRY_COLOR, dash: "6 4", text: `curated #${c.cycle}` });
-      if (c.relief) marks.push({ t: c.relief.t, color: FERRY_COLOR, dash: null, text: `${say("{sub} felt")} #${c.cycle}`, thin: true });
+      if (c.relief) marks.push({ t: c.relief.t, color: FERRY_COLOR, dash: null, text: `Ferry #${c.cycle}: ${say("{sub} felt it")}`, thin: true });
     }
-    for (const m of d.modelChanges) marks.push({ t: m.t, color: C.model, dash: "2 4", text: `model → ${shortModel(m.to)}` });
-    for (const o of d.otherDrops) marks.push({ t: o.t, color: NOT_FERRY_DROP_COLOR, dash: "2 4", text: o.kind === "compaction" ? "compaction (not Ferry)" : NOT_FERRY_DROP_LABEL });
+    for (const m of d.modelChanges) marks.push({ t: m.t, color: C.model, dash: "2 4", text: m.label ? `model → ${shortModel(m.to)}: tokenizer may count differently` : `model → ${shortModel(m.to)}` });
+    for (const o of d.otherDrops) marks.push({ t: o.t, color: NOT_FERRY_DROP_COLOR, dash: "2 4", text: o.label });
     // the shared placer (common.js): the same collision rule as Events and Voice, labels beside the seam
     const place = createLabelPlacer({ x0: L, x1: L + PW, rows: 3, gap: 6, align: "beside" });
     marks.sort((a, b) => a.t - b.t).forEach(m => {
@@ -539,10 +541,17 @@ export function mount(el, api) {
     const a = c.t, b = c.relief ? c.relief.t : Infinity;
     return d.measured.filter(p => p.t > a && p.t < b).length;   // the mind's main-chain calls after Ferry curated, before she felt it
   };
+  // where a felt curation landed against low water: its own number, never a condition of "felt"
+  function landingText(c) {
+    const v = c.landed_vs_target, at = pick(c, "relief.ctx", null);
+    if (at === null) return "";
+    if (v === null || v === undefined) return `landed ${fmtK(at)}`;
+    return `landed ${fmtK(at)}, ${v === 0 ? "at target" : v > 0 ? `${fmtK(v)} above target` : `${fmtK(-v)} under target`}`;
+  }
   function plainLine(c, d) {
     const waited = c.relief ? c.relief.t - c.t : null;
     if (c.relief) {
-      return `Ferry curated at <b class="num" title="${esc(tUTC(c.t, true))}">${esc(hm(c.t))}</b> · ${sayHTML("{sub} felt it at")} <b class="num" title="${esc(tUTC(c.relief.t, true))}">${esc(hm(c.relief.t, c.t))}</b> <span class="tide-later num">(${esc(fmtDur(waited))} later)</span>`;
+      return `Ferry curated at <b class="num" title="${esc(tUTC(c.t, true))}">${esc(hm(c.t))}</b> · ${sayHTML("{sub} felt it at")} <b class="num" title="${esc(tUTC(c.relief.t, true))}">${esc(hm(c.relief.t, c.t))}</b> <span class="tide-later num">(${esc(fmtDur(waited))} later)</span> <span class="tide-landing num">${esc(landingText(c))}</span>`;
     }
     const so = (d.generated ?? d.tEnd) - c.t;
     return `Ferry curated at <b class="num" title="${esc(tUTC(c.t, true))}">${esc(hm(c.t))}</b> · ${sayHTML("{sub} {has|have}")} <b class="tide-pending">not felt it yet</b> <span class="tide-later num">(${esc(fmtDur(so))} so far)</span>`;
@@ -593,8 +602,11 @@ export function mount(el, api) {
     );
     if (d.window) parts.push(ln(C.win, "dot", "declared window"));
     if (d.modelChanges.length) parts.push(ln(C.model, "dash", "model change (D-07)"));
-    if (d.otherDrops.some(o => o.kind === "compaction")) parts.push(ln(NOT_FERRY_DROP_COLOR, "dash", "compaction (a drop Ferry did not make)"));
-    if (d.otherDrops.some(o => o.kind !== "compaction")) parts.push(ln(NOT_FERRY_DROP_COLOR, "dash", "drop Ferry did not make, cause unknown"));
+    const jl = d.modelChanges.find(m => m.label);
+    if (jl) parts.push(ln(C.model, "dash", esc(jl.label) + " (a jump next to a model change)"));
+    const dk = new Map();
+    for (const o of d.otherDrops) if (!dk.has(o.kind)) dk.set(o.kind, o.label);
+    for (const [k, l] of dk) parts.push(ln(NOT_FERRY_DROP_COLOR, "dash", esc(l) + (k === "unexplained" ? " (no curation row or compaction explains it)" : "")));
     if (d.partial) parts.push(`<span class="li">○ partial reading (lower bound)</span>`);
     $("[data-legend]").innerHTML = parts.join("");
   }
@@ -630,7 +642,7 @@ export function mount(el, api) {
       const pending = !c.relief;
       const elapsed = (d.generated ?? d.tEnd) - c.t;
       const kv = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`;
-      const aside = pending ? "pending" : `landed ${fmtK(rc)}${c.undershoot > 0 ? ` · undershoot ${fmtK(c.undershoot)}` : ""}`;
+      const aside = pending ? "pending" : landingText(c);
       return `<section class="co-card tide-card">
         <h3>Curation #${esc(c.cycle)} <span class="co-small co-muted num">${esc(tUTC(c.t, true))}</span></h3>
         <p class="tide-plain">${plainLine(c, d)}</p>
@@ -640,7 +652,7 @@ export function mount(el, api) {
         <details class="co-twisty tide-more" data-twisty="cur-${esc(c.cycle)}" data-open-phone="false">
           <summary>The details<span class="co-tw-aside num">${esc(aside)}</span></summary>
           <div class="co-twisty-body">
-            <p class="co-small co-muted tide-def">${sayHTML("“{Sub} felt it” = {pos} first main-chain reading")} below low water after Ferry curated. ${pending
+            <p class="co-small co-muted tide-def">${sayHTML("“{Sub} felt it” = the first main-chain shrink")} attributed to this curation; where it landed against low water is its own number. ${pending
               ? `None yet: ${numHTML(esc(fmtDur(elapsed)))} so far.`
               : `Time to relief: ${numHTML(esc(fmtDur(c.time_to_relief_s)))}.`}</p>
             <dl class="co-kv">
@@ -658,7 +670,7 @@ export function mount(el, api) {
             <dl class="co-kv">
               ${kv("Planned landing", `${esc(c.planned_landing === null || c.planned_landing === undefined ? "—" : fmt(c.planned_landing))} ${c.planned_landing === null || c.planned_landing === undefined ? tagReq("F2 CSV column") : ""}`)}
               ${kv("Low water (target)", numHTML(esc(fmt(c.target))))}
-              ${kv("Actual landing", pending ? "—" : numHTML(esc(fmt(rc))))}
+              ${kv("Actual landing", pending ? "—" : numHTML(esc(fmt(rc))) + ` <span class="co-muted">(${esc(landingText(c))})</span>`)}
               ${kv(`<span class="regret">Undershoot (regret)</span>`, c.undershoot === null || c.undershoot === undefined ? "—" : c.undershoot > 0 ? `<span class="regret num">${esc(fmt(c.undershoot))}</span> <span class="co-muted">set aside beyond the plan</span>` : numHTML(esc(fmt(c.undershoot))) + ` <span class="co-muted">(none)</span>`)}
             </dl>
           </div>

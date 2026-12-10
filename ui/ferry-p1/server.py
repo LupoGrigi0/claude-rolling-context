@@ -57,7 +57,7 @@ from urllib.parse import parse_qs, urlparse
 
 SCHEMA = "ferry-p1.v2"           # v0.2 endpoints (meta, series, witness): unchanged shape
 SCHEMA3 = "ferry-observatory.v3"  # v0.3 endpoints (events, event, window, archive, voice)
-SERVER_VERSION = "0.6.1"
+SERVER_VERSION = "0.6.2"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # The metrics.csv contract this UI was written against (proxy/metrics.py).
@@ -84,6 +84,19 @@ WITNESS_COMPARE_WINDOW_S = 120
 GAP_SEAM_S = 600                 # a gap between events longer than this is a seam (spec: 10 min)
 SHRINK_FRACTION = 0.75           # a main-chain reading below 75% of the previous one is a "shrink"
 SHRINK_MIN_TOKENS = 20000
+# What a classified shrink is CALLED, on every surface. Never "not Ferry": an unmatched shrink is a shrink
+# nobody has explained, which is not a positive claim about who made it (a first real curation, 2026-12-09).
+SHRINK_LABELS = {
+    "ferry": "Ferry",
+    "compaction": "compaction",
+    "unexplained": "unexplained drop",
+    "unknown": "cause unknown (could not look)",     # metrics.csv not readable: no curation rows to join
+}
+# D-07: a main-chain JUMP next to a model change. A new model may tokenize the same history differently.
+# A label only: no claim of size, no claim it was the tokenizer.
+MODEL_JUMP_FRACTION = 1.05       # the later reading at least 5% above the earlier ...
+MODEL_JUMP_MIN_TOKENS = 5000     # ... and at least this many tokens higher
+MODEL_JUMP_LABEL = "model changed \u2014 tokenizer may count differently"
 
 # Event-note keys that are NOT content. Notes in metrics.csv are written by
 # Ferry from fixed templates (reasons, pointers, parameters), never message text.
@@ -844,6 +857,110 @@ def ferry_chain(m):
     return chain, side, era_start
 
 
+def classify_shrinks(readings, curs, comps=(), metrics_state="ok"):
+    """THE shrink classifier. Witness, Tide (through /witness) and Events all read this one table.
+
+    readings: main-chain readings [(t, ctx, model)], ctx not None, any order.
+    curs:     Ferry's curation rows (_metrics_curations): dicts with "t", "cycle", "target".
+    comps:    compact_boundary timestamps.
+    A drop = consecutive same-model readings, the later more than SHRINK_MIN_TOKENS lower. A drop a curation
+    explains is a shrink whatever its size (a curation landing above target can take off less than a quarter);
+    any other drop is listed only when it also has the SHAPE: the later below SHRINK_FRACTION of the earlier.
+    Its kind, in order:
+      ferry       a curation row has ts in (t_prev, t]; or else, when no compaction boundary is in (t_prev, t],
+                  the most recent curation after the previous shrink and at or before t that no earlier
+                  shrink has matched (Ferry's curated prefix lands only on the next full-history request,
+                  which can be many minutes after the curation row)
+      compaction  a compact_boundary falls in (t_prev, t]
+      unknown     metrics.csv could not be read: we could not look for curation rows
+      unexplained otherwise
+    Each shrink carries curation_ts / cycle of the matched curation, and the landing against that
+    curation's target (landed_vs_target > 0 = above target)."""
+    rd = sorted((r for r in readings if r[1] is not None), key=lambda r: r[0])
+    curs = sorted(curs or (), key=lambda c: c["t"])
+    comps = sorted(comps or ())
+    used = set()
+    out = []
+    prev_shrink_t = None
+    for a, b in zip(rd, rd[1:]):
+        if a[2] != b[2] or not a[1] - b[1] > SHRINK_MIN_TOKENS:
+            continue
+        shaped = b[1] < SHRINK_FRACTION * a[1]
+        t_prev, t = a[0], b[0]
+        comp = any(t_prev < x <= t for x in comps)
+        lo = prev_shrink_t if prev_shrink_t is not None else float("-inf")
+        cands = [i for i, c in enumerate(curs) if i not in used and lo < c["t"] <= t]
+        inside = [i for i in cands if curs[i]["t"] > t_prev]
+        match = None
+        if inside:
+            match = inside[-1]
+        elif cands and not comp:
+            match = cands[-1]
+        if match is None and not shaped:
+            continue                         # a modest drop nothing explains: not a shrink
+        if match is not None:
+            kind = "ferry"
+            used.add(match)
+        elif comp:
+            kind = "compaction"
+        elif metrics_state != "ok":
+            kind = "unknown"
+        else:
+            kind = "unexplained"
+        c = curs[match] if match is not None else None
+        target = c.get("target") if c else None
+        out.append({"t": t, "t_prev": t_prev, "from": a[1], "to": b[1], "kind": kind,
+                    "label": SHRINK_LABELS[kind],
+                    "curation_ts": c["t"] if c else None, "cycle": c.get("cycle") if c else None,
+                    "target": target,
+                    "landed_vs_target": None if target is None else b[1] - target})
+        prev_shrink_t = t
+    return out
+
+
+def model_change_jumps(readings):
+    """D-07: model changes on the main chain, each with the JUMP (if any) within +-1 request of it.
+    readings: [(t, ctx, model)] sorted by t (ctx may be None)."""
+    out = []
+    for i in range(1, len(readings)):
+        if readings[i][2] == readings[i - 1][2]:
+            continue
+        jump = None
+        for j in (i - 1, i, i + 1):          # the pairs (j-1, j): one request before, at, and after the change
+            if j < 1 or j >= len(readings):
+                continue
+            a, b = readings[j - 1], readings[j]
+            if a[1] is None or b[1] is None:
+                continue
+            if b[1] >= MODEL_JUMP_FRACTION * a[1] and b[1] - a[1] >= MODEL_JUMP_MIN_TOKENS:
+                jump = {"t": b[0], "t_prev": a[0], "from": a[1], "to": b[1]}
+                break
+        out.append({"t": readings[i][0], "from": readings[i - 1][2], "to": readings[i][2], "jump": jump,
+                    "label": MODEL_JUMP_LABEL if jump else None})
+    return out
+
+
+def shrink_table(wsrc, msrc):
+    """The classified main-chain shrinks over the WHOLE transcript (never range-filtered: a shrink's match
+    depends on the shrink before it). None when there is no usable transcript."""
+    rd = witness_readings_m(wsrc)
+    if rd is None:
+        return None
+    comps = wsrc.boundaries()
+    return classify_shrinks(rd, _metrics_curations(msrc), comps, msrc.load().get("state"))
+
+
+def witness_readings_m(wsrc):
+    """[(t, ctx, model)] main-loop readings with a value; None when there is no usable transcript."""
+    try:
+        if wsrc is None or wsrc.update().get("state") != "ok":
+            return None
+        pts, _ = wsrc.snapshot()
+    except Exception:
+        return None
+    return [(p[0], p[1], p[2]) for p in pts if p[1] is not None]
+
+
 def witness_readings(wsrc):
     """The transcript's main-loop readings as [(t, ctx)], sorted; None when there is no usable transcript."""
     try:
@@ -892,43 +1009,40 @@ def build_witness(wsrc, msrc, rng="ferry"):
     out["counts"]["in_range_partial"] = sum(1 for p in pts if p[3])
 
     models, idx = [], {}
-    prev = None
     for p in pts:
         if p[2] not in idx:
             idx[p[2]] = len(models)
             models.append(p[2])
-        if prev is not None and p[2] != prev:
-            out["model_changes"].append({"t": p[0], "from": prev, "to": p[2]})
-        prev = p[2]
         out["points"].append([p[0], p[1], idx[p[2]], p[3]])
     out["models"] = models
-    # v0.3: time-to-relief per curation on the MAIN CHAIN (these witness points).
+    # D-07: model changes, each with a jump within +-1 request of it (labelled, never sized as a cause)
+    out["model_changes"] = model_change_jumps([(p[0], p[1], p[2]) for p in pts])
+    out["model_jump_rule"] = ("within one main-chain request of a model change, a reading at least %d%% and %d "
+                              "tokens above the one before it" % (round((MODEL_JUMP_FRACTION - 1) * 100),
+                                                                 MODEL_JUMP_MIN_TOKENS))
+    # v0.6.2: ONE classifier for every main-chain shrink (classify_shrinks), shared with /events. Ferry's
+    # curation rows are joined here; "felt it" = the first shrink attributed to that curation.
+    table = shrink_table(wsrc, msrc) or []
     out["curations_relief"] = curation_relief(
         _metrics_curations(msrc),
-        [{"ts": p[0], "ctx": p[1], "first": None, "model": p[2]} for p in pts if p[1] is not None])
-    # v0.3.1: compaction boundaries (timestamps of compact_boundary records) and every main-chain
-    # shrink, classified: "curation" (it is a curation's relief reading), "compaction" (a
-    # compact_boundary falls between the two readings), or "unexplained". Numbers only.
+        [{"ts": p[0], "ctx": p[1], "first": None, "model": p[2]} for p in pts if p[1] is not None],
+        shrinks=table)
     comps = wsrc.boundaries()
     if rng == "ferry" and era_start is not None:
         comps = [t for t in comps if t >= era_start]
+        table = [sh for sh in table if sh["t"] >= era_start]
     out["compactions"] = [{"t": t} for t in comps]
-    relief_ts = set(c["relief"]["t"] for c in out["curations_relief"] if c.get("relief"))
-    shrinks = []
-    valued = [p for p in pts if p[1] is not None]
-    for a, b in zip(valued, valued[1:]):
-        if a[2] != b[2] or not (b[1] < SHRINK_FRACTION * a[1] and a[1] - b[1] > SHRINK_MIN_TOKENS):
-            continue
-        if b[0] in relief_ts:
-            kind = "curation"
-        elif any(a[0] < t <= b[0] for t in comps):
-            kind = "compaction"
-        else:
-            kind = "unexplained"
-        shrinks.append({"t": b[0], "t_prev": a[0], "from": a[1], "to": b[1], "kind": kind})
-    out["shrinks"] = shrinks
-    out["shrinks_rule"] = ("consecutive same-model main-chain readings where the later is below %d%% of the "
-                           "earlier and at least %d tokens lower" % (int(SHRINK_FRACTION * 100), SHRINK_MIN_TOKENS))
+    out["shrinks"] = table
+    out["shrinks_rule"] = ("consecutive same-model main-chain readings where the later is more than %d tokens lower: "
+                           "every such drop a Ferry curation explains, and any other drop where the later is also "
+                           "below %d%% of the earlier" % (SHRINK_MIN_TOKENS, int(SHRINK_FRACTION * 100)))
+    out["shrinks_kinds"] = {
+        "ferry": "a Ferry curation row in (t_prev, t], or the most recent unmatched curation since the previous "
+                 "shrink (the curated prefix lands on the next full-history request); curation_ts names it",
+        "compaction": "a compact_boundary record in (t_prev, t]",
+        "unexplained": "no curation row and no compaction boundary explains it (NOT a claim about who made it)",
+        "unknown": "metrics.csv could not be read, so curation rows could not be looked for",
+    }
 
     # Comparison against Ferry's CHAIN rows. Two different checks, both value-honest:
     #  (a) headline: does an IDENTICAL Ferry chain value exist within +-W s? (a check, not a join)
@@ -2650,35 +2764,46 @@ def _metrics_curations(msrc):
     return out
 
 
-def curation_relief(curs, readings):
+def curation_relief(curs, readings, shrinks=None):
     """Time-to-relief per curation, on the MAIN CHAIN (the transcript's own
     main-loop usage, non-sidechain, one per requestId), never Ferry's
-    'interleaved' label: curation row -> first main-chain reading below target."""
+    'interleaved' label.
+    v0.6.2: "felt it" = the FIRST main-chain shrink that classify_shrinks attributes to this curation (the
+    same table /witness serves and /events draws). Where it LANDED against the target is its own number
+    (landed_vs_target: + above, - under), so a curation that lands above target is still felt.
+    shrinks: that table; None = classify `readings` here (no compaction boundaries known)."""
+    if shrinks is None:
+        shrinks = classify_shrinks([(r["ts"], r["ctx"], r["model"]) for r in readings if r["ts"] is not None],
+                                   curs)
     out = []
+    rds = [rd for rd in readings if rd["ts"] is not None and rd["ctx"] is not None]
     for i, c in enumerate(curs):
         nxt_t = curs[i + 1]["t"] if i + 1 < len(curs) else None
+        felt = next((sh for sh in shrinks if sh["kind"] == "ferry" and sh["curation_ts"] == c["t"]), None)
         before = None
         relief = None
         peak = None
         last_before_relief = None
-        for rd in readings:
-            if rd["ts"] is None:
-                continue
+        for rd in rds:
             if rd["ts"] <= c["t"]:
                 before = rd
                 continue
-            if c["target"] is not None and rd["ctx"] < c["target"]:
+            if felt is not None and abs(rd["ts"] - felt["t"]) < 1e-6:
                 relief = rd
                 break
             last_before_relief = rd
             if peak is None or rd["ctx"] > peak["ctx"]:
                 peak = rd
+        if felt is not None and relief is None:      # the shrink's reading is outside these readings
+            relief = {"ts": felt["t"], "ctx": felt["to"], "first": None, "model": None}
         def pt(rd):
             return None if rd is None else {"t": rd["ts"], "ctx": rd["ctx"], "seq": rd["first"],
                                             "model": rd["model"]}
+        vs = None if (relief is None or c["target"] is None) else relief["ctx"] - c["target"]
         o = dict(c)
         o.update({
             "basis": "main chain = transcript main-loop usage (non-sidechain, one per requestId)",
+            "felt_rule": "the first main-chain shrink attributed to this curation (classify_shrinks)",
             "main_before": pt(before),
             "peak_while_waiting": pt(peak),
             "last_main_before_relief": pt(last_before_relief),
@@ -2686,14 +2811,15 @@ def curation_relief(curs, readings):
             "time_to_relief_s": None if relief is None else round(relief["ts"] - c["t"], 1),
             "growth_while_waiting": (None if (peak is None or before is None)
                                      else peak["ctx"] - before["ctx"]),
-            "undershoot": (None if (relief is None or c["target"] is None)
-                           else c["target"] - relief["ctx"]),
+            "landed": None if relief is None else relief["ctx"],
+            "landed_vs_target": vs,
+            "undershoot": None if vs is None else -vs,
             "relief_after_next_curation": (relief is not None and nxt_t is not None and relief["ts"] > nxt_t),
             "planned_landing": None,
             "planned_landing_requires": "F2 (a planned-landing column in metrics.csv)",
         })
         if relief is None:
-            o["relief_state"] = "pending: no main-chain reading below target yet"
+            o["relief_state"] = "pending: no main-chain shrink attributed to this curation yet"
         out.append(o)
     return out
 
@@ -2716,7 +2842,6 @@ def _build_events_core(tev, msrc):
     mstate = msrc.load().get("state")      # O9: no metrics.csv = we could not look, not "no curation"
     events = []
     ferry_n = 0
-    used_curs = set()
     by_iv = {}
     for iv in d["intervals"]:
         by_iv[iv["k"]] = iv
@@ -2724,19 +2849,22 @@ def _build_events_core(tev, msrc):
     readings = d["readings"]
     firsts = [c["first"] for c in readings]
     cur_k = None
-    pending_shrink = None
+    # v0.6.2: the ONE shrink classifier. The table is /witness's own (the same transcript, every main-loop
+    # reading, compaction boundaries known); only without a usable witness source is it built from this
+    # chain's readings -- by the same function.
+    table = shrink_table(getattr(tev, "witness", None), msrc)
+    if table is None:
+        table = classify_shrinks([(c["ts"], c["ctx"], c["model"]) for c in readings if c["ts"] is not None],
+                                 curs, (), mstate)
 
     def flush_shrink(iv):
         nonlocal ferry_n
         nxt = iv["next"]
+        sh = next((x for x in table if nxt["ts"] is not None and abs(x["t"] - nxt["ts"]) < 1e-3), None)
+        kind = sh["kind"] if sh else "dip"
         cyc = None
-        for j, c in enumerate(curs):
-            if j in used_curs:
-                continue
-            if c["t"] <= (nxt["ts"] or 0):
-                cyc = c
-        if cyc is not None:
-            used_curs.add(curs.index(cyc))
+        if sh and sh["kind"] == "ferry":
+            cyc = next((c for c in curs if c["t"] == sh["curation_ts"]), None)
         ferry_n += 1
         events.append({
             "seq": None, "id": "ferry-%d" % ferry_n, "synthetic": True,
@@ -2746,11 +2874,16 @@ def _build_events_core(tev, msrc):
             "ctx_before": _r1(iv["end_run"]), "ctx_after": nxt["ctx"],
             "delta": _r1(nxt["ctx"] - iv["end_run"]) if iv["end_run"] is not None else None,
             "private": False, "cycle": None if cyc is None else cyc["cycle"],
+            "kind": kind, "curation_ts": None if cyc is None else cyc["t"],
+            "label": sh["label"] if sh else "small drop (under the shrink rule)",
             "reading_seq": nxt["first"],
             "note": ("Ferry's curated prefix reached the main chain" if cyc is not None
-                     else "main-chain context shrank with no Ferry curation before it" if mstate == "ok"
+                     else "a compaction boundary falls in this drop" if kind == "compaction"
+                     else "unexplained drop: no Ferry curation row and no compaction boundary explain it"
+                     if kind == "unexplained"
                      else "main-chain context shrank; Ferry's metrics.csv could not be read (%s), so the "
-                          "cause is unknown" % mstate),
+                          "cause is unknown" % mstate if kind == "unknown"
+                     else "main-chain context dipped by less than the shrink rule; not classified"),
         })
 
     for r in d["chain"]:
@@ -2809,7 +2942,7 @@ def _build_events_core(tev, msrc):
             events[i - 1]["dur_s"] = None
         if i + 1 < len(events):
             events[i + 1]["gap_before_s"] = None
-    return st, {"d": d, "events": events, "curations": curs}
+    return st, {"d": d, "events": events, "curations": curs, "shrinks": table}
 
 
 def _base3():
@@ -2848,7 +2981,7 @@ def build_events(tev, msrc, after_i=None, fields=None):
             "event": "one conversation record (user/assistant/system) on the live leaf chain since the last "
                      "compact_boundary; attachments, side branches and sidechains excluded",
             "main_chain": "non-sidechain assistant records on that chain, one reading per requestId: "
-                          "input + cache_creation + cache_read tokens (NOT Ferry's 'interleaved' label)",
+                          "input + cache_creation + cache_read tokens (never Ferry's 'interleaved' label)",
             "tokens": "weigh the truck: the measured delta between consecutive main-chain readings is "
                       "shared over the records between them by character count (attachments take their "
                       "share too, so events never absorb harness injections). measured-share = total exact, "
@@ -2878,7 +3011,7 @@ def build_events(tev, msrc, after_i=None, fields=None):
                            {"t": readings[-1]["ts"], "ctx": readings[-1]["ctx"],
                             "seq": readings[-1]["first"], "model": readings[-1]["model"]}),
         "model_changes": model_changes,
-        "curations": curation_relief(core["curations"], readings),
+        "curations": curation_relief(core["curations"], readings, shrinks=core["shrinks"]),
     })
     if after_i is not None:
         events = [e for e in events if e["i"] > after_i]
@@ -3897,6 +4030,7 @@ def main(argv=None):
     privacy = PrivacySource(cfg.preferences, required=cfg.privacy_required)
     privacy.get()                      # read at startup: "ever seen a block" counts from the server's start
     tev = TranscriptEvents(cfg.transcript, privacy)
+    tev.witness = wsrc                 # /events classifies shrinks with /witness's own table (one classifier)
     asrc = ArchiveSource(cfg.data_dir, privacy)
     srv = ThreadingHTTPServer((cfg.bind, cfg.port), make_handler(cfg, msrc, wsrc, health, tev, asrc))
     srv.daemon_threads = True

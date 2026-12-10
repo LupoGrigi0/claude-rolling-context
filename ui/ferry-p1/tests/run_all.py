@@ -50,6 +50,12 @@ ROWS = [
     ("P4", "test_P4_retroactive", "Retroactive: declaring protects the existing transcript, archive and map"),
     ("P5", "test_P5_mark_event", "Mark a single event private by hand (private_events)"),
     ("P6", "test_P6_map_gate", "The map's ingest is an allow-list; never-list and declared paths never enter"),
+    # one classifier for every main-chain shrink (2026-12-10): witness, Tide and Events give one answer
+    ("T1", "test_T1_curation_before", "A curation 10 min before the shrink is Ferry's on witness, Tide and Events"),
+    ("T2", "test_T2_unexplained", "An unmatched shrink is \"unexplained\"; \"not Ferry\" is served nowhere"),
+    ("T3", "test_T3_above_target", "A curation landing above target is felt, with its distance from target"),
+    ("T4", "test_T4_model_jump", "A jump next to a model change is labelled \"tokenizer may count differently\""),
+    ("TA", "test_TA_agree", "Witness kind == Events kind for every shrink"),
 ]
 SUITES = [("identity", "test_identity"), ("main chain", "test_main_chain"),
           ("windows D.2", "test_D2_windows")]
@@ -106,7 +112,7 @@ def main():
     out = {"row": {}, "suite": {}, "control": {}}
     for (kind, rid, mod, _), r in res.items():
         out[kind][rid] = r
-    print("Context Observatory proof pass (v1 rows O1..O16, v2 privacy rows P1..P6); %s" % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    print("Context Observatory proof pass (v1 rows O1..O16, v2 privacy rows P1..P6, shrink rows T1..T4 + TA); %s" % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     print()
     for rid, mod, claim in rows:
         r = out["row"][rid]
