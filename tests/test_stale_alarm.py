@@ -77,6 +77,8 @@ def get(path):
 
 check("a DEAF alarm left in status.json is adopted at start (/health shows it)",
       (get("/health").get("alarm") or {}).get("alarm", "").startswith("DEAF"), get("/health").get("alarm"))
+check("...marked as carried over, so a reader knows it may be stale",
+      "carried_over" in (get("/health").get("alarm") or {}))
 body = json.dumps({"model": "m", "max_tokens": 5, "stream": True,
                    "messages": [{"role": "user", "content": "hi"}]}).encode()
 c = http.client.HTTPConnection("127.0.0.1", px.server_address[1], timeout=10)

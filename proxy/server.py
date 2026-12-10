@@ -901,6 +901,9 @@ try:
             _st = json.load(_sf)
         if _st.get("ok") is False and _st.get("alarm"):
             _alarm = {k: v for k, v in _st.items() if k != "ok"}
+            # Say it may be stale: an idle mind keeps it until its next turn (Forge).
+            _alarm["carried_over"] = ("raised while this proxy was not running; clears "
+                                      "on the next successful turn -- may be stale")
 except (OSError, ValueError):
     pass
 
