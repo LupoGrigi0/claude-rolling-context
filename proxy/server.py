@@ -891,6 +891,18 @@ DEBUG_ENDPOINTS = os.environ.get("FERRY_DEBUG_ENDPOINTS") == "1"
 # The alarm needs nothing but this mind's disk: ~/ferry-data/status.json,
 # /health "alarm", and an "alarm" metrics row -- not HACS, which may be dead.
 _alarm = None
+# An alarm written while this proxy was NOT running (ferry_config's DEAF, a
+# previous process's F13) is adopted at start, so the next successful turn
+# clears it -- otherwise a fixed mind keeps reporting DEAF forever
+# (WakeTest-8bc1, 2026-12-10: "ok:false DEAF" stayed after ferry-restart).
+try:
+    if _ferry_curation:
+        with open(os.path.join(_ferry_data, "status.json"), encoding="utf-8") as _sf:
+            _st = json.load(_sf)
+        if _st.get("ok") is False and _st.get("alarm"):
+            _alarm = {k: v for k, v in _st.items() if k != "ok"}
+except (OSError, ValueError):
+    pass
 
 
 def _estimate_tokens_from_400(body_bytes, total_chars):

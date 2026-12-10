@@ -166,7 +166,17 @@ Two fields in the mind's `~/preferences.json` "ferry" block, nothing else:
   `/v1/models`, which some providers answer without auth, so a passing canary does NOT
   prove the key: prove it with one real request and read the receiver (`metrics.csv`).
 - The model is Claude Code's choice, not Ferry's (`ANTHROPIC_MODEL` and friends in
-  settings `env`, or `/model`). Back to Anthropic: remove both fields, re-run install.
+  settings `env`, or `/model`). OpenRouter serves Claude models by their bare
+  Anthropic names. Claude Code's side calls use their own model slots
+  (`ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`): pin those too, or they
+  spend the mind's key on a model you did not choose.
+- **Switching either way: edit the two fields, then `bin/ferry-restart`.** Re-running
+  install alone REFUSES while the old proxy holds the port (it forwards to the old
+  upstream). That refusal is correct. ferry-restart brings the proxy up on the new
+  upstream; the route in settings (Ferry's port) does not change.
+- `context_tokens` in metrics.csv is the UPSTREAM's usage report. On a non-Anthropic
+  upstream it can be far below what Ferry sent (a provider that truncates reports what it
+  kept), so a drop there is not relief. Read the proxy log's chars too.
 
 ## 4. Prove the route — the canary
 ```bash

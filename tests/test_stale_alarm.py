@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""An alarm written while the proxy was down is adopted at start and cleared by the
+next successful turn (WakeTest-8bc1, 2026-12-10: status.json kept saying DEAF after
+ferry-restart had fixed the mind).
+"""
+import http.client
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+passed = failed = 0
+
+
+def check(desc, cond, ctx=None):
+    global passed, failed
+    if cond:
+        passed += 1
+        print(f"  ok   {desc}")
+    else:
+        failed += 1
+        print(f"  FAIL {desc}" + (f"  ({ctx})" if ctx else ""))
+
+
+class Up(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("content-length", 0)))
+        ev = [{"type": "message_start", "message": {"id": "m", "type": "message", "role": "assistant",
+               "model": "m", "content": [], "usage": {"input_tokens": 1000, "output_tokens": 1}}},
+              {"type": "message_stop"}]
+        out = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in ev).encode()
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.send_header("content-length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+    def log_message(self, *a):
+        pass
+
+
+up = ThreadingHTTPServer(("127.0.0.1", 0), Up)
+threading.Thread(target=up.serve_forever, daemon=True).start()
+work = tempfile.mkdtemp(prefix="ferry-stale-")
+data = os.path.join(work, "data")
+os.makedirs(data)
+os.makedirs(os.path.join(work, ".claude"))
+with open(os.path.join(data, "status.json"), "w") as f:
+    json.dump({"ok": False, "alarm": "DEAF: Ferry is down and this mind's upstream key lives only in Ferry",
+               "at": "2026-12-10T01:34:56Z"}, f)
+os.environ.update(HOME=work, FERRY_DATA=data, ROLLING_CONTEXT_CURATION="ferry", ROLLING_CONTEXT_PORT="5799",
+                  ROLLING_CONTEXT_UPSTREAM=f"http://127.0.0.1:{up.server_port}",
+                  ROLLING_CONTEXT_LOG=os.path.join(work, "debug.log"))
+sys.path.insert(0, str(REPO / "proxy"))
+spec = importlib.util.spec_from_file_location("ferry_server_stale", REPO / "proxy" / "server.py")
+srv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(srv)
+px = srv.ThreadedHTTPServer(("127.0.0.1", 0), srv.ProxyHandler)
+threading.Thread(target=px.serve_forever, daemon=True).start()
+
+
+def get(path):
+    c = http.client.HTTPConnection("127.0.0.1", px.server_address[1], timeout=10)
+    c.request("GET", path)
+    r = c.getresponse()
+    b = json.loads(r.read())
+    c.close()
+    return b
+
+
+check("a DEAF alarm left in status.json is adopted at start (/health shows it)",
+      (get("/health").get("alarm") or {}).get("alarm", "").startswith("DEAF"), get("/health").get("alarm"))
+body = json.dumps({"model": "m", "max_tokens": 5, "stream": True,
+                   "messages": [{"role": "user", "content": "hi"}]}).encode()
+c = http.client.HTTPConnection("127.0.0.1", px.server_address[1], timeout=10)
+c.request("POST", "/v1/messages", body, {"content-type": "application/json"})
+c.getresponse().read()
+c.close()
+check("the next successful turn clears it in /health", get("/health").get("alarm") is None)
+st = json.load(open(os.path.join(data, "status.json")))
+check("...and status.json says ok, keeping the old alarm as previous_alarm",
+      st.get("ok") is True and "DEAF" in (st.get("previous_alarm") or {}).get("alarm", ""), st)
+px.shutdown()
+up.shutdown()
+print(f"\n{passed} passed, {failed} failed")
+sys.exit(1 if failed else 0)
