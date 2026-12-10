@@ -993,6 +993,16 @@ if _metrics and store.compressions:
 # Helpers
 # ---------------------------------------------------------------------------
 
+def _key_from_file_text(text):
+    """The key in a key file. Accepts a bare key, or one line `NAME=key` (the
+    October ~/.secrets convention: Den's files read `Forge=sk-or-v1-...`, and
+    sending the whole line gets a 401 -- Forge, 2026-12-10). A value that starts
+    with '=' or is short is not treated as NAME=key (base64 padding)."""
+    t = (text or "").strip()
+    m = re.match(r"^([A-Za-z_][A-Za-z0-9_.-]*)=([^=\s].{7,})$", t)
+    return m.group(2).strip() if m else t
+
+
 def _upstream_key():
     """The proxy's OWN upstream credential, if it was given one.
 
@@ -1004,7 +1014,7 @@ def _upstream_key():
     if path:
         try:
             with open(path, encoding="utf-8") as f:
-                key = f.read().strip()
+                key = _key_from_file_text(f.read())
             if key:
                 return key
             log.warning("[FERRY] FERRY_UPSTREAM_KEY_FILE is empty; "

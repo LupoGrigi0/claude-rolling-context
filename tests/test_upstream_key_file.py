@@ -63,6 +63,19 @@ key = home / ".secrets" / "openrouter-key.txt"
 key.write_text("sk-or-test-KEY-123\n")
 key.chmod(0o600)
 
+# --- key file FORMAT (Forge, 2026-12-10: Den's files are `Forge=sk-or-v1-...`) ---
+import importlib.util as _u  # noqa: E402
+sys.path.insert(0, str(REPO / "proxy"))
+_sp = _u.spec_from_file_location("ferry_srv_kf", REPO / "proxy" / "server.py")
+os.environ.setdefault("ROLLING_CONTEXT_LOG", os.devnull)
+_old_home = os.environ.get("HOME"); os.environ["HOME"] = str(home)
+_srv = _u.module_from_spec(_sp); _sp.loader.exec_module(_srv)
+os.environ["HOME"] = _old_home or ""
+kf = _srv._key_from_file_text
+check("NAME=key file -> only the key is sent", kf("Forge=sk-or-v1-abcdef0123\n") == "sk-or-v1-abcdef0123")
+check("bare key -> unchanged", kf("sk-or-v1-abcdef0123\n") == "sk-or-v1-abcdef0123")
+check("base64-padded bare key (ends '==') -> unchanged", kf("QUJDREVGR0hJSktM==") == "QUJDREVGR0hJSktM==")
+
 # --- config ---------------------------------------------------------------
 prefs({"upstream": "https://openrouter.ai/api", "upstream_key_file": "~/.secrets/openrouter-key.txt"})
 e = conf_env()
@@ -83,6 +96,10 @@ for label, val, setup in (("empty", "~/.secrets/empty.txt", lambda: (home / ".se
 prefs({"upstream": "https://openrouter.ai/api"})
 check("control: no key file named -> no error, no env var",
       not conf_env().get("FERRY_UPSTREAM_KEY_FILE") and not conf_env().get("FERRY_CONFIG_ERROR"))
+
+(home / ".secrets" / "named-empty.txt").write_text("Forge=\n")
+prefs({"upstream": "https://openrouter.ai/api", "upstream_key_file": "~/.secrets/named-empty.txt"})
+check("NAME= with no key -> config error (empty)", bool(conf_env().get("FERRY_CONFIG_ERROR")))
 
 # --- the proxy --------------------------------------------------------------
 seen = []

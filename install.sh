@@ -75,6 +75,14 @@ if [ -z "${FERRY_ALERT_TO:-}" ]; then
     echo "        mind -- which, if its Ferry is broken, may not be able to act. Name a human"
     echo "        steward (their HACS id) as \"alert_to\"."
 fi
+if [ -n "${FERRY_UPSTREAM_KEY_FILE:-}" ]; then
+    # The FORMAT, never the value (Forge, 2026-12-10).
+    if grep -qE '^[A-Za-z_][A-Za-z0-9_.-]*=' "$FERRY_UPSTREAM_KEY_FILE" 2>/dev/null; then
+        echo "  upstream key file: NAME=key format (Ferry sends only the part after '=')"
+    else
+        echo "  upstream key file: bare key format"
+    fi
+fi
 if [ -n "${FERRY_UPSTREAM_KEY_FILE:-}" ] && [ -n "$(find "$FERRY_UPSTREAM_KEY_FILE" -perm /044 2>/dev/null)" ]; then
     echo "  WARNING: $FERRY_UPSTREAM_KEY_FILE is readable by other users. It is a secret: chmod 600 it."
 fi

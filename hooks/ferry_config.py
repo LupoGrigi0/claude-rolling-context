@@ -46,6 +46,7 @@ preferences.json is never written by Ferry.
                                      one of this uid's processes
 """
 import json
+import re
 import time
 import os
 import shlex
@@ -215,8 +216,9 @@ def config_error(vals):
             return f'ferry "upstream_key_file" {kf!r} must be an absolute path (or start with ~)'
         try:
             with open(kp, encoding="utf-8") as f:
-                if not f.read().strip():
-                    return f'ferry "upstream_key_file" {kf!r} is EMPTY -- no key, refusing'
+                txt = f.read().strip()
+            if not txt or re.match(r"^[A-Za-z_][A-Za-z0-9_.-]*=\s*$", txt):
+                return f'ferry "upstream_key_file" {kf!r} is EMPTY -- no key, refusing'
         except OSError as e:
             return (f'ferry "upstream_key_file" {kf!r} cannot be read ({type(e).__name__}) '
                     "-- refusing rather than sending no key")
