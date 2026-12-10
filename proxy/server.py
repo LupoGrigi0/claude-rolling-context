@@ -1003,6 +1003,37 @@ def _key_from_file_text(text):
     return m.group(2).strip() if m else t
 
 
+def _strip_for_non_anthropic(payload, model):
+    """Remove Anthropic-only parts of a request bound for a non-Anthropic upstream.
+    -> a short description of what was removed (no content), or ''."""
+    removed = []
+    system = payload.get("system")
+    if isinstance(system, list):
+        kept = [b for b in system if not (isinstance(b, dict) and
+                str(b.get("text", "")).lstrip().startswith("x-anthropic-billing-header"))]
+        if len(kept) != len(system):
+            removed.append(f"{len(system) - len(kept)} billing-header system block(s)")
+            payload["system"] = kept
+    if "claude" not in (model or "").lower():
+        n = 0
+
+        def _scrub(obj):
+            nonlocal n
+            if isinstance(obj, dict):
+                if obj.pop("cache_control", None) is not None:
+                    n += 1
+                for v in obj.values():
+                    _scrub(v)
+            elif isinstance(obj, list):
+                for v in obj:
+                    _scrub(v)
+        for key in ("system", "tools", "messages"):
+            _scrub(payload.get(key))
+        if n:
+            removed.append(f"{n} cache_control marker(s) (model {model!r} is not Claude)")
+    return "; ".join(removed)
+
+
 def _upstream_key():
     """The proxy's OWN upstream credential, if it was given one.
 
@@ -1523,6 +1554,17 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # Save current state for post-response compression trigger
         current_messages = payload.get("messages", messages)
 
+        # NON-ANTHROPIC UPSTREAM (Lupo, via Forge 2026-12-10): Claude Code's
+        # billing-header system block is for Anthropic only -- OpenRouter hands it
+        # to the model as system text. And a non-Claude model has no Anthropic
+        # prompt cache: cache_control is meaningless there and is the leading
+        # suspect for GLM losing its history after turn 1. Claude models served
+        # through OpenRouter keep their cache_control (they can use it).
+        if not endpoints.is_anthropic(UPSTREAM_URL):
+            _stripped = _strip_for_non_anthropic(payload, model)
+            if _stripped:
+                log.info(f"[FERRY] non-Anthropic upstream: stripped {_stripped}")
+
         # Forward request — strip Accept-Encoding so we get plain text SSE
         body = json.dumps(payload).encode()
         headers = _forward_headers(req_headers, body, strip_encoding=True)
@@ -1537,6 +1579,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
             log.info(f"[MSG] Upstream response: {resp.status} {resp.reason}")
             _upstream_status = resp.status
+            # OpenRouter's id for this generation: what lets anyone inspect what the
+            # provider actually received (Forge's or_inspect.py --from-log). No content.
+            _gen_id = resp.getheader("x-generation-id") or ""
+            if _gen_id:
+                log.info(f"[MSG] upstream generation id: {_gen_id}")
 
             # 413 too: a request too large in BYTES (Forge). Same remedy.
             if (resp.status in (400, 413) and not disabled and _ferry_curation
@@ -1809,6 +1856,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                              model=model, window=_window)
                 if disabled:
                     marks.append("off")
+                if locals().get("_gen_id"):
+                    marks.append(f"gen={_gen_id}")
                 # A REJECTED REQUEST IS NOT A TURN. On 2026-08-25 three
                 # instances hit an OpenRouter free-tier wall five seconds
                 # after waking and spent FOURTEEN HOURS in exponential
