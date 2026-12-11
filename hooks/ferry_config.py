@@ -697,6 +697,8 @@ def main(argv):
         cmd_register_hook()
     elif cmd == "unregister-hook":
         cmd_unregister_hook()
+    elif cmd == "settings-path":
+        print(settings_path())          # the ONE file Ferry writes (ferry.settings or the user one)
     elif cmd == "holds-port":
         sys.exit(0 if holds_port(int(argv[2]), int(argv[3])) else 1)
     elif cmd == "is-proxy":

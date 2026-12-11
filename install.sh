@@ -68,7 +68,7 @@ echo ""
 echo "  ROLLING_CONTEXT_PORT     = $ROLLING_CONTEXT_PORT"
 echo "  ROLLING_CONTEXT_UPSTREAM = $ROLLING_CONTEXT_UPSTREAM"
 echo "  FERRY_DATA               = $FERRY_DATA"
-echo "  settings.json            = $CLAUDE_DIR/settings.json"
+echo "  settings.json            = $($CONF settings-path 2>/dev/null || echo "$CLAUDE_DIR/settings.json")"
 echo ""
 if [ -z "${FERRY_ALERT_TO:-}" ]; then
     echo "  NOTE: no \"alert_to\" in your ferry block. Watchdog alerts will reach only this"

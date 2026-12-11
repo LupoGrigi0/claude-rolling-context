@@ -86,7 +86,11 @@ Write-Host ''
 Write-Host "  ROLLING_CONTEXT_PORT     = $($cfg['ROLLING_CONTEXT_PORT'])"
 Write-Host "  ROLLING_CONTEXT_UPSTREAM = $($cfg['ROLLING_CONTEXT_UPSTREAM'])"
 Write-Host "  FERRY_DATA               = $($cfg['FERRY_DATA'])"
-Write-Host "  settings.json            = $(Join-Path $ClaudeDir 'settings.json')"
+# The file Ferry actually wrote: preferences ferry.settings if set, else the user one
+# (Lantern, 2026-12-11: the summary named the user file while writing the scoped one).
+$sp = Invoke-FerryConf @('settings-path')
+$WroteTo = if ($sp.Code -eq 0 -and $sp.Output) { ($sp.Output | Select-Object -Last 1).Trim() } else { Join-Path $ClaudeDir 'settings.json' }
+Write-Host "  settings.json            = $WroteTo"
 Write-Host ''
 Write-Host "Prove it once:  `"$($Script:FerryPy)`" `"$(Join-Path $ScriptDir 'tools\ferry-canary')`""
 Write-Host "No restart needed: the running session re-reads settings.json; check $(Join-Path $cfg['FERRY_DATA'] 'metrics.csv')."
