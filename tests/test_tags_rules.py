@@ -266,6 +266,99 @@ try:
           and UNREC not in tc2.state["kinds"], (len(dc2.matches), wc2 and len(wc2), dc2.counted))
 
     # =========================================================================================
+    print("T2 (sequential arrival): a ring that arrived as the EVENT is counted / kept on the NEXT request")
+    # =========================================================================================
+    # The production path: the ring arrives as the trailing event (never examined: the trailing
+    # group is the event), its page is marked seen at H4; on the next request the group is closed
+    # history but its page is no longer new. Counters and kept rows must be recorded once per
+    # page key, like fires, or the rule goes dark with no alarm and a found-mail heartbeat leaves
+    # no `kept` row (stage 1 review, high #1).
+    def deliver_sequentially(t, groups, hist=None):
+        """Each group arrives as the event (its first page alone, then page by page as the turn
+        runs), then is closed history under the next event. -> (the last decision, the history)."""
+        hist, d = list(hist if hist is not None else slab(3)), None  # 6 pages: FULL from the first request
+        for g in groups:
+            for cut in range(1, len(g), 2):                          # the turn in flight: user, +tool pair, ...
+                d, _ = turn(t, hist + g[:cut], validate=VALIDATE)
+            hist = hist + g
+            d, _ = turn(t, hist + event("go"), validate=VALIDATE)   # closed history, pages already seen
+        return d, hist
+
+    ts, _, rows_s, alarms_s = make("t2-seq")
+    g1 = ring_group("sq1", tail=odd)
+    d_ev, _ = turn(ts, slab(3) + [g1[0]], validate=VALIDATE)
+    check("event request: the different-tail ring is the trailing event: nothing counted, nothing recorded, page marked seen",
+          not d_ev.counted and UNREC not in ts.state["kinds"] and 6 in d_ev.new_idx
+          and ts.state["ledger"][d_ev.owner]["counts"].get(d_ev.hashes[-1]) == 1,
+          (d_ev.counted, list(ts.state["kinds"])))
+    d_h, _ = turn(ts, slab(3) + g1 + event("go"), validate=VALIDATE)
+    ring_key = key_of(slab(3) + g1 + event("go"), 6)
+    check("history request: the closed group is examined, its page is NOT new, yet doorbell-ring-unrecognised-tail count == 1",
+          kinds_counted(d_h, UNREC) == [ring_key] and 6 not in d_h.new_idx
+          and ts.state["kinds"].get(UNREC, {}).get("count") == 1 and ts.state["kinds"][UNREC]["keys"] == [ring_key],
+          (d_h.counted, d_h.new_idx, ts.state["kinds"].get(UNREC)))
+    check("one `kept` tag row naming the counter and the page key; no alarm yet",
+          sum(UNREC in r["note"] and f"key={ring_key}" in r["note"] for r in rows_s.tags("kept")) == 1
+          and not alarms_s.raised, [r["note"][:120] for r in rows_s.tags("kept")])
+    turn(ts, slab(3) + g1 + event("go"), validate=VALIDATE)
+    check("the identical history request again: count stays 1 (key already counted), still one kept row",
+          ts.state["kinds"][UNREC]["count"] == 1 and len(rows_s.tags("kept")) == 1)
+    d_3, hist3 = deliver_sequentially(ts, [ring_group("sq2", tail=odd), ring_group("sq3", tail=odd)], hist=slab(3) + g1)
+    al_s = [a for a in alarms_s.raised if a[0] == ft.RING_TAIL_ALARM]
+    check("two more rings delivered sequentially: count == 3, the alarm `ring-tail-unrecognised` raised once after the third, "
+          "three kept rows", ts.state["kinds"][UNREC]["count"] == 3 and len(al_s) == 1 and al_s[0][1].get("counter") == UNREC
+          and al_s[0][1].get("count") == 3 and len(rows_s.tags("kept")) == 3,
+          (ts.state["kinds"][UNREC], alarms_s.raised))
+    check("the last history request's d.counted names all three keys, each already in the counter's keys[]",
+          sorted(kinds_counted(d_3, UNREC)) == sorted(ts.state["kinds"][UNREC]["keys"]) and len(d_3.counted) == 3,
+          (d_3.counted, ts.state["kinds"][UNREC]["keys"]))
+
+    # the found-mail keepalive, sequentially: prompt as the event, the two tool pairs in flight, then closed history
+    tk, _, rows_k, _ = make("t2-seq-kept")
+    ka = keepalive_found_mail_group()
+    d_k, hist_k = deliver_sequentially(tk, [ka])
+    ka_key = key_of(hist_k + event("go"), 6)
+    check("found-mail keepalive delivered sequentially: d.kept names the reason, page not new, ONE kept row "
+          "`kept: keepalive-check found something`, the kind record's kept[] has one timestamp, count 0",
+          [(k, key) for k, key, _ in d_k.kept] == [("keepalive-check", ka_key)] and 6 not in d_k.new_idx
+          and len([r for r in rows_k.tags("kept") if "kept: keepalive-check found something" in r["note"]
+                   and f"key={ka_key}" in r["note"]]) == 1
+          and len(tk.state["kinds"]["keepalive-check"]["kept"]) == 1 and tk.state["kinds"]["keepalive-check"]["count"] == 0
+          and tk.state["kinds"]["keepalive-check"]["kept_keys"] == [ka_key],
+          (d_k.kept, d_k.new_idx, [r["note"][:120] for r in rows_k.tags("kept")], tk.state["kinds"].get("keepalive-check")))
+    turn(tk, hist_k + event("go"), validate=VALIDATE)
+    check("the identical request again: still one kept row, one kept timestamp (key already kept)",
+          len(rows_k.tags("kept")) == 1 and len(tk.state["kinds"]["keepalive-check"]["kept"]) == 1)
+
+    # CONTROL: the OLD condition (record only when the group's page is NEW in this request) -- must FAIL:
+    # the same sequential deliveries record nothing: no count, no alarm, no kept row.
+    class OldCondition(ft.Tags):
+        def _mark(self, d):
+            new, saved = set(d.new_idx), (d.counted, d.kept)                               # PLANTED: the old gate
+            d.counted = [(c, k) for c, k in d.counted if k and d.keys.index(k) in new]
+            d.kept = [(kind, k, w) for kind, k, w in d.kept if k and d.keys.index(k) in new]
+            try:
+                return super()._mark(d)
+            finally:
+                d.counted, d.kept = saved                                                  # the decision reads as classified
+
+    to, _, rows_o, alarms_o = make("t2-seq-old", cls=OldCondition)
+    d_o, hist_o = deliver_sequentially(to, [ring_group("oq1", tail=odd), ring_group("oq2", tail=odd),
+                                            ring_group("oq3", tail=odd), keepalive_found_mail_group()])
+    check("CONTROL (must fail the claim): under the old new-page condition, three different-tail rings and a found-mail "
+          "keepalive delivered sequentially record NOTHING: counter absent, alarms [], kept rows 0, though d.counted/d.kept name them",
+          len(d_o.counted) == 3 and len(d_o.kept) == 1 and UNREC not in to.state["kinds"] and not alarms_o.raised
+          and not rows_o.tags("kept") and not to.state["kinds"].get("keepalive-check", {}).get("kept"),
+          (d_o.counted, d_o.kept, to.state["kinds"].get(UNREC), alarms_o.raised, len(rows_o.tags("kept"))))
+    to2, _, rows_o2, alarms_o2 = make("t2-seq-old-fresh", cls=OldCondition)
+    turn(to2, hist_o + event("go"), validate=VALIDATE)
+    check("CONTROL is the old behaviour, not a broken plant: the same final history through a FRESH ledger in ONE request "
+          "counts 3, alarms once, writes 4 kept rows",
+          to2.state["kinds"].get(UNREC, {}).get("count") == 3
+          and len([a for a in alarms_o2.raised if a[0] == ft.RING_TAIL_ALARM]) == 1 and len(rows_o2.tags("kept")) == 4,
+          (to2.state["kinds"].get(UNREC), alarms_o2.raised, len(rows_o2.tags("kept"))))
+
+    # =========================================================================================
     print("T3: whole closed groups only; the most recent instance of each kind stays; identity; zero drops")
     # =========================================================================================
     t, data, rows, alarms = make("t3")

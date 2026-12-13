@@ -64,7 +64,7 @@ LEDGER_MAX_HASHES = 20000            # per owner, LRU (§3.3)
 OWNERS_MAX = 8
 RECEIPTS_MAX = 500
 FIRED_MAX = 1000
-LEFT_MAX = 5000                      # page keys per kind: those whose discard row was written, those counted as fires
+LEFT_MAX = 5000                      # page keys per kind: discard row written, counted as a fire, counted, kept
 DEFAULT_KILL_SWITCH = (os.path.join(os.environ.get("ProgramData") or r"C:\ProgramData",
                                     "ferry", "tags-kill-switch")
                        if os.name == "nt" else "/etc/ferry/tags-kill-switch")
@@ -927,14 +927,15 @@ class Tags:
         rule = self.rules.get(kind)
         return {"example": None, "why": rule.why if rule else "", "count": 0, "copies": 0,
                 "bytes_discarded": 0, "fired": [], "resident_key": None,
-                "tail_version": rule.tail_version if rule else None, "left": [], "counted": [], "kept": []}
+                "tail_version": rule.tail_version if rule else None, "left": [], "counted": [], "kept": [],
+                "kept_keys": []}
 
     # -- H4 --------------------------------------------------------------------
     def mark_seen(self, d, status):
         """Only on a 200 for a FULL turn-path request: ledger += occurrences, head and
-        last_full_n re-adopted, kind fires for groups carrying a NEW page, the
-        history-reset / -rewrite rows, counted kinds, kept rows. Probes and SHORT
-        requests mark nothing."""
+        last_full_n re-adopted, kind fires / counted kinds / kept rows each ONCE per
+        page key, the history-reset / -rewrite rows. Probes and SHORT requests mark
+        nothing."""
         if not d.live or status != 200 or d.shape != "FULL":
             return False
         try:
@@ -974,13 +975,14 @@ class Tags:
         rec["last_full_n"] = d.n
         rec["next_ord"] = rec.get("next_ord", 1) + len(d.new_idx)
         self._dirty = True
-        new = set(d.new_idx)
         kinds = self.state.setdefault("kinds", {})
+        # Fires, counters and kept rows are each recorded ONCE per instance, by page
+        # key, never "when the page is new": a group closes (reply present) one
+        # request after its event arrived, when its pages are already seen, so a
+        # new-page condition never records a ring that arrived as the event
+        # (sequential arrival, the production path: count stayed 0, no alarm, no
+        # kept row). Fires had this by key; the two legibility paths now do too.
         for m in d.matches:
-            # A fire is counted ONCE per instance, by page key: the group closes
-            # (reply present) one request after the event arrived, when its pages
-            # are already seen, so "carries a new page" would never count a ring
-            # that arrived as the event (sequential arrival: count stayed 0).
             k = kinds.setdefault(m["kind"], self._kind_rec(m["kind"]))
             counted = k.setdefault("counted", [])
             if not m["key"] or m["key"] in counted:
@@ -996,12 +998,14 @@ class Tags:
                 k["note"] = "backfilled"
             changed = True
         for counter, key in d.counted:
-            if not key or d.keys is None:
-                continue
-            idx = d.keys.index(key)
-            if idx not in new:
+            if not key:
                 continue
             k = kinds.setdefault(counter, {"count": 0, "fired": [], "keys": []})
+            keys = k.setdefault("keys", [])
+            if key in keys:
+                continue
+            keys.append(key)
+            del keys[:-LEFT_MAX]
             k["count"] = k.get("count", 0) + 1
             k.setdefault("fired", []).append(d.ts)
             del k["fired"][:-FIRED_MAX]
@@ -1017,9 +1021,14 @@ class Tags:
                                 step="re-capture a forwarded ring body (tools/ring-tee.py) and bump harness_tail")
                     self._unrec_ts = []
         for kind, key, why in d.kept:
-            if not key or d.keys is None or d.keys.index(key) not in new:
+            if not key:
                 continue
             k = kinds.setdefault(kind, self._kind_rec(kind))
+            kept_keys = k.setdefault("kept_keys", [])
+            if key in kept_keys:
+                continue
+            kept_keys.append(key)
+            del kept_keys[:-LEFT_MAX]
             kept = k.setdefault("kept", [])
             kept.append(d.ts)
             del kept[:-FIRED_MAX]
