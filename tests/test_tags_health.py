@@ -205,8 +205,8 @@ try:
     check("no block: tags.state == absent", t.get("state") == "absent", t)
     check("no block: switch_path is the documented default (what this proxy WOULD check)",
           t.get("switch_path") == fc.DEFAULT_KILL_SWITCH, t)
-    check("no block: raw_size_alarm_chars is the default-unmeasured 2,000,000",
-          t.get("raw_size_alarm_chars") == 2000000, t)
+    check("no block: raw_size_alarm_chars is None (OFF until T41 measures the limit)",
+          t.get("raw_size_alarm_chars") is None, t)
     check("no block: no alarm", h.get("alarm") is None, h.get("alarm"))
     ps = [r for r in rows(data) if r["event"] == "proxy_start"]
     check("no block: the proxy_start row's note carries tags=absent (design §9)",
@@ -279,8 +279,8 @@ try:
           and al.get("alarm") == "tags config invalid: tags.raw_size_alarm_chars", (code, t, al))
     check("bad field: enabled:true in an INVALID block does not make it scaffold (tags off on error)",
           t.get("enabled") is False, t)
-    check("bad field: the limit reported is the default, not the rejected -5",
-          t.get("raw_size_alarm_chars") == 2000000, t)
+    check("bad field: the limit reported is the default (None, OFF), not the rejected -5",
+          t.get("raw_size_alarm_chars") is None, t)
 
     # --- 3. controls ---------------------------------------------------------------
     # (a) a planted server.py that EXITS on an invalid block: the "/health 200"

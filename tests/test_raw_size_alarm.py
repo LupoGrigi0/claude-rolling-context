@@ -153,7 +153,9 @@ threading.Thread(target=up.serve_forever, daemon=True).start()
 work = root / "proxyhome"
 data = work / "data"
 (work / ".claude").mkdir(parents=True)
-os.environ.pop("FERRY_TAGS_JSON", None)          # no block: the DEFAULT limit must apply
+# The default is OFF (None) since Forge's PR #7 review; this proxy SETS the limit so the
+# alarm path is exercised. Section H below proves the default is off.
+os.environ["FERRY_TAGS_JSON"] = json.dumps({"raw_size_alarm_chars": 2000000})
 os.environ.update(home_env(work), FERRY_DATA=str(data), ROLLING_CONTEXT_CURATION="ferry",
                   ROLLING_CONTEXT_PORT="15799", ROLLING_CONTEXT_UPSTREAM=f"http://127.0.0.1:{up.server_port}",
                   ROLLING_CONTEXT_TRIGGER="800000", ROLLING_CONTEXT_TARGET="600000",
@@ -256,7 +258,7 @@ def canary():
     return r.returncode, (r.stdout + r.stderr).strip()
 
 
-check("no tags block -> /health reports the DEFAULT limit, 2,000,000 chars (default-unmeasured)",
+check("configured limit -> /health reports it, 2,000,000 chars",
       health().get("raw_size_alarm_chars") == 2000000, health().get("raw_size_alarm_chars"))
 check("...and the alarm slot starts empty", health().get("alarm") is None)
 
@@ -403,9 +405,26 @@ check("control: threshold check planted away -> NO alarm at 2.1M, no row, status
 # G. the proxy's own fallback: a configured limit is honoured; an unusable one
 # never breaks the proxy (ferry_config refuses it first; this is the second wall)
 check("an in-proxy configured limit is read from the tags block", srv._tags_int({"raw_size_alarm_chars": 7}, "raw_size_alarm_chars") == 7)
-check("...and an unusable value falls back to the default rather than crash",
-      srv._tags_int({"raw_size_alarm_chars": "2M"}, "raw_size_alarm_chars") == 2000000
-      and srv._tags_int({"raw_size_alarm_chars": True}, "raw_size_alarm_chars") == 2000000)
+check("...and an unusable value falls back to the default, which is OFF (None), rather than crash",
+      srv._tags_int({"raw_size_alarm_chars": "2M"}, "raw_size_alarm_chars") is None
+      and srv._tags_int({"raw_size_alarm_chars": True}, "raw_size_alarm_chars") is None)
+check("no block at all -> the limit is None (OFF until T41 measures it)",
+      srv._tags_int({}, "raw_size_alarm_chars") is None)
+
+# H. THE DEFAULT IS OFF: with no tags block, a 2.1M main turn raises NOTHING (Forge, PR #7:
+# an absolute default fired on a healthy mind). Control: the same turn with the limit set raises.
+_saved = srv.RAW_SIZE_ALARM_CHARS
+srv.RAW_SIZE_ALARM_CHARS = None
+srv._alarm = None
+_n0 = len(alarm_rows())
+srv._check_raw_size(2_100_000)
+check("DEFAULT OFF: 2.1M chars with the limit unset -> no alarm, no row",
+      srv._alarm is None and len(alarm_rows()) == _n0, (srv._alarm, len(alarm_rows()) - _n0))
+srv.RAW_SIZE_ALARM_CHARS = 2_000_000
+srv._check_raw_size(2_100_000)
+check("control: the same 2.1M with the limit SET -> raw-size raised (the instrument works when on)",
+      (srv._alarm or {}).get("kind") == "raw-size", srv._alarm)
+srv._alarm = None; srv.RAW_SIZE_ALARM_CHARS = _saved
 
 px.shutdown()
 up.shutdown()

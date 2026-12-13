@@ -137,7 +137,13 @@ the kill-switch flag file THIS proxy would check -- per box, one gesture per
 filesystem (Forge C3) -- `ferry.tags.kill_switch` when set, else the documented
 default `/etc/ferry/tags-kill-switch` (`%ProgramData%\ferry\tags-kill-switch`
 on Windows; Bastion/Lupo's freeze-time call may move it); `raw_size_alarm_chars`
-is the raw-size alarm limit (2,000,000 `default-unmeasured` until T41).
+is the raw-size alarm limit. **Default OFF (null)** until T41 measures Claude Code's local
+limit per version; a steward sets it from that measurement (Forge: an absolute default fired on a
+healthy mind at 2.84M raw chars). When set, the alarm is the state of the LAST MAIN TURN: a main
+request over the limit raises it, a main request under it clears it, side calls never touch it; a
+mind idle after a big main turn keeps it held, correctly. It is for a human: `/health.alarm`,
+`status.json`, the alarm row. The watchdog must never restart on it (a restart cannot shrink a
+transcript); the right channel is an alert.
 
 **`tags config invalid: <field>`** (status.json `ok:false`, `/health.alarm`, an
 `alarm` row; `/health.tags.state = config-error`, `reason` says why). The

@@ -1016,12 +1016,18 @@ if _tags_err:
 # fires with tags off, and NEVER touches the forwarded body (T1). Config crosses the env as the "tags"
 # block serialised by hooks/ferry_config.py (FERRY_TAGS_JSON), validated there;
 # an unusable value here falls back to the default rather than break a mind.
-_TAGS_DEFAULTS = {"raw_size_alarm_chars": 2000000,     # default-unmeasured until T41
+# raw_size_alarm_chars defaults to None = OFF. An absolute default fired on a healthy
+# mind (Forge, PR #7 review: raw 2,838,099 chars, Ferry curating the wire by design)
+# because the real guard is Claude Code's local token limit, which T41 measures per
+# version; until a steward sets the number from that measurement, no alarm.
+_TAGS_DEFAULTS = {"raw_size_alarm_chars": None,        # OFF until T41 measures the limit
                   "alarm_rearm_seconds": 300}
 
 
 def _tags_int(block, key):
     v = block.get(key, _TAGS_DEFAULTS[key])
+    if v is None and _TAGS_DEFAULTS[key] is None:
+        return None                                    # explicitly off
     if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
         log.error(f"[FERRY] tags.{key}={v!r} is not a positive whole number; "
                   f"using the default {_TAGS_DEFAULTS[key]}")
@@ -1066,6 +1072,8 @@ def _stage0_marks(cache_read, raw_chars):
 def _check_raw_size(raw_chars):
     """Raise, refresh or clear the raw-size alarm for one request. Never
     raises and never touches the request: an instrument, not a gate."""
+    if RAW_SIZE_ALARM_CHARS is None:
+        return                                         # instrument OFF (default until T41)
     global _raw_size_raised_at
     try:
         if raw_chars > RAW_SIZE_ALARM_CHARS:
