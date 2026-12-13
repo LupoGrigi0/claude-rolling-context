@@ -27,6 +27,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse
 
 import endpoints
+import grok_backend
 import switch
 try:
     # Instrumentation, never a dependency: the proxy must still start (and in
@@ -1334,35 +1335,82 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # Save current state for post-response compression trigger
         current_messages = payload.get("messages", messages)
 
-        # Forward request — strip Accept-Encoding so we get plain text SSE
-        body = json.dumps(payload).encode()
-        headers = _forward_headers(req_headers, body, strip_encoding=True)
-
-        log.info(f"[MSG] Forwarding to {UPSTREAM_URL}{self.path} ({len(body):,} bytes)")
+        # Forward request — strip Accept-Encoding so we get plain text SSE.
+        # FERRY_BACKEND=grok rewrites this one turn. Unset, the bytes below
+        # are the historical path: the Anthropic body, the Anthropic path.
+        grok_on = grok_backend.enabled()
+        translator = None
+        if grok_on:
+            if UPSTREAM_PATH not in ("", "/"):
+                error_body = json.dumps({
+                    "error": {
+                        "type": "grok_upstream_path",
+                        "message": (
+                            "FERRY_BACKEND=grok posts /v1/responses at the upstream "
+                            "origin. ROLLING_CONTEXT_UPSTREAM has a path "
+                            f"({UPSTREAM_PATH!r}); set it to the origin only."
+                        ),
+                    }
+                }).encode()
+                self.send_response(500)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(error_body)))
+                self.end_headers()
+                self.wfile.write(error_body)
+                return
+            try:
+                body, upstream_full_path = grok_backend.prepare_turn(payload)
+            except grok_backend.NotThisSlice as exc:
+                error_body = json.dumps({
+                    "error": {"type": "not_this_slice", "message": str(exc)}
+                }).encode()
+                log.info(f"[MSG] Grok slice refused before send: {exc}")
+                self.send_response(501)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(error_body)))
+                self.end_headers()
+                self.wfile.write(error_body)
+                return
+            headers = _forward_headers(req_headers, body, strip_encoding=True)
+            log.info(f"[MSG] Grok slice: POST {upstream_full_path} ({len(body):,} bytes)")
+        else:
+            body = json.dumps(payload).encode()
+            headers = _forward_headers(req_headers, body, strip_encoding=True)
+            upstream_full_path = _join_path(UPSTREAM_PATH, self.path)
+            log.info(f"[MSG] Forwarding to {UPSTREAM_URL}{self.path} ({len(body):,} bytes)")
 
         try:
             conn = _upstream_conn()
-            upstream_full_path = _join_path(UPSTREAM_PATH, self.path)
             conn.request("POST", upstream_full_path, body=body, headers=headers)
             resp = conn.getresponse()
 
             log.info(f"[MSG] Upstream response: {resp.status} {resp.reason}")
             _upstream_status = resp.status
+            if grok_on and resp.status == 200 and is_streaming:
+                translator = grok_backend.AnthropicStream(payload.get("model") or model)
 
             self.send_response(resp.status)
-            resp_headers = resp.getheaders()
-            log.debug(f"[MSG] Response headers: {resp_headers}")
-            has_content_length = False
-            for key, value in resp_headers:
-                lower = key.lower()
-                if lower in ("connection", "transfer-encoding"):
-                    continue
-                if lower == "content-length":
-                    has_content_length = True
-                self.send_header(key, value)
-            if not has_content_length:
+            if translator:
+                # The upstream length and content-type describe Responses
+                # bytes. The client is about to receive Anthropic SSE.
+                self.send_header("content-type", "text/event-stream")
+                self.send_header("cache-control", "no-cache")
                 self.send_header("Connection", "close")
-            self.end_headers()
+                self.end_headers()
+            else:
+                resp_headers = resp.getheaders()
+                log.debug(f"[MSG] Response headers: {resp_headers}")
+                has_content_length = False
+                for key, value in resp_headers:
+                    lower = key.lower()
+                    if lower in ("connection", "transfer-encoding"):
+                        continue
+                    if lower == "content-length":
+                        has_content_length = True
+                    self.send_header(key, value)
+                if not has_content_length:
+                    self.send_header("Connection", "close")
+                self.end_headers()
 
             log.info(f"[MSG] Streaming response...")
 
@@ -1374,11 +1422,23 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 chunk = resp.read(8192)
                 if not chunk:
                     break
-                self.wfile.write(chunk)
-                self.wfile.flush()
-                total_bytes += len(chunk)
-                if is_streaming:
-                    buffer += chunk
+                if translator:
+                    piece = translator.feed(chunk)
+                else:
+                    piece = chunk
+                if piece:
+                    self.wfile.write(piece)
+                    self.wfile.flush()
+                    total_bytes += len(piece)
+                    if is_streaming:
+                        buffer += piece
+            if translator:
+                tail = translator.finish()
+                if tail:
+                    self.wfile.write(tail)
+                    self.wfile.flush()
+                    total_bytes += len(tail)
+                    buffer += tail
 
             log.info(f"[MSG] Done streaming {total_bytes:,} bytes")
 
