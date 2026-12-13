@@ -334,7 +334,7 @@ print("S3 real launch on the preferences port")
 port = free_port()
 # A decoy port from the TEST range, never a reserved one: run against code that
 # honours the env (i.e. the bug), a decoy of 5588 would bind a live mind's port.
-decoy = next(p for p in range(5799, 5699, -1) if p != port)
+decoy = next(p for p in range(15799, 15699, -1) if p != port)
 b = Box(prefs=prefs(port, upstream=UPSTREAM_URL))
 started = None
 try:

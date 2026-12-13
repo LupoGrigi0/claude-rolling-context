@@ -59,7 +59,7 @@ class Stub(BaseHTTPRequestHandler):
 
 
 def free_port():
-    for p in range(5700, 5800):
+    for p in range(15700, 15800):
         s = socket.socket()
         try:
             s.bind(("127.0.0.1", p))
