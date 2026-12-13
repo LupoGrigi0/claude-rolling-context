@@ -25,6 +25,8 @@ here, and each has a control that must FAIL:
 
 Stdlib only, offline. Run: python3 tests/test_pagekey.py
 """
+import shutil
+import atexit
 import importlib.util
 import json
 import os
@@ -40,6 +42,18 @@ sys.path.insert(0, str(PROXY))
 # Keep the suite OUT of the production debug log and home: importing server.py
 # installs a FileHandler at import time, so this must be set BEFORE the import.
 _tmp = tempfile.mkdtemp(prefix="pagekey-test-")
+
+def _keep_or_remove__tmp():
+    """The temp root goes at exit; it is KEPT, path printed, only when a check failed
+    (stage-0 review finding 10: every run left its mkdtemp root behind)."""
+    if globals().get("failed", 1):      # a crash before the counters exist keeps the dir too
+        print(f"(kept {_tmp} for inspection: {failed} failed)")
+    else:
+        shutil.rmtree(_tmp, ignore_errors=True)
+
+
+atexit.register(_keep_or_remove__tmp)
+
 os.environ.setdefault("ROLLING_CONTEXT_HOME", os.path.join(_tmp, "home"))
 os.environ.setdefault("ROLLING_CONTEXT_LOG", os.path.join(_tmp, "debug.log"))
 

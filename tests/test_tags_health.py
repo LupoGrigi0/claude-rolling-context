@@ -19,6 +19,7 @@ wrong): a planted server.py that exits on an invalid block leaves NO listener
 (the feature's "/health 200" assertion fails); a planted ferry_config.py
 without the tags FIELDS entry puts no FERRY_TAGS_JSON in `env` output.
 """
+import atexit
 import csv
 import http.client
 import json
@@ -50,6 +51,18 @@ def check(desc, cond, ctx=None):
 
 
 root = Path(tempfile.mkdtemp(prefix="ferry-tags-health-"))
+
+def _keep_or_remove_root():
+    """The temp root goes at exit; it is KEPT, path printed, only when a check failed
+    (stage-0 review finding 10: every run left its mkdtemp root behind)."""
+    if globals().get("failed", 1):      # a crash before the counters exist keeps the dir too
+        print(f"(kept {root} for inspection: {failed} failed)")
+    else:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+atexit.register(_keep_or_remove_root)
+
 home = root / "home"
 (home / ".claude").mkdir(parents=True)
 BASE_ENV = {k: v for k, v in os.environ.items()

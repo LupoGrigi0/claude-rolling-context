@@ -22,6 +22,8 @@ calls it yet. What this file pins:
 
 Runs anywhere: stdlib, a temp dir, no proxy, no network.
 """
+import shutil
+import atexit
 import csv
 import logging
 import sys
@@ -58,6 +60,18 @@ NUMERIC = ("cycle", "context_tokens", "tokens_in", "tokens_evicted",
            "archive_lines", "archive_bytes", "carry_chars")
 
 root = Path(tempfile.mkdtemp(prefix="ferry-tagevent-"))
+
+def _keep_or_remove_root():
+    """The temp root goes at exit; it is KEPT, path printed, only when a check failed
+    (stage-0 review finding 10: every run left its mkdtemp root behind)."""
+    if globals().get("failed", 1):      # a crash before the counters exist keeps the dir too
+        print(f"(kept {root} for inspection: {failed} failed)")
+    else:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+atexit.register(_keep_or_remove_root)
+
 path = root / "metrics.csv"
 
 

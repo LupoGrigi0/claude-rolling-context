@@ -16,6 +16,8 @@ changes the forwarded body (T1). The canary does NOT fail on it (pinned below).
 
 Run: python3 tests/test_raw_size_alarm.py
 """
+import shutil
+import atexit
 import csv
 import hashlib
 import http.client
@@ -50,6 +52,18 @@ def check(desc, cond, ctx=None):
 
 # --- 1. the config carrier: hooks/ferry_config.py env -----------------------
 root = Path(tempfile.mkdtemp(prefix="ferry-rawsize-"))
+
+def _keep_or_remove_root():
+    """The temp root goes at exit; it is KEPT, path printed, only when a check failed
+    (stage-0 review finding 10: every run left its mkdtemp root behind)."""
+    if globals().get("failed", 1):      # a crash before the counters exist keeps the dir too
+        print(f"(kept {root} for inspection: {failed} failed)")
+    else:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+atexit.register(_keep_or_remove_root)
+
 home = root / "home"
 (home / ".claude").mkdir(parents=True)
 cenv = {k: v for k, v in os.environ.items()

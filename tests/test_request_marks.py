@@ -29,6 +29,8 @@ response). Control: _stage0_marks planted to return [] -> the next request row
 has neither mark (the regexes FAIL); _cache_read_of planted to turn null into 0
 -> the blank assertion FAILS. Both plants are restored.
 """
+import shutil
+import atexit
 import csv
 import hashlib
 import http.client
@@ -113,6 +115,18 @@ threading.Thread(target=up.serve_forever, daemon=True).start()
 
 # --- the proxy, in process ----------------------------------------------------
 root = Path(tempfile.mkdtemp(prefix="ferry-marks-"))
+
+def _keep_or_remove_root():
+    """The temp root goes at exit; it is KEPT, path printed, only when a check failed
+    (stage-0 review finding 10: every run left its mkdtemp root behind)."""
+    if globals().get("failed", 1):      # a crash before the counters exist keeps the dir too
+        print(f"(kept {root} for inspection: {failed} failed)")
+    else:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+atexit.register(_keep_or_remove_root)
+
 work = root / "proxyhome"
 data = work / "data"
 (work / ".claude").mkdir(parents=True)
