@@ -1018,6 +1018,26 @@ _tags["raw_size_alarm_chars"] = RAW_SIZE_ALARM_CHARS
 _raw_size_raised_at = 0.0     # monotonic time of the last raw-size row
 
 
+def _cache_read_of(usage, current):
+    """The upstream's cache_read_input_tokens as an int, else `current`.
+    A JSON null or an absent key leaves it as it was: the mark is BLANK, never
+    0, when the upstream did not say (OpenRouter sends null; T38)."""
+    v = usage.get("cache_read_input_tokens") if isinstance(usage, dict) else None
+    if isinstance(v, bool) or not isinstance(v, int):
+        return current
+    return v
+
+
+def _stage0_marks(cache_read, raw_chars):
+    """`cache_read=<n>` (blank when the upstream reported none) and
+    `raw_chars=<n>` (compressor._count_chars of the RAW messages, pre-
+    injection: the first number of the "Injecting: RAW -> wire" line). Two
+    marks on every request row; ferry-tags DESIGN §5/§11 stage 0, card T38/T40.
+    They are text in `note`: nothing on the wire changes (T1)."""
+    return [f"cache_read={'' if cache_read is None else cache_read}",
+            f"raw_chars={raw_chars}"]
+
+
 def _check_raw_size(raw_chars):
     """Raise, refresh or clear the raw-size alarm for one request. Never
     raises and never touches the request: an instrument, not a gate."""
@@ -1811,6 +1831,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             buffer = b""
             total_bytes = 0
             total_input = 0
+            cache_read = None       # upstream cache_read_input_tokens; None = not reported (T38: blank, not 0)
             while True:
                 chunk = resp.read(8192)
                 if not chunk:
@@ -1858,6 +1879,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                             if tokens > 0:
                                 total_input = tokens
                                 log.info(f"[MSG] Input tokens from message_start: {total_input:,}")
+                            cache_read = _cache_read_of(usage, cache_read)
 
                         # Proxy/converter: usage in message_delta.usage (e.g. CodeGate)
                         elif evt_type == "message_delta":
@@ -1866,6 +1888,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                             if tokens > 0 and tokens > total_input:
                                 total_input = tokens
                                 log.info(f"[MSG] Input tokens from message_delta: {total_input:,}")
+                            cache_read = _cache_read_of(usage, cache_read)
 
                     if total_input == 0:
                         sse_lines = [l for l in text.split("\n") if l.startswith("data: ")]
@@ -1886,6 +1909,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     )
                     if total_input > 0:
                         log.info(f"[MSG] Input tokens from response: {total_input:,}")
+                    cache_read = _cache_read_of(usage, cache_read)
                 except Exception as e:
                     log.warning(f"[MSG] Failed to parse response for tokens: {e}")
 
@@ -1955,6 +1979,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     marks.append("off")
                 if locals().get("_gen_id"):
                     marks.append(f"gen={_gen_id}")
+                # Stage 0 of ferry-tags (card T38 marks, T40): the two numbers
+                # every request row carries from now on. Appended, so every
+                # reader that splits the note on "," keeps working.
+                marks.extend(_stage0_marks(locals().get("cache_read"), msg_chars))
                 # A REJECTED REQUEST IS NOT A TURN. On 2026-08-25 three
                 # instances hit an OpenRouter free-tier wall five seconds
                 # after waking and spent FOURTEEN HOURS in exponential
