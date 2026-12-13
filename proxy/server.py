@@ -531,17 +531,17 @@ def _upstream_conn():
 
 import re
 
-_VOLATILE_TAGS_RE = re.compile(
-    r"<(?:system-reminder|local-command-caveat|local-command-stdout|"
-    r"available-deferred-tools)>.*?</(?:system-reminder|local-command-caveat|"
-    r"local-command-stdout|available-deferred-tools)>",
-    re.DOTALL,
+# The normaliser and hash live in pagekey.py (stage 0 of ferry-tags, card U1)
+# so Zara's Observatory can import the SAME functions and join a page to a
+# transcript line byte for byte. These are the production functions under
+# their old names, not copies: tests/test_pagekey.py asserts the identity.
+from pagekey import (  # noqa: E402
+    VOLATILE_TAGS_RE as _VOLATILE_TAGS_RE,
+    strip_volatile_tags as _strip_volatile_tags,
+    normalize_content as _normalize_content,
+    hash_message as _hash_message,
+    hash_messages as _hash_messages,
 )
-
-
-def _strip_volatile_tags(text: str) -> str:
-    """Strip Claude Code's dynamic tags that change between requests."""
-    return _VOLATILE_TAGS_RE.sub("", text)
 
 
 # --- per-session toggle (issue #6) ------------------------------------------
@@ -643,45 +643,6 @@ def _session_disabled(messages: list):
                 if found:
                     return found[-1] == "off"
     return None
-
-
-def _normalize_content(content):
-    """Strip volatile metadata (cache_control, system-reminder) for stable hashing."""
-    if isinstance(content, str):
-        return _strip_volatile_tags(content)
-    if isinstance(content, list):
-        result = []
-        for block in content:
-            if isinstance(block, dict):
-                b = {}
-                for k, v in block.items():
-                    if k == "cache_control":
-                        continue
-                    if k == "content" and isinstance(v, (list, str)):
-                        b[k] = _normalize_content(v)
-                    elif k == "text" and isinstance(v, str):
-                        b[k] = _strip_volatile_tags(v)
-                    else:
-                        b[k] = v
-                result.append(b)
-            else:
-                result.append(block)
-        return result
-    return content
-
-
-def _hash_message(msg: dict) -> str:
-    """Stable hash of a message, ignoring cache_control metadata."""
-    role = msg.get("role", "")
-    content = _normalize_content(msg.get("content", ""))
-    if not isinstance(content, str):
-        content = json.dumps(content, sort_keys=True)
-    raw = f"{role}:{content}"
-    return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:16]
-
-
-def _hash_messages(messages: list) -> list:
-    return [_hash_message(m) for m in messages]
 
 
 class CompressionStore:

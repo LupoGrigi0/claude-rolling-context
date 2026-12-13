@@ -1,0 +1,703 @@
+{
+ "_about": "Page-key test vectors for proxy/pagekey.py (ship card U1). Each vector is a raw message list as Claude Code sends it; `hashes` are hash_message() per message (16 hex chars), `keys` are page_keys(): `<hash16>.<n>` with n the 1-based occurrence of that hash in the list. Recorded from server.py at master 2091138 BEFORE the extraction, so these are master's values.",
+ "generated_from": "proxy/server.py @ 2091138 (_hash_messages / _hash_message / _normalize_content / _strip_volatile_tags)",
+ "equal_groups": [
+  [
+   "str_user",
+   "str_system_reminder",
+   "str_system_reminder_leading",
+   "str_local_command_stdout",
+   "str_caveat_and_deferred_tools",
+   "str_two_reminders"
+  ],
+  [
+   "list_text",
+   "list_text_cache_control",
+   "list_text_key_order",
+   "list_text_system_reminder"
+  ],
+  [
+   "tool_use",
+   "tool_use_no_cache_control"
+  ],
+  [
+   "tool_result_str",
+   "tool_result_str_clean"
+  ]
+ ],
+ "vectors": [
+  {
+   "name": "str_user",
+   "why": "plain string content, user role",
+   "messages": [
+    {
+     "role": "user",
+     "content": "hello ferry"
+    }
+   ],
+   "hashes": [
+    "e2949146beb5995f"
+   ],
+   "keys": [
+    "e2949146beb5995f.1"
+   ]
+  },
+  {
+   "name": "str_assistant",
+   "why": "same text, assistant role: role is part of the key",
+   "messages": [
+    {
+     "role": "assistant",
+     "content": "hello ferry"
+    }
+   ],
+   "hashes": [
+    "d16025048e46b527"
+   ],
+   "keys": [
+    "d16025048e46b527.1"
+   ]
+  },
+  {
+   "name": "str_empty",
+   "why": "empty string content",
+   "messages": [
+    {
+     "role": "user",
+     "content": ""
+    }
+   ],
+   "hashes": [
+    "0a478cd081990729"
+   ],
+   "keys": [
+    "0a478cd081990729.1"
+   ]
+  },
+  {
+   "name": "list_empty",
+   "why": "empty list content (json.dumps of [])",
+   "messages": [
+    {
+     "role": "user",
+     "content": []
+    }
+   ],
+   "hashes": [
+    "99ac36059306ceb9"
+   ],
+   "keys": [
+    "99ac36059306ceb9.1"
+   ]
+  },
+  {
+   "name": "no_content_no_role",
+   "why": "missing keys default to '' role and '' content",
+   "messages": [
+    {}
+   ],
+   "hashes": [
+    "e7ac0786668e0ff0"
+   ],
+   "keys": [
+    "e7ac0786668e0ff0.1"
+   ]
+  },
+  {
+   "name": "content_none",
+   "why": "non-str non-list content passes through normalize and is json.dumps'd (null)",
+   "messages": [
+    {
+     "role": "user",
+     "content": null
+    }
+   ],
+   "hashes": [
+    "0ba1fee2fab48e12"
+   ],
+   "keys": [
+    "0ba1fee2fab48e12.1"
+   ]
+  },
+  {
+   "name": "content_int",
+   "why": "non-str non-list content: an int",
+   "messages": [
+    {
+     "role": "user",
+     "content": 7
+    }
+   ],
+   "hashes": [
+    "20bdc7ae7082d21e"
+   ],
+   "keys": [
+    "20bdc7ae7082d21e.1"
+   ]
+  },
+  {
+   "name": "list_text",
+   "why": "one text block, no cache_control",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "hello ferry"
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "b75c9baf2078e3c0"
+   ],
+   "keys": [
+    "b75c9baf2078e3c0.1"
+   ]
+  },
+  {
+   "name": "list_text_cache_control",
+   "why": "same text block WITH cache_control: must hash equal to list_text",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "hello ferry",
+       "cache_control": {
+        "type": "ephemeral"
+       }
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "b75c9baf2078e3c0"
+   ],
+   "keys": [
+    "b75c9baf2078e3c0.1"
+   ]
+  },
+  {
+   "name": "list_text_key_order",
+   "why": "same block, keys in another order: sort_keys makes it equal to list_text",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "text": "hello ferry",
+       "type": "text"
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "b75c9baf2078e3c0"
+   ],
+   "keys": [
+    "b75c9baf2078e3c0.1"
+   ]
+  },
+  {
+   "name": "str_system_reminder",
+   "why": "system-reminder stripped from string content: equals str_user",
+   "messages": [
+    {
+     "role": "user",
+     "content": "hello ferry<system-reminder>\nThis is injected and changes every request.\n</system-reminder>"
+    }
+   ],
+   "hashes": [
+    "e2949146beb5995f"
+   ],
+   "keys": [
+    "e2949146beb5995f.1"
+   ]
+  },
+  {
+   "name": "str_system_reminder_leading",
+   "why": "system-reminder stripped at the front too: equals str_user",
+   "messages": [
+    {
+     "role": "user",
+     "content": "<system-reminder>\nThis is injected and changes every request.\n</system-reminder>hello ferry"
+    }
+   ],
+   "hashes": [
+    "e2949146beb5995f"
+   ],
+   "keys": [
+    "e2949146beb5995f.1"
+   ]
+  },
+  {
+   "name": "list_text_system_reminder",
+   "why": "system-reminder stripped inside a text block: equals list_text",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "<system-reminder>\nThis is injected and changes every request.\n</system-reminder>hello ferry"
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "b75c9baf2078e3c0"
+   ],
+   "keys": [
+    "b75c9baf2078e3c0.1"
+   ]
+  },
+  {
+   "name": "str_local_command_stdout",
+   "why": "local-command-stdout block stripped (the session toggle marker lives there): equals str_user",
+   "messages": [
+    {
+     "role": "user",
+     "content": "<local-command-stdout><<rolling-context:session-off>>\nsome output</local-command-stdout>hello ferry"
+    }
+   ],
+   "hashes": [
+    "e2949146beb5995f"
+   ],
+   "keys": [
+    "e2949146beb5995f.1"
+   ]
+  },
+  {
+   "name": "str_caveat_and_deferred_tools",
+   "why": "local-command-caveat and available-deferred-tools stripped: equals str_user",
+   "messages": [
+    {
+     "role": "user",
+     "content": "<local-command-caveat>Caveat: the messages below were generated by the user while running local commands.</local-command-caveat>hello ferry<available-deferred-tools>\nmcp__foo__bar\n</available-deferred-tools>"
+    }
+   ],
+   "hashes": [
+    "e2949146beb5995f"
+   ],
+   "keys": [
+    "e2949146beb5995f.1"
+   ]
+  },
+  {
+   "name": "str_two_reminders",
+   "why": "two reminders, non-greedy: the text between them survives",
+   "messages": [
+    {
+     "role": "user",
+     "content": "<system-reminder>\nThis is injected and changes every request.\n</system-reminder>hello<system-reminder>\nThis is injected and changes every request.\n</system-reminder> ferry"
+    }
+   ],
+   "hashes": [
+    "e2949146beb5995f"
+   ],
+   "keys": [
+    "e2949146beb5995f.1"
+   ]
+  },
+  {
+   "name": "str_unclosed_reminder",
+   "why": "an UNCLOSED system-reminder is not stripped (regex needs the close tag)",
+   "messages": [
+    {
+     "role": "user",
+     "content": "<system-reminder>dangling hello ferry"
+    }
+   ],
+   "hashes": [
+    "1c19077c0e2ba4a8"
+   ],
+   "keys": [
+    "1c19077c0e2ba4a8.1"
+   ]
+  },
+  {
+   "name": "tool_use",
+   "why": "assistant tool_use block with nested input dict and cache_control (dropped)",
+   "messages": [
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "Let me read the file."
+      },
+      {
+       "type": "tool_use",
+       "id": "toolu_01ABC",
+       "name": "Read",
+       "input": {
+        "file_path": "/tmp/x.py",
+        "limit": 20
+       },
+       "cache_control": {
+        "type": "ephemeral"
+       }
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "7324c25e1433caa9"
+   ],
+   "keys": [
+    "7324c25e1433caa9.1"
+   ]
+  },
+  {
+   "name": "tool_use_no_cache_control",
+   "why": "same tool_use without cache_control: equals tool_use",
+   "messages": [
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "Let me read the file."
+      },
+      {
+       "type": "tool_use",
+       "id": "toolu_01ABC",
+       "name": "Read",
+       "input": {
+        "file_path": "/tmp/x.py",
+        "limit": 20
+       }
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "7324c25e1433caa9"
+   ],
+   "keys": [
+    "7324c25e1433caa9.1"
+   ]
+  },
+  {
+   "name": "tool_result_str",
+   "why": "tool_result with string content carrying a system-reminder (stripped via nested content)",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_01ABC",
+       "content": "line 1\nline 2\n<system-reminder>\nThis is injected and changes every request.\n</system-reminder>"
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "4a1963f89ef07eb6"
+   ],
+   "keys": [
+    "4a1963f89ef07eb6.1"
+   ]
+  },
+  {
+   "name": "tool_result_str_clean",
+   "why": "same tool_result without the reminder: equals tool_result_str",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_01ABC",
+       "content": "line 1\nline 2\n"
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "4a1963f89ef07eb6"
+   ],
+   "keys": [
+    "4a1963f89ef07eb6.1"
+   ]
+  },
+  {
+   "name": "tool_result_list_nested",
+   "why": "tool_result with LIST content: nested text stripped, nested cache_control dropped",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_01ABC",
+       "is_error": false,
+       "content": [
+        {
+         "type": "text",
+         "text": "ok<system-reminder>\nThis is injected and changes every request.\n</system-reminder>",
+         "cache_control": {
+          "type": "ephemeral"
+         }
+        }
+       ],
+       "cache_control": {
+        "type": "ephemeral"
+       }
+      },
+      {
+       "type": "text",
+       "text": "and a user note<local-command-stdout><<rolling-context:session-off>>\nsome output</local-command-stdout>"
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "93626eadbed104f6"
+   ],
+   "keys": [
+    "93626eadbed104f6.1"
+   ]
+  },
+  {
+   "name": "image_block",
+   "why": "image block: source dict passes through untouched (no text/content keys)",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "image",
+       "source": {
+        "type": "base64",
+        "media_type": "image/png",
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+       }
+      },
+      {
+       "type": "text",
+       "text": "what is this?"
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "05289553f2f791fd"
+   ],
+   "keys": [
+    "05289553f2f791fd.1"
+   ]
+  },
+  {
+   "name": "unicode",
+   "why": "unicode: CJK, emoji, combining marks, RTL, NBSP; sha256 over utf-8 bytes; json.dumps escapes to \\uXXXX",
+   "messages": [
+    {
+     "role": "user",
+     "content": "héllo 渡し船 🚢 é ‏שלום end"
+    }
+   ],
+   "hashes": [
+    "e23a1ff282d1925b"
+   ],
+   "keys": [
+    "e23a1ff282d1925b.1"
+   ]
+  },
+  {
+   "name": "unicode_list",
+   "why": "unicode inside a text block (ensure_ascii path through json.dumps)",
+   "messages": [
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "渡し船 🚢 — fähre"
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "9ddfcac4bb1139e9"
+   ],
+   "keys": [
+    "9ddfcac4bb1139e9.1"
+   ]
+  },
+  {
+   "name": "non_dict_block",
+   "why": "a non-dict element in a content list is passed through as-is",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      "just a string in a list",
+      {
+       "type": "text",
+       "text": "x"
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "c40b345c896f5cb2"
+   ],
+   "keys": [
+    "c40b345c896f5cb2.1"
+   ]
+  },
+  {
+   "name": "system_role",
+   "why": "a system-role message hashes like any other role",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are Ferry."
+    }
+   ],
+   "hashes": [
+    "c0e7fc2937c6452b"
+   ],
+   "keys": [
+    "c0e7fc2937c6452b.1"
+   ]
+  },
+  {
+   "name": "repeats_heartbeat",
+   "why": "three byte-identical heartbeat prompts: same hash16, keys .1 .2 .3",
+   "messages": [
+    {
+     "role": "user",
+     "content": "keepalive check: still there?"
+    },
+    {
+     "role": "assistant",
+     "content": "yes"
+    },
+    {
+     "role": "user",
+     "content": "keepalive check: still there?"
+    },
+    {
+     "role": "assistant",
+     "content": "yes"
+    },
+    {
+     "role": "user",
+     "content": "keepalive check: still there?"
+    }
+   ],
+   "hashes": [
+    "e0a31c8de1123d83",
+    "5b68de99b389740f",
+    "e0a31c8de1123d83",
+    "5b68de99b389740f",
+    "e0a31c8de1123d83"
+   ],
+   "keys": [
+    "e0a31c8de1123d83.1",
+    "5b68de99b389740f.1",
+    "e0a31c8de1123d83.2",
+    "5b68de99b389740f.2",
+    "e0a31c8de1123d83.3"
+   ]
+  },
+  {
+   "name": "repeats_via_volatile",
+   "why": "two pages that differ ONLY by a system-reminder share a hash and get .1 .2",
+   "messages": [
+    {
+     "role": "user",
+     "content": "same page"
+    },
+    {
+     "role": "user",
+     "content": "same page<system-reminder>\nThis is injected and changes every request.\n</system-reminder>"
+    }
+   ],
+   "hashes": [
+    "589ebc0c91d9b37d",
+    "589ebc0c91d9b37d"
+   ],
+   "keys": [
+    "589ebc0c91d9b37d.1",
+    "589ebc0c91d9b37d.2"
+   ]
+  },
+  {
+   "name": "conversation_mixed",
+   "why": "a short mixed conversation: str, text+cache_control, tool_use, tool_result, reminder",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Run the tests.<system-reminder>\nThis is injected and changes every request.\n</system-reminder>",
+       "cache_control": {
+        "type": "ephemeral"
+       }
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "Running."
+      },
+      {
+       "type": "tool_use",
+       "id": "toolu_02",
+       "name": "Bash",
+       "input": {
+        "command": "python3 tests/run_all.py"
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_02",
+       "content": [
+        {
+         "type": "text",
+         "text": "SUITES: 40 green"
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": "<local-command-stdout><<rolling-context:session-off>>\nsome output</local-command-stdout>"
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": "All green."
+    }
+   ],
+   "hashes": [
+    "5584be06c867ad61",
+    "0dd16a1f94f4ac90",
+    "d01cfbde6f357921",
+    "cab3a0c5d294b731"
+   ],
+   "keys": [
+    "5584be06c867ad61.1",
+    "0dd16a1f94f4ac90.1",
+    "d01cfbde6f357921.1",
+    "cab3a0c5d294b731.1"
+   ]
+  }
+ ]
+}
