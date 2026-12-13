@@ -56,6 +56,15 @@ if not (master_src / "proxy" / "server.py").exists():
 head = subprocess.run(["git", "-C", str(master_src), "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
 check(f"master checkout is {BASE_COMMIT}", head.startswith(BASE_COMMIT), head)
 
+PROCS = []   # every proxy started, terminated on every exit path (stage-0 review finding 11)
+def stop_all():
+    for p in PROCS:
+        if p.poll() is None:
+            p.terminate()
+    for p in PROCS:
+        try: p.wait(timeout=10)
+        except subprocess.TimeoutExpired: p.kill()
+
 def start(src, port, side):
     data = work / f"data-{side}"; home = work / f"home-{side}"; data.mkdir(); home.mkdir()
     (home / "preferences.json").write_text(json.dumps({"instanceId": side, "ferry": {"port": port, "trigger": 10**9, "target": 10**8}}))
@@ -65,10 +74,11 @@ def start(src, port, side):
     env.pop("FERRY_TAGS_JSON", None)
     p = subprocess.Popen([sys.executable, str(src / "proxy" / "server.py")], env=env, cwd=str(src),
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    PROCS.append(p)
     for _ in range(60):
         try: urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1); return p, data
         except Exception: time.sleep(0.25)
-    p.kill(); print(f"COULD-NOT-LOOK: proxy {side} never answered /health"); sys.exit(3)
+    stop_all(); print(f"COULD-NOT-LOOK: proxy {side} never answered /health"); sys.exit(3)
 
 import socket
 def free_port():
@@ -140,7 +150,8 @@ BODIES.clear()
 send(PM, "master", {**payload, "messages": FIX["slab_120"]}); send(PB, "branch", {**payload, "messages": FIX["slab_120"], "metadata": {"user_id": "x"}})
 check("CONTROL: a one-byte payload difference breaks identity (recorder sees bytes)", BODIES["master"][0] != BODIES["branch"][0])
 
-for p in (pm, pb): p.terminate()
+stop_all()
+check("teardown: every proxy this suite started has exited", all(p.poll() is not None for p in PROCS), [p.poll() for p in PROCS])
 fails = [n for n, ok in results if not ok]
 print(f"\n{len(results) - len(fails)} passed, {len(fails)} failed")
 sys.exit(1 if fails else 0)
