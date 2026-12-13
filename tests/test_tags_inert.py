@@ -322,8 +322,20 @@ finally:
     teardown()
 check("teardown: every proxy this suite started has exited", all(p.poll() is not None for p in PROCS), [p.poll() for p in PROCS])
 wt = git("worktree", "list", "--porcelain").stdout
+# Compare in ONE path form on both sides. git prints forward slashes on Windows
+# (C:/Users/...) while str(Path) there is backslashed, so a raw substring test
+# could never match and this check passed even with a leaked worktree. Resolve
+# (8.3 short names), as_posix, and casefold on Windows (drive-letter case varies).
+def _pnorm(p):
+    s = Path(p).resolve().as_posix()
+    return s.casefold() if os.name == "nt" else s
+wt_paths = [_pnorm(l.split(" ", 1)[1]) for l in wt.splitlines() if l.startswith("worktree ")]
+def _registered_under(p):
+    root = _pnorm(p).rstrip("/")
+    return any(w == root or w.startswith(root + "/") for w in wt_paths)
 check("teardown: no worktree under this run's temp root stays registered in the repo (finding 4)",
-      str(work) not in wt and (not MADE_WORKTREE or str(master_src) not in wt), [l for l in wt.splitlines() if "t1-" in l])
+      not _registered_under(work) and (not MADE_WORKTREE or not _registered_under(master_src)),
+      [l for l in wt.splitlines() if "t1-" in l])
 check("teardown: the temp root is gone (kept only when a check failed)",
       not work.exists() or any(not ok for _, ok in results), work)
 fails = [n for n, ok in results if not ok]
