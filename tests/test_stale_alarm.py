@@ -95,6 +95,27 @@ check("...then the main session's id (Hark's ask)", (get("/health").get("last_se
 st = json.load(open(os.path.join(data, "status.json")))
 check("...and status.json says ok, keeping the old alarm as previous_alarm",
       st.get("ok") is True and "DEAF" in (st.get("previous_alarm") or {}).get("alarm", ""), st)
+# --- thrash lockout raises a PERSISTENT alarm (Hark, 2026-12-13) ---
+import logging as _lg
+srv._convergence.update(awaiting=True, strikes=srv.THRASH_STRIKES - 1, locked_out=False)
+srv._thrash_note_landing(srv.TARGET_TOKENS * 10, _lg.getLogger("t"), None)
+a = get("/health").get("alarm") or {}
+check("thrash lockout raises an alarm of kind 'thrash'", a.get("kind") == "thrash", a)
+st = json.load(open(os.path.join(data, "status.json")))
+check("...in status.json too", st.get("ok") is False and "thrash" in json.dumps(st))
+_real_clear = srv._thrash_maybe_clear
+srv._thrash_maybe_clear = lambda *a, **k: None      # lockout still in force
+c = http.client.HTTPConnection("127.0.0.1", px.server_address[1], timeout=10)
+c.request("POST", "/v1/messages", body, {"content-type": "application/json"})
+c.getresponse().read(); c.close()
+check("...and a successful turn does NOT clear it (a locked-out proxy still serves)",
+      (get("/health").get("alarm") or {}).get("kind") == "thrash")
+srv._thrash_maybe_clear = _real_clear
+c = http.client.HTTPConnection("127.0.0.1", px.server_address[1], timeout=10)
+c.request("POST", "/v1/messages", body, {"content-type": "application/json"})
+c.getresponse().read(); c.close()
+check("...only the lockout ending clears it (context fell below target)",
+      get("/health").get("alarm") is None and not srv._convergence["locked_out"])
 px.shutdown()
 up.shutdown()
 print(f"\n{passed} passed, {failed} failed")

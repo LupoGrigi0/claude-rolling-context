@@ -404,6 +404,12 @@ def _thrash_note_landing(total_input, log, metrics, model=None, window=None):
             f"Serving requests untouched until then -- a Ferry that declines to "
             f"curate costs nothing; one that curates uselessly bills by the token "
             f"AND invalidates prompt caching on every cycle.")
+        # And where a human looks without reading logs (Hark, 2026-12-13):
+        # status.json + /health + an alarm row. Kind "thrash" is NOT cleared by
+        # the next successful turn (a locked-out proxy still serves fine); only
+        # the lockout ending clears it.
+        _raise_alarm("NOT CONVERGING -- curation disabled (thrash lockout)",
+                     kind="thrash", floor=total_input, target=TARGET_TOKENS)
         if metrics:
             metrics.row("error", model=model, window=window,
                         note=f"thrash lockout: {THRASH_STRIKES} cycles landed above "
@@ -437,6 +443,8 @@ def _thrash_maybe_clear(total_input, log):
         log.info(f"[FERRY] context is {total_input:,}, below target "
                  f"{TARGET_TOKENS:,} -- clearing thrash lockout")
         _convergence["locked_out"] = False
+        if _alarm and _alarm.get("kind") == "thrash":
+            _clear_alarm()
         _convergence["strikes"] = 0
         _convergence["lockout_note"] = None
         return
@@ -449,6 +457,8 @@ def _thrash_maybe_clear(total_input, log):
                  f"{floor:,} floor we locked out at -- there is new evictable "
                  f"material, retrying curation once")
         _convergence["locked_out"] = False
+        if _alarm and _alarm.get("kind") == "thrash":
+            _clear_alarm()
         _convergence["strikes"] = 0
         _convergence["lockout_note"] = None
 # Empty = native mode compresses with the session's own model (prompt-cache
@@ -1697,9 +1707,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     _raise_alarm(f"upstream {resp.status} TWICE: once raw, once curated -- needs a human",
                                  messages=len(messages), retried_messages=len(retry),
                                  chars=msg_chars, tokens=est)
-                elif resp.status == 200:
+                elif resp.status == 200 and (_alarm or {}).get("kind") != "thrash":
                     _clear_alarm()
-            elif resp.status == 200 and _alarm is not None and _is_turn_path(self.path):
+            elif (resp.status == 200 and _alarm is not None and _alarm.get("kind") != "thrash"
+                  and _is_turn_path(self.path)):
                 _clear_alarm()
 
             self.send_response(resp.status)
