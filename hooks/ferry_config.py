@@ -8,10 +8,15 @@ ONE SOURCE, per unix user, in the home: ~/preferences.json, key "ferry":
     {"ferry": {"port": 5701,                               REQUIRED, no default
                "upstream": "https://api.anthropic.com",    optional, this default
                "data_dir": "/home/me/ferry-data",          optional, ~/ferry-data
-               "settings": "/abs/.claude/settings.local.json"}}
+               "settings": "/abs/.claude/settings.local.json",
                     optional: the ONE settings.json Ferry writes its route and
                     hook into. Default: Claude Code's user settings.json. Set it
                     where one OS user runs more than this mind (see settings_path).
+               "tags": {"enabled": false, ...}}}
+                    optional: the ferry-tags sub-block (design v1 §9), carried
+                    whole to the proxy as FERRY_TAGS_JSON and validated by
+                    tags_error() -- invalid means tags OFF + an alarm, never a
+                    refused hook or a dead port.
 
 Nothing else is a config source: not the process env, not settings.json `env`.
 Ferry runs AS THE USER, started by Claude Code's own SessionStart hook -- no
@@ -70,6 +75,13 @@ FIELDS = {
     # Ferry reads it and sends it upstream itself, so the key never reaches the
     # mind's context, settings.json or env. Secrets by PATH, never by value.
     "upstream_key_file": "FERRY_UPSTREAM_KEY_FILE",
+    # The whole "tags" SUB-BLOCK (ferry tags design v1 §9), serialised to ONE
+    # JSON string: strings only cross the env, and this file stays the ONE
+    # resolver -- the proxy re-validates with tags_error() below and, on any
+    # error, runs with tags OFF and alarms. A tags error is never a
+    # FERRY_CONFIG_ERROR: a budget is not a secret the proxy cannot run without,
+    # and a mind must never meet a dead port over it (card T31).
+    "tags": "FERRY_TAGS_JSON",
 }
 DEFAULTS = {
     "data_dir": os.path.join(os.path.expanduser("~"), "ferry-data"),
@@ -90,6 +102,90 @@ LEGACY_KEYS = ("ROLLING_CONTEXT_PORT", "FERRY_DATA", "ROLLING_CONTEXT_CURATION",
                "ROLLING_CONTEXT_UPSTREAM")
 LEGACY_SEEDED = {"ROLLING_CONTEXT_TRIGGER": "100000", "ROLLING_CONTEXT_TARGET": "40000",
                  "ROLLING_CONTEXT_MODEL": "claude-haiku-4-5-20251001"}
+
+# --- ferry.tags (design v1 §9, "The off switch"; card T29/T30/T31) -----------
+# The kill switch is a steward-owned FLAG FILE at a fixed path, PER BOX (Forge
+# C3: .nexus, Den, Lantern and GreyWolf each need their own gesture), checked by
+# every proxy on the box at every request once stage 1 lands. `tags.kill_switch`
+# in the ferry block overrides this default. The exact fleet path is a
+# freeze-time call for Bastion/Lupo (design §14); until it is made THIS is the
+# documented default, and /health.tags.switch_path reports whichever a proxy
+# would check -- so an operator never has to guess which file to touch.
+# Outside any home, so a mind cannot flip it for the fleet by accident.
+DEFAULT_KILL_SWITCH = (os.path.join(os.environ.get("ProgramData") or r"C:\ProgramData",
+                                    "ferry", "tags-kill-switch")
+                       if os.name == "nt" else "/etc/ferry/tags-kill-switch")
+# `default-unmeasured` until T41 writes a finding file (then measured minus 25%).
+DEFAULT_RAW_SIZE_ALARM_CHARS = 2000000
+# The sub-block keys stage 0 knows. Later stages add theirs (budgets, rules...)
+# and tighten tags_error(); unknown keys are NOT refused here, so a stage-1
+# block written early does not take a running proxy's tags into config-error.
+TAGS_FIELDS = ("enabled", "kill_switch", "raw_size_alarm_chars")
+
+
+def tags_error(raw):
+    """Validate the serialised ferry.tags block. -> (field, why) or None.
+
+    `raw` is FERRY_TAGS_JSON exactly as resolve() produced it: "" when there is
+    no block. Checked: JSON object; `enabled` a bool; `raw_size_alarm_chars` a
+    positive whole number; `kill_switch` an absolute path. A JSON null for a key
+    reads as the key absent (the default applies), like "" does for the top-level
+    fields. Stage 1 adds the rest of §9's schema HERE, nowhere else."""
+    if raw in (None, ""):
+        return None
+    try:
+        block = json.loads(raw)
+    except ValueError as e:
+        return ("tags", f"is not valid JSON ({e})")
+    if not isinstance(block, dict):
+        return ("tags", "must be an object")
+    v = block.get("enabled")
+    if v is not None and not isinstance(v, bool):
+        return ("tags.enabled", f"must be true or false, not {v!r}")
+    v = block.get("raw_size_alarm_chars")
+    if v is not None and (isinstance(v, bool) or not isinstance(v, int) or v <= 0):
+        return ("tags.raw_size_alarm_chars", f"must be a positive whole number of chars, not {v!r}")
+    v = block.get("kill_switch")
+    if v is not None and (not isinstance(v, str) or not v.strip()
+                          or not os.path.isabs(os.path.expanduser(v))):
+        return ("tags.kill_switch", f"must be an absolute path to the flag file, not {v!r}")
+    return None
+
+
+def tags_view(raw):
+    """What /health reports as "tags" (design §9/§11, card T29 scaffold).
+
+    state: absent (no block) | off (block, enabled false) | scaffold (block,
+    enabled true, no module yet) | config-error (block invalid: tags off, the
+    proxy alarms and stays UP). switch_path and raw_size_alarm_chars are what
+    THIS proxy would use: the block's value when that field is valid, else the
+    documented default -- an invalid block still says which file to touch."""
+    err = tags_error(raw)
+    block = {}
+    if raw not in (None, ""):
+        try:
+            b = json.loads(raw)
+            block = b if isinstance(b, dict) else {}
+        except ValueError:
+            block = {}
+    ks = block.get("kill_switch")
+    if not (isinstance(ks, str) and ks.strip() and os.path.isabs(os.path.expanduser(ks))):
+        ks = DEFAULT_KILL_SWITCH
+    else:
+        ks = os.path.expanduser(ks)
+    rs = block.get("raw_size_alarm_chars")
+    if isinstance(rs, bool) or not isinstance(rs, int) or rs <= 0:
+        rs = DEFAULT_RAW_SIZE_ALARM_CHARS
+    enabled = block.get("enabled") is True
+    if err:
+        state, reason = "config-error", f"{err[0]} {err[1]}"
+        enabled = False
+    elif raw in (None, ""):
+        state, reason = "absent", None
+    else:
+        state, reason = ("scaffold" if enabled else "off"), None
+    return {"state": state, "enabled": enabled, "switch_path": ks,
+            "raw_size_alarm_chars": rs, "reason": reason}
 
 
 def settings_path():
@@ -185,6 +281,12 @@ def resolve():
     vals = {}
     for key in FIELDS:
         pv = prefs.get(key)
+        if key == "tags":
+            # The sub-block crosses the env as ONE JSON string, whatever shape it
+            # has: a block that is not an object still reaches the proxy, which
+            # reports config-error rather than pretending there was none.
+            vals[key] = "" if pv is None else json.dumps(pv, sort_keys=True, separators=(",", ":"))
+            continue
         vals[key] = str(pv) if pv not in (None, "") else DEFAULTS.get(key, "")
     return vals
 

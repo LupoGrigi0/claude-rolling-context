@@ -127,3 +127,22 @@ The mind is already routed somewhere that may not be Anthropic (a non-Ferry
 `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY`) and `ferry.upstream` is not declared.
 The message prints the exact line to add to the `"ferry"` block — add it, run
 again. Ferry never edits `preferences.json` itself.
+
+## 6. Tags (ferry-tags; stage 0 ships the scaffold only)
+
+`/health` carries a `tags` object: `state` is `absent` (no `ferry.tags` block),
+`off` (block present, `enabled: false`), `scaffold` (block present, `enabled:
+true`, no tags module in this build yet) or `config-error`; `switch_path` is
+the kill-switch flag file THIS proxy would check -- per box, one gesture per
+filesystem (Forge C3) -- `ferry.tags.kill_switch` when set, else the documented
+default `/etc/ferry/tags-kill-switch` (`%ProgramData%\ferry\tags-kill-switch`
+on Windows; Bastion/Lupo's freeze-time call may move it); `raw_size_alarm_chars`
+is the raw-size alarm limit (2,000,000 `default-unmeasured` until T41).
+
+**`tags config invalid: <field>`** (status.json `ok:false`, `/health.alarm`, an
+`alarm` row; `/health.tags.state = config-error`, `reason` says why). The
+proxy is UP with tags OFF -- a tags setting is never a dead port. Fix the named
+field in the `"ferry"."tags"` block of `~/preferences.json` (`enabled` true or
+false; `raw_size_alarm_chars` a positive whole number; `kill_switch` an
+absolute path), then `ferry-restart`. The state is read at start, so a 200 turn
+clears the alarm slot but the state stays `config-error` until the restart.
