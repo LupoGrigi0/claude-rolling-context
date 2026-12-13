@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -114,6 +115,12 @@ srv._thrash_maybe_clear = _real_clear
 c = http.client.HTTPConnection("127.0.0.1", px.server_address[1], timeout=10)
 c.request("POST", "/v1/messages", body, {"content-type": "application/json"})
 c.getresponse().read(); c.close()
+# The proxy finishes its post-response bookkeeping AFTER the client has the
+# last byte, so poll briefly rather than race it.
+for _ in range(50):
+    if get("/health").get("alarm") is None:
+        break
+    time.sleep(0.05)
 check("...only the lockout ending clears it (context fell below target)",
       get("/health").get("alarm") is None and not srv._convergence["locked_out"])
 px.shutdown()
