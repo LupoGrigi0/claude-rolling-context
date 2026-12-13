@@ -173,11 +173,77 @@ check("user text is the input", req["input"] == [{"role": "user", "content": "sa
 check("max_tokens became max_output_tokens", req["max_output_tokens"] == 64)
 check("cache_control is not in the body", "cache_control" not in body.decode())
 
+tool_turn = text_turn()
+tool_turn["tools"] = [{
+    "name": "ping",
+    "description": "Return pong.",
+    "input_schema": {"type": "object", "properties": {"n": {"type": "integer"}}},
+    "cache_control": {"type": "ephemeral"},
+}]
+tool_turn["tool_choice"] = {"type": "tool", "name": "ping"}
+tool_turn["messages"] = [
+    {"role": "user", "content": "call ping"},
+    {"role": "assistant", "content": [
+        {"type": "text", "text": "calling"},
+        {"type": "tool_use", "id": "call-mock-1", "name": "ping", "input": {"n": 1}},
+    ]},
+    {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "call-mock-1", "content": "pong-from-tool"},
+    ]},
+]
+body, path = grok_backend.prepare_turn(tool_turn)
+req = json.loads(body)
+check("tool round-trip path is still /v1/responses", path == "/v1/responses")
+check("tool schema became a function",
+      req["tools"] == [{
+          "type": "function",
+          "name": "ping",
+          "parameters": {"type": "object", "properties": {"n": {"type": "integer"}}},
+          "description": "Return pong.",
+      }], req.get("tools"))
+check("tool_choice names the function",
+      req["tool_choice"] == {"type": "function", "name": "ping"}, req.get("tool_choice"))
+check("history is user text, assistant text, function_call, function_call_output",
+      req["input"] == [
+          {"role": "user", "content": "call ping"},
+          {"role": "assistant", "content": "calling"},
+          {"type": "function_call", "call_id": "call-mock-1", "name": "ping", "arguments": "{\"n\":1}"},
+          {"type": "function_call_output", "call_id": "call-mock-1", "output": "pong-from-tool"},
+      ], req.get("input"))
+check("cache_control on the tool did not ride along", "cache_control" not in body.decode())
+
 try:
-    grok_backend.prepare_turn({**text_turn(), "tools": [{"name": "x"}]})
-    check("tools are refused", False)
+    grok_backend.prepare_turn({**text_turn(), "messages": [{
+        "role": "user",
+        "content": [{"type": "image", "source": {"type": "base64", "data": "aa"}}],
+    }]})
+    check("an image block is refused", False)
 except grok_backend.NotThisSlice as exc:
-    check("tools are refused", "tools" in str(exc), exc)
+    check("an image block is refused", "image" in str(exc), exc)
+
+print("\nunit: a function_call stream becomes tool_use")
+stream = grok_backend.AnthropicStream("grok-4.7")
+raw = (
+    'data: {"type":"response.output_item.added","item_id":"fc_mock","item":'
+    '{"type":"function_call","call_id":"call-mock-1","name":"ping","arguments":""}}\n\n'
+    'data: {"type":"response.function_call_arguments.delta","item_id":"fc_mock","delta":"{\\"n\\":1}"}\n\n'
+    'data: {"type":"response.function_call_arguments.done","item_id":"fc_mock","arguments":"{\\"n\\":1}"}\n\n'
+    'data: {"type":"response.completed","response":{"usage":{"input_tokens":4,"output_tokens":2}}}\n\n'
+).encode()
+out = stream.feed(raw) + stream.finish()
+check("tool_use id is the call_id", b'"id":"call-mock-1"' in out, out)
+deltas = []
+for line in out.decode().split("\n"):
+    if not line.startswith("data: "):
+        continue
+    try:
+        ev = json.loads(line[6:])
+    except json.JSONDecodeError:
+        continue
+    if (ev.get("delta") or {}).get("type") == "input_json_delta":
+        deltas.append(ev["delta"]["partial_json"])
+check("arguments are emitted once", deltas == ['{"n":1}'], deltas)
+check("stop_reason is tool_use", b'"stop_reason":"tool_use"' in out)
 
 print("\nunit: responses SSE becomes anthropic SSE")
 stream = grok_backend.AnthropicStream("grok-4.7")
@@ -237,12 +303,55 @@ try:
           sse_text(resp) == "hello from grok", sse_text(resp))
     check("client received message_stop", b"message_stop" in resp)
 
+    call = text_turn()
+    call["tools"] = [{
+        "name": "ping",
+        "description": "Return pong.",
+        "input_schema": {"type": "object", "properties": {"n": {"type": "integer"}}},
+    }]
+    call["messages"] = [{"role": "user", "content": "call ping"}]
+    status, resp = post(proxy_port, call)
+    check("a tool-bearing turn returns 200", status == 200, (status, resp[:400]))
+    check("the client got a tool_use with the upstream call_id",
+          b'"type":"tool_use"' in resp and b'"id":"call-mock-1"' in resp, resp[:600])
+    check("stop_reason is tool_use", b'"stop_reason":"tool_use"' in resp)
+
+    follow = text_turn()
+    follow["tools"] = call["tools"]
+    follow["messages"] = [
+        {"role": "user", "content": "call ping"},
+        {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "call-mock-1", "name": "ping", "input": {"n": 1}},
+        ]},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "call-mock-1", "content": "pong-from-tool"},
+        ]},
+    ]
+    status, resp = post(proxy_port, follow)
+    rows = read_log(log)
+    sent = rows[-1]["body"] if rows else {}
+    kinds = [it.get("type") for it in (sent.get("input") or []) if isinstance(it, dict)]
+    check("the follow-up returns 200", status == 200, (status, resp[:400]))
+    check("the mock saw function_call and function_call_output",
+          kinds == ["message", "function_call", "function_call_output"] or
+          "function_call" in kinds and "function_call_output" in kinds, kinds)
+    # role/content messages have no type key. Check the typed items directly.
+    typed = [it for it in (sent.get("input") or []) if isinstance(it, dict) and it.get("type")]
+    check("call_id survived the round trip",
+          typed == [
+              {"type": "function_call", "call_id": "call-mock-1", "name": "ping", "arguments": "{\"n\":1}"},
+              {"type": "function_call_output", "call_id": "call-mock-1", "output": "pong-from-tool"},
+          ], typed)
+    check("the tool result came back as text", sse_text(resp) == "used the tool", sse_text(resp))
+
     before = len(read_log(log))
-    tool_payload = text_turn()
-    tool_payload["tools"] = [{"name": "read", "input_schema": {"type": "object"}}]
-    status, resp = post(proxy_port, tool_payload)
-    check("a tool turn is 501", status == 501, (status, resp[:300]))
-    check("a tool turn never reached the mock",
+    image = text_turn()
+    image["messages"] = [{"role": "user", "content": [
+        {"type": "image", "source": {"type": "base64", "data": "aa"}},
+    ]}]
+    status, resp = post(proxy_port, image)
+    check("an image turn is 501", status == 501, (status, resp[:300]))
+    check("an image turn never reached the mock",
           len(read_log(log)) == before, len(read_log(log)))
 finally:
     stop(proxy)

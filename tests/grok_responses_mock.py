@@ -16,19 +16,44 @@ def note(detail):
         f.write(json.dumps(detail) + "\n")
 
 
-def responses_sse():
-    events = [
-        {"type": "response.output_text.delta", "delta": "hello "},
-        {"type": "response.output_text.delta", "delta": "from grok"},
+def _events(events):
+    return [f"data: {json.dumps(ev)}\n\n".encode() for ev in events]
+
+
+def text_sse(text):
+    return _events([
+        {"type": "response.output_text.delta", "delta": text},
         {"type": "response.completed", "response": {
             "status": "completed",
             "usage": {"input_tokens": 12, "output_tokens": 3},
         }},
-    ]
-    chunks = []
-    for ev in events:
-        chunks.append(f"data: {json.dumps(ev)}\n\n".encode())
-    return chunks
+    ])
+
+
+def tool_sse():
+    """The shape measured from cli-chat-proxy on 2026-12-13, reasoning omitted."""
+    return _events([
+        {"type": "response.output_item.added", "output_index": 1, "item_id": "fc_mock",
+         "item": {"type": "function_call", "id": "fc_mock", "call_id": "call-mock-1",
+                  "name": "ping", "arguments": ""}},
+        {"type": "response.function_call_arguments.delta", "item_id": "fc_mock",
+         "output_index": 1, "delta": "{\"n\":1}"},
+        {"type": "response.function_call_arguments.done", "item_id": "fc_mock",
+         "output_index": 1, "name": "ping", "arguments": "{\"n\":1}"},
+        {"type": "response.completed", "response": {
+            "status": "completed",
+            "usage": {"input_tokens": 20, "output_tokens": 8},
+        }},
+    ])
+
+
+def choose_sse(payload):
+    items = payload.get("input") or []
+    if any(isinstance(it, dict) and it.get("type") == "function_call_output" for it in items):
+        return text_sse("used the tool")
+    if payload.get("tools"):
+        return tool_sse()
+    return text_sse("hello from grok")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -62,7 +87,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        chunks = responses_sse()
+        chunks = choose_sse(payload or {})
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
         self.send_header("Connection", "close")

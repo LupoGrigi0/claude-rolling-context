@@ -1,19 +1,22 @@
-"""Grok subscription turn, first slice. TagsOr-03, 2026-12-13.
+"""Grok subscription turn. TagsOr-03, 2026-12-13.
 
 Off unless FERRY_BACKEND=grok. Stock Ferry keeps forwarding /v1/messages
-byte for byte. With the flag, one streamed text turn is rewritten into an
-OpenAI Responses request at /v1/responses, and the SSE stream is rewritten
-back into Anthropic events.
+byte for byte. With the flag, a streamed turn is rewritten into an OpenAI
+Responses request at /v1/responses, and the SSE stream is rewritten back
+into Anthropic events.
 
 This module does not read ~/.grok/auth.json and does not refresh anything.
-The bearer is whatever the proxy already forwards. Tools, images, and
-thinking are refused before the request is sent.
+The bearer is whatever the proxy already forwards. Images and thinking
+blocks are refused before the request is sent. Reasoning events from the
+upstream are ignored.
 
-Measured 2026-12-13 against cli-chat-proxy.grok.com: a text turn with no
-x-grok-client-version comes back 426, "version (none)". The same turn with
-that header set to the installed CLI version (1.0.112 on this machine)
-returned 200 and the word pong. The window header x-grok-context-window is
-still not sent.
+Measured against cli-chat-proxy.grok.com:
+  * no x-grok-client-version -> 426, version "(none)". Header 1.0.112 -> 200.
+  * a forced tool call arrives as response.output_item.added (function_call,
+    call_id, name, empty arguments) then response.function_call_arguments.delta
+    and .done. A follow-up input of function_call + function_call_output is
+    accepted and answered with response.output_text.delta.
+The window header x-grok-context-window is still not sent.
 """
 import json
 import os
@@ -22,7 +25,7 @@ RESPONSES_PATH = "/v1/responses"
 
 
 class NotThisSlice(Exception):
-    """The turn is outside the text-only stream this slice will send."""
+    """The turn uses a block this translator will not send."""
 
 
 def enabled() -> bool:
@@ -67,16 +70,120 @@ def _text_of(content, where: str) -> str:
     return "".join(parts)
 
 
+def _as_json(value) -> str:
+    if isinstance(value, str):
+        return value
+    return json.dumps(value if value is not None else {}, separators=(",", ":"))
+
+
+def _tool_choice(choice):
+    if choice is None:
+        return None
+    if choice in ("auto", "none"):
+        return choice
+    if choice == "any":
+        return "required"
+    if isinstance(choice, dict):
+        kind = choice.get("type")
+        if kind == "auto":
+            return "auto"
+        if kind == "any":
+            return "required"
+        if kind == "none":
+            return "none"
+        if kind == "tool" and choice.get("name"):
+            return {"type": "function", "name": choice["name"]}
+    raise NotThisSlice(f"tool_choice {choice!r} is not in this slice")
+
+
+def _tools(tools) -> list:
+    out = []
+    for i, tool in enumerate(tools or []):
+        if not isinstance(tool, dict) or not tool.get("name"):
+            raise NotThisSlice(f"tool {i} has no name")
+        item = {
+            "type": "function",
+            "name": tool["name"],
+            "parameters": tool.get("input_schema") or {"type": "object", "properties": {}},
+        }
+        if tool.get("description"):
+            item["description"] = tool["description"]
+        out.append(item)
+    return out
+
+
+def _message_items(msg: dict, index: int) -> list:
+    role = msg.get("role")
+    if role not in ("user", "assistant"):
+        raise NotThisSlice(f"message {index} role {role!r} is not user or assistant")
+    content = msg.get("content")
+    if isinstance(content, str) or content is None:
+        return [{"role": role, "content": content or ""}]
+    if not isinstance(content, list):
+        raise NotThisSlice(f"message {index} content is {type(content).__name__}")
+    items = []
+    text = []
+
+    def flush():
+        if text:
+            items.append({"role": role, "content": "".join(text)})
+            text.clear()
+
+    for bi, block in enumerate(content):
+        if not isinstance(block, dict):
+            raise NotThisSlice(f"message {index} block {bi} is not an object")
+        kind = block.get("type")
+        where = f"message {index} block {bi}"
+        if kind == "text":
+            if not isinstance(block.get("text"), str):
+                raise NotThisSlice(f"{where} text is not a string")
+            text.append(block["text"])
+        elif kind == "tool_use":
+            if role != "assistant":
+                raise NotThisSlice(f"{where} tool_use is on a {role} message")
+            if not block.get("id"):
+                raise NotThisSlice(f"{where} tool_use has no id")
+            flush()
+            items.append({
+                "type": "function_call",
+                "call_id": block["id"],
+                "name": block.get("name") or "",
+                "arguments": _as_json(block.get("input")),
+            })
+        elif kind == "tool_result":
+            if role != "user":
+                raise NotThisSlice(f"{where} tool_result is on a {role} message")
+            if not block.get("tool_use_id"):
+                raise NotThisSlice(f"{where} tool_result has no tool_use_id")
+            flush()
+            result = block.get("content")
+            if result is None:
+                output = ""
+            elif isinstance(result, str):
+                output = result
+            else:
+                output = _text_of(result, where)
+            if block.get("is_error"):
+                output = "Error: " + output
+            items.append({
+                "type": "function_call_output",
+                "call_id": block["tool_use_id"],
+                "output": output,
+            })
+        else:
+            raise NotThisSlice(f"{where} is {kind}, not text, tool_use, or tool_result")
+    flush()
+    return items
+
+
 def prepare_turn(payload: dict) -> tuple:
-    """Return (body_bytes, path) for one text-only streamed Responses call.
+    """Return (body_bytes, path) for one streamed Responses call.
 
     cache_control is dropped. It is Claude Code bookkeeping, not model input.
     max_tokens is copied to max_output_tokens. The model id is copied as sent.
     """
     if not isinstance(payload, dict):
         raise NotThisSlice("request body is not a JSON object")
-    if payload.get("tools") or payload.get("tool_choice"):
-        raise NotThisSlice("tools are not in this slice")
     if not payload.get("stream"):
         raise NotThisSlice("this slice only streams")
 
@@ -92,6 +199,12 @@ def prepare_turn(payload: dict) -> tuple:
             req["instructions"] = text
     if "max_tokens" in payload and payload["max_tokens"] is not None:
         req["max_output_tokens"] = payload["max_tokens"]
+    tools = _tools(payload.get("tools") or [])
+    if tools:
+        req["tools"] = tools
+    choice = _tool_choice(payload.get("tool_choice"))
+    if choice is not None:
+        req["tool_choice"] = choice
 
     messages = payload.get("messages") or []
     if not messages:
@@ -99,13 +212,9 @@ def prepare_turn(payload: dict) -> tuple:
     for i, msg in enumerate(messages):
         if not isinstance(msg, dict):
             raise NotThisSlice(f"message {i} is not an object")
-        role = msg.get("role")
-        if role not in ("user", "assistant"):
-            raise NotThisSlice(f"message {i} role {role!r} is not user or assistant")
-        req["input"].append({
-            "role": role,
-            "content": _text_of(msg.get("content"), f"message {i}"),
-        })
+        req["input"].extend(_message_items(msg, i))
+    if not req["input"]:
+        raise NotThisSlice("no messages")
     return json.dumps(req).encode(), RESPONSES_PATH
 
 
@@ -117,7 +226,10 @@ class AnthropicStream:
     """Line-buffer a Responses SSE stream and emit Anthropic message events.
 
     A delta may arrive split across reads. finish() closes a message that
-    the upstream ended without a response.completed event.
+    the upstream ended without a response.completed event. Text and tool
+    calls are separate content blocks. Reasoning events are dropped.
+    Argument deltas are forwarded once; the matching .done event is used
+    only when no delta arrived for that call.
     """
 
     def __init__(self, model: str):
@@ -126,6 +238,11 @@ class AnthropicStream:
         self._data = []
         self._started = False
         self._closed = False
+        self._block = None
+        self._index = -1
+        self._saw_tool = False
+        self._tools = {}
+        self._tool_bytes = {}
 
     def feed(self, chunk: bytes) -> bytes:
         self._buf += chunk.decode("utf-8", errors="replace")
@@ -166,17 +283,23 @@ class AnthropicStream:
             delta = data.get("delta")
             if not isinstance(delta, str) or delta == "":
                 return b""
-            return self._start() + _sse({
+            return self._open_text() + _sse({
                 "type": "content_block_delta",
-                "index": 0,
+                "index": self._block["index"],
                 "delta": {"type": "text_delta", "text": delta},
             })
+        if kind == "response.output_item.added":
+            return self._on_tool_added(data)
+        if kind == "response.function_call_arguments.delta":
+            return self._on_tool_delta(data)
+        if kind == "response.function_call_arguments.done":
+            return self._on_tool_done(data)
         if kind in ("response.completed", "response.incomplete"):
             usage = (data.get("response") or {}).get("usage") if isinstance(data.get("response"), dict) else None
             return self._close(usage if isinstance(usage, dict) else None)
         return b""
 
-    def _start(self) -> bytes:
+    def _message_start(self) -> bytes:
         if self._started:
             return b""
         self._started = True
@@ -192,25 +315,99 @@ class AnthropicStream:
                 "stop_sequence": None,
                 "usage": {"input_tokens": 0, "output_tokens": 0},
             },
-        }) + _sse({
+        })
+
+    def _close_block(self) -> bytes:
+        if not self._block:
+            return b""
+        index = self._block["index"]
+        self._block = None
+        return _sse({"type": "content_block_stop", "index": index})
+
+    def _open_text(self) -> bytes:
+        if self._block and self._block["kind"] == "text":
+            return b""
+        out = self._close_block()
+        self._index += 1
+        self._block = {"kind": "text", "index": self._index}
+        return out + self._message_start() + _sse({
             "type": "content_block_start",
-            "index": 0,
+            "index": self._index,
             "content_block": {"type": "text", "text": ""},
         })
+
+    def _open_tool(self, item_id, call_id, name) -> bytes:
+        if item_id in self._tools:
+            return b""
+        out = self._close_block()
+        self._index += 1
+        self._saw_tool = True
+        self._tools[item_id] = self._index
+        self._block = {"kind": "tool", "index": self._index, "item_id": item_id}
+        return out + self._message_start() + _sse({
+            "type": "content_block_start",
+            "index": self._index,
+            "content_block": {
+                "type": "tool_use",
+                "id": call_id or item_id,
+                "name": name or "",
+                "input": {},
+            },
+        })
+
+    def _on_tool_added(self, data) -> bytes:
+        item = data.get("item") if isinstance(data.get("item"), dict) else {}
+        if item.get("type") != "function_call":
+            return b""
+        item_id = data.get("item_id") or item.get("id") or item.get("call_id")
+        return self._open_tool(item_id, item.get("call_id") or item_id, item.get("name") or "")
+
+    def _json_delta(self, item_id, partial) -> bytes:
+        index = self._tools[item_id]
+        self._tool_bytes[item_id] = self._tool_bytes.get(item_id, 0) + len(partial)
+        return _sse({
+            "type": "content_block_delta",
+            "index": index,
+            "delta": {"type": "input_json_delta", "partial_json": partial},
+        })
+
+    def _on_tool_delta(self, data) -> bytes:
+        partial = data.get("delta")
+        if not isinstance(partial, str) or partial == "":
+            return b""
+        item_id = data.get("item_id") or data.get("output_index")
+        out = self._open_tool(item_id, data.get("call_id") or item_id, data.get("name") or "")
+        return out + self._json_delta(item_id, partial)
+
+    def _on_tool_done(self, data) -> bytes:
+        item_id = data.get("item_id") or data.get("output_index")
+        if self._tool_bytes.get(item_id, 0) > 0:
+            return b""
+        arguments = data.get("arguments")
+        if not isinstance(arguments, str) or arguments == "":
+            return b""
+        out = self._open_tool(item_id, data.get("call_id") or item_id, data.get("name") or "")
+        return out + self._json_delta(item_id, arguments)
 
     def _close(self, usage) -> bytes:
         if self._closed:
             return b""
         self._closed = True
-        out = self._start()
-        out += _sse({"type": "content_block_stop", "index": 0})
+        out = self._close_block()
+        out += self._message_start()
+        if self._index < 0:
+            out += self._open_text()
+            out += self._close_block()
         used = usage or {}
         # input_tokens lands here, not in message_start: the count arrives on
         # response.completed, after the text deltas. The proxy's SSE parser
         # accepts it on message_delta.
         out += _sse({
             "type": "message_delta",
-            "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+            "delta": {
+                "stop_reason": "tool_use" if self._saw_tool else "end_turn",
+                "stop_sequence": None,
+            },
             "usage": {
                 "input_tokens": int(used.get("input_tokens") or 0),
                 "output_tokens": int(used.get("output_tokens") or 0),
