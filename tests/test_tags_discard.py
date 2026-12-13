@@ -22,21 +22,41 @@ Claims, each with a planted control:
                block's why overrides the built-in's code default and reaches the row
                control: the planted no-validation ferry_config (T31's) is not repeated
                         here; the in-process refusal is asserted with the field named
+  T34b (KNOWN GAP, documented, not claimed)
+               the card's T34b says the resident instance swept by CURATION is discarded,
+               never archived as a second record. Today curation.py/_archive_turns knows
+               nothing of discard kinds and curates `current_messages`, the UN-overlaid
+               list (the curation key never sees an overlay, by design), so a curation
+               that sweeps the rings archives the resident -- and the removed instances --
+               as ordinary records beside the kind's `example`. The checks below assert
+               THAT, the current behaviour, on a real proxy (stage-1 review finding on
+               T34, "high"): a low trigger, a stub upstream reporting input_tokens above
+               it, one main request whose rings leave the wire, curation in the proxy's
+               background thread, then the archive grepped for the nonces. The day the
+               fix lands these checks FAIL: that is the signal to rewrite them as T34b's
+               claim (resident nonce -> 0 records after curation) with today's code as
+               the control. Nothing here is a pass for T34b.
 
 In-process against proxy/ferry_tags.py (texts from the fixtures, tests/_tags_fixtures.py);
-tools/reconcile-archive.py run as a subprocess on the private data root. mkdtemp root,
+tools/reconcile-archive.py run as a subprocess on the private data root; the T34b section
+runs proxy/server.py as a subprocess against a stub upstream on a free port. mkdtemp root,
 removed at exit unless a check failed. Hark, 2026-12-13.
 """
+import csv
 import hashlib
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
+import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -44,9 +64,10 @@ sys.path.insert(0, str(REPO / "tests"))
 sys.path.insert(0, str(REPO / "proxy"))
 sys.path.insert(0, str(REPO / "hooks"))
 import _tags_fixtures as fx  # noqa: E402
-from _tags_fixtures import (ft, TAIL_VERSION, ring_group, ring_text, ring_body, slab, event, user, assistant,  # noqa: E402
+from _tags_fixtures import (ft, TAIL_VERSION, ring_group, ring_text, ring_body, slab, event, user, assistant, payload,  # noqa: E402
                             turn, key_of, idx, on_wire, identity_ok)
 import ferry_config as fc  # noqa: E402
+from _isolate import home_env  # noqa: E402
 
 passed = failed = 0
 
@@ -62,9 +83,18 @@ def check(desc, cond, ctx=None):
 
 
 root = Path(tempfile.mkdtemp(prefix="ferry-tags-discard-"))
+PROCS = []      # every proxy the T34b section started; stopped on every exit path
 
 
 def teardown():
+    for p in PROCS:
+        if p.poll() is None:
+            p.terminate()
+    for p in PROCS:
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            p.kill()
     if failed:
         print(f"(kept {root} for inspection: {failed} failed)")
     else:
@@ -256,6 +286,144 @@ try:
           (tw.state["kinds"]["doorbell-ring"].get("why"), rows_w.tags("discard")[:1]))
     check("the built-in default why is a sentence that says what the junk is (never empty) for all four kinds",
           all(isinstance(ft.DEFAULT_WHY.get(k), str) and len(ft.DEFAULT_WHY[k]) > 20 for k in ft.BUILTIN_KINDS))
+
+    # =========================================================================================
+    print("T34b KNOWN GAP (current behaviour, documented): curation archives the resident ring as a second copy")
+    # =========================================================================================
+    # A stub upstream that reports input_tokens ABOVE the trigger for the full history
+    # (>= 100 messages) and 1k for anything shorter, as SSE. The proxy curates in a
+    # background thread after the response; the archive is read once its row lands.
+    TRIGGER, TARGET, OVER = 100000, 60000, 150000
+    STUB_GOT = []            # (n_messages) per POST, as the stub received them
+
+    class Stub(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length", 0))
+            msgs = json.loads(self.rfile.read(n)).get("messages", [])
+            STUB_GOT.append(len(msgs))
+            toks = OVER if len(msgs) >= 100 else 1000
+            ev = [{"type": "message_start", "message": {"id": "m", "type": "message", "role": "assistant", "model": "m",
+                   "content": [], "usage": {"input_tokens": toks, "output_tokens": 1}}},
+                  {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 2}},
+                  {"type": "message_stop"}]
+            body = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in ev).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    stub = HTTPServer(("127.0.0.1", 0), Stub)
+    UP = stub.server_port
+    threading.Thread(target=stub.serve_forever, daemon=True).start()
+
+    def free_port():
+        sk = socket.socket()
+        sk.bind(("127.0.0.1", 0))
+        port = sk.getsockname()[1]
+        sk.close()
+        return port
+
+    def start_proxy(name, tags_block):
+        pdata = root / name / "ferry-data"
+        pdata.mkdir(parents=True, exist_ok=True)
+        phome = root / name / "home"
+        (phome / ".claude").mkdir(parents=True, exist_ok=True)
+        port = free_port()
+        (phome / "preferences.json").write_text(json.dumps(
+            {"instanceId": name, "ferry": {"port": port, "trigger": TRIGGER, "target": TARGET}}))
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("ROLLING_CONTEXT_", "FERRY_", "ANTHROPIC_")) and k != "CLAUDE_CONFIG_DIR"}
+        env.update(home_env(phome), CLAUDE_CONFIG_DIR=str(phome / ".claude"), FERRY_DATA=str(pdata),
+                   ROLLING_CONTEXT_CURATION="ferry", ROLLING_CONTEXT_PORT=str(port),
+                   ROLLING_CONTEXT_UPSTREAM=f"http://127.0.0.1:{UP}", ROLLING_CONTEXT_TRIGGER=str(TRIGGER),
+                   ROLLING_CONTEXT_TARGET=str(TARGET), ROLLING_CONTEXT_LOG=str(root / name / "debug.log"),
+                   ROLLING_CONTEXT_HOME=str(root / name / "rch"), FERRY_TAGS_JSON=json.dumps(tags_block))
+        logf = open(root / name / "proxy.log", "a")
+        proc = subprocess.Popen([sys.executable, "server.py"], cwd=str(REPO / "proxy"), env=env,
+                                stdout=logf, stderr=subprocess.STDOUT)
+        PROCS.append(proc)
+        for _ in range(80):
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1)
+                return proc, port, pdata
+            except Exception:
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.25)
+        print(f"COULD-NOT-LOOK: proxy {name} never answered /health")
+        teardown()
+        sys.exit(3)
+
+    def send(port, pl, session="sess-t34b"):
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/messages?beta=true", data=json.dumps(pl).encode(),
+                                     headers={"Content-Type": "application/json", "x-api-key": "t",
+                                              "X-Claude-Code-Session-Id": session}, method="POST")
+        return urllib.request.urlopen(req, timeout=60).read()
+
+    def rows_of(pdata):
+        pth = pdata / "metrics.csv"
+        return list(csv.DictReader(open(pth, encoding="utf-8"))) if pth.exists() else []
+
+    def wait_until(pred, timeout=30):
+        end = time.time() + timeout
+        while time.time() < end:
+            if pred():
+                return True
+            time.sleep(0.1)
+        return pred()
+
+    # Five nonce'd rings near the FRONT of a long slab: curation keeps the newest
+    # ~(target/trigger) of the chars, so the first third -- the rings -- is what it sweeps.
+    groups_b = [ring_group(f"c{i}") for i in range(1, 6)]
+    hist = slab(3)
+    for g in groups_b:
+        hist += g
+    hist += slab(200, "late", 100) + event("go")
+    RAW_N = len(hist)
+    blk = fx.block_for(root / "t34b")
+    pb, port_b, data_b = start_proxy("t34b", blk)
+    hb = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port_b}/health", timeout=10).read())
+    check(f"T34b setup: a real proxy, tags on, trigger {TRIGGER:,} / target {TARGET:,}; the stub reports {OVER:,} "
+          f"input_tokens for the full history",
+          hb.get("tags", {}).get("state") == "on", hb.get("tags"))
+    send(port_b, payload(hist))
+    check(f"T34b setup: the turn's body reached the stub with c1..c4 removed and c5 resident ({RAW_N} -> {RAW_N - 8} messages); "
+          "4 discard rows; the kind's example is c1 at L1-L2",
+          STUB_GOT and STUB_GOT[-1] == RAW_N - 8
+          and wait_until(lambda: (data_b / "tags.json").exists()
+                         and len([r for r in rows_of(data_b) if r["event"] == "tag" and "op=discard" in r["note"]]) == 4)
+          and json.loads((data_b / "tags.json").read_text())["kinds"]["doorbell-ring"].get("example", "").endswith("#L1-L2"),
+          (STUB_GOT[-1:], (data_b / "tags.json").exists() and json.loads((data_b / "tags.json").read_text())["kinds"]))
+    curated = wait_until(lambda: any(r["event"] == "archive_write" for r in rows_of(data_b)), timeout=60)
+    check("T34b setup: the same request tripped curation (an `archive_write` row and a `plan` row landed in metrics.csv)",
+          curated and any(r["event"] == "plan" for r in rows_of(data_b)),
+          [r["event"] for r in rows_of(data_b)])
+    hits_b = {n: nonce_hits(data_b, n) for n in ("c1", "c2", "c3", "c4", "c5")}
+    aw = [r["note"] for r in rows_of(data_b) if r["event"] == "archive_write"]
+    # The gap itself. These two checks pass TODAY and describe the defect; they are not
+    # the claim. When curation learns discard kinds (T34b's fix), they fail -- rewrite
+    # them then as "c5 -> 0 records after curation; c1 stays at exactly 2".
+    check("T34b KNOWN GAP (asserting today's behaviour, NOT the claim): after curation the RESIDENT c5 IS in the archive "
+          "as an ordinary curation record (2 lines: the ring and its reply) -- the second verbatim copy of the kind "
+          "beside the `example`; T34b says this must be 0",
+          curated and hits_b["c5"] == 2, (hits_b, aw))
+    check("T34b KNOWN GAP (asserting today's behaviour, NOT the claim): curation re-archives the EXAMPLE c1 (2 example "
+          "lines + 2 curation lines = 4) and the removed c2..c4 (2 lines each): curation reads the un-overlaid list and "
+          "knows no discard kind, so every instance it sweeps is archived",
+          curated and hits_b["c1"] == 4 and all(hits_b[n] == 2 for n in ("c2", "c3", "c4")), (hits_b, aw))
+    check("T34b: the kind record is unchanged by the sweep (count 5, bytes_discarded for c2..c4, example still L1-L2): "
+          "the sidecar does not know the archive now holds the bytes it says it discarded",
+          (lambda k: k["count"] == 5 and k["bytes_discarded"] == sum(ft.page_chars(pg) for g in groups_b[1:4] for pg in g)
+           and k.get("example", "").endswith("#L1-L2"))(json.loads((data_b / "tags.json").read_text())["kinds"]["doorbell-ring"]),
+          json.loads((data_b / "tags.json").read_text())["kinds"]["doorbell-ring"])
+    pb.terminate()
+    pb.wait(timeout=10)
 
 finally:
     teardown()
