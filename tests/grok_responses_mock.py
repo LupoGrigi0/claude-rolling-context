@@ -47,6 +47,7 @@ class Handler(BaseHTTPRequestHandler):
         note({
             "path": self.path.split("?", 1)[0],
             "authorization": self.headers.get("authorization"),
+            "x-grok-client-version": self.headers.get("x-grok-client-version"),
             "body": payload,
         })
         path = self.path.split("?", 1)[0]

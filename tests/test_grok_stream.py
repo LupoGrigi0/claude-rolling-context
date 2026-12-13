@@ -142,6 +142,7 @@ def start_pair(root, backend):
     )
     if backend:
         env["FERRY_BACKEND"] = backend
+        env["FERRY_GROK_CLIENT_VERSION"] = "1.0.112"
     mock = subprocess.Popen([sys.executable, MOCK, str(mock_port), log],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     proxy = subprocess.Popen([sys.executable, "server.py"], cwd=PROXY, env=env,
@@ -229,6 +230,9 @@ try:
     check("client bearer was forwarded",
           rows and rows[0]["authorization"] == "Bearer probe-token",
           rows[0]["authorization"] if rows else None)
+    check("x-grok-client-version was set from FERRY_GROK_CLIENT_VERSION",
+          rows and rows[0].get("x-grok-client-version") == "1.0.112",
+          rows[0].get("x-grok-client-version") if rows else None)
     check("client received the text as anthropic deltas",
           sse_text(resp) == "hello from grok", sse_text(resp))
     check("client received message_stop", b"message_stop" in resp)

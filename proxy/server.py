@@ -1360,6 +1360,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 return
             try:
                 body, upstream_full_path = grok_backend.prepare_turn(payload)
+                grok_version = grok_backend.client_version()
             except grok_backend.NotThisSlice as exc:
                 error_body = json.dumps({
                     "error": {"type": "not_this_slice", "message": str(exc)}
@@ -1372,7 +1373,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 self.wfile.write(error_body)
                 return
             headers = _forward_headers(req_headers, body, strip_encoding=True)
-            log.info(f"[MSG] Grok slice: POST {upstream_full_path} ({len(body):,} bytes)")
+            # Measured: without this header the upstream says version "(none)"
+            # and returns 426. A client-sent value must not be able to blank it.
+            headers["x-grok-client-version"] = grok_version
+            log.info(f"[MSG] Grok slice: POST {upstream_full_path} "
+                     f"({len(body):,} bytes, client-version set)")
         else:
             body = json.dumps(payload).encode()
             headers = _forward_headers(req_headers, body, strip_encoding=True)

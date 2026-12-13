@@ -7,9 +7,13 @@ back into Anthropic events.
 
 This module does not read ~/.grok/auth.json and does not refresh anything.
 The bearer is whatever the proxy already forwards. Tools, images, and
-thinking are refused before the request is sent. The request shape is an
-assumption until a real cli-chat-proxy response confirms it. The Grok CLI
-sends the window size as x-grok-context-window; this slice does not.
+thinking are refused before the request is sent.
+
+Measured 2026-12-13 against cli-chat-proxy.grok.com: a text turn with no
+x-grok-client-version comes back 426, "version (none)". The same turn with
+that header set to the installed CLI version (1.0.112 on this machine)
+returned 200 and the word pong. The window header x-grok-context-window is
+still not sent.
 """
 import json
 import os
@@ -23,6 +27,29 @@ class NotThisSlice(Exception):
 
 def enabled() -> bool:
     return os.environ.get("FERRY_BACKEND") == "grok"
+
+
+def client_version() -> str:
+    """The value for x-grok-client-version.
+
+    cli-chat-proxy answers 426 when the header is missing. FERRY_GROK_CLIENT_VERSION
+    wins, so a test does not read a real home. Otherwise ~/.grok/version.json.
+    """
+    override = (os.environ.get("FERRY_GROK_CLIENT_VERSION") or "").strip()
+    if override:
+        return override
+    path = os.path.join(os.path.expanduser("~"), ".grok", "version.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            version = str((json.load(f) or {}).get("version") or "").strip()
+    except (OSError, ValueError):
+        version = ""
+    if not version:
+        raise NotThisSlice(
+            "cli-chat-proxy rejects a missing Grok CLI version with 426. "
+            f"Set FERRY_GROK_CLIENT_VERSION, or write {path}."
+        )
+    return version
 
 
 def _text_of(content, where: str) -> str:
