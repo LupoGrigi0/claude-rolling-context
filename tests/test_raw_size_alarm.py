@@ -72,13 +72,24 @@ e = conf_env()
 check("ferry.tags crosses the env as FERRY_TAGS_JSON, raw_size_alarm_chars intact, no error",
       json.loads(e.get("FERRY_TAGS_JSON") or "{}").get("raw_size_alarm_chars") == 2100000
       and not e.get("FERRY_CONFIG_ERROR"), e)
+# DESIGN §9: a tags error is NEVER a FERRY_CONFIG_ERROR that stops the hook
+# starting a proxy (a budget is not a secret the proxy cannot run without). The
+# resolver still names the bad field (tags_error); the proxy runs with the
+# default and alarms "tags config invalid: <field>" (tests/test_tags_health.py).
+sys.path.insert(0, str(REPO / "hooks"))
+import ferry_config as _fc  # noqa: E402
 for label, bad in (("zero", 0), ("negative", -5), ("a string", "2M"), ("a float", 2.5), ("a bool", True)):
     prefs({"tags": {"raw_size_alarm_chars": bad}})
-    err = conf_env().get("FERRY_CONFIG_ERROR", "")
-    check(f"raw_size_alarm_chars {label} -> config error naming the field",
-          "raw_size_alarm_chars" in err, err)
+    e = conf_env()
+    err = _fc.tags_error(e.get("FERRY_TAGS_JSON", ""))
+    check(f"raw_size_alarm_chars {label} -> tags_error names the field, NOT a config error (the hook still starts)",
+          err is not None and err[0] == "tags.raw_size_alarm_chars" and not e.get("FERRY_CONFIG_ERROR"),
+          (err, e.get("FERRY_CONFIG_ERROR")))
 prefs({"tags": [1, 2]})
-check("tags that is not an object -> config error", "must be an object" in conf_env().get("FERRY_CONFIG_ERROR", ""))
+e = conf_env()
+err = _fc.tags_error(e.get("FERRY_TAGS_JSON", ""))
+check("tags that is not an object -> tags_error 'must be an object', still no config error",
+      err is not None and "must be an object" in err[1] and not e.get("FERRY_CONFIG_ERROR"), (err, e))
 prefs({})
 e = conf_env()
 check("control: no tags block -> no error, FERRY_TAGS_JSON empty (the proxy takes the default)",

@@ -348,7 +348,10 @@ def _params_note():
             f"cycle_window={CYCLE_WINDOW_SECONDS}, "
             f"thrash_tolerance={THRASH_TOLERANCE}, "
             f"thrash_strikes={THRASH_STRIKES}, "
-            f"port={LISTEN_PORT}")
+            f"port={LISTEN_PORT}, "
+            # Design §9: the proxy_start row says what the tags layer is doing;
+            # set-points change only at restart, so this IS the row per change.
+            f"tags={_tags['state']}")
 
 _convergence = {
     "awaiting": False,     # a curation is in flight; watch where it lands
@@ -937,6 +940,45 @@ def _clear_alarm():
                          floor=_convergence.get("floor_at_lockout"), target=TARGET_TOKENS)
 
 
+# ---------------------------------------------------------------------------
+# FERRY TAGS, STAGE 0: THE /health SCAFFOLD ONLY (design v1 §9, §11 stage 0;
+# card T29 scaffold, T31's proxy half). No tags behaviour exists in this file
+# yet: nothing here reads a request, a body or the archive. This block READS the
+# `ferry.tags` sub-block that hooks/ferry_config.py (the ONE resolver) serialised
+# into FERRY_TAGS_JSON, re-validates it with the resolver's own tags_error(), and
+# reports the result as /health "tags" so an operator can see, before any
+# module ships, what this proxy would do and which kill-switch file it would
+# check (per box, Forge C3). An invalid block is an ALARM row + status.json
+# ok:false + state "config-error" -- and the proxy STAYS UP, tags off. The
+# key-file refusal above is for a secret the proxy cannot operate without; a
+# tags setting is not that, and a mind must never meet a dead port over it.
+_HOOKS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks")
+
+
+def _tags_scaffold():
+    raw = os.environ.get("FERRY_TAGS_JSON") or ""
+    try:
+        if _HOOKS_DIR not in sys.path:
+            sys.path.append(_HOOKS_DIR)       # append: never shadow a proxy/ module
+        import ferry_config
+        return ferry_config.tags_view(raw), ferry_config.tags_error(raw)
+    except Exception as e:                    # the validator itself unusable: still no dead port
+        return ({"state": "config-error", "enabled": False, "switch_path": None,
+                 "raw_size_alarm_chars": None,
+                 "reason": f"hooks/ferry_config.py could not validate the block: "
+                           f"{type(e).__name__}: {e}"},
+                ("tags", f"validator unavailable: {type(e).__name__}"))
+
+
+_tags, _tags_err = _tags_scaffold()
+if _tags_err:
+    try:
+        _raise_alarm(f"tags config invalid: {_tags_err[0]}", kind="tags-config",
+                     reason=_tags_err[1], step="fix the ferry block in ~/preferences.json, then restart")
+    except Exception as _e:      # the alarm failing must not do what the alarm exists to prevent
+        log.error(f"[FERRY] tags config invalid: {_tags_err} -- and raising the alarm failed: {_e!r}")
+
+
 # RAW-SIZE ALARM (ferry-tags DESIGN §8 "raw-size", ship card T40; Crossing F-2).
 # The raw body Claude Code sends -- msg_chars, pre-injection -- is the mind's
 # LOCAL history, and that history has a wall of its own that a calm-looking
@@ -971,6 +1013,8 @@ except ValueError as _e:
     _tags_block = {}
 RAW_SIZE_ALARM_CHARS = _tags_int(_tags_block, "raw_size_alarm_chars")
 ALARM_REARM_SECONDS = _tags_int(_tags_block, "alarm_rearm_seconds")
+# /health.tags reports the limit THIS proxy alarms at: one number, two readers.
+_tags["raw_size_alarm_chars"] = RAW_SIZE_ALARM_CHARS
 _raw_size_raised_at = 0.0     # monotonic time of the last raw-size row
 
 
@@ -1437,6 +1481,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
             "data_dir": _ferry_data if _ferry_curation else None,
             "last_session": _last_session,
             "lockout_note": _convergence.get("lockout_note"),
+            # Ferry tags (design §9/§11 stage 0; card T29 scaffold): state
+            # absent | off | scaffold | config-error, the kill-switch path this
+            # proxy would check, the raw-size alarm limit. Read at import.
+            "tags": _tags,
         }
         body = json.dumps(data).encode()
         self.send_response(200)
