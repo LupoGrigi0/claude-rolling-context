@@ -1673,6 +1673,12 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # hashing pass; `decision.hashes` is what the rest of the handler reads.
         # None (no module), or the null decision (flag file, sidecar off, any
         # exception inside) leaves everything below exactly master's.
+        # An alarm raised DURING this request (the tags overlay refused, design §4)
+        # must outlive this request's own 200: that response did not fix what the
+        # alarm reports. T5 (tests/test_tags_failopen.py, 2026-12-13) measured
+        # /health.alarm null 2 ms after the refusal -- cleared by the same turn.
+        # Only an alarm that PREDATES the request is cleared by its 200 below.
+        _alarm_at_entry = _alarm
         _tdec = (_tagger.classify(messages, msg_hashes, self.path, self.headers, payload)
                  if _tagger is not None else None)
         if _tdec is not None:
@@ -1966,7 +1972,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                  chars=msg_chars, tokens=est)
                 elif resp.status == 200 and (_alarm or {}).get("kind") not in _PERSISTENT_ALARMS:
                     _clear_alarm()
-            elif (resp.status == 200 and _alarm is not None
+            elif (resp.status == 200 and _alarm is not None and _alarm is _alarm_at_entry
                   and _alarm.get("kind") not in _PERSISTENT_ALARMS and _is_turn_path(self.path)):
                 _clear_alarm()
 

@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""T5: an illegal overlay is REFUSED -- the un-overlaid body ships, with an alarm.
+
+Stage-1 review (31-STAGE-1-REVIEW-FINDINGS.json, high #2): the refusal branch of
+Tags._resolve (`overlay refused`) was never exercised by any suite; plant P14 (the
+`wire[-1] is not current_messages[-1]` guard removed) left core and rules green. The
+module's own plan never produces an illegal wire (it removes whole closed text-only
+groups), so the branch is reached here by making the plan WRONG on purpose and
+asserting what the module does with the wrong plan.
+
+IN-PROCESS (the module driven directly, test_tags_core's harness):
+  * `validate` is an injected dependency (server.py hands _validate_tool_pairs). A
+    validate that drops a message = "orphaned tool_result": resolve returns None, the
+    alarm `tags: overlay refused: orphaned tool_result` (kind tags-overlay) is raised,
+    d.removed is empty, NO discard row and no kind `left`/`example` is recorded; the
+    same history with the identity validate overlays (13 of 17): the refusal came
+    from the validate, not the history.
+  * ft.alternates patched to say no: `roles would not alternate`, same outcome.
+  CONTROL (must fail the claim): a PLANTED copy of ferry_tags.py whose refusal block is
+  replaced by `wire = validate(wire)` (forward validate(wire) directly, the finding's
+  control). Loaded from the planted tree by importlib: the illegal plan ships a wire,
+  discard rows are written, no alarm.
+
+REAL PROXY (the wire = what the stub upstream received):
+  * plant A: ferry_tags.py's plan also drops the assistant tool_use page of a tool
+    group (`drop.add(<its index>)`) -- an orphaned tool_result. The proxy still answers
+    200; the stub receives ALL 17 messages; an `alarm` metrics row `tags: overlay
+    refused: orphaned tool_result`; /health.alarm names it right after the request;
+    status.json ok:false; no discard row. A following request whose history has no
+    ring (nothing to overlay) clears it on its 200: /health.alarm null.
+  * CONTROL (must fail the claim): plant A + the refusal replaced by `wire =
+    validate(wire)`: the stub receives FEWER than 17 (the orphan-cut wire ships), no
+    `overlay refused` alarm row, /health.alarm null.
+  Baseline on the unplanted tree first: 13 of 17, no alarm.
+
+Plants are refused unless every needle occurs exactly once. Private temp root, removed
+at exit unless a check failed. Ports: stub on 0, proxies on free ports.
+Hark, 2026-12-13. Design v1 §3.6/§4 (the overlay REFUSED: un-overlaid body ships, alarm), card T5.
+"""
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tests"))
+sys.path.insert(0, str(REPO / "proxy"))
+import ferry_tags as ft  # noqa: E402
+from _tags_fixtures import (ring_group, slab, event, payload, user, assistant, tool_use, tool_result,  # noqa: E402
+                            make, turn, block_for, idx)
+import _tags_proxy as px  # noqa: E402
+
+passed = failed = 0
+
+
+def check(desc, cond, ctx=None):
+    global passed, failed
+    if cond:
+        passed += 1
+        print(f"  ok   {desc}")
+    else:
+        failed += 1
+        print(f"  FAIL {desc}" + (f"  ({str(ctx)[:400]})" if ctx is not None else ""))
+
+
+root = Path(tempfile.mkdtemp(prefix="ferry-tags-failopen-"))
+PROCS = []
+
+
+def teardown():
+    px.stop_all(PROCS)
+    if failed:
+        print(f"(kept {root} for inspection: {failed} failed)")
+    else:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def tool_group(n):
+    tid = f"toolu_t5_{n}"
+    return [user(f"do thing {n}"),
+            {"role": "assistant", "content": [tool_use(tid, "Bash", command=f"echo {n}")]},
+            {"role": "user", "content": [tool_result(tid, f"{n}\n")]},
+            assistant(f"done {n}")]
+
+
+# slab(2) 0-3 | ring w1 4-5 | ring w2 6-7 | tool group 8-11 | ring w3 12-13 | slab 14-15 | event 16
+HIST = slab(2) + ring_group("w1") + ring_group("w2") + tool_group(1) + ring_group("w3") + slab(1, "y", 70) + event("go")
+RAW_N = len(HIST)                                               # 17
+WIRE_N = RAW_N - 4                                              # w1, w2 removed
+TOOL_USE_IDX = next(i for i, m in enumerate(HIST) if m["role"] == "assistant"
+                    and any(b.get("type") == "tool_use" for b in m["content"]))
+check("history: 17 messages, the tool_use page is at index 9 (between the two removed rings and the kept one)",
+      RAW_N == 17 and TOOL_USE_IDX == 9, (RAW_N, TOOL_USE_IDX))
+
+
+def overlay_alarms(alarms):
+    return [(w, d) for w, d in alarms.raised if w.startswith("tags: overlay refused")]
+
+
+def kind_rec(t):
+    return t.state.get("kinds", {}).get("doorbell-ring") or {}
+
+
+try:
+    # =========================================================================================
+    print("IN-PROCESS: the refusal branch, driven through the module's injected validate")
+    # =========================================================================================
+    t, data, rows, alarms = make(root, "ip-orphan")
+    d, wire = turn(t, HIST, validate=lambda w: w[1:])            # "an orphaned tool_result": one page fewer
+    check("validate drops a page: resolve returns None (no wire: the un-overlaid list is what ships)", wire is None)
+    oa = overlay_alarms(alarms)
+    check("the alarm `tags: overlay refused: orphaned tool_result`, kind tags-overlay, naming the 2 groups it would have removed",
+          len(oa) == 1 and oa[0][0] == "tags: overlay refused: orphaned tool_result"
+          and oa[0][1].get("kind") == "tags-overlay" and oa[0][1].get("removed") == 2, alarms.raised)
+    check("refused: d.removed empty, no discard `tag` row, no kind `left`, no `example` (nothing is recorded as discarded)",
+          d.removed == [] and not rows.tags("discard") and not kind_rec(t).get("left") and kind_rec(t).get("example") is None,
+          (d.removed, len(rows.tags("discard")), kind_rec(t)))
+    check("refused: the classifier still saw the three rings (matches == 3) and H4 still marked the turn (count 3): "
+          "only the overlay was withheld", len(d.matches) == 3 and kind_rec(t).get("count") == 3, (len(d.matches), kind_rec(t)))
+    t2, _, rows2, alarms2 = make(root, "ip-identity")
+    d2, wire2 = turn(t2, HIST)                                    # the harness default: validate = identity
+    check(f"the SAME history with the identity validate overlays: {WIRE_N} of {RAW_N} on the wire, 2 discard rows, no alarm "
+          "(the refusal above came from the validate, not from the history)",
+          wire2 is not None and len(wire2) == WIRE_N and len(rows2.tags("discard")) == 2 and not overlay_alarms(alarms2),
+          (wire2 and len(wire2), len(rows2.tags("discard")), alarms2.raised))
+    # alternation
+    t3, _, rows3, alarms3 = make(root, "ip-alternate")
+    saved = ft.alternates
+    ft.alternates = lambda w: False
+    try:
+        d3, wire3 = turn(t3, HIST)
+    finally:
+        ft.alternates = saved
+    oa3 = overlay_alarms(alarms3)
+    check("alternates() says no: refused with `roles would not alternate`, no wire, no discard row",
+          wire3 is None and len(oa3) == 1 and oa3[0][0].endswith("roles would not alternate") and not rows3.tags("discard"),
+          (wire3 and len(wire3), alarms3.raised))
+
+    # ---- CONTROL in-process: the planted module forwards validate(wire) directly ------------------
+    REFUSAL = ('        if why:\n'
+               '            self._alarm(f"tags: overlay refused: {why}", kind="tags-overlay", owner=d.owner,\n'
+               '                        removed=len(removed))\n'
+               '            return None\n')
+    NO_REFUSAL = '        wire = validate(wire)  # PLANTED: forward validate(wire) directly, never refuse\n'
+    ctree, problems = px.plant_tree(root, "plant-norefuse", {"proxy/ferry_tags.py": [(REFUSAL, NO_REFUSAL)]})
+    check("control setup: the refusal block occurs exactly once in ferry_tags.py (the plant took)", not problems, problems)
+    if not problems:
+        spec = importlib.util.spec_from_file_location("ferry_tags_planted", ctree / "proxy" / "ferry_tags.py")
+        plant = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(plant)
+        tc, _, rowsc, alarmsc = make(root, "ip-control", cls=plant.Tags)
+        dc, wirec = turn(tc, HIST, validate=lambda w: w[1:])
+        check("CONTROL (must fail the claim): the planted module ships the illegal plan as a wire "
+              f"({RAW_N - 4 - 1} messages), writes 2 discard rows and raises NO alarm",
+              wirec is not None and len(wirec) == RAW_N - 5 and len(rowsc.tags("discard")) == 2 and not overlay_alarms(alarmsc),
+              (wirec and len(wirec), len(rowsc.tags("discard")), alarmsc.raised))
+
+    # =========================================================================================
+    print("REAL PROXY: the stub's record, the alarm row, /health, status.json")
+    # =========================================================================================
+    rec = px.Recorder()
+    BLOCK = block_for(root)
+
+    def alarm_rows(data):
+        return [r for r in px.rows_of(data) if r["event"] == "alarm" and "overlay refused" in (r.get("note") or "")]
+
+    def discard_rows(data):
+        return [r for r in px.rows_of(data) if r["event"] == "tag" and "op=discard" in (r.get("note") or "")]
+
+    def status(data):
+        p = Path(data) / "status.json"
+        return json.load(open(p)) if p.exists() else None
+
+    try:
+        base = px.start_proxy(root, "baseline", BLOCK, rec.port, PROCS)
+    except px.CouldNotLook as e:
+        print(f"COULD-NOT-LOOK: {e}"); teardown(); sys.exit(3)
+    px.send(base.port, payload(HIST), session="sess-base")
+    check(f"baseline (unplanted tree): {WIRE_N} of {RAW_N} reach the stub, no overlay alarm, /health.alarm null",
+          rec.last["n"] == WIRE_N and not alarm_rows(base.data) and px.health(base.port).get("alarm") is None,
+          (rec.last["n"], alarm_rows(base.data)))
+    base.stop()
+
+    PLAN_SITE = ('        if not drop:\n'
+                 '            return None\n'
+                 '        wire = [m for k, m in enumerate(current_messages) if k not in drop]\n')
+    BAD_PLAN = ('        if not drop:\n'
+                '            return None\n'
+                f'        drop.add({TOOL_USE_IDX})  # PLANTED: the plan also drops the tool_use page (an orphaned tool_result)\n'
+                '        wire = [m for k, m in enumerate(current_messages) if k not in drop]\n')
+    atree, problems = px.plant_tree(root, "plant-badplan", {"proxy/ferry_tags.py": [(PLAN_SITE, BAD_PLAN)]})
+    check("plant A setup: the plan site occurs exactly once in ferry_tags.py", not problems, problems)
+    if not problems:
+        try:
+            pa = px.start_proxy(root, "plant-badplan", BLOCK, rec.port, PROCS, tree=atree)
+        except px.CouldNotLook as e:
+            print(f"COULD-NOT-LOOK: {e}"); teardown(); sys.exit(3)
+        body = px.send(pa.port, payload(HIST), session="sess-A")
+        h = px.health(pa.port)
+        check(f"illegal plan: the proxy answers 200 and the stub receives ALL {RAW_N} messages (the un-overlaid body ships)",
+              rec.last["n"] == RAW_N and b"message_stop" in body, (rec.last["n"], body[:80]))
+        check("illegal plan: an `alarm` metrics row `tags: overlay refused: orphaned tool_result`",
+              px.wait_until(lambda: bool(alarm_rows(pa.data))) and "orphaned tool_result" in alarm_rows(pa.data)[-1]["note"],
+              [r["note"][:120] for r in px.rows_of(pa.data) if r["event"] == "alarm"])
+        check("illegal plan: /health.alarm right after the request names `tags: overlay refused: orphaned tool_result`",
+              (h.get("alarm") or {}).get("alarm") == "tags: overlay refused: orphaned tool_result", h.get("alarm"))
+        st = status(pa.data)
+        check("illegal plan: no discard row, no tags.json kind `example` (nothing recorded as discarded)",
+              not discard_rows(pa.data) and (not (pa.data / "tags.json").exists()
+                                             or (json.loads((pa.data / "tags.json").read_text()).get("kinds", {})
+                                                 .get("doorbell-ring", {}).get("example") is None)),
+              (len(discard_rows(pa.data)), os.listdir(pa.data)))
+        check("illegal plan: status.json records the alarm (ok:false, or a cleared record naming it as previous_alarm)",
+              st is not None and ((st.get("ok") is False and st.get("alarm", "").startswith("tags: overlay refused"))
+                                  or (st.get("previous_alarm") or {}).get("alarm", "").startswith("tags: overlay refused")), st)
+        # a good turn clears it: a history with nothing to overlay
+        px.send(pa.port, payload(slab(8) + event("go")), session="sess-A2")
+        check("a following 200 turn with nothing to overlay clears the alarm: /health.alarm null, stub got that history whole",
+              px.health(pa.port).get("alarm") is None and rec.last["n"] == 17, (px.health(pa.port).get("alarm"), rec.last["n"]))
+        pa.stop()
+
+    # ---- CONTROL: plant A + no refusal -----------------------------------------------------------
+    ctree2, problems = px.plant_tree(root, "plant-badplan-norefuse",
+                                     {"proxy/ferry_tags.py": [(PLAN_SITE, BAD_PLAN), (REFUSAL, NO_REFUSAL)]})
+    check("control setup: both plant sites occur exactly once", not problems, problems)
+    if not problems:
+        try:
+            pc = px.start_proxy(root, "plant-badplan-norefuse", BLOCK, rec.port, PROCS, tree=ctree2)
+        except px.CouldNotLook as e:
+            print(f"COULD-NOT-LOOK: {e}"); teardown(); sys.exit(3)
+        px.send(pc.port, payload(HIST), session="sess-C")
+        time.sleep(0.5)
+        check(f"CONTROL (must fail the claim): with the refusal gone the stub receives FEWER than {RAW_N} messages "
+              "(the orphan-cut wire ships), no `overlay refused` alarm row, /health.alarm null",
+              rec.last["n"] < RAW_N and not alarm_rows(pc.data) and px.health(pc.port).get("alarm") is None,
+              (rec.last["n"], alarm_rows(pc.data), px.health(pc.port).get("alarm")))
+        check("CONTROL: the shipped wire is the orphan cut -- it starts AFTER the tool_result (validate dropped the head)",
+              rec.last["n"] == RAW_N - 4 - 1 - 6 and rec.last["messages"][0]["content"][0]["text"] == "done 1"
+              if rec.last["n"] < RAW_N and isinstance(rec.last["messages"][0]["content"], list) else False,
+              (rec.last["n"], str(rec.last["messages"][0])[:100]))
+        pc.stop()
+finally:
+    teardown()
+
+print(f"\n{passed} passed, {failed} failed")
+sys.exit(1 if failed else 0)
