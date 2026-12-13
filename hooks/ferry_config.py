@@ -526,7 +526,7 @@ def config_error(vals):
                 f'({vals["trigger"]}) -- curation reduces context FROM trigger TO target')
     kf = vals.get("upstream_key_file", "")
     if kf:
-        kp = os.path.expanduser(kf)
+        kp = os.path.normpath(os.path.expanduser(kf))   # one separator style (Windows: C:\Users\X/.secrets mixed)
         if not os.path.isabs(kp):
             return f'ferry "upstream_key_file" {kf!r} must be an absolute path (or start with ~)'
         try:

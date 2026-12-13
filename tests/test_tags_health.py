@@ -130,7 +130,10 @@ def _unq(v):
 e = conf_env(None)
 check("env: no tags block -> FERRY_TAGS_JSON exported empty, FERRY_CONFIG_ERROR empty",
       e.get("FERRY_TAGS_JSON") == "" and e.get("FERRY_CONFIG_ERROR") == "", e)
-blk = {"enabled": False, "kill_switch": "/tmp/ferry-tags-off", "raw_size_alarm_chars": 1500000}
+# An absolute path on THIS OS: "/tmp/..." is (correctly) not absolute on Windows,
+# so a literal POSIX path made this "valid" block invalid there.
+blk = {"enabled": False, "kill_switch": os.path.join(tempfile.gettempdir(), "ferry-tags-off"),
+       "raw_size_alarm_chars": 1500000}
 e = conf_env(blk)
 check("env: the sub-block crosses as ONE JSON string that parses back equal",
       json.loads(e.get("FERRY_TAGS_JSON") or "null") == blk, e.get("FERRY_TAGS_JSON"))

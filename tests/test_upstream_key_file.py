@@ -80,7 +80,7 @@ check("base64-padded bare key (ends '==') -> unchanged", kf("QUJDREVGR0hJSktM=="
 prefs({"upstream": "https://openrouter.ai/api", "upstream_key_file": "~/.secrets/openrouter-key.txt"})
 e = conf_env()
 check("a good key file: env carries its ABSOLUTE path, no error",
-      e.get("FERRY_UPSTREAM_KEY_FILE") == str(key) and not e.get("FERRY_CONFIG_ERROR"), e)
+      e.get("FERRY_UPSTREAM_KEY_FILE") == os.path.normpath(str(key)) and not e.get("FERRY_CONFIG_ERROR"), e)
 check("...and the key VALUE appears nowhere in the config output",
       "sk-or-test-KEY-123" not in json.dumps(e))
 
@@ -217,6 +217,14 @@ S.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:15799",
 subprocess.run([sys.executable, str(REPO / "hooks" / "ferry_config.py"), "withdraw"], env=env, capture_output=True)
 check("control: a mind WITHOUT a key file still withdraws to its declared upstream",
       json.loads(S.read_text())["env"].get("ANTHROPIC_BASE_URL") == "https://openrouter.ai/api")
+
+if os.name == "nt":
+    # The rest drives bash scripts (withdraw via ferry_config is Python, but the
+    # emptied-key path is bin/ferry-restart). On Windows a bare `bash` may be WSL's
+    # launcher (Lantern, greywolf): those checks are env-bound there, not passed.
+    print("SKIP(env): the remaining checks drive bin/ferry-restart (bash); UNMEASURED on Windows")
+    print(f"\n{passed} passed, {failed} failed")
+    sys.exit(1 if failed else 0)
 
 # --- Forge's re-review: the most likely trigger is the key file EMPTIED after install.
 # ferry-restart dies in its config check -- that path must also say DEAF (exit 5).
