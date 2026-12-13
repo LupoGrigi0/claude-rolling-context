@@ -108,7 +108,7 @@ LEGACY_SEEDED = {"ROLLING_CONTEXT_TRIGGER": "100000", "ROLLING_CONTEXT_TARGET": 
 
 # --- ferry.tags (design v1 §9, "The off switch"; card T29/T30/T31) -----------
 # The kill switch is a steward-owned FLAG FILE at a fixed path, PER BOX (Forge
-# C3: .nexus, Den, Lantern and GreyWolf each need their own gesture), checked by
+# C3: each box (this one, a Windows box, any other) needs its own gesture), checked by
 # every proxy on the box at every request once stage 1 lands. `tags.kill_switch`
 # in the ferry block overrides this default. The exact fleet path is a
 # freeze-time call for Bastion/Lupo (design §14); until it is made THIS is the
