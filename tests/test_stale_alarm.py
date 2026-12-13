@@ -106,6 +106,10 @@ st = json.load(open(os.path.join(data, "status.json")))
 check("...in status.json too", st.get("ok") is False and "thrash" in json.dumps(st))
 _real_clear = srv._thrash_maybe_clear
 srv._thrash_maybe_clear = lambda *a, **k: None      # lockout still in force
+srv._raise_alarm("upstream 400 TWICE (simulated)", kind="f13")   # overwrites the one slot
+srv._clear_alarm()                                               # ...then a 200 clears it
+check("an F13 alarm overwriting a live thrash lockout -> thrash comes back when it clears",
+      (get("/health").get("alarm") or {}).get("kind") == "thrash", get("/health").get("alarm"))
 c = http.client.HTTPConnection("127.0.0.1", px.server_address[1], timeout=10)
 c.request("POST", "/v1/messages", body, {"content-type": "application/json"})
 c.getresponse().read(); c.close()

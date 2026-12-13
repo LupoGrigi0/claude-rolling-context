@@ -961,9 +961,15 @@ def _clear_alarm():
     global _alarm
     if _alarm is not None:
         log.info(f"[FERRY] alarm cleared (was: {_alarm.get('alarm')})")
+        was = _alarm
         _write_status({"ok": True, "cleared": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                       "previous_alarm": _alarm})
+                       "previous_alarm": was})
         _alarm = None
+        # One alarm slot: if another alarm overwrote a thrash lockout that is still
+        # in force, it comes back now rather than going invisible (Forge, 12-13).
+        if was.get("kind") != "thrash" and _convergence.get("locked_out"):
+            _raise_alarm("NOT CONVERGING -- curation disabled (thrash lockout)", kind="thrash",
+                         floor=_convergence.get("floor_at_lockout"), target=TARGET_TOKENS)
 # F3: the largest tool set seen per session. The main loop carries the full set;
 # side calls (titles, post-turn calls) carry fewer or none (measured on Crossing,
 # 2026-11-29: main 187 tools streaming; side 0 tools, not streaming). A subagent
