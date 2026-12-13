@@ -518,32 +518,63 @@ try:
     check("after the hammer: still one file, no *.tmp*, under 4 MB",
           not [f for f in os.listdir(dcc) if ".tmp" in f] and os.path.getsize(dcc / "tags.json") < 4 * 1024 * 1024)
 
-    # CONTROL: no lock -- must FAIL (lost increments). The plant removes the lock and copies the
-    # critical section with the yield the lock exists to exclude between the read and the write.
+    # CONTROL: no lock -- must FAIL (lost increments). The plant does NOT rewrite _mark: it
+    # monkeypatches _owner_rec, a hook _mark already calls inside the locked section, so the
+    # record it hands back yields (time.sleep) at the module's OWN write `rec["counts"] = ...`,
+    # i.e. between the read `dict(rec["counts"])` and the write-back. The yield has to sit
+    # there: a yield before the read never loses an increment even with the lock removed (the
+    # GIL serialises the short read-modify-write; measured at widths 0 .. 5 ms, 420/420 every
+    # run), which is exactly how the old control was a tautology. The SAME plant runs against
+    # the real module (lock kept: every increment present) and against the module with its lock
+    # replaced by a no-op context manager (increments lost). The width is widened until the
+    # lockless module loses, and the width that did it is recorded in the check.
     class NoLockTags(ft.Tags):
         def __init__(self, *a, **k):
             super().__init__(*a, **k)
             self.lock = contextlib.nullcontext()
 
-        def _mark(self, d):
-            rec = self._owner_rec(d.owner, create=True)
-            snapshot = dict(rec["counts"])
-            time.sleep(0.001)                                # another request's read-modify-write lands here
-            occ = {}
-            for h in d.hashes:
-                occ[h] = occ.get(h, 0) + 1
-            for h, k in occ.items():
-                if k > snapshot.get(h, 0):
-                    snapshot[h] = k
-            rec["counts"] = snapshot
-            rec["head"], rec["last_full_n"] = d.head, d.n
-            self._dirty = True
-            return True
+    class YieldAtWriteRec(dict):
+        width = 0.0
 
-    tnl, _, _, _ = make("t21-nolock", NoLockTags)
-    got = hammer(tnl)
-    check("CONTROL (must fail the claim): without the lock, increments are lost",
-          got[0] < expect or got[1] < expect, got)
+        def __setitem__(self, key, value):
+            if key == "counts":
+                time.sleep(YieldAtWriteRec.width)         # another request's read-modify-write lands here
+            super().__setitem__(key, value)
+
+    _orig_owner_rec = ft.Tags._owner_rec
+
+    def _yielding_owner_rec(self, owner, create):
+        rec = _orig_owner_rec(self, owner, create)
+        if rec is not None and not isinstance(rec, YieldAtWriteRec):
+            rec = YieldAtWriteRec(rec)
+            self.state["ledger"][owner] = rec
+        return rec
+
+    ft.Tags._owner_rec = _yielding_owner_rec
+    try:
+        width_used, got_nolock = None, None
+        for w in (0.0, 1e-5, 1e-4, 1e-3, 1e-2):
+            YieldAtWriteRec.width = w
+            tnl, _, _, _ = make(f"t21-nolock-{w}", NoLockTags)
+            got_nolock = hammer(tnl)
+            if got_nolock[0] < expect or got_nolock[1] < expect:
+                width_used = w
+                break
+        check(f"CONTROL (must fail the claim): the lock replaced by a no-op, the same yield-at-write plant "
+              f"loses increments (yield width {width_used}s)",
+              width_used is not None, got_nolock)
+        if width_used is not None:
+            YieldAtWriteRec.width = width_used
+            tyl, dyl, _, _ = make("t21-yield-locked")
+            got_locked = hammer(tyl)
+            check(f"the real module under the same yield-at-write plant (width {width_used}s): "
+                  f"every ledger increment present ({expect} hashes each), so the lock is what keeps them, "
+                  f"not the GIL (lockless lost {expect - min(got_nolock.values())} at this width)",
+                  got_locked == {0: expect, 1: expect}, got_locked)
+            check("after the planted hammer: still one file, no *.tmp*",
+                  not [f for f in os.listdir(dyl) if ".tmp" in f] and (dyl / "tags.json").exists())
+    finally:
+        ft.Tags._owner_rec = _orig_owner_rec
 
     # =========================================================================================
     print("T31: ferry_config validates the whole block; install refuses; the proxy stays up")
