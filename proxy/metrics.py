@@ -71,8 +71,46 @@ HEADER_LINE = ",".join(HEADER)
 # permission error). A decline must leave a positive trace with its reason.
 # It carries context_tokens and note ONLY: no cycle, no tokens_evicted --
 # blank is not zero, and a 0 in tokens_evicted means something far worse.
+# "tag" (ferry-tags DESIGN §5 "Receipts in metrics"; card T38): one row per
+# STATE CHANGE of a tag op, paired with one receipt line in tags.receipts.jsonl.
+# The fields ride in `note` as "k=v; k=v" (TAG_FIELDS below); no new column.
+# Declared at stage 0 so the contract pin in tests/test_metrics.py moves ONCE,
+# on purpose; nothing in the proxy writes a tag row until stage 2.
 EVENTS = ("proxy_start", "request", "probe", "curation", "archive_write",
-          "fetch", "restart", "error", "gate", "alive", "plan", "alarm")
+          "fetch", "restart", "error", "gate", "alive", "plan", "alarm", "tag")
+
+TAG_EVENT = "tag"
+# The note fields of a tag row, in the order they are written (DESIGN §5; the
+# brief's spelling: op_id and one provenance string; the receipts test, T38
+# proper, fixes the final spelling -- this tuple is the one place to edit).
+TAG_FIELDS = ("op", "op_id", "owner", "applied_ts", "applied_at_ord",
+              "withheld_est", "mapped_in_est", "outcome", "provenance")
+
+
+def tag_note(**fields):
+    """Render a tag row's note: "k=v; k=v" in TAG_FIELDS order ("; " is the
+    joiner _raise_alarm uses). None fields are omitted; 0 is written as 0.
+    A field name outside TAG_FIELDS raises ValueError: a typo'd receipt
+    field must fail at the call site, not vanish into a warning."""
+    bad = [k for k in fields if k not in TAG_FIELDS]
+    if bad:
+        raise ValueError(f"tag_note: not a tag field: {bad} (contract: {', '.join(TAG_FIELDS)})")
+    return "; ".join(f"{k}={fields[k]}" for k in TAG_FIELDS
+                     if k in fields and fields[k] is not None)
+
+
+def tag_row(writer, session=None, stream=None, **fields):
+    """Write ONE tag row through `writer` (a MetricsWriter) and return its note.
+    Raises ValueError if "tag" is not in EVENTS (checked at call time against
+    the module global, so dropping the event from the contract fails loudly
+    here instead of writing an off-contract row behind a log warning), or if a
+    field is not in TAG_FIELDS. The row carries session/stream like a request
+    row and nothing in the numeric columns: it never enters a delta chain."""
+    if TAG_EVENT not in EVENTS:
+        raise ValueError(f"tag_row: '{TAG_EVENT}' is not a contract event (EVENTS={EVENTS})")
+    note = tag_note(**fields)
+    writer.row(TAG_EVENT, session=session, stream=stream, note=note)
+    return note
 
 # LIVENESS PULSE. Interval in seconds; 0 or negative disables it.
 #

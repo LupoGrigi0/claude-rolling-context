@@ -348,7 +348,10 @@ def _params_note():
             f"cycle_window={CYCLE_WINDOW_SECONDS}, "
             f"thrash_tolerance={THRASH_TOLERANCE}, "
             f"thrash_strikes={THRASH_STRIKES}, "
-            f"port={LISTEN_PORT}")
+            f"port={LISTEN_PORT}, "
+            # Design §9: the proxy_start row says what the tags layer is doing;
+            # set-points change only at restart, so this IS the row per change.
+            f"tags={_tags['state']}")
 
 _convergence = {
     "awaiting": False,     # a curation is in flight; watch where it lands
@@ -531,17 +534,17 @@ def _upstream_conn():
 
 import re
 
-_VOLATILE_TAGS_RE = re.compile(
-    r"<(?:system-reminder|local-command-caveat|local-command-stdout|"
-    r"available-deferred-tools)>.*?</(?:system-reminder|local-command-caveat|"
-    r"local-command-stdout|available-deferred-tools)>",
-    re.DOTALL,
+# The normaliser and hash live in pagekey.py (stage 0 of ferry-tags, card U1)
+# so Zara's Observatory can import the SAME functions and join a page to a
+# transcript line byte for byte. These are the production functions under
+# their old names, not copies: tests/test_pagekey.py asserts the identity.
+from pagekey import (  # noqa: E402
+    VOLATILE_TAGS_RE as _VOLATILE_TAGS_RE,
+    strip_volatile_tags as _strip_volatile_tags,
+    normalize_content as _normalize_content,
+    hash_message as _hash_message,
+    hash_messages as _hash_messages,
 )
-
-
-def _strip_volatile_tags(text: str) -> str:
-    """Strip Claude Code's dynamic tags that change between requests."""
-    return _VOLATILE_TAGS_RE.sub("", text)
 
 
 # --- per-session toggle (issue #6) ------------------------------------------
@@ -643,45 +646,6 @@ def _session_disabled(messages: list):
                 if found:
                     return found[-1] == "off"
     return None
-
-
-def _normalize_content(content):
-    """Strip volatile metadata (cache_control, system-reminder) for stable hashing."""
-    if isinstance(content, str):
-        return _strip_volatile_tags(content)
-    if isinstance(content, list):
-        result = []
-        for block in content:
-            if isinstance(block, dict):
-                b = {}
-                for k, v in block.items():
-                    if k == "cache_control":
-                        continue
-                    if k == "content" and isinstance(v, (list, str)):
-                        b[k] = _normalize_content(v)
-                    elif k == "text" and isinstance(v, str):
-                        b[k] = _strip_volatile_tags(v)
-                    else:
-                        b[k] = v
-                result.append(b)
-            else:
-                result.append(block)
-        return result
-    return content
-
-
-def _hash_message(msg: dict) -> str:
-    """Stable hash of a message, ignoring cache_control metadata."""
-    role = msg.get("role", "")
-    content = _normalize_content(msg.get("content", ""))
-    if not isinstance(content, str):
-        content = json.dumps(content, sort_keys=True)
-    raw = f"{role}:{content}"
-    return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:16]
-
-
-def _hash_messages(messages: list) -> list:
-    return [_hash_message(m) for m in messages]
 
 
 class CompressionStore:
@@ -901,6 +865,10 @@ DEBUG_ENDPOINTS = os.environ.get("FERRY_DEBUG_ENDPOINTS") == "1"
 # The alarm needs nothing but this mind's disk: ~/ferry-data/status.json,
 # /health "alarm", and an "alarm" metrics row -- not HACS, which may be dead.
 _alarm = None
+# Alarm kinds a 200 turn does NOT clear: their cause outlives one good response
+# and each has its own clearing rule (thrash: the lockout ends, _thrash_maybe_clear;
+# raw-size: a request under the limit, _check_raw_size).
+_PERSISTENT_ALARMS = ("thrash", "raw-size")
 _last_session = None   # the main session last seen (not subagents)
 # An alarm written while this proxy was NOT running (ferry_config's DEAF, a
 # previous process's F13) is adopted at start, so the next successful turn
@@ -970,6 +938,154 @@ def _clear_alarm():
         if was.get("kind") != "thrash" and _convergence.get("locked_out"):
             _raise_alarm("NOT CONVERGING -- curation disabled (thrash lockout)", kind="thrash",
                          floor=_convergence.get("floor_at_lockout"), target=TARGET_TOKENS)
+
+
+# ---------------------------------------------------------------------------
+# FERRY TAGS, STAGE 0: THE /health SCAFFOLD ONLY (design v1 §9, §11 stage 0;
+# card T29 scaffold, T31's proxy half). No tags behaviour exists in this file
+# yet: nothing here reads a request, a body or the archive. This block READS the
+# `ferry.tags` sub-block that hooks/ferry_config.py (the ONE resolver) serialised
+# into FERRY_TAGS_JSON, re-validates it with the resolver's own tags_error(), and
+# reports the result as /health "tags" so an operator can see, before any
+# module ships, what this proxy would do and which kill-switch file it would
+# check (per box, Forge C3). An invalid block is an ALARM row + status.json
+# ok:false + state "config-error" -- and the proxy STAYS UP, tags off. The
+# key-file refusal above is for a secret the proxy cannot operate without; a
+# tags setting is not that, and a mind must never meet a dead port over it.
+_HOOKS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks")
+# Mirror of hooks/ferry_config.DEFAULT_KILL_SWITCH, for the one path on which that
+# module cannot be imported (below); tests/test_tags_health.py asserts the two are
+# equal so the mirror cannot drift.
+_DEFAULT_KILL_SWITCH = (os.path.join(os.environ.get("ProgramData") or r"C:\ProgramData",
+                                     "ferry", "tags-kill-switch")
+                        if os.name == "nt" else "/etc/ferry/tags-kill-switch")
+
+
+def _tags_scaffold():
+    raw = os.environ.get("FERRY_TAGS_JSON") or ""
+    try:
+        if _HOOKS_DIR not in sys.path:
+            sys.path.append(_HOOKS_DIR)       # append: never shadow a proxy/ module
+        import ferry_config
+        return ferry_config.tags_view(raw), ferry_config.tags_error(raw)
+    except Exception as e:                    # the validator itself unusable: still no dead port
+        why = f"{type(e).__name__}: {e}"
+        if raw == "":
+            # NO BLOCK: there is nothing to validate, so nothing is invalid. The
+            # unusable validator is logged, never alarmed -- an alarm here would
+            # report ok:false for the life of the process over a block that does
+            # not exist (stage-0 review finding 3). State absent, the defaults.
+            log.error(f"[FERRY] hooks/ferry_config.py unusable ({why}); no tags block, defaults apply")
+            return ({"state": "absent", "enabled": False, "switch_path": _DEFAULT_KILL_SWITCH,
+                     "raw_size_alarm_chars": None, "reason": None}, None)
+        return ({"state": "config-error", "enabled": False, "switch_path": _DEFAULT_KILL_SWITCH,
+                 "raw_size_alarm_chars": None,
+                 "reason": f"hooks/ferry_config.py could not validate the block: {why}"},
+                ("tags", f"validator unavailable: {type(e).__name__}"))
+
+
+_tags, _tags_err = _tags_scaffold()
+if _tags_err:
+    try:
+        _raise_alarm(f"tags config invalid: {_tags_err[0]}", kind="tags-config",
+                     reason=_tags_err[1], step="fix the ferry block in ~/preferences.json, then restart")
+    except Exception as _e:      # the alarm failing must not do what the alarm exists to prevent
+        log.error(f"[FERRY] tags config invalid: {_tags_err} -- and raising the alarm failed: {_e!r}")
+
+
+# RAW-SIZE ALARM (ferry-tags DESIGN §8 "raw-size", ship card T40; Crossing F-2).
+# The raw body Claude Code sends -- msg_chars, pre-injection -- is the mind's
+# LOCAL history, and that history has a wall of its own that a calm-looking
+# wire can hide: Ferry may ship 500k chars while Claude Code holds 2.1M. When
+# the raw body passes ferry.tags.raw_size_alarm_chars the alarm fires with the
+# two numbers, stays raised while the cause persists (a 200 does NOT clear it:
+# the next request would carry the same history), is refreshed at most once
+# per alarm_rearm_seconds, and clears when a MAIN-chain turn comes in under the
+# limit. THE CLEARING RULE, decided at the stage-0 review (Hark, 2026-12-13):
+# the instrument reads the main chain only -- F3's rule (_is_main_request):
+# the exact /v1/messages path, no x-claude-code-agent-id, the session's largest
+# tool set, streaming. Side calls (titles, post-turn calls: 0 tools, 1-2
+# messages), subagents and /v1/messages/count_tokens probes neither raise nor
+# clear it. Before this gate ANY request under the limit cleared the slot, and
+# Claude Code issues a side call around every main turn, so the alarm flickered
+# raw-size -> clear -> raw-size once per turn: the rearm limiter was dead (held
+# was False at every main turn), /health.alarm read null most of the wall-clock
+# time, and with a thrash lockout in force the single slot ping-ponged
+# raw-size <-> thrash, two rows per turn (stage-0 review finding 1; Builder B's
+# NOTE-raw-size-flicker). A stage-0 instrument: independent of tags.enabled,
+# fires with tags off, and NEVER touches the forwarded body (T1). Config crosses the env as the "tags"
+# block serialised by hooks/ferry_config.py (FERRY_TAGS_JSON), validated there;
+# an unusable value here falls back to the default rather than break a mind.
+# raw_size_alarm_chars defaults to None = OFF. An absolute default fired on a healthy
+# mind (Forge, PR #7 review: raw 2,838,099 chars, Ferry curating the wire by design)
+# because the real guard is Claude Code's local token limit, which T41 measures per
+# version; until a steward sets the number from that measurement, no alarm.
+_TAGS_DEFAULTS = {"raw_size_alarm_chars": None,        # OFF until T41 measures the limit
+                  "alarm_rearm_seconds": 300}
+
+
+def _tags_int(block, key):
+    v = block.get(key, _TAGS_DEFAULTS[key])
+    if v is None and _TAGS_DEFAULTS[key] is None:
+        return None                                    # explicitly off
+    if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
+        log.error(f"[FERRY] tags.{key}={v!r} is not a positive whole number; "
+                  f"using the default {_TAGS_DEFAULTS[key]}")
+        return _TAGS_DEFAULTS[key]
+    return v
+
+
+try:
+    _tags_block = json.loads(os.environ.get("FERRY_TAGS_JSON") or "{}")
+    if not isinstance(_tags_block, dict):
+        raise ValueError("not an object")
+except ValueError as _e:
+    log.error(f"[FERRY] FERRY_TAGS_JSON unusable ({_e}); tags defaults apply")
+    _tags_block = {}
+RAW_SIZE_ALARM_CHARS = _tags_int(_tags_block, "raw_size_alarm_chars")
+ALARM_REARM_SECONDS = _tags_int(_tags_block, "alarm_rearm_seconds")
+# /health.tags reports the limit THIS proxy alarms at: one number, two readers.
+_tags["raw_size_alarm_chars"] = RAW_SIZE_ALARM_CHARS
+_raw_size_raised_at = 0.0     # monotonic time of the last raw-size row
+
+
+def _cache_read_of(usage, current):
+    """The upstream's cache_read_input_tokens as an int, else `current`.
+    A JSON null or an absent key leaves it as it was: the mark is BLANK, never
+    0, when the upstream did not say (OpenRouter sends null; T38)."""
+    v = usage.get("cache_read_input_tokens") if isinstance(usage, dict) else None
+    if isinstance(v, bool) or not isinstance(v, int):
+        return current
+    return v
+
+
+def _stage0_marks(cache_read, raw_chars):
+    """`cache_read=<n>` (blank when the upstream reported none) and
+    `raw_chars=<n>` (compressor._count_chars of the RAW messages, pre-
+    injection: the first number of the "Injecting: RAW -> wire" line). Two
+    marks on every request row; ferry-tags DESIGN §5/§11 stage 0, card T38/T40.
+    They are text in `note`: nothing on the wire changes (T1)."""
+    return [f"cache_read={'' if cache_read is None else cache_read}",
+            f"raw_chars={raw_chars}"]
+
+
+def _check_raw_size(raw_chars):
+    """Raise, refresh or clear the raw-size alarm for one request. Never
+    raises and never touches the request: an instrument, not a gate."""
+    if RAW_SIZE_ALARM_CHARS is None:
+        return                                         # instrument OFF (default until T41)
+    global _raw_size_raised_at
+    try:
+        if raw_chars > RAW_SIZE_ALARM_CHARS:
+            held = (_alarm or {}).get("kind") == "raw-size"
+            if not held or time.monotonic() - _raw_size_raised_at >= ALARM_REARM_SECONDS:
+                _raise_alarm("raw-size", kind="raw-size", raw_chars=raw_chars,
+                             limit=RAW_SIZE_ALARM_CHARS)
+                _raw_size_raised_at = time.monotonic()
+        elif (_alarm or {}).get("kind") == "raw-size":
+            _clear_alarm()
+    except Exception as e:
+        log.error(f"[FERRY] raw-size check failed: {e}")
 # F3: the largest tool set seen per session. The main loop carries the full set;
 # side calls (titles, post-turn calls) carry fewer or none (measured on Crossing,
 # 2026-11-29: main 187 tools streaming; side 0 tools, not streaming). A subagent
@@ -1004,6 +1120,20 @@ if _metrics and store.compressions:
     # token curve continues rather than starting over.
     _metrics.row("restart", note=f"restored {len(store.compressions)} "
                                  f"compression(s) from {_persist_path}")
+
+
+def _is_main_request(path, agent_id, n_tools, streaming, session_id):
+    """F3's main/side rule, READ-ONLY, for the stage-0 instruments (T40).
+
+    True for a request on the exact /v1/messages path (never count_tokens),
+    with no x-claude-code-agent-id (never a subagent), carrying at least the
+    largest tool set this session has shown so far, and streaming. Reads
+    _session_tools without updating it -- classify_stream records the set
+    AFTER a 200, on the metrics path, and this must change nothing there.
+    Same known limit as F3: a main loop that carries no tools reads as side."""
+    if agent_id or not _is_turn_path(path):
+        return False
+    return bool(n_tools) and n_tools >= _session_tools.get(session_id, 0) and bool(streaming)
 
 
 # ---------------------------------------------------------------------------
@@ -1462,11 +1592,18 @@ class ProxyHandler(BaseHTTPRequestHandler):
             "active_compressions": active,
             "curation_locked_out": _convergence["locked_out"],
             "alarm": _alarm,
+            # T40: the raw-size limit this proxy alarms at (default-unmeasured
+            # until T41 writes a finding file). The alarm itself is "alarm".
+            "raw_size_alarm_chars": RAW_SIZE_ALARM_CHARS,
             # Whose proxy is this? (Hark/Lupo, 2026-12-13: /health could not be
             # tied to a mind.) Identity only -- paths and an opaque id, no content.
             "data_dir": _ferry_data if _ferry_curation else None,
             "last_session": _last_session,
             "lockout_note": _convergence.get("lockout_note"),
+            # Ferry tags (design §9/§11 stage 0; card T29 scaffold): state
+            # absent | off | scaffold | config-error, the kill-switch path this
+            # proxy would check, the raw-size alarm limit. Read at import.
+            "tags": _tags,
         }
         body = json.dumps(data).encode()
         self.send_response(200)
@@ -1510,6 +1647,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
             global _last_session
             _last_session = {"id": session_id,
                              "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+
+        # T40: the raw-size instrument reads the MAIN chain only. A side call,
+        # a subagent or a count_tokens probe carries a different history and
+        # must neither raise nor clear the slot (see _check_raw_size).
+        if _is_main_request(self.path, self.headers.get("x-claude-code-agent-id") or "",
+                            len(payload.get("tools") or []), is_streaming, session_id):
+            _check_raw_size(msg_chars)      # an instrument on the RAW size; changes nothing
 
         log.info(
             f"[MSG] model={model} stream={is_streaming} "
@@ -1765,10 +1909,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     _raise_alarm(f"upstream {resp.status} TWICE: once raw, once curated -- needs a human",
                                  messages=len(messages), retried_messages=len(retry),
                                  chars=msg_chars, tokens=est)
-                elif resp.status == 200 and (_alarm or {}).get("kind") != "thrash":
+                elif resp.status == 200 and (_alarm or {}).get("kind") not in _PERSISTENT_ALARMS:
                     _clear_alarm()
-            elif (resp.status == 200 and _alarm is not None and _alarm.get("kind") != "thrash"
-                  and _is_turn_path(self.path)):
+            elif (resp.status == 200 and _alarm is not None
+                  and _alarm.get("kind") not in _PERSISTENT_ALARMS and _is_turn_path(self.path)):
                 _clear_alarm()
 
             self.send_response(resp.status)
@@ -1792,6 +1936,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             buffer = b""
             total_bytes = 0
             total_input = 0
+            cache_read = None       # upstream cache_read_input_tokens; None = not reported (T38: blank, not 0)
             while True:
                 chunk = resp.read(8192)
                 if not chunk:
@@ -1839,6 +1984,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                             if tokens > 0:
                                 total_input = tokens
                                 log.info(f"[MSG] Input tokens from message_start: {total_input:,}")
+                            cache_read = _cache_read_of(usage, cache_read)
 
                         # Proxy/converter: usage in message_delta.usage (e.g. CodeGate)
                         elif evt_type == "message_delta":
@@ -1847,6 +1993,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                             if tokens > 0 and tokens > total_input:
                                 total_input = tokens
                                 log.info(f"[MSG] Input tokens from message_delta: {total_input:,}")
+                            cache_read = _cache_read_of(usage, cache_read)
 
                     if total_input == 0:
                         sse_lines = [l for l in text.split("\n") if l.startswith("data: ")]
@@ -1867,6 +2014,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     )
                     if total_input > 0:
                         log.info(f"[MSG] Input tokens from response: {total_input:,}")
+                    cache_read = _cache_read_of(usage, cache_read)
                 except Exception as e:
                     log.warning(f"[MSG] Failed to parse response for tokens: {e}")
 
@@ -1936,6 +2084,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     marks.append("off")
                 if locals().get("_gen_id"):
                     marks.append(f"gen={_gen_id}")
+                # Stage 0 of ferry-tags (card T38 marks, T40): the two numbers
+                # every request row carries from now on. Appended, so every
+                # reader that splits the note on "," keeps working.
+                marks.extend(_stage0_marks(locals().get("cache_read"), msg_chars))
                 # A REJECTED REQUEST IS NOT A TURN. On 2026-08-25 three
                 # instances hit an OpenRouter free-tier wall five seconds
                 # after waking and spent FOURTEEN HOURS in exponential
