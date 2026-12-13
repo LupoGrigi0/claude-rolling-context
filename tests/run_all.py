@@ -96,8 +96,10 @@ def run(path):
     out = r.stdout + "\n" + r.stderr
     lines = out.splitlines()
     skip = next((l.split("SKIP(env):", 1)[1].strip() for l in lines if "SKIP(env):" in l), None)
+    partial = None
     if skip is not None and path.name in ENV_BOUND_PARTIAL:
-        skip = None        # granted partial skip: fall through and count its checks
+        partial = skip     # granted partial skip: count its checks, but SAY so (Forge)
+        skip = None
     if skip is not None:
         if path.name in ENV_BOUND:
             return ("SKIP", 0, 0, f"env-bound: {skip}")
@@ -140,6 +142,9 @@ def run(path):
     if p == 0 and path.name not in ZERO_CHECK_ALLOWED:
         return ("NO-VERDICT", 0, 0,
                 "exit 0 but ZERO checks executed -- not on the allow-list")
+    if partial is not None:
+        return ("GREEN" if not f else "FAIL", p, f,
+                f"PARTIAL: {ENV_BOUND_PARTIAL[path.name]} ({partial})")
     return ("GREEN", p, f, "")
 
 def main(argv):
@@ -152,11 +157,14 @@ def main(argv):
     tot_p = tot_f = 0
     bad = []
     skipped = []
+    partials = []
     for f in files:
         v, p, fl, detail = run(f)
         tot_p += p; tot_f += fl
         if v == "SKIP":
             skipped.append((f.name, detail))
+        elif detail.startswith("PARTIAL:"):
+            partials.append((f.name, detail))
         elif v != "GREEN":
             bad.append((f.name, v, detail))
         print(f"  {v:<10} {f.name:<42} {p} passed, {fl} failed"
@@ -166,11 +174,13 @@ def main(argv):
     green = len(files) - len(bad) - len(skipped)
     # Report the alarming numerator over the measured denominator, and NEVER hide the
     # skips inside the green count -- that is how an all-skipped suite reads as healthy.
-    print(f"SUITES: {green} green, {len(skipped)} env-skipped, {len(bad)} NOT green "
-          f"— of {len(files)} total")
+    print(f"SUITES: {green} green ({len(partials)} of them partial), {len(skipped)} env-skipped, "
+          f"{len(bad)} NOT green — of {len(files)} total")
     print(f"CHECKS: {tot_f} failed of {tot_p + tot_f} executed")
     for name, detail in skipped:
         print(f"  SKIPPED (allow-listed): {name} — {detail}")
+    for name, detail in partials:
+        print(f"  PARTIAL (allow-listed, rest UNMEASURED): {name} — {detail}")
     for name, v, detail in bad:
         print(f"  NOT GREEN: {name} [{v}] {detail}")
     return 1 if bad else 0
