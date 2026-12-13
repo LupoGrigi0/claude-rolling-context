@@ -45,7 +45,7 @@ env.update(home_env(home), CLAUDE_CONFIG_DIR=str(home / ".claude"))
 
 
 def prefs(block):
-    (home / "preferences.json").write_text(json.dumps({"ferry": {"port": 5799, **block}}))
+    (home / "preferences.json").write_text(json.dumps({"ferry": {"port": 15799, **block}}))
 
 
 def conf_env():
@@ -130,7 +130,7 @@ up = ThreadingHTTPServer(("127.0.0.1", 0), Up)
 threading.Thread(target=up.serve_forever, daemon=True).start()
 pport = 0
 import socket  # noqa: E402
-for p in range(5700, 5800):
+for p in range(15700, 15800):
     s = socket.socket()
     try:
         s.bind(("127.0.0.1", p)); pport = p; break
@@ -167,6 +167,26 @@ try:
     auth, xkey = seen[-1] if seen else (None, None)
     check("upstream receives Ferry's key from the FILE, overriding the mind's dummy",
           auth == "Bearer sk-or-test-KEY-123" and xkey == "sk-or-test-KEY-123", (auth, xkey))
+    # A rotating token's refresher can leave the file empty for a moment: Ferry
+    # must NEVER fall back to the caller's credentials (2026-12-13).
+    n_before = len(seen)
+    key.write_text("")
+    c = http.client.HTTPConnection("127.0.0.1", pport, timeout=10)
+    c.request("GET", "/v1/models", headers={"x-api-key": "the-MINDS-dummy"})
+    r = c.getresponse(); rb = r.read(); c.close()
+    check("key file emptied at runtime: request refused with 502, upstream NOT contacted",
+          r.status == 502 and len(seen) == n_before, (r.status, len(seen) - n_before))
+    check("...the mind's dummy key never reached upstream",
+          all(x != "the-MINDS-dummy" for pair in seen for x in pair if x))
+    c = http.client.HTTPConnection("127.0.0.1", pport, timeout=10)
+    c.request("GET", "/health"); h = json.loads(c.getresponse().read()); c.close()
+    check("...and /health carries a key-file alarm", (h.get("alarm") or {}).get("kind") == "key-file", h.get("alarm"))
+    key.write_text("sk-or-test-KEY-456\n")
+    c = http.client.HTTPConnection("127.0.0.1", pport, timeout=10)
+    c.request("GET", "/v1/models", headers={"x-api-key": "the-MINDS-dummy"})
+    c.getresponse().read(); c.close()
+    check("a refreshed key is picked up on the very next request (rotation works)",
+          seen and seen[-1][1] == "sk-or-test-KEY-456", seen[-1] if seen else None)
 finally:
     proc.terminate()
     try:
@@ -179,21 +199,21 @@ finally:
 prefs({"upstream": "https://openrouter.ai/api", "upstream_key_file": "~/.secrets/openrouter-key.txt",
        "data_dir": str(root / "wd-data")})
 S = home / ".claude" / "settings.json"
-S.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:5799",
-                                 "ROLLING_CONTEXT_WROTE_BASE_URL": "http://127.0.0.1:5799"}}))
+S.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:15799",
+                                 "ROLLING_CONTEXT_WROTE_BASE_URL": "http://127.0.0.1:15799"}}))
 w = subprocess.run([sys.executable, str(REPO / "hooks" / "ferry_config.py"), "withdraw"],
                    env=env, capture_output=True, text=True)
 sj = json.loads(S.read_text())["env"]
 check("key-file mind: withdraw does NOT point it at OpenRouter with its dummy key",
-      sj.get("ANTHROPIC_BASE_URL") == "http://127.0.0.1:5799", sj)
+      sj.get("ANTHROPIC_BASE_URL") == "http://127.0.0.1:15799", sj)
 check("...and SAYS DEAF, not 'direct'", "DEAF" in w.stdout and "direct" not in w.stdout.split("CANNOT go direct")[0],
       w.stdout)
 st = root / "wd-data" / "status.json"
 check("...and raises the alarm in status.json", st.exists() and "DEAF" in json.loads(st.read_text())["alarm"],
       st.read_text() if st.exists() else "absent")
 prefs({"upstream": "https://openrouter.ai/api"})
-S.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:5799",
-                                 "ROLLING_CONTEXT_WROTE_BASE_URL": "http://127.0.0.1:5799"}}))
+S.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:15799",
+                                 "ROLLING_CONTEXT_WROTE_BASE_URL": "http://127.0.0.1:15799"}}))
 subprocess.run([sys.executable, str(REPO / "hooks" / "ferry_config.py"), "withdraw"], env=env, capture_output=True)
 check("control: a mind WITHOUT a key file still withdraws to its declared upstream",
       json.loads(S.read_text())["env"].get("ANTHROPIC_BASE_URL") == "https://openrouter.ai/api")
@@ -204,14 +224,14 @@ kd = home / ".secrets" / "drill.txt"
 kd.write_text("")
 prefs({"upstream": "https://openrouter.ai/api", "upstream_key_file": "~/.secrets/drill.txt",
        "data_dir": str(root / "wd2-data")})
-S.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:5799",
-                                 "ROLLING_CONTEXT_WROTE_BASE_URL": "http://127.0.0.1:5799"}}))
+S.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:15799",
+                                 "ROLLING_CONTEXT_WROTE_BASE_URL": "http://127.0.0.1:15799"}}))
 r = subprocess.run(["bash", str(REPO / "bin" / "ferry-restart")], env=env, capture_output=True, text=True, timeout=60)
 check("key file emptied after install: ferry-restart exits 5 DEAF (not 1 'withdrawn')",
       r.returncode == 5 and "DEAF" in r.stderr, (r.returncode, r.stderr[-200:]))
 check("...with the config reason in the message", "EMPTY" in r.stderr, r.stderr[-200:])
 check("...route still on Ferry, never OpenRouter + dummy",
-      json.loads(S.read_text())["env"].get("ANTHROPIC_BASE_URL") == "http://127.0.0.1:5799")
+      json.loads(S.read_text())["env"].get("ANTHROPIC_BASE_URL") == "http://127.0.0.1:15799")
 st2 = root / "wd2-data" / "status.json"
 check("...DEAF alarm in status.json", st2.exists() and "DEAF" in json.loads(st2.read_text())["alarm"])
 

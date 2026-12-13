@@ -54,7 +54,7 @@ env.update(CLAUDE_CONFIG_DIR=str(cfg))
 USER_S = cfg / "settings.json"
 PROJ_S = proj / "settings.local.json"
 PREFS = home / "preferences.json"
-PORT = 5799
+PORT = 15799
 
 
 def conf(*args):
@@ -196,7 +196,7 @@ check("default scope: helper in the user file still refuses", code != 0, out)
 print("=== install with \"settings\" MOVES Ferry's stale entries out of the USER file ===")
 # A mind installed before "settings" existed: Ferry's route, marker and hook are in the
 # USER file, beside entries that are not Ferry's.
-OLD = "http://127.0.0.1:5701"
+OLD = "http://127.0.0.1:15701"
 OTHER_HOOK = {"type": "command", "command": "echo another-hook"}
 FERRY_HOOK = {"type": "command",
               "command": 'powershell -File "C:/x/claude-rolling-context/hooks/start-proxy.ps1"'}

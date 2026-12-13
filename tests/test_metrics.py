@@ -32,7 +32,7 @@ sys.path.insert(0, str(REPO / "proxy"))
 # of them were sitting above a genuine strike on 2026-08-28.
 # Set BEFORE the proxy modules are imported -- the handler is installed at
 # import time, so doing this afterwards would be far too late.
-os.environ.setdefault("ROLLING_CONTEXT_LOG", __import__("os").path.join(__import__("tempfile").gettempdir(), ".ferry-test-debug.log"))
+os.environ.setdefault("ROLLING_CONTEXT_LOG", __import__("_testlog").private_log())
 
 import metrics  # noqa: E402
 from metrics import (EVENTS, HEADER, HEADER_LINE, ArchiveTotals,  # noqa: E402
@@ -690,8 +690,8 @@ mock_py = live / "mock.py"
 mock_py.write_text(MOCK_SRC, encoding="utf-8")
 
 
-def free_port(lo=5600, hi=5699):
-    """Test proxies live in 5600-5699 — never near a live session's ports."""
+def free_port(lo=15600, hi=15699):
+    """Test proxies live in 15600-15699 — never near a live session's ports."""
     for port in range(lo, hi + 1):
         s = socket.socket()
         try:
@@ -701,7 +701,7 @@ def free_port(lo=5600, hi=5699):
             continue
         finally:
             s.close()
-    raise RuntimeError("no free port in 5600-5699")
+    raise RuntimeError("no free port in 15600-15699")
 
 
 def wait_port(port, timeout=25):

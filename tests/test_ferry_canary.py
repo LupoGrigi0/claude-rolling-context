@@ -68,7 +68,7 @@ for k in ("ROLLING_CONTEXT_CURATION", "FERRY_UPSTREAM_KEY", "FERRY_UPSTREAM_KEY_
           "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR"):
     os.environ.pop(k, None)
 os.environ.update(home_env(home))
-os.environ.update(FERRY_DATA=data, ROLLING_CONTEXT_PORT="5799",
+os.environ.update(FERRY_DATA=data, ROLLING_CONTEXT_PORT="15799",
                   ROLLING_CONTEXT_UPSTREAM=f"http://127.0.0.1:{stub_port}",
                   ROLLING_CONTEXT_LOG=os.path.join(work, "debug.log"))
 

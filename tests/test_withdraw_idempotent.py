@@ -33,8 +33,8 @@ def check(desc, cond, ctx=None):
 root = Path(tempfile.mkdtemp(prefix="ferry-wd2-"))
 home, cfg = root / "home", root / "cfg"
 home.mkdir(); cfg.mkdir()
-(home / "preferences.json").write_text(json.dumps({"ferry": {"port": 5799}}))
-ours = "http://127.0.0.1:5799"
+(home / "preferences.json").write_text(json.dumps({"ferry": {"port": 15799}}))
+ours = "http://127.0.0.1:15799"
 S = cfg / "settings.json"
 S.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": ours, "ROLLING_CONTEXT_WROTE_BASE_URL": ours}}))
 env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}

@@ -15,6 +15,7 @@ Two halves, no framework needed:
 
   python tests/test_custom_endpoint.py
 """
+_COUNT = {"passed": 0, "failed": 0}   # for run_all's "N passed, M failed" verdict
 import json
 import os
 import shutil
@@ -30,7 +31,7 @@ import os as _os_log_guard
 # installs a FileHandler on ~/.claude/rolling-context-debug.log, so every
 # test run appended THRASH WARNINGS to the file a real incident is
 # diagnosed from. Six of them were sitting above a genuine strike.
-_os_log_guard.environ.setdefault("ROLLING_CONTEXT_LOG", __import__("os").path.join(__import__("tempfile").gettempdir(), ".ferry-test-debug.log"))
+_os_log_guard.environ.setdefault("ROLLING_CONTEXT_LOG", __import__("_testlog").private_log())
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROXY = os.path.join(HERE, "..", "proxy")
@@ -129,6 +130,7 @@ def resolution_cases(root):
         got = json.loads(out.stdout.strip().splitlines()[-1])
         bad = {k: (v, got[k]) for k, v in want.items() if got[k] != v}
         print(("  PASS  " if not bad else "  FAIL  ") + name)
+        _COUNT["failed" if bad else "passed"] += 1
         for k, (want_v, got_v) in bad.items():
             print(f"          {k}: want {want_v!r}, got {got_v!r}")
         failures += bool(bad)
@@ -205,6 +207,7 @@ def live_case(root, strict):
     print(f"  {label}")
     for name, ok in checks:
         print(("    PASS  " if ok else "    FAIL  ") + name)
+        _COUNT["passed" if ok else "failed"] += 1
     if sent is not None:
         print(f"          ({sent:,} chars sent vs {local_chars:,} held locally)")
     return sum(1 for _, ok in checks if not ok)
@@ -224,8 +227,10 @@ def main():
     print()
     if failures:
         print(f"FAILED ({failures})")
+        print(f"\n{_COUNT['passed']} passed, {_COUNT['failed']} failed")
         sys.exit(1)
     print("ALL TESTS PASSED")
+    print(f"\n{_COUNT['passed']} passed, {_COUNT['failed']} failed")
 
 
 if __name__ == "__main__":

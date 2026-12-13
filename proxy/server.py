@@ -1173,34 +1173,59 @@ def _strip_for_non_anthropic(payload, model):
     return "; ".join(removed)
 
 
-def _upstream_key():
+class KeyFileUnavailable(Exception):
+    """A configured upstream key file gave no key. Never fall back to the
+    caller's credentials: that sends the mind's dummy key and earns a 401
+    nobody can explain (Crossing/Hark, 2026-12-13: a rotating OAuth token's
+    refresher can leave the file empty for a moment)."""
+
+
+def _upstream_key(alarm=True):
     """The proxy's OWN upstream credential, if it was given one.
 
     FERRY_UPSTREAM_KEY_FILE is preferred over FERRY_UPSTREAM_KEY: an env var
     is visible in /proc/<pid>/environ to the process owner and leaks into
     shell history and crash dumps; a 0600 file does not.
+
+    The file is re-read on EVERY request, so a refresher can rotate it. If it
+    is configured but empty or unreadable, retry briefly (a non-atomic writer
+    leaves a short window), then raise KeyFileUnavailable -- never fall back.
     """
     path = os.environ.get("FERRY_UPSTREAM_KEY_FILE", "")
     if path:
-        try:
-            with open(path, encoding="utf-8") as f:
-                key = _key_from_file_text(f.read())
-            if key:
-                return key
-            log.warning("[FERRY] FERRY_UPSTREAM_KEY_FILE is empty; "
-                        "falling back to the caller's own credentials")
-        except OSError as e:
-            # Fail LOUD. Silently falling back would send the caller's dummy
-            # key upstream and produce a 401 nobody can explain.
-            log.error(f"[FERRY] cannot read FERRY_UPSTREAM_KEY_FILE ({e}); "
-                      f"caller credentials will be used instead")
+        why = "empty"
+        for attempt in range(3):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    key = _key_from_file_text(f.read())
+                if key:
+                    return key
+                why = "empty"
+            except OSError as e:
+                why = f"unreadable ({type(e).__name__})"
+            if attempt < 2:
+                time.sleep(0.03)
+        msg = (f"Ferry's upstream key file is {why}: {path} -- refusing to send "
+               f"the caller's credentials instead")
+        log.error(f"[FERRY] {msg}")
+        if alarm:
+            _raise_alarm("upstream key file " + why + " -- requests refused until it is fixed",
+                         kind="key-file", path=path)
+        raise KeyFileUnavailable(msg)
     return os.environ.get("FERRY_UPSTREAM_KEY", "").strip() or None
 
 
 # A NAMED key file that cannot be used is a refusal to start, not a fallback:
 # falling through would send the caller's own credentials (or none) upstream
 # (Lupo's requirement for OpenRouter minds, via Cairn, 2026-12-09).
-if os.environ.get("FERRY_UPSTREAM_KEY_FILE") and not _upstream_key():
+def _startup_key_ok():
+    try:
+        return bool(_upstream_key(alarm=False))
+    except KeyFileUnavailable:
+        return False
+
+
+if os.environ.get("FERRY_UPSTREAM_KEY_FILE") and not _startup_key_ok():
     log.error("[FERRY] FERRY_UPSTREAM_KEY_FILE is set but gives no key -- refusing to start")
     sys.exit(2)
 
@@ -1439,30 +1464,57 @@ class ProxyHandler(BaseHTTPRequestHandler):
         elif normalized_path == "/lean/status":
             self._handle_lean_status()
         else:
-            self._proxy_raw("GET")
+            try:
+                self._proxy_raw("GET")
+            except KeyFileUnavailable as e:
+                self._key_unavailable(e)
+
+    def _key_unavailable(self, e):
+        body = json.dumps({"type": "error", "error": {"type": "api_error",
+                                                      "message": str(e)}}).encode()
+        self.send_response(502)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_POST(self):
         log.info(f"[REQ] POST {self.path}")
-        if self.path.startswith("/v1/messages"):
-            self._handle_messages()
-        else:
-            self._proxy_raw("POST")
+        try:
+            if self.path.startswith("/v1/messages"):
+                self._handle_messages()
+            else:
+                self._proxy_raw("POST")
+        except KeyFileUnavailable as e:
+            self._key_unavailable(e)
 
     def do_PUT(self):
         log.info(f"[REQ] PUT {self.path}")
-        self._proxy_raw("PUT")
+        try:
+            self._proxy_raw("PUT")
+        except KeyFileUnavailable as e:
+            self._key_unavailable(e)
 
     def do_DELETE(self):
         log.info(f"[REQ] DELETE {self.path}")
-        self._proxy_raw("DELETE")
+        try:
+            self._proxy_raw("DELETE")
+        except KeyFileUnavailable as e:
+            self._key_unavailable(e)
 
     def do_PATCH(self):
         log.info(f"[REQ] PATCH {self.path}")
-        self._proxy_raw("PATCH")
+        try:
+            self._proxy_raw("PATCH")
+        except KeyFileUnavailable as e:
+            self._key_unavailable(e)
 
     def do_OPTIONS(self):
         log.info(f"[REQ] OPTIONS {self.path}")
-        self._proxy_raw("OPTIONS")
+        try:
+            self._proxy_raw("OPTIONS")
+        except KeyFileUnavailable as e:
+            self._key_unavailable(e)
 
     def _handle_debug_compressions(self):
         entries = []
@@ -2161,6 +2213,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 _note_gate(f"skipped: only {len(current_messages)} messages (min 6)",
                            total_input, model=model, window=_window)
 
+        except KeyFileUnavailable:
+            raise                 # answered by do_POST: 502 + alarm, never caller creds
         except Exception as e:
             log.error(f"[MSG] Upstream error: {e}", exc_info=True)
             if _metrics:

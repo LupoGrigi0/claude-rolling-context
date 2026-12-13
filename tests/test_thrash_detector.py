@@ -24,7 +24,7 @@ os.environ.setdefault("ROLLING_CONTEXT_HOME", __import__("os").path.join(__impor
 # Keep the suite OUT of the production debug log. Importing server.py
 # installs a FileHandler; without this every test run appended THRASH
 # WARNINGS to the log a real incident would be diagnosed from.
-os.environ.setdefault("ROLLING_CONTEXT_LOG", __import__("os").path.join(__import__("tempfile").gettempdir(), ".ferry-test-debug.log"))
+os.environ.setdefault("ROLLING_CONTEXT_LOG", __import__("_testlog").private_log())
 
 # server.py imports its siblings by bare name (`import endpoints`), so the
 # proxy dir has to be on the path before it is executed.

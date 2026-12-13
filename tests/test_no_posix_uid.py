@@ -34,7 +34,7 @@ open(os.path.join(data, "metrics.csv"), "w").close()  # pre-existing data: the w
 os.makedirs(os.path.join(work, ".claude"))
 os.environ.update(home_env(work))
 os.environ.update(FERRY_DATA=data, ROLLING_CONTEXT_CURATION="ferry",
-                  ROLLING_CONTEXT_PORT="5799", ROLLING_CONTEXT_LOG=os.path.join(work, "debug.log"))
+                  ROLLING_CONTEXT_PORT="15799", ROLLING_CONTEXT_LOG=os.path.join(work, "debug.log"))
 # On POSIX, SIMULATE Windows by removing getuid. On a Python that genuinely has no
 # getuid (Windows) there is nothing to remove -- the import below IS the real case,
 # measured directly; reaching for os.getuid here used to crash the suite before it

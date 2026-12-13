@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """bin/ferry-restart bounces THIS mind's proxy without landing the mind.
 
-Temp HOME + a stub upstream on an OS-chosen port; Ferry's port from 5700-5799.
+Temp HOME + a stub upstream on an OS-chosen port; Ferry's port from 15700-15799 (5600-5799 belong to minds and fixtures).
 Never a house port, never the real API. Stops only PIDs this test saw start.
 
   1. nothing running        -> starts one, canary passes, exit 0
@@ -46,7 +46,7 @@ def check(desc, cond, ctx=None):
 
 
 def free_test_port():
-    for p in range(5700, 5800):
+    for p in range(15700, 15800):
         s = socket.socket()
         try:
             s.bind(("127.0.0.1", p))
@@ -55,7 +55,7 @@ def free_test_port():
             continue
         finally:
             s.close()
-    raise SystemExit("no free port in 5700-5799")
+    raise SystemExit("no free port in 15700-15799")
 
 
 class Stub(BaseHTTPRequestHandler):

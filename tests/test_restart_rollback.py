@@ -3,7 +3,7 @@
 
 A throwaway clone of this repo gets a GOOD commit and then a BAD one whose
 proxy dies at import (the Windows os.getuid shape, 2026-11-26). Stub upstream
-on an OS port; Ferry's port from 5700-5799. Stops only PIDs it saw start.
+on an OS port; Ferry's port from 15700-15799 (5600-5799 belong to minds and fixtures). Stops only PIDs it saw start.
 
   1. good code             -> exit 0, last-good-commit recorded
   2. bad code, good known  -> exit 3: ROLLED BACK, the GOOD commit serving
@@ -45,7 +45,7 @@ def check(desc, cond, ctx=None):
 
 
 def free_test_port():
-    for p in range(5700, 5800):
+    for p in range(15700, 15800):
         s = socket.socket()
         try:
             s.bind(("127.0.0.1", p))
@@ -54,7 +54,7 @@ def free_test_port():
             continue
         finally:
             s.close()
-    raise SystemExit("no free port in 5700-5799")
+    raise SystemExit("no free port in 15700-15799")
 
 
 class Stub(BaseHTTPRequestHandler):

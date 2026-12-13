@@ -53,7 +53,7 @@ open(os.path.join(work, "debug.log"), "w").close()   # a pre-existing log...
 os.chmod(os.path.join(work, "debug.log"), 0o664)      # ...left world-readable
 os.environ.update(home_env(work))
 os.environ.update(FERRY_DATA=data, ROLLING_CONTEXT_CURATION="ferry",
-                  ROLLING_CONTEXT_PORT="5799", ROLLING_CONTEXT_UPSTREAM="http://127.0.0.1:9",
+                  ROLLING_CONTEXT_PORT="15799", ROLLING_CONTEXT_UPSTREAM="http://127.0.0.1:9",
                   ROLLING_CONTEXT_LOG=os.path.join(work, "debug.log"))
 os.environ.pop("FERRY_DEBUG_ENDPOINTS", None)
 sys.path.insert(0, str(REPO / "proxy"))

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tools/ferry-watchdog: the outside actor repairs and ALERTS; when healthy it is silent.
 
-Temp HOME, stub upstream, Ferry port 5700-5799, a fake `hacs` that records
+Temp HOME, stub upstream, Ferry port 15700-15799, a fake `hacs` that records
 alerts instead of sending them. Stops only PIDs it saw.
 """
 import json
@@ -59,7 +59,7 @@ class Stub(BaseHTTPRequestHandler):
 
 
 def free_port():
-    for p in range(5700, 5800):
+    for p in range(15700, 15800):
         s = socket.socket()
         try:
             s.bind(("127.0.0.1", p))
