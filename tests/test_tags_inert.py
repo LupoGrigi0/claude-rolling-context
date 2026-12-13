@@ -29,9 +29,13 @@ clean (`git status --porcelain` empty) and every proxy/*.py in it hashes to the 
 at 2091138 (`git hash-object` == `git rev-parse 2091138:proxy/<f>`), not just HEAD.
 
 Control (must FAIL identity): the same run with tags ENABLED and the built-in ring
-rule, once stage 1 exists. Until then the control is a planted copy of the branch
-tree run from the same path: one byte appended to the forwarded body, asserted to
-break identity -- it proves the recorder sees the bytes it compares.
+rule, once stage 1 exists. Until then the control is a PLANTED COPY of the branch
+tree run from the same path as the branch side: one byte appended at the
+`body = json.dumps(payload).encode()` forward site (so the client's payload is the
+same and only the PROXY's output differs -- a different client payload would prove
+only that sha256 differs for different inputs), plus an extra "foo=1" mark in
+_stage0_marks. Both identity checks must FAIL against the plant: the recorder sees
+the bytes it compares and the note check sees a mark that is not one of the two.
 
 Hark, 2026-12-13. Card row T1; DESIGN §11 stage 0; Crossing's F3-header method.
 Regenerate the fixtures: python3 tests/test_tags_inert.py --regen
@@ -289,14 +293,31 @@ try:
     check("every branch request row's note, marks stripped, EQUALS master's note (nothing else in the row changed)",
           not note_bad, note_bad[:2])
 
-    # ---- control: the recorder must SEE a one-byte difference -----------------------------------
+    # ---- control: a PLANTED proxy-side change must break both identities ------------------------
     BODIES.clear()
+    plant = work / "plant"
+    for d in ("proxy", "hooks", "core"):
+        shutil.copytree(REPO / d, plant / d)
+    sp = plant / "proxy" / "server.py"; src = sp.read_text(encoding="utf-8")
+    body_site = "\n        body = json.dumps(payload).encode()\n"
+    marks_site = '            f"raw_chars={raw_chars}"]'
+    check("control setup: the forward-body site and the marks site each exist exactly once in server.py",
+          src.count(body_site) == 1 and src.count(marks_site) == 1, (src.count(body_site), src.count(marks_site)))
+    src = src.replace(body_site, "\n        body = json.dumps(payload).encode() + b' '  # PLANTED: one byte the client never sent\n")
+    src = src.replace(marks_site, '            f"raw_chars={raw_chars}", "foo=1"]  # PLANTED: a third mark')
+    sp.write_text(src, encoding="utf-8")
     payload = {"model": "claude-opus-5-5", "max_tokens": 16, "stream": True, "tools": TOOLS,
                "system": [{"type": "text", "text": "sys"}], "messages": FIX["slab_1200"][-1:]}
-    install(master_src); pm, PM, _ = start("master2"); send(PM, "master", payload); pm.terminate(); pm.wait(timeout=10)
-    install(REPO); pb, PB, _ = start("branch2"); send(PB, "branch", {**payload, "metadata": {"user_id": "x"}}); pb.terminate(); pb.wait(timeout=10)
-    check("CONTROL: a one-byte payload difference breaks identity (recorder sees bytes)",
-          BODIES.get("master") and BODIES.get("branch") and BODIES["master"][0][0] != BODIES["branch"][0][0])
+    install(master_src); pm, PM, d2m = start("master-control"); send(PM, "master", payload); wait_for(d2m, "request", 1, 15); pm.terminate(); pm.wait(timeout=10)
+    install(plant);      pp, PP, d2p = start("plant-control");  send(PP, "plant", payload);  wait_for(d2p, "request", 1, 15); pp.terminate(); pp.wait(timeout=10)
+    bm, bp = BODIES.get("master", []), BODIES.get("plant", [])
+    check("CONTROL: the same client payload through the planted proxy reaches the upstream with a different sha256 "
+          "(the body identity check FAILS against a one-byte proxy-side change)",
+          len(bm) == len(bp) == 1 and bm[0][0] != bp[0][0], (bm, bp))
+    rmc, rpc = rows(d2m), rows(d2p)
+    check("CONTROL: the planted third mark makes the note check FAIL (marks segment not found, or remainder != master's)",
+          len(rmc) == len(rpc) == 1 and (not MARKS_RE.search(rpc[0]["note"]) or strip_marks(rpc[0]["note"]) != rmc[0]["note"]),
+          (rmc and rmc[0]["note"], rpc and rpc[0]["note"]))
 finally:
     teardown()
 check("teardown: every proxy this suite started has exited", all(p.poll() is not None for p in PROCS), [p.poll() for p in PROCS])
