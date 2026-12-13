@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""T40, the raw-size alarm (ferry-tags DESIGN §8 "raw-size"; Crossing F-2).
+
+The raw body Claude Code sends is the mind's LOCAL history, and that history has
+a wall of its own. Ferry's wire can look calm (500k chars after curation) while
+Claude Code holds 2.1M, so the proxy alarms on the RAW size: status.json
+ok:false, /health.alarm kind raw-size, one alarm row -- persistent while the
+cause holds (a 200 does not clear it), refreshed at most once per rearm window,
+cleared by a request under the limit. A stage-0 instrument: it fires with tags
+off and NEVER changes the forwarded body (T1).
+
+Run: python3 tests/test_raw_size_alarm.py
+"""
+import csv
+import hashlib
+import http.client
+import importlib.util
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _isolate import home_env  # noqa: E402
+
+passed = failed = 0
+
+
+def check(desc, cond, ctx=None):
+    global passed, failed
+    if cond:
+        passed += 1
+        print(f"  ok   {desc}")
+    else:
+        failed += 1
+        print(f"  FAIL {desc}" + (f"  ({ctx})" if ctx else ""))
+
+
+# --- 1. the config carrier: hooks/ferry_config.py env -----------------------
+root = Path(tempfile.mkdtemp(prefix="ferry-rawsize-"))
+home = root / "home"
+(home / ".claude").mkdir(parents=True)
+cenv = {k: v for k, v in os.environ.items()
+        if not k.startswith(("ROLLING_CONTEXT_", "FERRY_", "ANTHROPIC_")) and k != "CLAUDE_CONFIG_DIR"}
+cenv.update(home_env(home), CLAUDE_CONFIG_DIR=str(home / ".claude"))
+
+
+def prefs(block):
+    (home / "preferences.json").write_text(json.dumps({"ferry": {"port": 5799, **block}}))
+
+
+def conf_env():
+    r = subprocess.run([sys.executable, str(REPO / "hooks" / "ferry_config.py"), "env"],
+                       env=cenv, capture_output=True, text=True)
+    out = {}
+    for line in r.stdout.splitlines():
+        if line.startswith("export ") and "=" in line:
+            k, _, v = line[len("export "):].partition("=")
+            out[k] = shlex.split(v)[0] if v else ""
+    return out
+
+
+prefs({"tags": {"raw_size_alarm_chars": 2100000, "enabled": False}})
+e = conf_env()
+check("ferry.tags crosses the env as FERRY_TAGS_JSON, raw_size_alarm_chars intact, no error",
+      json.loads(e.get("FERRY_TAGS_JSON") or "{}").get("raw_size_alarm_chars") == 2100000
+      and not e.get("FERRY_CONFIG_ERROR"), e)
+for label, bad in (("zero", 0), ("negative", -5), ("a string", "2M"), ("a float", 2.5), ("a bool", True)):
+    prefs({"tags": {"raw_size_alarm_chars": bad}})
+    err = conf_env().get("FERRY_CONFIG_ERROR", "")
+    check(f"raw_size_alarm_chars {label} -> config error naming the field",
+          "raw_size_alarm_chars" in err, err)
+prefs({"tags": [1, 2]})
+check("tags that is not an object -> config error", "must be an object" in conf_env().get("FERRY_CONFIG_ERROR", ""))
+prefs({})
+e = conf_env()
+check("control: no tags block -> no error, FERRY_TAGS_JSON empty (the proxy takes the default)",
+      not e.get("FERRY_CONFIG_ERROR") and e.get("FERRY_TAGS_JSON", "") == "", e)
+
+# --- 2. the proxy, in process, in front of a stub upstream --------------------
+
+
+class Up(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    bodies = []            # sha256 of every body that reached the upstream
+
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers.get("content-length", 0)))
+        Up.bodies.append(hashlib.sha256(raw).hexdigest())
+        ev = [{"type": "message_start", "message": {"id": "m", "type": "message", "role": "assistant",
+               "model": "m", "content": [], "usage": {"input_tokens": 1000, "output_tokens": 1,
+                                                       "cache_read_input_tokens": 0}}},
+              {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 2}},
+              {"type": "message_stop"}]
+        out = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in ev).encode()
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.send_header("content-length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+    def log_message(self, *a):
+        pass
+
+
+up = ThreadingHTTPServer(("127.0.0.1", 0), Up)
+threading.Thread(target=up.serve_forever, daemon=True).start()
+work = root / "proxyhome"
+data = work / "data"
+(work / ".claude").mkdir(parents=True)
+os.environ.pop("FERRY_TAGS_JSON", None)          # no block: the DEFAULT limit must apply
+os.environ.update(home_env(work), FERRY_DATA=str(data), ROLLING_CONTEXT_CURATION="ferry",
+                  ROLLING_CONTEXT_PORT="5799", ROLLING_CONTEXT_UPSTREAM=f"http://127.0.0.1:{up.server_port}",
+                  ROLLING_CONTEXT_TRIGGER="800000", ROLLING_CONTEXT_TARGET="600000",
+                  ROLLING_CONTEXT_LOG=str(work / "debug.log"))
+sys.path.insert(0, str(REPO / "proxy"))
+spec = importlib.util.spec_from_file_location("ferry_server_rawsize", REPO / "proxy" / "server.py")
+srv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(srv)
+px = srv.ThreadedHTTPServer(("127.0.0.1", 0), srv.ProxyHandler)
+threading.Thread(target=px.serve_forever, daemon=True).start()
+
+
+def health():
+    c = http.client.HTTPConnection("127.0.0.1", px.server_address[1], timeout=10)
+    c.request("GET", "/health")
+    h = json.loads(c.getresponse().read())
+    c.close()
+    return h
+
+
+def status():
+    p = data / "status.json"
+    return json.load(open(p)) if p.exists() else None
+
+
+def alarm_rows():
+    p = data / "metrics.csv"
+    if not p.exists():
+        return []
+    return [r for r in csv.DictReader(open(p, encoding="utf-8")) if r["event"] == "alarm"]
+
+
+def body_of(n_chars, tag):
+    """A request whose RAW messages hold exactly n_chars of content (the
+    proxy's compressor._count_chars measure), as Claude Code would send it."""
+    per, msgs, left, i = 30000, [], n_chars, 0
+    while left > 0:
+        n = min(per, left)
+        role = "user" if i % 2 == 0 else "assistant"
+        msgs.append({"role": role, "content": f"{tag}-{i} " + "x" * (n - len(f"{tag}-{i} "))})
+        left -= n
+        i += 1
+    if msgs[-1]["role"] != "user":
+        msgs.append({"role": "user", "content": ""})     # a turn ends on the user; adds 0 chars
+    return json.dumps({"model": "m", "max_tokens": 5, "stream": True, "messages": msgs}).encode()
+
+
+def request_rows():
+    p = data / "metrics.csv"
+    if not p.exists():
+        return 0
+    return sum(1 for r in csv.DictReader(open(p, encoding="utf-8")) if r["event"] == "request")
+
+
+def turn(body):
+    before = request_rows()
+    c = http.client.HTTPConnection("127.0.0.1", px.server_address[1], timeout=120)
+    c.request("POST", "/v1/messages", body, {"content-type": "application/json",
+                                            "X-Claude-Code-Session-Id": "sess-rawsize"})
+    r = c.getresponse()
+    r.read()
+    c.close()
+    # The proxy's post-response bookkeeping (metrics rows) finishes AFTER the
+    # client has the last byte: poll for this turn's request row, never race it.
+    for _ in range(200):
+        if request_rows() > before:
+            break
+        time.sleep(0.05)
+    return r.status
+
+
+check("no tags block -> /health reports the DEFAULT limit, 2,000,000 chars (default-unmeasured)",
+      health().get("raw_size_alarm_chars") == 2000000, health().get("raw_size_alarm_chars"))
+check("...and the alarm slot starts empty", health().get("alarm") is None)
+
+# A. 2.1M raw chars -> the three signals
+big = body_of(2_100_000, "big")
+assert srv.compressor._count_chars(json.loads(big)["messages"]) == 2_100_000
+code = turn(big)
+check("2.1M-char raw body: the client still gets 200 (an instrument, not a gate)", code == 200, code)
+a = health().get("alarm") or {}
+check("...signal 1: /health.alarm kind raw-size with raw_chars and limit",
+      a.get("kind") == "raw-size" and a.get("raw_chars") == 2_100_000 and a.get("limit") == 2_000_000, a)
+st = status()
+check("...signal 2: status.json ok:false, kind raw-size",
+      st is not None and st.get("ok") is False and st.get("kind") == "raw-size", st)
+rows = alarm_rows()
+check("...signal 3: exactly ONE alarm row, note 'raw-size; kind=raw-size; raw_chars=2100000; limit=2000000'",
+      len(rows) == 1 and rows[0]["note"] == "raw-size; kind=raw-size; raw_chars=2100000; limit=2000000",
+      [r["note"] for r in rows])
+check("...the 200 did NOT clear it: the cause (the local history) outlives one good response",
+      (health().get("alarm") or {}).get("kind") == "raw-size")
+
+# B. the same cause again inside the rearm window -> held, no second row
+turn(body_of(2_100_000, "big2"))
+check("a second over-limit request within alarm_rearm_seconds: alarm held, still ONE row (rate-limited)",
+      (health().get("alarm") or {}).get("kind") == "raw-size" and len(alarm_rows()) == 1,
+      len(alarm_rows()))
+# ...and past the window it is refreshed (one more row), still raised
+srv._raw_size_raised_at -= srv.ALARM_REARM_SECONDS + 1
+turn(body_of(2_100_000, "big3"))
+check("...past the rearm window the cause is re-raised: a second row, alarm still up",
+      (health().get("alarm") or {}).get("kind") == "raw-size" and len(alarm_rows()) == 2, len(alarm_rows()))
+
+# C. a request under the limit clears it
+turn(body_of(1_900_000, "under"))
+check("1.9M-char request (under the limit) -> alarm cleared in /health", health().get("alarm") is None,
+      health().get("alarm"))
+st = status()
+check("...status.json ok:true, keeping the raw-size alarm as previous_alarm",
+      st and st.get("ok") is True and (st.get("previous_alarm") or {}).get("kind") == "raw-size", st)
+check("...no alarm row written for the clear (rows stay at 2)", len(alarm_rows()) == 2, len(alarm_rows()))
+
+# D. the next over-limit request re-raises at once (the slot is empty, no rate limit applies)
+turn(body_of(2_100_000, "big4"))
+check("the next over-limit request re-raises at once: alarm up, a third row",
+      (health().get("alarm") or {}).get("kind") == "raw-size" and len(alarm_rows()) == 3, len(alarm_rows()))
+turn(body_of(1_000, "small"))
+check("...and a small request clears it again", health().get("alarm") is None)
+
+# E. byte-identical forwarding: the same body with and without the alarm
+same = body_of(2_100_000, "same")
+Up.bodies.clear()
+turn(same)                                              # alarm raised
+with_alarm = Up.bodies[-1]
+check("forwarding with the alarm raised: upstream received exactly one body", len(Up.bodies) == 1)
+_real_limit = srv.RAW_SIZE_ALARM_CHARS
+srv.RAW_SIZE_ALARM_CHARS = 10 ** 12                     # the SAME body, no alarm possible
+turn(same)
+srv.RAW_SIZE_ALARM_CHARS = _real_limit
+without_alarm = Up.bodies[-1]
+check("the body forwarded is byte-identical with and without the alarm (T1: an instrument changes nothing)",
+      with_alarm == without_alarm and len(Up.bodies) == 2, (with_alarm[:12], without_alarm[:12]))
+check("...and equals the re-serialised body the client sent (nothing injected, nothing curated)",
+      with_alarm == hashlib.sha256(json.dumps(json.loads(same)).encode()).hexdigest())
+turn(body_of(1_000, "reset"))                           # back to a clean slot
+
+# F. control: the threshold check planted away -> 2.1M raises nothing.
+# This is what proves A-D measure the feature and not the harness: with the
+# check gone the positive assertions above would FAIL, and here nothing fires.
+check("control precondition: the slot is empty before the plant", health().get("alarm") is None)
+_real_check = srv._check_raw_size
+srv._check_raw_size = lambda n: None
+n_rows = len(alarm_rows())
+turn(body_of(2_100_000, "planted"))
+srv._check_raw_size = _real_check
+check("control: threshold check planted away -> NO alarm at 2.1M, no row, status still ok "
+      "(so the raw-size assertions above depend on the feature, and would FAIL without it)",
+      health().get("alarm") is None and len(alarm_rows()) == n_rows and (status() or {}).get("ok") is True,
+      (health().get("alarm"), len(alarm_rows()) - n_rows))
+
+# G. the proxy's own fallback: a configured limit is honoured; an unusable one
+# never breaks the proxy (ferry_config refuses it first; this is the second wall)
+check("an in-proxy configured limit is read from the tags block", srv._tags_int({"raw_size_alarm_chars": 7}, "raw_size_alarm_chars") == 7)
+check("...and an unusable value falls back to the default rather than crash",
+      srv._tags_int({"raw_size_alarm_chars": "2M"}, "raw_size_alarm_chars") == 2000000
+      and srv._tags_int({"raw_size_alarm_chars": True}, "raw_size_alarm_chars") == 2000000)
+
+px.shutdown()
+up.shutdown()
+print(f"\n{passed} passed, {failed} failed")
+sys.exit(1 if failed else 0)

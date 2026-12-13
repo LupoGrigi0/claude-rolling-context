@@ -862,6 +862,10 @@ DEBUG_ENDPOINTS = os.environ.get("FERRY_DEBUG_ENDPOINTS") == "1"
 # The alarm needs nothing but this mind's disk: ~/ferry-data/status.json,
 # /health "alarm", and an "alarm" metrics row -- not HACS, which may be dead.
 _alarm = None
+# Alarm kinds a 200 turn does NOT clear: their cause outlives one good response
+# and each has its own clearing rule (thrash: the lockout ends, _thrash_maybe_clear;
+# raw-size: a request under the limit, _check_raw_size).
+_PERSISTENT_ALARMS = ("thrash", "raw-size")
 _last_session = None   # the main session last seen (not subagents)
 # An alarm written while this proxy was NOT running (ferry_config's DEAF, a
 # previous process's F13) is adopted at start, so the next successful turn
@@ -931,6 +935,60 @@ def _clear_alarm():
         if was.get("kind") != "thrash" and _convergence.get("locked_out"):
             _raise_alarm("NOT CONVERGING -- curation disabled (thrash lockout)", kind="thrash",
                          floor=_convergence.get("floor_at_lockout"), target=TARGET_TOKENS)
+
+
+# RAW-SIZE ALARM (ferry-tags DESIGN §8 "raw-size", ship card T40; Crossing F-2).
+# The raw body Claude Code sends -- msg_chars, pre-injection -- is the mind's
+# LOCAL history, and that history has a wall of its own that a calm-looking
+# wire can hide: Ferry may ship 500k chars while Claude Code holds 2.1M. When
+# the raw body passes ferry.tags.raw_size_alarm_chars the alarm fires with the
+# two numbers, stays raised while the cause persists (a 200 does NOT clear it:
+# the next request would carry the same history), is refreshed at most once
+# per alarm_rearm_seconds, and clears when a request comes in under the limit.
+# A stage-0 instrument: independent of tags.enabled, fires with tags off, and
+# NEVER touches the forwarded body (T1). Config crosses the env as the "tags"
+# block serialised by hooks/ferry_config.py (FERRY_TAGS_JSON), validated there;
+# an unusable value here falls back to the default rather than break a mind.
+_TAGS_DEFAULTS = {"raw_size_alarm_chars": 2000000,     # default-unmeasured until T41
+                  "alarm_rearm_seconds": 300}
+
+
+def _tags_int(block, key):
+    v = block.get(key, _TAGS_DEFAULTS[key])
+    if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
+        log.error(f"[FERRY] tags.{key}={v!r} is not a positive whole number; "
+                  f"using the default {_TAGS_DEFAULTS[key]}")
+        return _TAGS_DEFAULTS[key]
+    return v
+
+
+try:
+    _tags_block = json.loads(os.environ.get("FERRY_TAGS_JSON") or "{}")
+    if not isinstance(_tags_block, dict):
+        raise ValueError("not an object")
+except ValueError as _e:
+    log.error(f"[FERRY] FERRY_TAGS_JSON unusable ({_e}); tags defaults apply")
+    _tags_block = {}
+RAW_SIZE_ALARM_CHARS = _tags_int(_tags_block, "raw_size_alarm_chars")
+ALARM_REARM_SECONDS = _tags_int(_tags_block, "alarm_rearm_seconds")
+_raw_size_raised_at = 0.0     # monotonic time of the last raw-size row
+
+
+def _check_raw_size(raw_chars):
+    """Raise, refresh or clear the raw-size alarm for one request. Never
+    raises and never touches the request: an instrument, not a gate."""
+    global _raw_size_raised_at
+    try:
+        if raw_chars > RAW_SIZE_ALARM_CHARS:
+            held = (_alarm or {}).get("kind") == "raw-size"
+            if not held or time.monotonic() - _raw_size_raised_at >= ALARM_REARM_SECONDS:
+                _raise_alarm("raw-size", kind="raw-size", raw_chars=raw_chars,
+                             limit=RAW_SIZE_ALARM_CHARS)
+                _raw_size_raised_at = time.monotonic()
+        elif (_alarm or {}).get("kind") == "raw-size":
+            _clear_alarm()
+    except Exception as e:
+        log.error(f"[FERRY] raw-size check failed: {e}")
 # F3: the largest tool set seen per session. The main loop carries the full set;
 # side calls (titles, post-turn calls) carry fewer or none (measured on Crossing,
 # 2026-11-29: main 187 tools streaming; side 0 tools, not streaming). A subagent
@@ -1371,6 +1429,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
             "active_compressions": active,
             "curation_locked_out": _convergence["locked_out"],
             "alarm": _alarm,
+            # T40: the raw-size limit this proxy alarms at (default-unmeasured
+            # until T41 writes a finding file). The alarm itself is "alarm".
+            "raw_size_alarm_chars": RAW_SIZE_ALARM_CHARS,
             # Whose proxy is this? (Hark/Lupo, 2026-12-13: /health could not be
             # tied to a mind.) Identity only -- paths and an opaque id, no content.
             "data_dir": _ferry_data if _ferry_curation else None,
@@ -1410,6 +1471,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # Hash all messages for content-based matching
         msg_hashes = _hash_messages(messages)
         msg_chars = compressor._count_chars(messages)
+        _check_raw_size(msg_chars)      # T40: an instrument on the RAW size; changes nothing
 
         # Claude Code sends this on every request, and a subagent inherits its
         # parent's — it gets its own transcript, not its own session. That is
@@ -1674,10 +1736,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     _raise_alarm(f"upstream {resp.status} TWICE: once raw, once curated -- needs a human",
                                  messages=len(messages), retried_messages=len(retry),
                                  chars=msg_chars, tokens=est)
-                elif resp.status == 200 and (_alarm or {}).get("kind") != "thrash":
+                elif resp.status == 200 and (_alarm or {}).get("kind") not in _PERSISTENT_ALARMS:
                     _clear_alarm()
-            elif (resp.status == 200 and _alarm is not None and _alarm.get("kind") != "thrash"
-                  and _is_turn_path(self.path)):
+            elif (resp.status == 200 and _alarm is not None
+                  and _alarm.get("kind") not in _PERSISTENT_ALARMS and _is_turn_path(self.path)):
                 _clear_alarm()
 
             self.send_response(resp.status)
