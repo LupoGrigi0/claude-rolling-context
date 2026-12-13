@@ -56,7 +56,7 @@ os.makedirs(os.path.join(work, ".claude"))
 with open(os.path.join(data, "status.json"), "w") as f:
     json.dump({"ok": False, "alarm": "DEAF: Ferry is down and this mind's upstream key lives only in Ferry",
                "at": "2026-12-10T01:34:56Z"}, f)
-os.environ.update(HOME=work, FERRY_DATA=data, ROLLING_CONTEXT_CURATION="ferry", ROLLING_CONTEXT_PORT="5799",
+os.environ.update(HOME=work, FERRY_DATA=data, ROLLING_CONTEXT_CURATION="ferry", ROLLING_CONTEXT_PORT="15799",
                   ROLLING_CONTEXT_UPSTREAM=f"http://127.0.0.1:{up.server_port}",
                   ROLLING_CONTEXT_LOG=os.path.join(work, "debug.log"))
 sys.path.insert(0, str(REPO / "proxy"))

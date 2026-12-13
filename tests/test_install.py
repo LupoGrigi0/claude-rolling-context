@@ -193,14 +193,14 @@ def health(port):
 
 # ---- S4: one source, per uid, in the home --------------------------------
 print("S4 config: preferences > built-in default, nothing else")
-b = Box(prefs=prefs(5711, data_dir="/tmp/x"),
+b = Box(prefs=prefs(15711, data_dir="/tmp/x"),
         settings={"env": {"ROLLING_CONTEXT_PORT": "5588",
                           "ROLLING_CONTEXT_UPSTREAM": "https://from-settings.example"}})
 out = b.conf("env").stdout
-check("preferences port wins over a settings.json copy", "ROLLING_CONTEXT_PORT=5711" in out, out)
-out = b.conf("env", ROLLING_CONTEXT_PORT=5713, FERRY_DATA="/tmp/env",
+check("preferences port wins over a settings.json copy", "ROLLING_CONTEXT_PORT=15711" in out, out)
+out = b.conf("env", ROLLING_CONTEXT_PORT=15713, FERRY_DATA="/tmp/env",
              ROLLING_CONTEXT_UPSTREAM="https://from-env.example").stdout
-check("the process env is NOT a config source (port)", "ROLLING_CONTEXT_PORT=5711" in out, out)
+check("the process env is NOT a config source (port)", "ROLLING_CONTEXT_PORT=15711" in out, out)
 check("...nor data_dir", "FERRY_DATA=/tmp/x" in out, out)
 check("...nor upstream; settings.json is not one either -> the default",
       "ROLLING_CONTEXT_UPSTREAM=https://api.anthropic.com" in out, out)
@@ -208,7 +208,7 @@ check("curation is always ferry (no field, no install-only default)",
       "ROLLING_CONTEXT_CURATION=ferry" in out, out)
 b.close()
 b = Box()
-out = b.conf("env", ROLLING_CONTEXT_PORT=5713).stdout
+out = b.conf("env", ROLLING_CONTEXT_PORT=15713).stdout
 check("a port ONLY in the env is still 'no port configured'",
       "no Ferry port configured" in out, out)
 check("data_dir defaults to ~/ferry-data", f"FERRY_DATA={b.home / 'ferry-data'}" in out, out)
@@ -216,7 +216,7 @@ check("data_dir defaults to ~/ferry-data", f"FERRY_DATA={b.home / 'ferry-data'}"
 out = b.conf("env").stdout
 check("malformed preferences.json is an error, not silence",
       "FERRY_CONFIG_ERROR='config unreadable" in out, out)
-(b.home / "preferences.json").write_text(json.dumps(prefs(5714, upstream="http://127.0.0.1:5714")))
+(b.home / "preferences.json").write_text(json.dumps(prefs(15714, upstream="http://127.0.0.1:15714")))
 out = b.conf("env").stdout
 check("an upstream that is Ferry's own port is refused (it would loop)",
       "own port" in out, out)
@@ -261,11 +261,11 @@ for label, settings in (
 # and the launcher's env route (point's settings value would outrank it).
 for label, settings, extra in (
         ("a key left behind after Ferry replaced the route",
-         {"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:5716",
-                  MARK: "http://127.0.0.1:5716", "ANTHROPIC_AUTH_TOKEN": "sk-or-FAKE"}}, {}),
+         {"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:15716",
+                  MARK: "http://127.0.0.1:15716", "ANTHROPIC_AUTH_TOKEN": "sk-or-FAKE"}}, {}),
         ("a launcher-env non-Anthropic ANTHROPIC_BASE_URL", {"env": {}},
          {"ANTHROPIC_BASE_URL": OR, "ANTHROPIC_AUTH_TOKEN": "sk-or-FAKE"})):
-    b = Box(prefs=prefs(5716), settings=settings)
+    b = Box(prefs=prefs(15716), settings=settings)
     out = b.conf("env", **extra).stdout
     check(f"{label}, no ferry.upstream: env reports a config error",
           "FERRY_CONFIG_ERROR=''" not in out and "upstream" in out, out)
@@ -274,24 +274,24 @@ for label, settings, extra in (
     b.close()
 
 # Controls: the guard must NOT fire on an Anthropic route or once upstream is declared.
-b = Box(prefs=prefs(5715), settings={"env": {"ANTHROPIC_BASE_URL": "https://api.anthropic.com"}})
+b = Box(prefs=prefs(15715), settings={"env": {"ANTHROPIC_BASE_URL": "https://api.anthropic.com"}})
 r = b.conf("install")
 check("control: an Anthropic base URL in settings is not refused", r.returncode == 0, r.stdout)
 b.close()
-b = Box(prefs=prefs(5715, upstream=OR), settings={"env": {"ANTHROPIC_BASE_URL": OR}})
+b = Box(prefs=prefs(15715, upstream=OR), settings={"env": {"ANTHROPIC_BASE_URL": OR}})
 r = b.conf("install")
 r2 = b.conf("point")
 env = b.settings_env()
 check("control: ferry.upstream declared -> install passes, point takes the route",
       r.returncode == 0 and r2.returncode == 0
-      and env.get("ANTHROPIC_BASE_URL") == "http://127.0.0.1:5715", (r.stdout, r2.stdout, env))
+      and env.get("ANTHROPIC_BASE_URL") == "http://127.0.0.1:15715", (r.stdout, r2.stdout, env))
 b.conf("withdraw")
 env = b.settings_env()
 check("...and withdraw puts the mind's own route (preferences upstream) back",
       env.get("ANTHROPIC_BASE_URL") == OR, env)
 b.close()
 
-b = Box(prefs=prefs(5715, upstream="https://api.anthropic.com"),
+b = Box(prefs=prefs(15715, upstream="https://api.anthropic.com"),
         settings={"apiKeyHelper": "/bin/echo k", "env": {}})
 b.conf("point")
 b.conf("unpoint")
@@ -303,7 +303,7 @@ check("upstream = Anthropic: unpoint writes the EXPLICIT Anthropic route (live),
 b.close()
 
 print("S4 settings.json carries only the base URL")
-b = Box(prefs=prefs(5712),
+b = Box(prefs=prefs(15712),
         settings={"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:5588",
                           "ROLLING_CONTEXT_PORT": "5588", "FERRY_DATA": "/old",
                           "ROLLING_CONTEXT_CURATION": "ferry",
@@ -313,15 +313,15 @@ r = b.conf("install")
 r = b.conf("point") if r.returncode == 0 else r
 env = b.settings_env()
 check("legacy 5588 install moves to the declared port, no self-chain",
-      r.returncode == 0 and env.get("ANTHROPIC_BASE_URL") == "http://127.0.0.1:5712",
+      r.returncode == 0 and env.get("ANTHROPIC_BASE_URL") == "http://127.0.0.1:15712",
       (r.stdout[-300:], env))
 check("...and settings.json now holds ONLY the base URL + MARK (+ the user's own keys)",
-      env == {"ANTHROPIC_BASE_URL": "http://127.0.0.1:5712",
-              MARK: "http://127.0.0.1:5712", "KEEP": "1"}, env)
+      env == {"ANTHROPIC_BASE_URL": "http://127.0.0.1:15712",
+              MARK: "http://127.0.0.1:15712", "KEEP": "1"}, env)
 b.close()
 
 b = Box(settings={"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:8080",
-                          "ROLLING_CONTEXT_PORT": "5711", "KEEP": "1"}})
+                          "ROLLING_CONTEXT_PORT": "15711", "KEEP": "1"}})
 r = b.conf("unpoint")
 env = b.settings_env()
 check("uninstall leaves a base URL Ferry did not write",
@@ -437,8 +437,8 @@ finally:
     b.close()
 
 # ...nor a config error (no port in preferences): same withdrawal.
-b = Box(prefs={"ferry": {}}, settings={"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:5791",
-                                               MARK: "http://127.0.0.1:5791"}})
+b = Box(prefs={"ferry": {}}, settings={"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:15791",
+                                               MARK: "http://127.0.0.1:15791"}})
 r = b.sh("hooks/start-proxy.sh")
 env = b.settings_env() or {}
 check("config error withdraws the pointer Ferry wrote (explicit Anthropic, not Ferry's port)",

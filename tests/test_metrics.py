@@ -685,8 +685,8 @@ mock_py = live / "mock.py"
 mock_py.write_text(MOCK_SRC, encoding="utf-8")
 
 
-def free_port(lo=5600, hi=5699):
-    """Test proxies live in 5600-5699 — never near a live session's ports."""
+def free_port(lo=15600, hi=15699):
+    """Test proxies live in 15600-15699 — never near a live session's ports."""
     for port in range(lo, hi + 1):
         s = socket.socket()
         try:
@@ -696,7 +696,7 @@ def free_port(lo=5600, hi=5699):
             continue
         finally:
             s.close()
-    raise RuntimeError("no free port in 5600-5699")
+    raise RuntimeError("no free port in 15600-15699")
 
 
 def wait_port(port, timeout=25):

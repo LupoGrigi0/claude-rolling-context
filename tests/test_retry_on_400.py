@@ -75,7 +75,7 @@ threading.Thread(target=up.serve_forever, daemon=True).start()
 work = tempfile.mkdtemp(prefix="ferry-f13-")
 data = os.path.join(work, "data")
 os.makedirs(os.path.join(work, ".claude"))
-os.environ.update(HOME=work, FERRY_DATA=data, ROLLING_CONTEXT_CURATION="ferry", ROLLING_CONTEXT_PORT="5799",
+os.environ.update(HOME=work, FERRY_DATA=data, ROLLING_CONTEXT_CURATION="ferry", ROLLING_CONTEXT_PORT="15799",
                   ROLLING_CONTEXT_UPSTREAM=f"http://127.0.0.1:{up.server_port}",
                   ROLLING_CONTEXT_TRIGGER="50000", ROLLING_CONTEXT_TARGET="30000",   # same PROPORTIONS as a 1M mind
                   ROLLING_CONTEXT_LOG=os.path.join(work, "debug.log"),

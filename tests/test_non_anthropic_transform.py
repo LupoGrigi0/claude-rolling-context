@@ -30,7 +30,7 @@ def check(desc, cond, ctx=None):
 
 work = tempfile.mkdtemp(prefix="ferry-nonanth-")
 os.makedirs(os.path.join(work, ".claude"))
-os.environ.update(HOME=work, ROLLING_CONTEXT_PORT="5799", ROLLING_CONTEXT_LOG=os.devnull)
+os.environ.update(HOME=work, ROLLING_CONTEXT_PORT="15799", ROLLING_CONTEXT_LOG=os.devnull)
 spec = importlib.util.spec_from_file_location("ferry_srv_na", REPO / "proxy" / "server.py")
 srv = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(srv)

@@ -130,7 +130,7 @@ check("ferry-fetch's header == the proxy's (a fresh file is born current)",
 import importlib.util as _u
 _td = tempfile.mkdtemp(prefix="ferry-cls-")
 os.makedirs(os.path.join(_td, ".claude"))
-os.environ.update(HOME=_td, FERRY_DATA=os.path.join(_td, "fd"), ROLLING_CONTEXT_PORT="5799")
+os.environ.update(HOME=_td, FERRY_DATA=os.path.join(_td, "fd"), ROLLING_CONTEXT_PORT="15799")
 _sp = _u.spec_from_file_location("ferry_server_cls", REPO / "proxy" / "server.py")
 _srv = _u.module_from_spec(_sp); _sp.loader.exec_module(_srv)
 c = _srv.classify_stream

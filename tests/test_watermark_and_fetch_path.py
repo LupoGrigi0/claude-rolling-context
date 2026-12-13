@@ -44,22 +44,22 @@ def conf_env():
     return r.stdout
 
 
-prefs({"port": 5799})
+prefs({"port": 15799})
 out = conf_env()
 check("default trigger is 800000", "ROLLING_CONTEXT_TRIGGER=800000" in out, out)
 check("default target is 600000", "ROLLING_CONTEXT_TARGET=600000" in out, out)
 check("defaults are not a config error", "FERRY_CONFIG_ERROR=''" in out or "FERRY_CONFIG_ERROR=" not in out.replace("FERRY_CONFIG_ERROR=''", ""), out)
 
-prefs({"port": 5799, "trigger": 300000, "target": 200000})
+prefs({"port": 15799, "trigger": 300000, "target": 200000})
 out = conf_env()
 check("preferences trigger is honoured", "ROLLING_CONTEXT_TRIGGER=300000" in out, out)
 check("preferences target is honoured", "ROLLING_CONTEXT_TARGET=200000" in out, out)
 
-prefs({"port": 5799, "trigger": 500000, "target": 500000})
+prefs({"port": 15799, "trigger": 500000, "target": 500000})
 out = conf_env()
 check("target >= trigger is refused", "must be below" in out, out)
 
-prefs({"port": 5799, "trigger": "lots"})
+prefs({"port": 15799, "trigger": "lots"})
 out = conf_env()
 check("non-numeric trigger is refused", "not a positive whole number" in out, out)
 
