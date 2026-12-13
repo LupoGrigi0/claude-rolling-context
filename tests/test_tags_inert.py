@@ -36,7 +36,7 @@ break identity -- it proves the recorder sees the bytes it compares.
 Hark, 2026-12-13. Card row T1; DESIGN §11 stage 0; Crossing's F3-header method.
 Regenerate the fixtures: python3 tests/test_tags_inert.py --regen
 """
-import csv, hashlib, json, os, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.request
+import csv, hashlib, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -233,6 +233,12 @@ def replay(side, src):
         p.terminate(); p.wait(timeout=10)
     return curated, dirs
 
+# The two marks as one segment of the note: at its end, or before metrics.py's own
+# "; interleaved" suffix (metrics.py:464 joins `note + "; " + "interleaved"`, so on a
+# row master wrote as "interleaved" the branch writes "cache_read=, raw_chars=8; interleaved").
+MARKS_RE = re.compile(r"(^|, )cache_read=\d*, raw_chars=\d+(?=$|;)")
+def strip_marks(note):
+    return re.sub(r"^; ", "", MARKS_RE.sub("", note, count=1))
 def rows(d):
     with open(d / "metrics.csv", encoding="utf-8") as f: return [r for r in csv.DictReader(f) if r["event"] == "request"]
 def files(d):
@@ -264,15 +270,24 @@ try:
     check("the metrics EVENT sequence is identical per fixture (proxy_start, request, curation, archive_write, plan, request, ...)",
           all(events(DM[n]) == events(DB[n]) for n in FIX), {n: (events(DM[n]), events(DB[n])) for n in FIX if events(DM[n]) != events(DB[n])})
 
-    # metrics rows differ only in ts_iso/seq and the stage-0 marks
+    # metrics rows differ only in ts_iso/seq, and the note only by EXACTLY the two
+    # stage-0 marks (card T1): strip ", cache_read=<n>, raw_chars=<n>" from the end
+    # of the branch note and the remainder must equal master's note, row for row.
+    # (Before: the whole note column was allowed to differ, so any other change to
+    # the request-row note passed -- stage-0 review finding 6.)
     rm = [r for n in FIX for r in rows(DM[n])]; rb = [r for n in FIX for r in rows(DB[n])]
-    diffs = set()
+    diffs, note_bad, no_marks = set(), [], []
     for a, c in zip(rm, rb):
         for k in a:
-            if a[k] != c.get(k, a[k]): diffs.add(k)
-    check(f"request rows differ only in ts_iso/seq/note marks (differing: {sorted(diffs)})", len(rm) == len(rb) > 0 and diffs <= {"ts_iso", "seq", "note"})
-    notes_ok = all(("cache_read=" in c["note"] and "raw_chars=" in c["note"]) for c in rb)
-    check("every branch request row carries cache_read= and raw_chars= (stage-0 marks)", notes_ok)
+            if k == "note":
+                if not MARKS_RE.search(c["note"]): no_marks.append(c["note"])
+                elif strip_marks(c["note"]) != a["note"]: note_bad.append((a["note"], c["note"]))
+            elif a[k] != c.get(k, a[k]): diffs.add(k)
+    check(f"request rows differ only in ts_iso/seq outside the note ({len(rm)} rows; differing: {sorted(diffs)})",
+          len(rm) == len(rb) > 0 and diffs <= {"ts_iso", "seq"})
+    check("every branch request row's note carries the segment 'cache_read=<n>, raw_chars=<n>' (the stage-0 marks)", not no_marks, no_marks[:3])
+    check("every branch request row's note, marks stripped, EQUALS master's note (nothing else in the row changed)",
+          not note_bad, note_bad[:2])
 
     # ---- control: the recorder must SEE a one-byte difference -----------------------------------
     BODIES.clear()
