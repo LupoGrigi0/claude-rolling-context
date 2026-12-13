@@ -27,10 +27,16 @@ What lives here and nowhere else:
     all DERIVED from tests/fixtures/tags/ring_api_form.json, a captured
     forwarded body, never typed; the open tag carries the KIND's source_prefix;
     the derived ring rule must match the fixture's own example or no rule is
-    built), chassis-launch (plain, two text variants),
-    and keepalive-check as a per-mind config rule carrying the mind's exact
-    prompt (Forge C1). An unrecognised tail or source is counted, alarmed after
-    three, and NEVER removed (FULL on anything unrecognised).
+    built), chassis-launch (plain, two text variants from chassis_kinds.json,
+    no wrapper: source_prefix null), and keepalive-check as a per-mind config
+    rule carrying the mind's exact prompt (Forge C1; plain; the 4-message
+    group user / assistant(one Bash stat) / user(tool_result) / assistant(text)
+    dropped as a unit; a run_in_background re-arm or a second tool keeps it;
+    two byte-identical copies in one message are still the kind). Every kind
+    has the found-something exclusion on its REPLY (found_markers,
+    reply_max_chars). An unrecognised tail or source, a wrapped launch text or
+    an unwrapped canary body is counted, alarmed after three, and NEVER
+    removed (FULL on anything unrecognised).
 
 stdlib only. server.py imports it the way it imports metrics (try/except),
 constructs it only when the block exists and `enabled` is true, and guards every
@@ -306,6 +312,12 @@ class Rule:
             if txt is None:
                 return False, "reply used a tool"
         elif self.reply_tools == "one-bash-stat":
+            all_uses = [b for i in range(s, e) for b in _blocks(messages[i]) if b.get("type") == "tool_use"]
+            for u in all_uses:
+                if isinstance(u.get("input"), dict) and u["input"].get("run_in_background"):
+                    return False, "re-armed (run_in_background): a real event"
+            if len(all_uses) > 1:
+                return False, f"{len(all_uses)} tool_use blocks: a second tool beyond the one stat"
             if n != 4:
                 return False, f"{n}-message group, expected 4"
             uses = [b for b in _blocks(messages[s + 1]) if b.get("type") == "tool_use"]
@@ -363,7 +375,13 @@ def build_rules(block_rules, api_form=None, chassis=None):
     rules["chassis-canary"] = Rule("chassis-canary", wrapped=True, prefix_re=canary_prefix, tails=tails,
                                    source_prefix=canary_source, tail_version=tail_version,
                                    counter_unrecognised=CHASSIS_UNRECOGNISED)
-    rules["chassis-launch"] = Rule("chassis-launch", exact_texts=ch["kinds"]["chassis-launch"]["user_text_variants"])
+    launch = ch["kinds"]["chassis-launch"]
+    if launch.get("wrapped") or launch.get("source_prefix"):
+        raise ValueError("chassis-launch is a plain user message: no wrapper, no source_prefix (chassis.py:482)")
+    rules["chassis-launch"] = Rule("chassis-launch", exact_texts=launch["user_text_variants"],
+                                   reply_tools=launch.get("reply_tools", "none"), source_prefix=None)
+    aux = {"canary_body_re": re.compile(canary_body), "launch_texts": list(launch["user_text_variants"]),
+           "chassis_version": ch.get("chassis_prompt_version")}
     for r in block_rules or []:
         if not isinstance(r, dict) or not isinstance(r.get("name"), str):
             raise ValueError("rules[] entry without a name")
@@ -372,7 +390,9 @@ def build_rules(block_rules, api_form=None, chassis=None):
             prompt = r.get("prompt")
             if not isinstance(prompt, str) or not prompt.strip():
                 raise ValueError("keepalive-check needs the mind's exact `prompt` (Forge C1)")
-            rules[name] = Rule(name, exact_texts=[prompt], reply_tools="one-bash-stat",
+            if r.get("source_prefix"):
+                raise ValueError("keepalive-check is a plain CronCreate prompt: no wrapper, no source_prefix")
+            rules[name] = Rule(name, exact_texts=[prompt], reply_tools="one-bash-stat", source_prefix=None,
                                why=r.get("why"), found_markers=r.get("found_markers"),
                                reply_max_chars=r.get("reply_max_chars"))
             continue
@@ -392,7 +412,7 @@ def build_rules(block_rules, api_form=None, chassis=None):
         # Non-builtin fixed-marker rules (text_prefix / text_regex) are stage 2+:
         # a minimal or yeet rule decides nothing here. Ignored, not refused -- the
         # proxy never breaks a mind over a rule it does not act on yet.
-    return rules, preface, "<cross-session-message "
+    return rules, preface, "<cross-session-message ", aux
 
 
 # ---------------------------------------------------------------------------
@@ -460,7 +480,7 @@ class Tags:
         self.off = None                                   # "sidecar-corrupt" etc: the null decision
         self.config_hash = hashlib.sha256(
             json.dumps(self.block, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-        self.rules, self._preface, self._open_lead = build_rules(self.block.get("rules"), api_form, chassis)
+        self.rules, self._preface, self._open_lead, self._aux = build_rules(self.block.get("rules"), api_form, chassis)
         self._dirty = False
         self._last_flush = 0.0
         self._unrec_ts = []                               # ring-tail alarm window
@@ -598,8 +618,11 @@ class Tags:
         with self.lock:
             owners = len(self.state.get("ledger", {}))
             kinds = {k: v.get("count", 0) for k, v in self.state.get("kinds", {}).items()}
+        detail = {name: {"wrapped": r.wrapped, "source_prefix": r.source_prefix, "reply_tools": r.reply_tools,
+                         "tail_version": r.tail_version, "policy": r.policy}
+                  for name, r in self.rules.items()}
         return {"state": st, "switch_path": self.kill_switch, "sidecar": self.path,
-                "rules": list(self.rules), "owners": owners, "kinds": kinds}
+                "rules": list(self.rules), "rule_detail": detail, "owners": owners, "kinds": kinds}
 
     # -- owner -----------------------------------------------------------------
     @staticmethod
@@ -755,8 +778,19 @@ class Tags:
                                           "key": key,
                                           "chars": sum(page_chars(messages[i]) for i in range(s, e))})
                 break
-            if not decided and text.startswith(self._preface + self._open_lead):
-                d.counted.append((UNSOURCED, key))        # web-bridge, sunrise, an unknown ringer
+            if decided:
+                continue
+            if text.startswith(self._preface + self._open_lead):
+                # A wrapped message no wrapped kind recognised: a chassis-launch text
+                # inside a wrapper is not the kind (source_prefix is per kind, Forge
+                # #4) and is counted as chassis-kind-unrecognised; anything else
+                # wrapped (web-bridge, sunrise, an unknown ringer) is unsourced.
+                if any(v in text for v in self._aux["launch_texts"]):
+                    d.counted.append((CHASSIS_UNRECOGNISED, key))
+                else:
+                    d.counted.append((UNSOURCED, key))
+            elif self._aux["canary_body_re"].match(text):
+                d.counted.append((CHASSIS_UNRECOGNISED, key))   # a canary body with no wrapper: not the kind
 
     # -- the null decision after `disabled` -------------------------------------
     @staticmethod
