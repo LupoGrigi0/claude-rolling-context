@@ -575,27 +575,54 @@ class Tags:
         with self.lock:
             return self.persist(force=True)
 
-    def _archive_records(self, msgs):
+    @staticmethod
+    def batch_digest(records):
+        """curation.py's `_batch_digest`, the same bytes: sha256 over role+content
+        only (never archived_ts), one 0x1e between records."""
+        h = hashlib.sha256()
+        for r in records:
+            h.update(json.dumps({"role": r["role"], "content": r["content"]},
+                                ensure_ascii=False, sort_keys=True).encode("utf-8"))
+            h.update(b"\x1e")
+        return h.hexdigest()
+
+    def _archive_records(self, msgs, kind=None):
         """Append `msgs` verbatim to today's archive file as ORDINARY records
         ({role, content, archived_ts}, curation.py's shape; a matched group is text
-        only, so there is no media to externalise) and -> 'archive_X.jsonl#La-Lb'.
-        No slug, no .batches entry (T34: discards leave the batch ledger alone), so
-        reconcile-archive sees no hole. Caller holds the lock. None on failure."""
+        only, so there is no media to externalise), record the batch in the
+        file's `.batches` ledger exactly as curation does (sha256 / first / last /
+        batch_chars / ts, plus `by`), and -> 'archive_X.jsonl#La-Lb'. No slug. The
+        ledger entry is what keeps tools/reconcile-archive.py clean: a line no
+        batch covers is a GAP to it. Discards write nothing here (T34: the ledger
+        is unchanged by them); only the example does. Caller holds the lock.
+        None on failure (nothing half-written is pointed at)."""
         try:
             os.makedirs(self.archive_dir, mode=0o700, exist_ok=True)
             fname = f"archive_{time.strftime('%Y%m%d', time.gmtime())}.jsonl"
             path = os.path.join(self.archive_dir, fname)
+            records = [{"role": m.get("role", "unknown"), "content": m.get("content", "")} for m in msgs]
             first = 1
             if os.path.exists(path):
                 with open(path, encoding="utf-8") as f:
                     first = sum(1 for _ in f) + 1
+            batch_chars = 0
             with open(path, "a", encoding="utf-8") as f:
-                for m in msgs:
-                    f.write(json.dumps({"role": m.get("role", "unknown"), "content": m.get("content", ""),
-                                        "archived_ts": _now()}, ensure_ascii=False) + "\n")
+                for r in records:
+                    line = json.dumps({**r, "archived_ts": _now()}, ensure_ascii=False) + "\n"
+                    batch_chars += len(line)
+                    f.write(line)
                 f.flush()
                 os.fsync(f.fileno())
-            last = first + len(msgs) - 1
+            last = first + len(records) - 1
+            try:                                          # ledger AFTER the bytes are durable (curation's order)
+                with open(path + ".batches", "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"sha256": self.batch_digest(records), "first": first, "last": last,
+                                        "batch_chars": batch_chars, "ts": _now(),
+                                        "by": f"tags-example:{kind or '-'}"}) + "\n")
+                    f.flush()
+                    os.fsync(f.fileno())
+            except OSError as e:
+                self._log("error", f"[TAGS] example ledger not written: {e}")
             return f"{fname}#L{first}" + (f"-L{last}" if last > first else "")
         except Exception as e:
             self._log("error", f"[TAGS] example archive failed: {type(e).__name__}: {e}")
@@ -877,9 +904,9 @@ class Tags:
                 del left[:-LEFT_MAX]
                 group = raw[m["start"]:m["end"]]
                 if k.get("example") is None:              # the one verbatim example per kind (§6.2)
-                    k["example"] = self._archive_records(group)
+                    k["example"] = self._archive_records(group, m["kind"])
                 elif self.keep_bytes:                     # steward asked for every instance's bytes
-                    self._archive_records(group)
+                    self._archive_records(group, m["kind"])
                 else:
                     k["bytes_discarded"] = k.get("bytes_discarded", 0) + m["chars"]
                 k["resident_key"] = resident[m["kind"]]["key"]
