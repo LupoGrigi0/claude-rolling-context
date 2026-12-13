@@ -130,7 +130,7 @@ up = ThreadingHTTPServer(("127.0.0.1", 0), Up)
 threading.Thread(target=up.serve_forever, daemon=True).start()
 pport = 0
 import socket  # noqa: E402
-for p in range(5700, 5800):
+for p in range(15700, 15800):
     s = socket.socket()
     try:
         s.bind(("127.0.0.1", p)); pport = p; break

@@ -5,7 +5,7 @@ Every case runs install.sh / hooks/start-proxy.sh / uninstall.sh as a
 subprocess against a TEMP $HOME and a TEMP $CLAUDE_CONFIG_DIR, with every
 ROLLING_CONTEXT_* / FERRY_* / ANTHROPIC_* / CLAUDE_CONFIG_DIR var stripped from
 the inherited env first — this suite must never read or write the real ones.
-Ports come only from 5700-5799; the only process it stops is one it started
+Ports come only from 15700-15799 (5600-5799 belong to minds and fixtures); the only process it stops is one it started
 (cmdline verified first), and it never kills by pattern.
 
   S1  README clones the fork; install writes ROLLING_CONTEXT_CURATION=ferry and
@@ -61,8 +61,8 @@ def check(desc, cond, ctx=None):
 
 
 def free_port():
-    """A port in 5700-5799 nothing is listening on right now."""
-    for p in range(5700, 5800):
+    """A port in 15700-15799 nothing is listening on right now."""
+    for p in range(15700, 15800):
         s = socket.socket()
         try:
             s.bind(("127.0.0.1", p))
@@ -71,7 +71,7 @@ def free_port():
             continue
         finally:
             s.close()
-    raise SystemExit("no free port in 5700-5799")
+    raise SystemExit("no free port in 15700-15799")
 
 
 class Box:
