@@ -25,7 +25,9 @@ What lives here and nowhere else:
   * the rules: built-ins doorbell-ring and chassis-canary (wrapped: preface +
     cross-session wrapper + body + close tag, then a VERSIONED harness tail,
     all DERIVED from tests/fixtures/tags/ring_api_form.json, a captured
-    forwarded body, never typed), chassis-launch (plain, two text variants),
+    forwarded body, never typed; the open tag carries the KIND's source_prefix;
+    the derived ring rule must match the fixture's own example or no rule is
+    built), chassis-launch (plain, two text variants),
     and keepalive-check as a per-mind config rule carrying the mind's exact
     prompt (Forge C1). An unrecognised tail or source is counted, alarmed after
     three, and NEVER removed (FULL on anything unrecognised).
@@ -63,6 +65,7 @@ DEFAULT_KILL_SWITCH = (os.path.join(os.environ.get("ProgramData") or r"C:\Progra
 FIXTURE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                            "tests", "fixtures", "tags")
 BUILTIN_KINDS = ("doorbell-ring", "chassis-canary", "chassis-launch", "keepalive-check")
+CAPTURED_SOURCE_PREFIX = "hacs-ringer-"   # the from-name prefix the captured open tag carries (ring_api_form.json)
 DEFAULT_WHY = {
     "doorbell-ring": "doorbell ring, text-only reply, nothing found: the notification is repeated by design",
     "chassis-canary": "chassis launch check: a fixed phrase echoed back, no content",
@@ -107,6 +110,36 @@ def known_tail_versions(path=None):
         return [load_api_form(path)["harness_tail_version"]]
     except Exception:
         return []
+
+
+def harness_tails(form):
+    """Every captured harness tail the fixture carries, verbatim: `harness_tail`
+    (the plain tail) and any in `harness_tails` (the mid-turn "After completing
+    your current task..." variant once it is captured). Never typed here: a tail
+    the fixture does not carry is an unrecognised tail (§3.5, T2)."""
+    tails = [form["harness_tail"]]
+    for t in form.get("harness_tails") or []:
+        if isinstance(t, str) and t and t not in tails:
+            tails.append(t)
+    return tails
+
+
+def wrapper_regex(form, body_pattern, close, source_prefix):
+    """The prefix regex of a WRAPPED kind, DERIVED from the captured forwarded
+    form (never typed): preface + open tag + body + close tag. The open tag is
+    the capture's pattern with the captured from-name prefix replaced by the
+    KIND's `source_prefix` (per kind, Forge part 2 #4): the doorbell ring and the
+    chassis canary name `hacs-ringer-`; a `web-bridge-*` or sunrise source is
+    not that prefix and never matches. A kind without a source_prefix has no
+    wrapper and must not be built here."""
+    if not source_prefix:
+        raise ValueError("a wrapped kind needs a source_prefix")
+    open_pat = form["open_tag_pattern"]
+    captured = form.get("source_prefix") or CAPTURED_SOURCE_PREFIX
+    if captured not in open_pat:
+        raise ValueError(f"open_tag_pattern does not carry the captured from-name prefix {captured!r}")
+    open_pat = open_pat.replace(captured, re.escape(source_prefix))
+    return re.compile(re.escape(form["preface"]) + open_pat + body_pattern + close)
 
 
 # ---------------------------------------------------------------------------
@@ -268,7 +301,7 @@ class Rule:
         n = e - s
         if self.reply_tools == "none":
             if n != 2:
-                return False, f"{n}-message group, expected 2"
+                return False, f"reply used a tool ({n}-message group, expected 2)"
             txt = _reply_text(messages[s + 1])
             if txt is None:
                 return False, "reply used a tool"
@@ -310,17 +343,25 @@ def build_rules(block_rules, api_form=None, chassis=None):
     ch = chassis or load_chassis()
     preface = form["preface"]
     close = re.escape(form["close_tag"].lstrip("\n"))      # body_pattern consumed the newline
-    tails = [form["harness_tail"]]
+    tails = harness_tails(form)
     tail_version = form["harness_tail_version"]
-    ring_prefix = re.compile(re.escape(preface) + form["open_tag_pattern"] + form["body_pattern"] + close)
+    ring_source = form.get("source_prefix") or CAPTURED_SOURCE_PREFIX
+    ring_prefix = wrapper_regex(form, form["body_pattern"], close, ring_source)
     canary_body = ch["kinds"]["chassis-canary"]["user_body_pattern"]
-    canary_prefix = re.compile(re.escape(preface) + form["open_tag_pattern"] + canary_body
-                               + re.escape(form["close_tag"]))
+    canary_source = ch["kinds"]["chassis-canary"].get("source_prefix") or ring_source
+    canary_prefix = wrapper_regex(form, canary_body, re.escape(form["close_tag"]), canary_source)
     rules = OrderedDict()
     rules["doorbell-ring"] = Rule("doorbell-ring", wrapped=True, prefix_re=ring_prefix, tails=tails,
-                                  source_prefix="hacs-ringer-", tail_version=tail_version)
+                                  source_prefix=ring_source, tail_version=tail_version)
+    # The derivation proves itself against the capture it came from: the fixture's
+    # own example (preface + open tag + body + close tag + tail) is one recognised
+    # copy of the kind, or the fixture and the pattern disagree and no rule is built
+    # (the proxy then runs with tags off: never a half-matching ring rule).
+    example = preface + form["open_tag_example"] + form["body_example"] + form["close_tag"] + form["harness_tail"]
+    if rules["doorbell-ring"].match_prompt(example) != ("ok", 1):
+        raise ValueError("doorbell-ring: the derived rule does not match the fixture's own captured example")
     rules["chassis-canary"] = Rule("chassis-canary", wrapped=True, prefix_re=canary_prefix, tails=tails,
-                                   source_prefix="hacs-ringer-", tail_version=tail_version,
+                                   source_prefix=canary_source, tail_version=tail_version,
                                    counter_unrecognised=CHASSIS_UNRECOGNISED)
     rules["chassis-launch"] = Rule("chassis-launch", exact_texts=ch["kinds"]["chassis-launch"]["user_text_variants"])
     for r in block_rules or []:
@@ -746,6 +787,14 @@ class Tags:
         for kind, ms in by_kind.items():
             ms.sort(key=lambda m: m["start"])
             removed.extend(ms[:-1])                       # the most recent instance stays
+        # Belt and braces on the one lossy path: a group leaves the wire only if, on
+        # the raw list, it is a CLOSED group whose user page is text only (no
+        # tool_result, no image) and its pages are still the ones classified.
+        raw0 = d.messages
+        removed = [m for m in removed
+                   if 0 <= m["start"] < m["end"] <= len(raw0)
+                   and _text_only(raw0[m["start"]]) is not None
+                   and is_closed(raw0, m["start"], m["end"])]
         if not removed:
             return None
         # Map raw indices onto the wire list by IDENTITY from the end: after an
@@ -902,8 +951,8 @@ class Tags:
                 self._unrec_ts = [t for t in self._unrec_ts if time.monotonic() - t < self.alarm_rearm]
                 self._unrec_ts.append(time.monotonic())
                 if len(self._unrec_ts) >= 3:
-                    self._alarm(RING_TAIL_ALARM, kind="tags-ring-tail", count=len(self._unrec_ts),
-                                window_s=self.alarm_rearm,
+                    self._alarm(RING_TAIL_ALARM, kind="tags-ring-tail", counter=counter,
+                                count=len(self._unrec_ts), window_s=self.alarm_rearm,
                                 step="re-capture a forwarded ring body (tools/ring-tee.py) and bump harness_tail")
                     self._unrec_ts = []
         for kind, key, why in d.kept:
