@@ -167,6 +167,26 @@ try:
     auth, xkey = seen[-1] if seen else (None, None)
     check("upstream receives Ferry's key from the FILE, overriding the mind's dummy",
           auth == "Bearer sk-or-test-KEY-123" and xkey == "sk-or-test-KEY-123", (auth, xkey))
+    # A rotating token's refresher can leave the file empty for a moment: Ferry
+    # must NEVER fall back to the caller's credentials (2026-12-13).
+    n_before = len(seen)
+    key.write_text("")
+    c = http.client.HTTPConnection("127.0.0.1", pport, timeout=10)
+    c.request("GET", "/v1/models", headers={"x-api-key": "the-MINDS-dummy"})
+    r = c.getresponse(); rb = r.read(); c.close()
+    check("key file emptied at runtime: request refused with 502, upstream NOT contacted",
+          r.status == 502 and len(seen) == n_before, (r.status, len(seen) - n_before))
+    check("...the mind's dummy key never reached upstream",
+          all(x != "the-MINDS-dummy" for pair in seen for x in pair if x))
+    c = http.client.HTTPConnection("127.0.0.1", pport, timeout=10)
+    c.request("GET", "/health"); h = json.loads(c.getresponse().read()); c.close()
+    check("...and /health carries a key-file alarm", (h.get("alarm") or {}).get("kind") == "key-file", h.get("alarm"))
+    key.write_text("sk-or-test-KEY-456\n")
+    c = http.client.HTTPConnection("127.0.0.1", pport, timeout=10)
+    c.request("GET", "/v1/models", headers={"x-api-key": "the-MINDS-dummy"})
+    c.getresponse().read(); c.close()
+    check("a refreshed key is picked up on the very next request (rotation works)",
+          seen and seen[-1][1] == "sk-or-test-KEY-456", seen[-1] if seen else None)
 finally:
     proc.terminate()
     try:

@@ -98,9 +98,15 @@ check("trailing newline is stripped (a \\n in a header is a protocol error)",
 print("\nfailure modes stay LOUD, never silently wrong:")
 clear_env()
 os.environ["FERRY_UPSTREAM_KEY_FILE"] = "/nonexistent/nope"
-h = server._forward_headers(dict(CLIENT))
-check("an unreadable key file falls back to the caller rather than sending "
-      "an empty credential", h["authorization"] == "Bearer client-own-key")
+# Changed 2026-12-13: a CONFIGURED key file that gives no key no longer falls
+# back to the caller's credentials (that sent a mind's dummy key upstream and
+# earned an unexplained 401). It refuses: KeyFileUnavailable -> 502 + alarm.
+try:
+    server._forward_headers(dict(CLIENT))
+    refused = False
+except server.KeyFileUnavailable:
+    refused = True
+check("an unreadable key file REFUSES (never the caller's credentials, never empty)", refused)
 
 clear_env()
 os.environ["FERRY_UPSTREAM_KEY"] = "   "
