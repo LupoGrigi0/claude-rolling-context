@@ -967,7 +967,10 @@ def _tags_scaffold():
         if _HOOKS_DIR not in sys.path:
             sys.path.append(_HOOKS_DIR)       # append: never shadow a proxy/ module
         import ferry_config
-        return ferry_config.tags_view(raw), ferry_config.tags_error(raw)
+        # Stage 1 (T31): the proxy re-validates the WHOLE block against its own
+        # trigger/target (budgets below target, the pin cap at 25% of trigger).
+        return (ferry_config.tags_view(raw, TRIGGER_TOKENS, TARGET_TOKENS),
+                ferry_config.tags_error(raw, TRIGGER_TOKENS, TARGET_TOKENS))
     except Exception as e:                    # the validator itself unusable: still no dead port
         why = f"{type(e).__name__}: {e}"
         if raw == "":

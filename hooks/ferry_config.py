@@ -83,9 +83,34 @@ FIELDS = {
     # and a mind must never meet a dead port over it (card T31).
     "tags": "FERRY_TAGS_JSON",
 }
-# ferry.tags fields that must be a positive whole number when present
-# (stage 0 reads both: the raw-size alarm's limit and its re-arm window, T40).
-TAGS_POSITIVE_INTS = ("raw_size_alarm_chars", "alarm_rearm_seconds")
+# ferry.tags fields that must be a positive whole number when present (design
+# v1 §9). Stage 0 read the first two (the raw-size alarm's limit and its re-arm
+# window, T40); stage 1 validates the whole block (T31).
+TAGS_POSITIVE_INTS = ("raw_size_alarm_chars", "alarm_rearm_seconds",
+                      "pin_budget_tokens", "priority_budget_tokens", "minimal_max_tokens",
+                      "minimal_max_tool_steps", "set_op_max_per_window", "set_op_window_seconds",
+                      "thrash_overlay_tolerance", "flush_seconds", "pin_stale_days",
+                      "capacity_margin_tokens")
+TAGS_BOOLS = ("enabled", "discard_keep_bytes")
+# Budgets that must sit below `target` (a budget the curation floor cannot honour
+# is a thrash test, not a setting) and the pin cap: <= 25% of `trigger` (Lupo c,
+# read as a ceiling by DESIGN §6.4, the card and the plan).
+TAGS_BELOW_TARGET = ("pin_budget_tokens", "priority_budget_tokens", "minimal_max_tokens")
+PIN_CAP_FRACTION = 0.25
+# The four kinds the proxy knows by name (design §3.5). keepalive-check is a
+# per-mind rule carrying the mind's exact prompt (Forge C1): still `builtin` by
+# kind, but it needs `prompt`.
+TAGS_BUILTIN_KINDS = ("doorbell-ring", "chassis-canary", "chassis-launch", "keepalive-check")
+TAGS_POLICIES = ("discard", "yeet", "minimal")
+# loop_tools entries: a bare name is allowed only for tools that take no command;
+# a command-taking tool must carry a command_regex (§3.8: a bare "Bash" would keep
+# the loop minimal through `hacs read` and `hacs send`).
+TAGS_NO_COMMAND_TOOLS = ("Read", "Glob", "Grep", "LS", "TodoRead", "TodoWrite", "WebFetch", "WebSearch")
+TAGS_COMMAND_TOOLS = ("Bash", "PowerShell", "Shell")
+TAGS_REGEX_BUDGET_S = 0.05          # every rule regex runs under 50 ms on a 100k-char string
+# The fixture the ring regex is derived from; `harness_tail` must name its version.
+TAGS_RING_FIXTURE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                 "tests", "fixtures", "tags", "ring_api_form.json")
 DEFAULTS = {
     "data_dir": os.path.join(os.path.expanduser("~"), "ferry-data"),
     "upstream": DEFAULT_UPSTREAM,
@@ -126,14 +151,165 @@ DEFAULT_RAW_SIZE_ALARM_CHARS = 2000000
 TAGS_FIELDS = ("enabled", "kill_switch", "raw_size_alarm_chars", "alarm_rearm_seconds")
 
 
-def tags_error(raw):
+def _regex_error(field, pattern):
+    """-> (field, why) when `pattern` is not a str, does not compile, or runs over
+    the 50 ms budget on a 100k-char string (design §9); None when it is fine."""
+    if not isinstance(pattern, str) or not pattern:
+        return (field, f"must be a non-empty regex string, not {pattern!r}")
+    try:
+        re.compile(pattern)
+    except re.error as e:
+        return (field, f"does not compile ({e})")
+    # The timing probe runs in a CHILD process with a hard timeout: a pathological
+    # pattern ((a+)+$ on 100k a's) never returns, holds the GIL while it does not,
+    # and would hang the installer or the proxy's start-up here.
+    try:
+        r = subprocess.run([sys.executable, "-c", _REGEX_PROBE], input=pattern, capture_output=True,
+                           text=True, timeout=TAGS_REGEX_PROBE_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return (field, f"did not finish within {TAGS_REGEX_PROBE_TIMEOUT_S:g} s on a 100k-char string "
+                       f"(budget {TAGS_REGEX_BUDGET_S * 1000:.0f} ms): catastrophic backtracking")
+    except OSError as e:
+        return (field, f"could not be timed ({type(e).__name__}): refusing an unmeasured regex")
+    try:
+        spent = float(r.stdout.strip())
+    except ValueError:
+        return (field, f"timing probe failed: {(r.stderr or r.stdout).strip()[:120]}")
+    if spent > TAGS_REGEX_BUDGET_S * 4:        # x4: a loaded box, not a slower regex, may be late
+        return (field, f"took {spent * 1000:.0f} ms on a 100k-char string (budget {TAGS_REGEX_BUDGET_S * 1000:.0f} ms)")
+    return None
+
+
+TAGS_REGEX_PROBE_TIMEOUT_S = 2.0
+_REGEX_PROBE = (
+    "import re, sys, time\n"
+    "rx = re.compile(sys.stdin.read())\n"
+    "a = 'a' * 100000\n"
+    "t0 = time.monotonic()\n"
+    "rx.search(a); rx.search(a + chr(10) + a[:1000]); rx.search('[keepalive check] ' + a)\n"
+    "print(time.monotonic() - t0)\n"
+)
+
+
+def _known_tail_versions():
+    """The harness-tail versions `harness_tail` may name: the ring fixture's.
+    -> list (empty when the fixture is unreadable, which refuses any harness_tail)."""
+    try:
+        with open(TAGS_RING_FIXTURE, encoding="utf-8") as f:
+            v = json.load(f)["api_form"]["harness_tail_version"]
+        return [v] if isinstance(v, str) and v else []
+    except Exception:
+        return []
+
+
+def _rule_error(i, r):
+    """Validate rules[i] (design §3.5, §9). -> (field, why) or None."""
+    f = f"tags.rules[{i}]"
+    if not isinstance(r, dict):
+        return (f, f"must be an object, not {type(r).__name__}")
+    name = r.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return (f + ".name", f"must be a non-empty string, not {name!r}")
+    f = f"tags.rules[{name}]"
+    kind = r.get("kind")
+    if kind not in (None, "builtin"):
+        return (f + ".kind", f'must be "builtin" or absent, not {kind!r}')
+    builtin = kind == "builtin" or name in TAGS_BUILTIN_KINDS
+    if builtin and name not in TAGS_BUILTIN_KINDS:
+        return (f + ".kind", f"unknown builtin {name!r}; known: {', '.join(TAGS_BUILTIN_KINDS)}")
+    policy = r.get("policy", "discard" if builtin else None)
+    if policy not in TAGS_POLICIES:
+        return (f + ".policy", f"must be one of {', '.join(TAGS_POLICIES)}, not {policy!r}")
+    why = r.get("why")
+    if why is not None and (not isinstance(why, str) or not why.strip()):
+        return (f + ".why", f"must be a non-empty sentence, not {why!r}")
+    fm = r.get("found_markers")
+    if fm is not None and (not isinstance(fm, list) or not fm
+                           or not all(isinstance(m, str) and m for m in fm)):
+        return (f + ".found_markers", f"must be a non-empty list of strings, not {fm!r}")
+    rm = r.get("reply_max_chars")
+    if rm is not None and (isinstance(rm, bool) or not isinstance(rm, int) or rm <= 0):
+        return (f + ".reply_max_chars", f"must be a positive whole number, not {rm!r}")
+    ht = r.get("harness_tail")
+    if ht is not None:
+        known = _known_tail_versions()
+        if not known:
+            return (f + ".harness_tail", f"cannot be checked: no fixture at {TAGS_RING_FIXTURE}")
+        if ht not in known:
+            return (f + ".harness_tail", f"{ht!r} is not a captured tail version; known: {', '.join(known)}")
+    if name == "keepalive-check":
+        pr = r.get("prompt")
+        if not isinstance(pr, str) or not pr.strip():
+            return (f + ".prompt", "the mind's exact keepalive prompt is required (Forge C1; "
+                                   "the kind is never matched by an invented text)")
+    if not builtin:
+        m = r.get("match")
+        if not isinstance(m, dict):
+            return (f + ".match", "a non-builtin rule needs a match object")
+        if m.get("role", "user") != "user":
+            return (f + ".match.role", f'must be "user", not {m.get("role")!r}')
+        tp, tr = m.get("text_prefix"), m.get("text_regex")
+        if (tp is None) == (tr is None):
+            return (f + ".match", "needs exactly one of text_prefix or text_regex")
+        if tp is not None and (not isinstance(tp, list) or not tp
+                               or not all(isinstance(t, str) and t for t in tp)):
+            return (f + ".match.text_prefix", f"must be a non-empty list of strings, not {tp!r}")
+        if tr is not None:
+            e = _regex_error(f + ".match.text_regex", tr)
+            if e:
+                return e
+        sp = m.get("source_prefix")
+        if sp is not None and (not isinstance(sp, str) or not sp):
+            return (f + ".match.source_prefix", f"must be a string or null, not {sp!r}")
+        if policy == "discard":
+            # A kind that cannot say why cannot discard (T31, T34): why, the
+            # found-something definition and the reply cap, all three.
+            for need in ("why", "found_markers", "reply_max_chars"):
+                if r.get(need) is None:
+                    return (f + "." + need, f"required for policy discard ({need} says what junk is and why)")
+    if policy == "minimal":
+        lt = r.get("loop_tools")
+        if not isinstance(lt, list) or not lt:
+            return (f + ".loop_tools", "a minimal rule needs the tool loop that stays minimal (§3.8)")
+        for j, t in enumerate(lt):
+            lf = f"{f}.loop_tools[{j}]"
+            if isinstance(t, str):
+                if t in TAGS_COMMAND_TOOLS:
+                    return (lf, f"{t!r} takes a command: it needs {{tool, command_regex}}, not a bare name")
+                if t not in TAGS_NO_COMMAND_TOOLS:
+                    return (lf, f"unknown tool {t!r}; bare names: {', '.join(TAGS_NO_COMMAND_TOOLS)}")
+                continue
+            if not isinstance(t, dict) or not isinstance(t.get("tool"), str):
+                return (lf, "must be a tool name or {tool, command_regex}")
+            if t["tool"] not in TAGS_COMMAND_TOOLS + TAGS_NO_COMMAND_TOOLS:
+                return (lf + ".tool", f"unknown tool {t['tool']!r}")
+            if t["tool"] in TAGS_COMMAND_TOOLS:
+                e = _regex_error(lf + ".command_regex", t.get("command_regex"))
+                if e:
+                    return e
+        ctx = r.get("context")
+        if ctx is not None and (not isinstance(ctx, list)
+                                or not all(isinstance(c, str) and c for c in ctx)):
+            return (f + ".context", f"must be a list of tag names, not {ctx!r}")
+    return None
+
+
+def tags_error(raw, trigger=None, target=None):
     """Validate the serialised ferry.tags block. -> (field, why) or None.
 
     `raw` is FERRY_TAGS_JSON exactly as resolve() produced it: "" when there is
-    no block. Checked: JSON object; `enabled` a bool; `raw_size_alarm_chars` and
-    `alarm_rearm_seconds` positive whole numbers; `kill_switch` an absolute path. A JSON null for a key
-    reads as the key absent (the default applies), like "" does for the top-level
-    fields. Stage 1 adds the rest of §9's schema HERE, nowhere else."""
+    no block. A JSON null for a key reads as the key absent (the default applies),
+    like "" does for the top-level fields. THE ONE RESOLVER (Crossing §14.3; T31):
+    install, hook registration and the proxy at start all call this. Checked
+    (design §9): JSON object; `enabled` / `discard_keep_bytes` bools; every count
+    in TAGS_POSITIVE_INTS a positive whole number; `kill_switch` an absolute
+    path; `require_confirm` a list of strings; with `trigger`/`target` given
+    (ints, tokens): pin/priority/minimal budgets each below target and
+    `pin_budget_tokens <= 0.25 * trigger`; `rules[]` a list, names unique, each
+    rule as _rule_error checks (known builtin, policy, regexes compile and run
+    under budget, a minimal rule's loop_tools, a discard rule's why +
+    found_markers + reply_max_chars, keepalive-check's prompt, harness_tail a
+    captured version). Unknown keys are not refused."""
     if raw in (None, ""):
         return None
     try:
@@ -142,9 +318,10 @@ def tags_error(raw):
         return ("tags", f"is not valid JSON ({e})")
     if not isinstance(block, dict):
         return ("tags", "must be an object")
-    v = block.get("enabled")
-    if v is not None and not isinstance(v, bool):
-        return ("tags.enabled", f"must be true or false, not {v!r}")
+    for k in TAGS_BOOLS:
+        v = block.get(k)
+        if v is not None and not isinstance(v, bool):
+            return (f"tags.{k}", f"must be true or false, not {v!r}")
     for k in TAGS_POSITIVE_INTS:
         v = block.get(k)
         if v is not None and (isinstance(v, bool) or not isinstance(v, int) or v <= 0):
@@ -153,18 +330,50 @@ def tags_error(raw):
     if v is not None and (not isinstance(v, str) or not v.strip()
                           or not os.path.isabs(os.path.expanduser(v))):
         return ("tags.kill_switch", f"must be an absolute path to the flag file, not {v!r}")
+    v = block.get("require_confirm")
+    if v is not None and (not isinstance(v, list) or not all(isinstance(x, str) for x in v)):
+        return ("tags.require_confirm", f"must be a list of op names, not {v!r}")
+    try:
+        trigger = int(trigger) if trigger not in (None, "") else None
+        target = int(target) if target not in (None, "") else None
+    except (TypeError, ValueError):
+        trigger = target = None
+    if target is not None:
+        for k in TAGS_BELOW_TARGET:
+            v = block.get(k)
+            if v is not None and v >= target:
+                return (f"tags.{k}", f"{v} must be below target ({target}): the curation floor cannot honour it")
+    if trigger is not None:
+        v = block.get("pin_budget_tokens")
+        cap = int(trigger * PIN_CAP_FRACTION)
+        if v is not None and v > cap:
+            return ("tags.pin_budget_tokens", f"{v} is above 25% of trigger ({cap} of {trigger}): "
+                                               "pinning most of the window is a thrash test, not a use case (Lupo c)")
+    rules = block.get("rules")
+    if rules is not None:
+        if not isinstance(rules, list):
+            return ("tags.rules", f"must be a list, not {type(rules).__name__}")
+        seen = set()
+        for i, r in enumerate(rules):
+            e = _rule_error(i, r)
+            if e:
+                return e
+            if r["name"] in seen:
+                return (f"tags.rules[{r['name']}]", "named twice")
+            seen.add(r["name"])
     return None
 
 
-def tags_view(raw):
+def tags_view(raw, trigger=None, target=None):
     """What /health reports as "tags" (design §9/§11, card T29 scaffold).
 
     state: absent (no block) | off (block, enabled false) | scaffold (block,
-    enabled true, no module yet) | config-error (block invalid: tags off, the
-    proxy alarms and stays UP). switch_path and raw_size_alarm_chars are what
-    THIS proxy would use: the block's value when that field is valid, else the
-    documented default -- an invalid block still says which file to touch."""
-    err = tags_error(raw)
+    enabled true; the proxy replaces this with the module's live state once it
+    constructs) | config-error (block invalid: tags off, the proxy alarms and
+    stays UP). switch_path and raw_size_alarm_chars are what THIS proxy would
+    use: the block's value when that field is valid, else the documented
+    default -- an invalid block still says which file to touch."""
+    err = tags_error(raw, trigger, target)
     block = {}
     if raw not in (None, ""):
         try:
@@ -430,11 +639,23 @@ def cmd_env():
         print(f"export {var}={shlex.quote(v)}")
 
 
+def tags_install_error(vals):
+    """The install / hook-registration refusal for an invalid tags block (T31):
+    the field named, so the proxy never meets an invalid rule set. NOT part of
+    config_error(): at hook time (cmd_env) a tags error is never a
+    FERRY_CONFIG_ERROR -- the proxy starts, runs with tags OFF and alarms."""
+    te = tags_error(vals.get("tags", ""), vals.get("trigger"), vals.get("target"))
+    if te:
+        return (f'ferry "{te[0]}" {te[1]} -- refusing: a proxy started with this block '
+                "would run with tags OFF and alarm (card T31)")
+    return ""
+
+
 def _checked():
     """-> (vals, prefs, settings) or exit non-zero with the reason. Writes nothing."""
     try:
         prefs, vals = load_prefs(), resolve()
-        err = config_error(vals) or settings_error()
+        err = config_error(vals) or settings_error() or tags_install_error(vals)
     except Exception as e:
         vals, err = None, f"config unreadable: {e}"
     if err:              # before load_settings: a bad "settings" path is never read or written
