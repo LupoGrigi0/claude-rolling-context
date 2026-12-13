@@ -70,7 +70,13 @@ FIELDS = {
     # Ferry reads it and sends it upstream itself, so the key never reaches the
     # mind's context, settings.json or env. Secrets by PATH, never by value.
     "upstream_key_file": "FERRY_UPSTREAM_KEY_FILE",
+    # The "tags" sub-block (ferry-tags DESIGN §9), serialised as ONE JSON string.
+    # Strings only cross the env; this file stays the one resolver and validates
+    # the block (tags_error). Stage 0 reads one field from it: raw_size_alarm_chars.
+    "tags": "FERRY_TAGS_JSON",
 }
+# ferry.tags fields that must be a positive whole number when present.
+TAGS_POSITIVE_INTS = ("raw_size_alarm_chars", "alarm_rearm_seconds")
 DEFAULTS = {
     "data_dir": os.path.join(os.path.expanduser("~"), "ferry-data"),
     "upstream": DEFAULT_UPSTREAM,
@@ -185,8 +191,32 @@ def resolve():
     vals = {}
     for key in FIELDS:
         pv = prefs.get(key)
-        vals[key] = str(pv) if pv not in (None, "") else DEFAULTS.get(key, "")
+        if key == "tags" and pv not in (None, ""):
+            vals[key] = json.dumps(pv, sort_keys=True)   # an object, carried whole
+        else:
+            vals[key] = str(pv) if pv not in (None, "") else DEFAULTS.get(key, "")
     return vals
+
+
+def tags_error(tags_json):
+    """'' if the serialised "tags" block is absent or usable, else why not.
+    Stage 0 validates only what the proxy reads today; a field it does not
+    know is carried untouched for the later stages to validate."""
+    if not tags_json:
+        return ""
+    try:
+        block = json.loads(tags_json)
+    except ValueError:
+        return 'ferry "tags" is not valid JSON'
+    if not isinstance(block, dict):
+        return 'ferry "tags" must be an object'
+    for k in TAGS_POSITIVE_INTS:
+        v = block.get(k)
+        if v is None:
+            continue
+        if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
+            return f'ferry "tags.{k}" {v!r} is not a positive whole number'
+    return ""
 
 
 def port_error(port):
@@ -209,6 +239,9 @@ def config_error(vals):
     if int(vals["target"]) >= int(vals["trigger"]):
         return (f'ferry "target" ({vals["target"]}) must be below "trigger" '
                 f'({vals["trigger"]}) -- curation reduces context FROM trigger TO target')
+    err = tags_error(vals.get("tags", ""))
+    if err:
+        return err
     kf = vals.get("upstream_key_file", "")
     if kf:
         kp = os.path.expanduser(kf)
