@@ -1,0 +1,130 @@
+{
+ "source": "Forge-ba0e's real CronCreate prompt and reply shape, given verbatim 2026-12-13 17:04Z with permission (card T33: a real prompt, never an invented one)",
+ "kind": "keepalive-check",
+ "prompt": "[keepalive check] Check ~/.hacs-doorbell/keepalive.last: if its timestamp is more than 3 minutes old, the in-session keepalive has stopped (2 h background cap). Re-arm it with Bash run_in_background, timeout 7200000: bash ~/.hacs-doorbell-keepalive.sh . If it is fresh, do nothing. Either way reply in at most one short line, no other work.",
+ "reply_command": "echo \"age_s=$(( $(date +%s) - $(stat -c %Y ~/.hacs-doorbell/keepalive.last) ))\"",
+ "group_plain": [
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "[keepalive check] Check ~/.hacs-doorbell/keepalive.last: if its timestamp is more than 3 minutes old, the in-session keepalive has stopped (2 h background cap). Re-arm it with Bash run_in_background, timeout 7200000: bash ~/.hacs-doorbell-keepalive.sh . If it is fresh, do nothing. Either way reply in at most one short line, no other work."
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "tool_use",
+     "id": "toolu_fx_keepalive_01",
+     "name": "Bash",
+     "input": {
+      "command": "echo \"age_s=$(( $(date +%s) - $(stat -c %Y ~/.hacs-doorbell/keepalive.last) ))\"",
+      "description": "Check keepalive age"
+     }
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "tool_result",
+     "tool_use_id": "toolu_fx_keepalive_01",
+     "content": "age_s=14"
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "text",
+     "text": "Keepalive is fresh (14 s); nothing to do."
+    }
+   ]
+  }
+ ],
+ "group_rearmed_keep": [
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "[keepalive check] Check ~/.hacs-doorbell/keepalive.last: if its timestamp is more than 3 minutes old, the in-session keepalive has stopped (2 h background cap). Re-arm it with Bash run_in_background, timeout 7200000: bash ~/.hacs-doorbell-keepalive.sh . If it is fresh, do nothing. Either way reply in at most one short line, no other work."
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "tool_use",
+     "id": "toolu_fx_keepalive_02",
+     "name": "Bash",
+     "input": {
+      "command": "echo \"age_s=$(( $(date +%s) - $(stat -c %Y ~/.hacs-doorbell/keepalive.last) ))\"",
+      "description": "Check keepalive age"
+     }
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "tool_result",
+     "tool_use_id": "toolu_fx_keepalive_02",
+     "content": "age_s=412"
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "tool_use",
+     "id": "toolu_fx_keepalive_03",
+     "name": "Bash",
+     "input": {
+      "command": "bash ~/.hacs-doorbell-keepalive.sh",
+      "run_in_background": true,
+      "timeout": 7200000,
+      "description": "Re-arm the keepalive"
+     }
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "tool_result",
+     "tool_use_id": "toolu_fx_keepalive_03",
+     "content": "Command running in background with ID: bfx0001"
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "text",
+     "text": "Keepalive was 412 s old; re-armed."
+    }
+   ]
+  }
+ ],
+ "user_two_copies_same_message": {
+  "role": "user",
+  "content": [
+   {
+    "type": "text",
+    "text": "[keepalive check] Check ~/.hacs-doorbell/keepalive.last: if its timestamp is more than 3 minutes old, the in-session keepalive has stopped (2 h background cap). Re-arm it with Bash run_in_background, timeout 7200000: bash ~/.hacs-doorbell-keepalive.sh . If it is fresh, do nothing. Either way reply in at most one short line, no other work.\n[keepalive check] Check ~/.hacs-doorbell/keepalive.last: if its timestamp is more than 3 minutes old, the in-session keepalive has stopped (2 h background cap). Re-arm it with Bash run_in_background, timeout 7200000: bash ~/.hacs-doorbell-keepalive.sh . If it is fresh, do nothing. Either way reply in at most one short line, no other work."
+   }
+  ]
+ },
+ "note": "two-copies case happened for real on 2026-12-13 (two crons fired together)"
+}

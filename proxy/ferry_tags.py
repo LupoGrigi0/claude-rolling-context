@@ -56,7 +56,7 @@ LEDGER_MAX_HASHES = 20000            # per owner, LRU (§3.3)
 OWNERS_MAX = 8
 RECEIPTS_MAX = 500
 FIRED_MAX = 1000
-LEFT_MAX = 5000                      # page keys whose discard row has been written, per kind
+LEFT_MAX = 5000                      # page keys per kind: those whose discard row was written, those counted as fires
 DEFAULT_KILL_SWITCH = (os.path.join(os.environ.get("ProgramData") or r"C:\ProgramData",
                                     "ferry", "tags-kill-switch")
                        if os.name == "nt" else "/etc/ferry/tags-kill-switch")
@@ -609,6 +609,24 @@ class Tags:
             return Decision(hashes, reason=f"error:{type(e).__name__}")
 
     @staticmethod
+    def _shape(n, last_full_n):
+        """SHORT below the absolute 6-message floor, else FULL (§3.2). The owner's
+        last full count is NOT consulted: a relative rule ("far below last_full")
+        reads a post-/compact request as a delta and locks the owner into
+        pass-through (T6's planted control is exactly that heuristic)."""
+        return "SHORT" if n < SHORT_FLOOR else "FULL"
+
+    @staticmethod
+    def page_keys_of(hashes):
+        """Page keys <hash16>.<n>, n the ordinal of that hash in this request: two
+        byte-identical pages are two keys (occurrence identity, never a set)."""
+        seen, keys = {}, []
+        for h in hashes:
+            seen[h] = seen.get(h, 0) + 1
+            keys.append(f"{h}.{seen[h]}")
+        return keys
+
+    @staticmethod
     def _hdr(headers, name):
         try:
             return headers.get(name) or ""
@@ -630,21 +648,13 @@ class Tags:
             d.shape = "PROBE"
             d.reason = "probe"
             return d
-        if d.n < SHORT_FLOOR:
-            d.shape = "SHORT"
-        else:
-            d.shape = "FULL"
-        # occurrence ordinals + page keys
-        seen, keys = {}, []
-        for h in hashes:
-            seen[h] = seen.get(h, 0) + 1
-            keys.append(f"{h}.{seen[h]}")
-        d.keys = keys
         with self.lock:
             rec = self._owner_rec(d.owner, create=False)
             counts = dict(rec["counts"]) if rec else {}
             head = rec["head"] if rec else None
             last_full_n = rec["last_full_n"] if rec else 0
+        d.shape = self._shape(d.n, last_full_n)
+        d.keys = self.page_keys_of(hashes)
         occ = {}
         for i, h in enumerate(hashes):
             occ[h] = occ.get(h, 0) + 1
@@ -807,7 +817,7 @@ class Tags:
         rule = self.rules.get(kind)
         return {"example": None, "why": rule.why if rule else "", "count": 0, "copies": 0,
                 "bytes_discarded": 0, "fired": [], "resident_key": None,
-                "tail_version": rule.tail_version if rule else None, "left": [], "kept": []}
+                "tail_version": rule.tail_version if rule else None, "left": [], "counted": [], "kept": []}
 
     # -- H4 --------------------------------------------------------------------
     def mark_seen(self, d, status):
@@ -857,9 +867,16 @@ class Tags:
         new = set(d.new_idx)
         kinds = self.state.setdefault("kinds", {})
         for m in d.matches:
-            if not any(i in new for i in range(m["start"], m["end"])):
-                continue
+            # A fire is counted ONCE per instance, by page key: the group closes
+            # (reply present) one request after the event arrived, when its pages
+            # are already seen, so "carries a new page" would never count a ring
+            # that arrived as the event (sequential arrival: count stayed 0).
             k = kinds.setdefault(m["kind"], self._kind_rec(m["kind"]))
+            counted = k.setdefault("counted", [])
+            if not m["key"] or m["key"] in counted:
+                continue
+            counted.append(m["key"])
+            del counted[:-LEFT_MAX]
             k["count"] = k.get("count", 0) + 1
             k["copies"] = k.get("copies", 0) + m["copies"]
             fired = k.setdefault("fired", [])
