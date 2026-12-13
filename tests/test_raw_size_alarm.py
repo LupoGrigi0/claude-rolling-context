@@ -6,8 +6,13 @@ a wall of its own. Ferry's wire can look calm (500k chars after curation) while
 Claude Code holds 2.1M, so the proxy alarms on the RAW size: status.json
 ok:false, /health.alarm kind raw-size, one alarm row -- persistent while the
 cause holds (a 200 does not clear it), refreshed at most once per rearm window,
-cleared by a request under the limit. A stage-0 instrument: it fires with tags
-off and NEVER changes the forwarded body (T1).
+cleared by a MAIN-chain turn under the limit. The instrument reads the main
+chain only (F3's rule): a side call (0 tools, 1-2 messages), a subagent
+(x-claude-code-agent-id) or a /v1/messages/count_tokens probe neither raises nor
+clears it -- otherwise the side call Claude Code issues around every main turn
+cleared the slot and the alarm flickered once per turn (stage-0 review finding 1;
+NOTE-raw-size-flicker). A stage-0 instrument: it fires with tags off and NEVER
+changes the forwarded body (T1). The canary does NOT fail on it (pinned below).
 
 Run: python3 tests/test_raw_size_alarm.py
 """
@@ -117,6 +122,14 @@ class Up(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(out)
 
+    def do_GET(self):
+        out = b'{"data": []}'
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
     def log_message(self, *a):
         pass
 
@@ -159,9 +172,16 @@ def alarm_rows():
     return [r for r in csv.DictReader(open(p, encoding="utf-8")) if r["event"] == "alarm"]
 
 
-def body_of(n_chars, tag):
-    """A request whose RAW messages hold exactly n_chars of content (the
-    proxy's compressor._count_chars measure), as Claude Code would send it."""
+# The main loop's shape as Claude Code sends it (F3, measured 2026-11-29): the
+# session's full tool set AND streaming. A side call (title generation, post-turn
+# calls) carries 0 tools, 1-2 messages, and does not stream.
+TOOLS = [{"name": n, "description": n, "input_schema": {"type": "object", "properties": {}}}
+         for n in ("Bash", "Read", "Edit")]
+
+
+def messages_of(n_chars, tag):
+    """RAW messages holding exactly n_chars of content (the proxy's
+    compressor._count_chars measure)."""
     per, msgs, left, i = 30000, [], n_chars, 0
     while left > 0:
         n = min(per, left)
@@ -171,31 +191,55 @@ def body_of(n_chars, tag):
         i += 1
     if msgs[-1]["role"] != "user":
         msgs.append({"role": "user", "content": ""})     # a turn ends on the user; adds 0 chars
-    return json.dumps({"model": "m", "max_tokens": 5, "stream": True, "messages": msgs}).encode()
+    return msgs
 
 
-def request_rows():
+def body_of(n_chars, tag):
+    """A MAIN-loop request whose RAW messages hold exactly n_chars, as Claude
+    Code would send it: the tool set, streaming."""
+    return json.dumps({"model": "m", "max_tokens": 5, "stream": True, "tools": TOOLS,
+                       "messages": messages_of(n_chars, tag)}).encode()
+
+
+def side_of(n_chars, tag):
+    """A SIDE call (title generation): no tools, not streaming, 1-2 messages."""
+    return json.dumps({"model": "m", "max_tokens": 5, "stream": False,
+                       "messages": messages_of(n_chars, tag)}).encode()
+
+
+def all_rows():
     p = data / "metrics.csv"
     if not p.exists():
         return 0
-    return sum(1 for r in csv.DictReader(open(p, encoding="utf-8")) if r["event"] == "request")
+    return sum(1 for _ in csv.DictReader(open(p, encoding="utf-8")))
 
 
-def turn(body):
-    before = request_rows()
+def turn(body, path="/v1/messages", agent=None):
+    before = all_rows()
+    headers = {"content-type": "application/json", "X-Claude-Code-Session-Id": "sess-rawsize"}
+    if agent:
+        headers["x-claude-code-agent-id"] = agent
     c = http.client.HTTPConnection("127.0.0.1", px.server_address[1], timeout=120)
-    c.request("POST", "/v1/messages", body, {"content-type": "application/json",
-                                            "X-Claude-Code-Session-Id": "sess-rawsize"})
+    c.request("POST", path, body, headers)
     r = c.getresponse()
     r.read()
     c.close()
     # The proxy's post-response bookkeeping (metrics rows) finishes AFTER the
-    # client has the last byte: poll for this turn's request row, never race it.
+    # client has the last byte: poll for this request's row (request, side or
+    # probe -- every 200 writes one), never race it.
     for _ in range(200):
-        if request_rows() > before:
+        if all_rows() > before:
             break
         time.sleep(0.05)
     return r.status
+
+
+def canary():
+    """tools/ferry-canary as a human runs it, against the in-process proxy."""
+    r = subprocess.run([sys.executable, str(REPO / "tools" / "ferry-canary"),
+                        "--port", str(px.server_address[1]), "--data", str(data)],
+                       capture_output=True, text=True, timeout=60)
+    return r.returncode, (r.stdout + r.stderr).strip()
 
 
 check("no tags block -> /health reports the DEFAULT limit, 2,000,000 chars (default-unmeasured)",
@@ -231,9 +275,9 @@ turn(body_of(2_100_000, "big3"))
 check("...past the rearm window the cause is re-raised: a second row, alarm still up",
       (health().get("alarm") or {}).get("kind") == "raw-size" and len(alarm_rows()) == 2, len(alarm_rows()))
 
-# C. a request under the limit clears it
+# C. a MAIN turn under the limit clears it
 turn(body_of(1_900_000, "under"))
-check("1.9M-char request (under the limit) -> alarm cleared in /health", health().get("alarm") is None,
+check("1.9M-char MAIN turn (under the limit) -> alarm cleared in /health", health().get("alarm") is None,
       health().get("alarm"))
 st = status()
 check("...status.json ok:true, keeping the raw-size alarm as previous_alarm",
@@ -245,7 +289,71 @@ turn(body_of(2_100_000, "big4"))
 check("the next over-limit request re-raises at once: alarm up, a third row",
       (health().get("alarm") or {}).get("kind") == "raw-size" and len(alarm_rows()) == 3, len(alarm_rows()))
 turn(body_of(1_000, "small"))
-check("...and a small request clears it again", health().get("alarm") is None)
+check("...and a small MAIN turn clears it again (the history was reset: /clear, a fresh session)",
+      health().get("alarm") is None)
+
+# D2. THE FLICKER (stage-0 review finding 1; NOTE-raw-size-flicker): Claude Code
+# issues a side call around every main turn. Before the main-chain gate, that
+# side call (under the limit) cleared the slot, the next main turn re-raised at
+# once (held was False, so the rearm limiter never applied), and the alarm wrote
+# a row per turn while reading null most of the time. Now: a side call, a
+# count_tokens probe and a subagent neither raise nor clear; only a MAIN turn does.
+n0 = len(alarm_rows())
+turn(body_of(2_100_000, "flick1"))
+check("flicker scenario: 2.1M main turn raises, one new row",
+      (health().get("alarm") or {}).get("kind") == "raw-size" and len(alarm_rows()) == n0 + 1,
+      len(alarm_rows()) - n0)
+turn(side_of(900, "title"))
+check("...a 900-char SIDE call (0 tools, not streaming, 1 message) does NOT clear it",
+      (health().get("alarm") or {}).get("kind") == "raw-size", health().get("alarm"))
+check("...status.json still ok:false", (status() or {}).get("ok") is False, status())
+turn(body_of(900, "probe"), path="/v1/messages/count_tokens")
+check("...a POST /v1/messages/count_tokens probe (900 chars) does NOT clear it",
+      (health().get("alarm") or {}).get("kind") == "raw-size", health().get("alarm"))
+turn(body_of(900, "agent"), agent="agent-1")
+check("...a SUBAGENT request (x-claude-code-agent-id) under the limit does NOT clear it",
+      (health().get("alarm") or {}).get("kind") == "raw-size", health().get("alarm"))
+turn(body_of(2_100_000, "flick2"))
+check("...the next 2.1M main turn inside the rearm window: HELD, still exactly one row (no flicker, limiter alive)",
+      (health().get("alarm") or {}).get("kind") == "raw-size" and len(alarm_rows()) == n0 + 1,
+      len(alarm_rows()) - n0)
+turn(side_of(900, "title2"))
+turn(body_of(2_100_000, "flick3"))
+check("...(turn, side call, turn) x2: still one row -- the rows no longer count the turns",
+      (health().get("alarm") or {}).get("kind") == "raw-size" and len(alarm_rows()) == n0 + 1,
+      len(alarm_rows()) - n0)
+turn(body_of(2_100_000, "agentbig"), agent="agent-2")
+check("...a SUBAGENT with a 2.1M history is its own transcript: no new row, the slot unchanged",
+      len(alarm_rows()) == n0 + 1, len(alarm_rows()) - n0)
+turn(body_of(1_000, "clearmain"))
+check("...an under-limit MAIN turn clears it", health().get("alarm") is None, health().get("alarm"))
+turn(side_of(2_100_000, "sidebig"))
+check("...a 2.1M-char SIDE-shaped request (0 tools) raises nothing: the instrument reads the main chain only",
+      health().get("alarm") is None and len(alarm_rows()) == n0 + 1, (health().get("alarm"), len(alarm_rows()) - n0))
+# The rule the gate implements is exactly F3's, read-only:
+check("_is_main_request: turn path + no agent + tools + streaming -> main",
+      srv._is_main_request("/v1/messages", "", 3, True, "sess-rawsize") is True)
+check("_is_main_request: a subagent, a probe path, no tools, or not streaming -> not main",
+      not srv._is_main_request("/v1/messages", "agent-1", 3, True, "sess-rawsize")
+      and not srv._is_main_request("/v1/messages/count_tokens", "", 3, True, "sess-rawsize")
+      and not srv._is_main_request("/v1/messages", "", 0, True, "sess-rawsize")
+      and not srv._is_main_request("/v1/messages", "", 3, False, "sess-rawsize"))
+check("_is_main_request: fewer tools than the session's largest set -> side (F3)",
+      not srv._is_main_request("/v1/messages", "", 1, True, "sess-rawsize"))
+
+# D3. THE CANARY IS PINNED TO EXIT 0 ON A RAW-SIZE ALARM. tools/ferry-watchdog
+# restarts on canary exit 1 and bin/ferry-restart then rolls back and WITHDRAWS;
+# a raw-size alarm is the mind's own history, which a restart cannot shrink, so
+# wiring the canary to it would withdraw Ferry from every mind past 2M chars (the
+# UPSTREAM-DOWN split exists for exactly this class). Card T40's "ferry-canary
+# exit 1" is therefore struck (stage-0 review findings 2 and 5), and this check
+# measures the decision instead of leaving the row unmeasured.
+turn(body_of(2_100_000, "canary"))
+rc, out = canary()
+check("raw-size alarm raised -> ferry-canary still exits 0 (OK): the alarm is for a human, not the watchdog",
+      (health().get("alarm") or {}).get("kind") == "raw-size" and rc == 0 and out.startswith("ferry-canary: OK"),
+      (rc, out[:160]))
+turn(body_of(1_000, "canaryclear"))
 
 # E. byte-identical forwarding: the same body with and without the alarm
 same = body_of(2_100_000, "same")

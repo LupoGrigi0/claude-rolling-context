@@ -986,9 +986,20 @@ if _tags_err:
 # the raw body passes ferry.tags.raw_size_alarm_chars the alarm fires with the
 # two numbers, stays raised while the cause persists (a 200 does NOT clear it:
 # the next request would carry the same history), is refreshed at most once
-# per alarm_rearm_seconds, and clears when a request comes in under the limit.
-# A stage-0 instrument: independent of tags.enabled, fires with tags off, and
-# NEVER touches the forwarded body (T1). Config crosses the env as the "tags"
+# per alarm_rearm_seconds, and clears when a MAIN-chain turn comes in under the
+# limit. THE CLEARING RULE, decided at the stage-0 review (Hark, 2026-12-13):
+# the instrument reads the main chain only -- F3's rule (_is_main_request):
+# the exact /v1/messages path, no x-claude-code-agent-id, the session's largest
+# tool set, streaming. Side calls (titles, post-turn calls: 0 tools, 1-2
+# messages), subagents and /v1/messages/count_tokens probes neither raise nor
+# clear it. Before this gate ANY request under the limit cleared the slot, and
+# Claude Code issues a side call around every main turn, so the alarm flickered
+# raw-size -> clear -> raw-size once per turn: the rearm limiter was dead (held
+# was False at every main turn), /health.alarm read null most of the wall-clock
+# time, and with a thrash lockout in force the single slot ping-ponged
+# raw-size <-> thrash, two rows per turn (stage-0 review finding 1; Builder B's
+# NOTE-raw-size-flicker). A stage-0 instrument: independent of tags.enabled,
+# fires with tags off, and NEVER touches the forwarded body (T1). Config crosses the env as the "tags"
 # block serialised by hooks/ferry_config.py (FERRY_TAGS_JSON), validated there;
 # an unusable value here falls back to the default rather than break a mind.
 _TAGS_DEFAULTS = {"raw_size_alarm_chars": 2000000,     # default-unmeasured until T41
@@ -1087,6 +1098,20 @@ if _metrics and store.compressions:
     # token curve continues rather than starting over.
     _metrics.row("restart", note=f"restored {len(store.compressions)} "
                                  f"compression(s) from {_persist_path}")
+
+
+def _is_main_request(path, agent_id, n_tools, streaming, session_id):
+    """F3's main/side rule, READ-ONLY, for the stage-0 instruments (T40).
+
+    True for a request on the exact /v1/messages path (never count_tokens),
+    with no x-claude-code-agent-id (never a subagent), carrying at least the
+    largest tool set this session has shown so far, and streaming. Reads
+    _session_tools without updating it -- classify_stream records the set
+    AFTER a 200, on the metrics path, and this must change nothing there.
+    Same known limit as F3: a main loop that carries no tools reads as side."""
+    if agent_id or not _is_turn_path(path):
+        return False
+    return bool(n_tools) and n_tools >= _session_tools.get(session_id, 0) and bool(streaming)
 
 
 # ---------------------------------------------------------------------------
@@ -1539,7 +1564,6 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # Hash all messages for content-based matching
         msg_hashes = _hash_messages(messages)
         msg_chars = compressor._count_chars(messages)
-        _check_raw_size(msg_chars)      # T40: an instrument on the RAW size; changes nothing
 
         # Claude Code sends this on every request, and a subagent inherits its
         # parent's — it gets its own transcript, not its own session. That is
@@ -1549,6 +1573,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
             global _last_session
             _last_session = {"id": session_id,
                              "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+
+        # T40: the raw-size instrument reads the MAIN chain only. A side call,
+        # a subagent or a count_tokens probe carries a different history and
+        # must neither raise nor clear the slot (see _check_raw_size).
+        if _is_main_request(self.path, self.headers.get("x-claude-code-agent-id") or "",
+                            len(payload.get("tools") or []), is_streaming, session_id):
+            _check_raw_size(msg_chars)      # an instrument on the RAW size; changes nothing
 
         log.info(
             f"[MSG] model={model} stream={is_streaming} "
