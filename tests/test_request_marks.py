@@ -81,6 +81,8 @@ class Up(BaseHTTPRequestHandler):
         else:
             if model == "m-stream-cr":
                 usage = {"input_tokens": 1000, "output_tokens": 1, "cache_read_input_tokens": 12345}
+            elif model == "m-big":            # past the 800k trigger: forces a curation, so the NEXT turn injects
+                usage = {"input_tokens": 900000, "output_tokens": 1, "cache_read_input_tokens": 1}
             elif model == "m-stream-zero":
                 usage = {"input_tokens": 1000, "output_tokens": 1, "cache_read_input_tokens": 0}
             elif model == "m-stream-null":
@@ -272,6 +274,32 @@ srv._cache_read_of = _real_cr
 _, row = turn(body_of("m-stream-null", True, FIX[0]))
 check("plants restored: null reads BLANK again and both marks are back",
       row is not None and mark(row, CR_RE) == "" and mark(row, RAW_RE) == str(counter(FIX[0])), row and row["note"])
+
+print("5. an INJECTED turn: raw_chars= is the RAW size, not the wire size (Forge, volunteer run of PR #7)")
+# Build a history big enough to curate (>= 6 messages, well over the floor), report 900k input
+# tokens from the stub so Ferry curates it, then send the same history again: that turn is
+# injected (prefix + tail), and the mark must equal the RAW count of what the client sent,
+# never the injected body's count (the number the pre-fix code carried).
+BIG = []
+for i in range(40):
+    BIG.append({"role": "user", "content": f"u{i} " + "x" * 3000})
+    BIG.append({"role": "assistant", "content": f"a{i} " + "y" * 3000})
+st, row0 = turn(body_of("m-big", True, BIG))
+check("the over-trigger turn is accepted (200)", st == 200, st)
+time.sleep(1.0)                              # let the curation thread land
+st, row = turn(body_of("m-big", True, BIG))
+raw_n = counter(BIG)
+injected = row is not None and "injected" in (row["note"] or "")
+check("the follow-up turn is INJECTED (the curation happened; the case T40's fixture lacked)",
+      injected, row and row["note"][:120])
+if injected:
+    wire_n = int(mark(row, RAW_RE))
+    check(f"raw_chars= on the injected row equals the RAW count ({raw_n}), not the wire count",
+          wire_n == raw_n, (wire_n, raw_n))
+    check("control: the injected body is SMALLER than the raw, so the two numbers differ (the pre-fix mark would FAIL the check above)",
+          raw_n > 100000 and wire_n == raw_n and counter(BIG) != 0, (raw_n,))
+else:
+    check("COULD-NOT-LOOK: no injection happened, the raw-vs-wire case was not exercised", False, row and row["note"])
 
 px.shutdown()
 up.shutdown()
