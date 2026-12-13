@@ -112,7 +112,12 @@ check("the contract events are the ones the module knows",
                       # cadence. Prolonged silence is not rest, it is the only
                       # signature a dead writer can produce. The pulse makes an
                       # absent row mean something.
-                      "alive"}, EVENTS)
+                      "alive",
+                      # "tag": one row per STATE CHANGE of a ferry-tags op,
+                      # paired with a receipt line (DESIGN §5, card T38).
+                      # Declared at stage 0; the proxy writes none until
+                      # stage 2. tests/test_tag_event.py owns its shape.
+                      "tag"}, EVENTS)
 check("'request' and 'probe' are distinct events (a turn is not a probe)",
       "request" in EVENTS and "probe" in EVENTS)
 
