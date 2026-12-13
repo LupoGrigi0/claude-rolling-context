@@ -108,7 +108,7 @@ def get_health(port):
 def conf_env(block, hooks_dir=REPO / "hooks"):
     """Write ~/preferences.json with `block` as the ferry.tags value (absent when
     None) and return ferry_config.py env's exports as a dict."""
-    ferry = {"port": 5799}
+    ferry = {"port": 15799}
     if block is not None:
         ferry["tags"] = block
     (home / "preferences.json").write_text(json.dumps({"ferry": ferry}))
@@ -353,7 +353,7 @@ try:
     fc_path.write_text(fsrc.replace(line, ""), encoding="utf-8")
     e = conf_env(blk, hooks_dir=plant2 / "hooks")
     check("control: without the FIELDS entry, env exports no FERRY_TAGS_JSON "
-          "(the transport check would FAIL)", "FERRY_TAGS_JSON" not in e and e.get("ROLLING_CONTEXT_PORT") == "5799", e)
+          "(the transport check would FAIL)", "FERRY_TAGS_JSON" not in e and e.get("ROLLING_CONTEXT_PORT") == "15799", e)
 finally:
     for p in procs:
         if p.poll() is None:

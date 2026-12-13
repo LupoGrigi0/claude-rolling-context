@@ -72,7 +72,7 @@ cenv.update(home_env(home), CLAUDE_CONFIG_DIR=str(home / ".claude"))
 
 
 def prefs(block):
-    (home / "preferences.json").write_text(json.dumps({"ferry": {"port": 5799, **block}}))
+    (home / "preferences.json").write_text(json.dumps({"ferry": {"port": 15799, **block}}))
 
 
 def conf_env():
@@ -155,7 +155,7 @@ data = work / "data"
 (work / ".claude").mkdir(parents=True)
 os.environ.pop("FERRY_TAGS_JSON", None)          # no block: the DEFAULT limit must apply
 os.environ.update(home_env(work), FERRY_DATA=str(data), ROLLING_CONTEXT_CURATION="ferry",
-                  ROLLING_CONTEXT_PORT="5799", ROLLING_CONTEXT_UPSTREAM=f"http://127.0.0.1:{up.server_port}",
+                  ROLLING_CONTEXT_PORT="15799", ROLLING_CONTEXT_UPSTREAM=f"http://127.0.0.1:{up.server_port}",
                   ROLLING_CONTEXT_TRIGGER="800000", ROLLING_CONTEXT_TARGET="600000",
                   ROLLING_CONTEXT_LOG=str(work / "debug.log"))
 sys.path.insert(0, str(REPO / "proxy"))
