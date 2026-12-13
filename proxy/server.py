@@ -891,6 +891,7 @@ DEBUG_ENDPOINTS = os.environ.get("FERRY_DEBUG_ENDPOINTS") == "1"
 # The alarm needs nothing but this mind's disk: ~/ferry-data/status.json,
 # /health "alarm", and an "alarm" metrics row -- not HACS, which may be dead.
 _alarm = None
+_last_session = None   # the main session last seen (not subagents)
 # An alarm written while this proxy was NOT running (ferry_config's DEAF, a
 # previous process's F13) is adopted at start, so the next successful turn
 # clears it -- otherwise a fixed mind keeps reporting DEAF forever
@@ -1393,6 +1394,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
             "active_compressions": active,
             "curation_locked_out": _convergence["locked_out"],
             "alarm": _alarm,
+            # Whose proxy is this? (Hark/Lupo, 2026-12-13: /health could not be
+            # tied to a mind.) Identity only -- paths and an opaque id, no content.
+            "data_dir": _ferry_data if _ferry_curation else None,
+            "last_session": _last_session,
             "lockout_note": _convergence.get("lockout_note"),
         }
         body = json.dumps(data).encode()
@@ -1433,6 +1438,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # parent's — it gets its own transcript, not its own session. That is
         # what lets a session's toggle reach the agents it spawns.
         session_id = self.headers.get("X-Claude-Code-Session-Id") or ""
+        if session_id and not self.headers.get("x-claude-code-agent-id"):
+            global _last_session
+            _last_session = {"id": session_id,
+                             "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
         log.info(
             f"[MSG] model={model} stream={is_streaming} "
