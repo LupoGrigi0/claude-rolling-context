@@ -68,8 +68,17 @@ ENV_BOUND_WINDOWS = {
     "test_restart_rollback.py": "drives bash ferry-restart and git checkout",
     "test_watchdog.py": "drives the bash watchdog (cron-run)",
 }
+# PARTIAL env-bound: the suite runs what it can and SKIPs only a named part. Same
+# rule -- granted HERE, by a human, never by the suite -- but its measured checks
+# still COUNT (a whole-file skip would throw them away). Lantern, 2026-12-13.
+ENV_BOUND_PARTIAL_WINDOWS = {
+    "test_upstream_key_file.py":
+        "Python-only checks run; its bin/ferry-restart (bash) checks are UNMEASURED on Windows",
+}
+ENV_BOUND_PARTIAL = {}
 if os.name == "nt":
     ENV_BOUND = {**ENV_BOUND, **ENV_BOUND_WINDOWS}
+    ENV_BOUND_PARTIAL = dict(ENV_BOUND_PARTIAL_WINDOWS)
 # test_watch_deployed_matches_repo.py retired 2026-11-16 with the ferry-watch
 # cron it guarded (the test proxies it watched were retired the same night).
 SUMMARY = re.compile(r'(\d+)\s+passed,\s+(\d+)\s+failed')
@@ -87,6 +96,8 @@ def run(path):
     out = r.stdout + "\n" + r.stderr
     lines = out.splitlines()
     skip = next((l.split("SKIP(env):", 1)[1].strip() for l in lines if "SKIP(env):" in l), None)
+    if skip is not None and path.name in ENV_BOUND_PARTIAL:
+        skip = None        # granted partial skip: fall through and count its checks
     if skip is not None:
         if path.name in ENV_BOUND:
             return ("SKIP", 0, 0, f"env-bound: {skip}")
