@@ -38,7 +38,7 @@ import os as _os_log_guard
 # installs a FileHandler on ~/.claude/rolling-context-debug.log, so every
 # test run appended THRASH WARNINGS to the file a real incident is
 # diagnosed from. Six of them were sitting above a genuine strike.
-_os_log_guard.environ.setdefault("ROLLING_CONTEXT_LOG", __import__("os").path.join(__import__("tempfile").gettempdir(), ".ferry-test-debug.log"))
+_os_log_guard.environ.setdefault("ROLLING_CONTEXT_LOG", __import__("os").path.join(__import__("tempfile").mkdtemp(prefix="ferry-test-"), "debug.log"))
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROXY = os.path.join(HERE, "..", "proxy")
@@ -97,8 +97,12 @@ def clean_env(home, **extra):
     return env
 
 
+_COUNT = {"passed": 0, "failed": 0}   # for run_all's "N passed, M failed" verdict
+
+
 def check(results, name, ok, note=None):
     results.append(ok)
+    _COUNT["passed" if ok else "failed"] += 1
     print(("    PASS  " if ok else "    FAIL  ") + name)
     if note:
         print(f"          {note}")
@@ -680,8 +684,10 @@ def main():
     print()
     if failures:
         print(f"FAILED ({failures})")
+        print(f"\n{_COUNT['passed']} passed, {_COUNT['failed']} failed")
         sys.exit(1)
     print("ALL TESTS PASSED")
+    print(f"\n{_COUNT['passed']} passed, {_COUNT['failed']} failed")
 
 
 if __name__ == "__main__":
