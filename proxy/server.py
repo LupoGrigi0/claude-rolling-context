@@ -1086,6 +1086,34 @@ def _check_raw_size(raw_chars):
             _clear_alarm()
     except Exception as e:
         log.error(f"[FERRY] raw-size check failed: {e}")
+# FERRY TAGS, STAGE 1: THE MODULE (design §3.1, §4). Imported the way metrics
+# is; constructed ONLY when the block is present, valid and `enabled`, in ferry
+# mode; every call site below is guarded, so with no block, enabled:false or a
+# config error the handler is master's line for line (T1). The module failing
+# to construct is an alarm + tags off, never a dead port.
+try:
+    import ferry_tags
+except ImportError:
+    ferry_tags = None
+_tagger = None
+if (ferry_tags is not None and _ferry_curation and _tags_err is None
+        and _tags.get("enabled") is True):
+    try:
+        _tagger = ferry_tags.Tags(_tags_block, _ferry_data, log=log, metrics=_metrics,
+                                  tag_row=(metrics.tag_row if metrics else None),
+                                  raise_alarm=_raise_alarm, is_turn_path=_is_turn_path)
+        _tags["state"] = "on"
+        _tags["sidecar"] = _tagger.path
+    except Exception as _e:
+        _tags["state"], _tags["enabled"] = "module-error", False
+        try:
+            _raise_alarm("tags module failed to start", kind="tags-module",
+                         reason=f"{type(_e).__name__}: {_e}",
+                         step="fix the ferry block or the fixtures under tests/fixtures/tags, then restart")
+        except Exception as _e2:
+            log.error(f"[FERRY] tags module failed ({_e!r}) and the alarm failed too: {_e2!r}")
+
+
 # F3: the largest tool set seen per session. The main loop carries the full set;
 # side calls (titles, post-turn calls) carry fewer or none (measured on Crossing,
 # 2026-11-29: main 187 tools streaming; side 0 tools, not streaming). A subagent
@@ -1603,7 +1631,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             # Ferry tags (design §9/§11 stage 0; card T29 scaffold): state
             # absent | off | scaffold | config-error, the kill-switch path this
             # proxy would check, the raw-size alarm limit. Read at import.
-            "tags": _tags,
+            "tags": (dict(_tags, **_tagger.health()) if _tagger is not None else _tags),
         }
         body = json.dumps(data).encode()
         self.send_response(200)
@@ -1637,6 +1665,15 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
         # Hash all messages for content-based matching
         msg_hashes = _hash_messages(messages)
+        # H0 kill switch + H1 classify (ferry-tags design §4): READ-ONLY, before the
+        # hashes are used, and handed the hashes computed above so there is one
+        # hashing pass; `decision.hashes` is what the rest of the handler reads.
+        # None (no module), or the null decision (flag file, sidecar off, any
+        # exception inside) leaves everything below exactly master's.
+        _tdec = (_tagger.classify(messages, msg_hashes, self.path, self.headers, payload)
+                 if _tagger is not None else None)
+        if _tdec is not None:
+            msg_hashes = _tdec.hashes
         msg_chars = compressor._count_chars(messages)
         raw_chars = msg_chars          # the RAW size, captured BEFORE injection reassigns msg_chars
                                        # (Forge, volunteer run of PR #7: the mark carried the wire size)
@@ -1710,6 +1747,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 f"[MSG] rolling-context is OFF ({scope}) — passing through "
                 f"untouched ({len(store.compressions)} compression(s) kept for later)"
             )
+            if _tdec is not None and _tdec.live:
+                _tdec = _tagger.null(_tdec, "disabled")     # Ferry off = tags off (§4, T28)
 
         # Promote any pending compressions
         promoted = False
@@ -1776,6 +1815,17 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
         # Save current state for post-response compression trigger
         current_messages = payload.get("messages", messages)
+
+        # H2 plan + overlay (design §3.6, §4): resolved AFTER find_match, on a
+        # WIRE-ONLY shallow copy. `current_messages` keeps the un-overlaid list
+        # and feeds the curation key; the hashes never see this. On refusal
+        # (orphan tool_result, broken alternation, a changed final turn, <2
+        # messages) the module alarms and returns None: the un-overlaid body ships.
+        if _tdec is not None and _tdec.live:
+            _wire = _tagger.resolve(_tdec, current_messages, _validate_tool_pairs)
+            if _wire is not None:
+                payload["messages"] = _wire
+                msg_chars = compressor._count_chars(_wire)
 
         # NON-ANTHROPIC UPSTREAM (Lupo, via Forge 2026-12-10): Claude Code's
         # billing-header system block is for Anthropic only -- OpenRouter hands it
@@ -1950,6 +2000,12 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     buffer += chunk
 
             log.info(f"[MSG] Done streaming {total_bytes:,} bytes")
+
+            # H4 mark seen (design §4): only after the relay loop ended on a 200,
+            # and only for a FULL turn-path request (the module checks the shape;
+            # a probe or a delta marks nothing). Never raises.
+            if _tdec is not None and _tdec.live:
+                _tagger.mark_seen(_tdec, _upstream_status)
 
             # Extract input tokens from SSE stream
             if is_streaming and buffer:
