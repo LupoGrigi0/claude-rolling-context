@@ -1,0 +1,10802 @@
+[
+{
+"role": "user",
+"content": "do thing 0"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu0",
+"name": "Bash",
+"input": {
+"command": "echo 0"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu0",
+"content": "0\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 0"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 1"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu1",
+"name": "Bash",
+"input": {
+"command": "echo 1"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu1",
+"content": "1\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 1"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 2"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu2",
+"name": "Bash",
+"input": {
+"command": "echo 2"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu2",
+"content": "2\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 2"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 3"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu3",
+"name": "Bash",
+"input": {
+"command": "echo 3"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu3",
+"content": "3\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 3"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 4"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu4",
+"name": "Bash",
+"input": {
+"command": "echo 4"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu4",
+"content": "4\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 4"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 5"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu5",
+"name": "Bash",
+"input": {
+"command": "echo 5"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu5",
+"content": "5\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 5"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 6"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu6",
+"name": "Bash",
+"input": {
+"command": "echo 6"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu6",
+"content": "6\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 6"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 7"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu7",
+"name": "Bash",
+"input": {
+"command": "echo 7"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu7",
+"content": "7\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 7"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 8"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu8",
+"name": "Bash",
+"input": {
+"command": "echo 8"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu8",
+"content": "8\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 8"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 9"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu9",
+"name": "Bash",
+"input": {
+"command": "echo 9"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu9",
+"content": "9\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 9"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 10"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu10",
+"name": "Bash",
+"input": {
+"command": "echo 10"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu10",
+"content": "10\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 10"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 11"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu11",
+"name": "Bash",
+"input": {
+"command": "echo 11"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu11",
+"content": "11\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 11"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 12"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu12",
+"name": "Bash",
+"input": {
+"command": "echo 12"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu12",
+"content": "12\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 12"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 13"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu13",
+"name": "Bash",
+"input": {
+"command": "echo 13"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu13",
+"content": "13\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 13"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 14"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu14",
+"name": "Bash",
+"input": {
+"command": "echo 14"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu14",
+"content": "14\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 14"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 15"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu15",
+"name": "Bash",
+"input": {
+"command": "echo 15"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu15",
+"content": "15\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 15"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 16"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu16",
+"name": "Bash",
+"input": {
+"command": "echo 16"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu16",
+"content": "16\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 16"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 17"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu17",
+"name": "Bash",
+"input": {
+"command": "echo 17"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu17",
+"content": "17\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 17"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 18"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu18",
+"name": "Bash",
+"input": {
+"command": "echo 18"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu18",
+"content": "18\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 18"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 19"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu19",
+"name": "Bash",
+"input": {
+"command": "echo 19"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu19",
+"content": "19\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 19"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 20"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu20",
+"name": "Bash",
+"input": {
+"command": "echo 20"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu20",
+"content": "20\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 20"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 21"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu21",
+"name": "Bash",
+"input": {
+"command": "echo 21"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu21",
+"content": "21\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 21"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 22"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu22",
+"name": "Bash",
+"input": {
+"command": "echo 22"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu22",
+"content": "22\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 22"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 23"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu23",
+"name": "Bash",
+"input": {
+"command": "echo 23"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu23",
+"content": "23\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 23"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 24"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu24",
+"name": "Bash",
+"input": {
+"command": "echo 24"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu24",
+"content": "24\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 24"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 25"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu25",
+"name": "Bash",
+"input": {
+"command": "echo 25"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu25",
+"content": "25\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 25"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 26"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu26",
+"name": "Bash",
+"input": {
+"command": "echo 26"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu26",
+"content": "26\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 26"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 27"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu27",
+"name": "Bash",
+"input": {
+"command": "echo 27"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu27",
+"content": "27\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 27"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 28"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu28",
+"name": "Bash",
+"input": {
+"command": "echo 28"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu28",
+"content": "28\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 28"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 29"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu29",
+"name": "Bash",
+"input": {
+"command": "echo 29"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu29",
+"content": "29\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 29"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 30"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu30",
+"name": "Bash",
+"input": {
+"command": "echo 30"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu30",
+"content": "30\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 30"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 31"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu31",
+"name": "Bash",
+"input": {
+"command": "echo 31"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu31",
+"content": "31\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 31"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 32"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu32",
+"name": "Bash",
+"input": {
+"command": "echo 32"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu32",
+"content": "32\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 32"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 33"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu33",
+"name": "Bash",
+"input": {
+"command": "echo 33"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu33",
+"content": "33\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 33"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 34"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu34",
+"name": "Bash",
+"input": {
+"command": "echo 34"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu34",
+"content": "34\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 34"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 35"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu35",
+"name": "Bash",
+"input": {
+"command": "echo 35"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu35",
+"content": "35\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 35"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 36"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu36",
+"name": "Bash",
+"input": {
+"command": "echo 36"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu36",
+"content": "36\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 36"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 37"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu37",
+"name": "Bash",
+"input": {
+"command": "echo 37"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu37",
+"content": "37\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 37"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 38"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu38",
+"name": "Bash",
+"input": {
+"command": "echo 38"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu38",
+"content": "38\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 38"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 39"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu39",
+"name": "Bash",
+"input": {
+"command": "echo 39"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu39",
+"content": "39\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 39"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 40"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu40",
+"name": "Bash",
+"input": {
+"command": "echo 40"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu40",
+"content": "40\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 40"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 41"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu41",
+"name": "Bash",
+"input": {
+"command": "echo 41"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu41",
+"content": "41\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 41"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 42"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu42",
+"name": "Bash",
+"input": {
+"command": "echo 42"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu42",
+"content": "42\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 42"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 43"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu43",
+"name": "Bash",
+"input": {
+"command": "echo 43"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu43",
+"content": "43\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 43"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 44"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu44",
+"name": "Bash",
+"input": {
+"command": "echo 44"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu44",
+"content": "44\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 44"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 45"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu45",
+"name": "Bash",
+"input": {
+"command": "echo 45"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu45",
+"content": "45\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 45"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 46"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu46",
+"name": "Bash",
+"input": {
+"command": "echo 46"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu46",
+"content": "46\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 46"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 47"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu47",
+"name": "Bash",
+"input": {
+"command": "echo 47"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu47",
+"content": "47\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 47"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 48"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu48",
+"name": "Bash",
+"input": {
+"command": "echo 48"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu48",
+"content": "48\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 48"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 49"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu49",
+"name": "Bash",
+"input": {
+"command": "echo 49"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu49",
+"content": "49\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 49"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 50"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu50",
+"name": "Bash",
+"input": {
+"command": "echo 50"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu50",
+"content": "50\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 50"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 51"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu51",
+"name": "Bash",
+"input": {
+"command": "echo 51"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu51",
+"content": "51\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 51"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 52"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu52",
+"name": "Bash",
+"input": {
+"command": "echo 52"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu52",
+"content": "52\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 52"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 53"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu53",
+"name": "Bash",
+"input": {
+"command": "echo 53"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu53",
+"content": "53\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 53"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 54"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu54",
+"name": "Bash",
+"input": {
+"command": "echo 54"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu54",
+"content": "54\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 54"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 55"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu55",
+"name": "Bash",
+"input": {
+"command": "echo 55"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu55",
+"content": "55\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 55"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 56"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu56",
+"name": "Bash",
+"input": {
+"command": "echo 56"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu56",
+"content": "56\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 56"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 57"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu57",
+"name": "Bash",
+"input": {
+"command": "echo 57"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu57",
+"content": "57\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 57"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 58"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu58",
+"name": "Bash",
+"input": {
+"command": "echo 58"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu58",
+"content": "58\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 58"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 59"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu59",
+"name": "Bash",
+"input": {
+"command": "echo 59"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu59",
+"content": "59\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 59"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 60"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu60",
+"name": "Bash",
+"input": {
+"command": "echo 60"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu60",
+"content": "60\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 60"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 61"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu61",
+"name": "Bash",
+"input": {
+"command": "echo 61"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu61",
+"content": "61\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 61"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 62"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu62",
+"name": "Bash",
+"input": {
+"command": "echo 62"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu62",
+"content": "62\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 62"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 63"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu63",
+"name": "Bash",
+"input": {
+"command": "echo 63"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu63",
+"content": "63\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 63"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 64"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu64",
+"name": "Bash",
+"input": {
+"command": "echo 64"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu64",
+"content": "64\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 64"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 65"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu65",
+"name": "Bash",
+"input": {
+"command": "echo 65"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu65",
+"content": "65\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 65"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 66"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu66",
+"name": "Bash",
+"input": {
+"command": "echo 66"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu66",
+"content": "66\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 66"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 67"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu67",
+"name": "Bash",
+"input": {
+"command": "echo 67"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu67",
+"content": "67\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 67"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 68"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu68",
+"name": "Bash",
+"input": {
+"command": "echo 68"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu68",
+"content": "68\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 68"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 69"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu69",
+"name": "Bash",
+"input": {
+"command": "echo 69"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu69",
+"content": "69\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 69"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 70"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu70",
+"name": "Bash",
+"input": {
+"command": "echo 70"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu70",
+"content": "70\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 70"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 71"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu71",
+"name": "Bash",
+"input": {
+"command": "echo 71"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu71",
+"content": "71\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 71"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 72"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu72",
+"name": "Bash",
+"input": {
+"command": "echo 72"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu72",
+"content": "72\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 72"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 73"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu73",
+"name": "Bash",
+"input": {
+"command": "echo 73"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu73",
+"content": "73\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 73"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 74"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu74",
+"name": "Bash",
+"input": {
+"command": "echo 74"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu74",
+"content": "74\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 74"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 75"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu75",
+"name": "Bash",
+"input": {
+"command": "echo 75"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu75",
+"content": "75\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 75"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 76"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu76",
+"name": "Bash",
+"input": {
+"command": "echo 76"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu76",
+"content": "76\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 76"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 77"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu77",
+"name": "Bash",
+"input": {
+"command": "echo 77"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu77",
+"content": "77\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 77"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 78"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu78",
+"name": "Bash",
+"input": {
+"command": "echo 78"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu78",
+"content": "78\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 78"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 79"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu79",
+"name": "Bash",
+"input": {
+"command": "echo 79"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu79",
+"content": "79\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 79"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 80"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu80",
+"name": "Bash",
+"input": {
+"command": "echo 80"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu80",
+"content": "80\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 80"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 81"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu81",
+"name": "Bash",
+"input": {
+"command": "echo 81"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu81",
+"content": "81\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 81"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 82"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu82",
+"name": "Bash",
+"input": {
+"command": "echo 82"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu82",
+"content": "82\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 82"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 83"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu83",
+"name": "Bash",
+"input": {
+"command": "echo 83"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu83",
+"content": "83\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 83"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 84"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu84",
+"name": "Bash",
+"input": {
+"command": "echo 84"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu84",
+"content": "84\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 84"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 85"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu85",
+"name": "Bash",
+"input": {
+"command": "echo 85"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu85",
+"content": "85\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 85"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 86"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu86",
+"name": "Bash",
+"input": {
+"command": "echo 86"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu86",
+"content": "86\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 86"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 87"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu87",
+"name": "Bash",
+"input": {
+"command": "echo 87"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu87",
+"content": "87\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 87"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 88"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu88",
+"name": "Bash",
+"input": {
+"command": "echo 88"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu88",
+"content": "88\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 88"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 89"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu89",
+"name": "Bash",
+"input": {
+"command": "echo 89"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu89",
+"content": "89\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 89"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 90"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu90",
+"name": "Bash",
+"input": {
+"command": "echo 90"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu90",
+"content": "90\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 90"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 91"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu91",
+"name": "Bash",
+"input": {
+"command": "echo 91"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu91",
+"content": "91\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 91"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 92"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu92",
+"name": "Bash",
+"input": {
+"command": "echo 92"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu92",
+"content": "92\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 92"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 93"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu93",
+"name": "Bash",
+"input": {
+"command": "echo 93"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu93",
+"content": "93\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 93"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 94"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu94",
+"name": "Bash",
+"input": {
+"command": "echo 94"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu94",
+"content": "94\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 94"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 95"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu95",
+"name": "Bash",
+"input": {
+"command": "echo 95"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu95",
+"content": "95\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 95"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 96"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu96",
+"name": "Bash",
+"input": {
+"command": "echo 96"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu96",
+"content": "96\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 96"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 97"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu97",
+"name": "Bash",
+"input": {
+"command": "echo 97"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu97",
+"content": "97\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 97"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 98"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu98",
+"name": "Bash",
+"input": {
+"command": "echo 98"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu98",
+"content": "98\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 98"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 99"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu99",
+"name": "Bash",
+"input": {
+"command": "echo 99"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu99",
+"content": "99\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 99"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 100"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu100",
+"name": "Bash",
+"input": {
+"command": "echo 100"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu100",
+"content": "100\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 100"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 101"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu101",
+"name": "Bash",
+"input": {
+"command": "echo 101"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu101",
+"content": "101\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 101"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 102"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu102",
+"name": "Bash",
+"input": {
+"command": "echo 102"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu102",
+"content": "102\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 102"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 103"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu103",
+"name": "Bash",
+"input": {
+"command": "echo 103"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu103",
+"content": "103\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 103"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 104"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu104",
+"name": "Bash",
+"input": {
+"command": "echo 104"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu104",
+"content": "104\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 104"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 105"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu105",
+"name": "Bash",
+"input": {
+"command": "echo 105"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu105",
+"content": "105\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 105"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 106"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu106",
+"name": "Bash",
+"input": {
+"command": "echo 106"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu106",
+"content": "106\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 106"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 107"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu107",
+"name": "Bash",
+"input": {
+"command": "echo 107"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu107",
+"content": "107\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 107"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 108"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu108",
+"name": "Bash",
+"input": {
+"command": "echo 108"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu108",
+"content": "108\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 108"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 109"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu109",
+"name": "Bash",
+"input": {
+"command": "echo 109"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu109",
+"content": "109\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 109"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 110"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu110",
+"name": "Bash",
+"input": {
+"command": "echo 110"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu110",
+"content": "110\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 110"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 111"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu111",
+"name": "Bash",
+"input": {
+"command": "echo 111"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu111",
+"content": "111\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 111"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 112"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu112",
+"name": "Bash",
+"input": {
+"command": "echo 112"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu112",
+"content": "112\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 112"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 113"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu113",
+"name": "Bash",
+"input": {
+"command": "echo 113"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu113",
+"content": "113\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 113"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 114"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu114",
+"name": "Bash",
+"input": {
+"command": "echo 114"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu114",
+"content": "114\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 114"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 115"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu115",
+"name": "Bash",
+"input": {
+"command": "echo 115"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu115",
+"content": "115\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 115"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 116"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu116",
+"name": "Bash",
+"input": {
+"command": "echo 116"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu116",
+"content": "116\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 116"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 117"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu117",
+"name": "Bash",
+"input": {
+"command": "echo 117"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu117",
+"content": "117\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 117"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 118"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu118",
+"name": "Bash",
+"input": {
+"command": "echo 118"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu118",
+"content": "118\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 118"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 119"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu119",
+"name": "Bash",
+"input": {
+"command": "echo 119"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu119",
+"content": "119\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 119"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 120"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu120",
+"name": "Bash",
+"input": {
+"command": "echo 120"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu120",
+"content": "120\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 120"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 121"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu121",
+"name": "Bash",
+"input": {
+"command": "echo 121"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu121",
+"content": "121\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 121"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 122"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu122",
+"name": "Bash",
+"input": {
+"command": "echo 122"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu122",
+"content": "122\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 122"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 123"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu123",
+"name": "Bash",
+"input": {
+"command": "echo 123"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu123",
+"content": "123\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 123"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 124"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu124",
+"name": "Bash",
+"input": {
+"command": "echo 124"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu124",
+"content": "124\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 124"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 125"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu125",
+"name": "Bash",
+"input": {
+"command": "echo 125"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu125",
+"content": "125\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 125"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 126"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu126",
+"name": "Bash",
+"input": {
+"command": "echo 126"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu126",
+"content": "126\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 126"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 127"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu127",
+"name": "Bash",
+"input": {
+"command": "echo 127"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu127",
+"content": "127\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 127"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 128"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu128",
+"name": "Bash",
+"input": {
+"command": "echo 128"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu128",
+"content": "128\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 128"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 129"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu129",
+"name": "Bash",
+"input": {
+"command": "echo 129"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu129",
+"content": "129\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 129"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 130"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu130",
+"name": "Bash",
+"input": {
+"command": "echo 130"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu130",
+"content": "130\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 130"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 131"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu131",
+"name": "Bash",
+"input": {
+"command": "echo 131"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu131",
+"content": "131\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 131"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 132"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu132",
+"name": "Bash",
+"input": {
+"command": "echo 132"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu132",
+"content": "132\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 132"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 133"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu133",
+"name": "Bash",
+"input": {
+"command": "echo 133"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu133",
+"content": "133\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 133"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 134"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu134",
+"name": "Bash",
+"input": {
+"command": "echo 134"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu134",
+"content": "134\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 134"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 135"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu135",
+"name": "Bash",
+"input": {
+"command": "echo 135"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu135",
+"content": "135\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 135"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 136"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu136",
+"name": "Bash",
+"input": {
+"command": "echo 136"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu136",
+"content": "136\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 136"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 137"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu137",
+"name": "Bash",
+"input": {
+"command": "echo 137"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu137",
+"content": "137\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 137"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 138"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu138",
+"name": "Bash",
+"input": {
+"command": "echo 138"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu138",
+"content": "138\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 138"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 139"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu139",
+"name": "Bash",
+"input": {
+"command": "echo 139"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu139",
+"content": "139\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 139"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 140"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu140",
+"name": "Bash",
+"input": {
+"command": "echo 140"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu140",
+"content": "140\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 140"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 141"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu141",
+"name": "Bash",
+"input": {
+"command": "echo 141"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu141",
+"content": "141\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 141"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 142"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu142",
+"name": "Bash",
+"input": {
+"command": "echo 142"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu142",
+"content": "142\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 142"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 143"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu143",
+"name": "Bash",
+"input": {
+"command": "echo 143"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu143",
+"content": "143\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 143"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 144"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu144",
+"name": "Bash",
+"input": {
+"command": "echo 144"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu144",
+"content": "144\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 144"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 145"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu145",
+"name": "Bash",
+"input": {
+"command": "echo 145"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu145",
+"content": "145\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 145"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 146"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu146",
+"name": "Bash",
+"input": {
+"command": "echo 146"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu146",
+"content": "146\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 146"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 147"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu147",
+"name": "Bash",
+"input": {
+"command": "echo 147"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu147",
+"content": "147\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 147"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 148"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu148",
+"name": "Bash",
+"input": {
+"command": "echo 148"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu148",
+"content": "148\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 148"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 149"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu149",
+"name": "Bash",
+"input": {
+"command": "echo 149"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu149",
+"content": "149\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 149"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 150"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu150",
+"name": "Bash",
+"input": {
+"command": "echo 150"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu150",
+"content": "150\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 150"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 151"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu151",
+"name": "Bash",
+"input": {
+"command": "echo 151"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu151",
+"content": "151\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 151"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 152"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu152",
+"name": "Bash",
+"input": {
+"command": "echo 152"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu152",
+"content": "152\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 152"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 153"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu153",
+"name": "Bash",
+"input": {
+"command": "echo 153"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu153",
+"content": "153\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 153"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 154"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu154",
+"name": "Bash",
+"input": {
+"command": "echo 154"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu154",
+"content": "154\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 154"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 155"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu155",
+"name": "Bash",
+"input": {
+"command": "echo 155"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu155",
+"content": "155\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 155"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 156"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu156",
+"name": "Bash",
+"input": {
+"command": "echo 156"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu156",
+"content": "156\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 156"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 157"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu157",
+"name": "Bash",
+"input": {
+"command": "echo 157"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu157",
+"content": "157\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 157"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 158"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu158",
+"name": "Bash",
+"input": {
+"command": "echo 158"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu158",
+"content": "158\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 158"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 159"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu159",
+"name": "Bash",
+"input": {
+"command": "echo 159"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu159",
+"content": "159\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 159"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 160"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu160",
+"name": "Bash",
+"input": {
+"command": "echo 160"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu160",
+"content": "160\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 160"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 161"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu161",
+"name": "Bash",
+"input": {
+"command": "echo 161"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu161",
+"content": "161\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 161"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 162"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu162",
+"name": "Bash",
+"input": {
+"command": "echo 162"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu162",
+"content": "162\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 162"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 163"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu163",
+"name": "Bash",
+"input": {
+"command": "echo 163"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu163",
+"content": "163\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 163"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 164"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu164",
+"name": "Bash",
+"input": {
+"command": "echo 164"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu164",
+"content": "164\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 164"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 165"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu165",
+"name": "Bash",
+"input": {
+"command": "echo 165"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu165",
+"content": "165\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 165"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 166"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu166",
+"name": "Bash",
+"input": {
+"command": "echo 166"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu166",
+"content": "166\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 166"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 167"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu167",
+"name": "Bash",
+"input": {
+"command": "echo 167"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu167",
+"content": "167\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 167"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 168"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu168",
+"name": "Bash",
+"input": {
+"command": "echo 168"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu168",
+"content": "168\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 168"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 169"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu169",
+"name": "Bash",
+"input": {
+"command": "echo 169"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu169",
+"content": "169\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 169"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 170"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu170",
+"name": "Bash",
+"input": {
+"command": "echo 170"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu170",
+"content": "170\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 170"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 171"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu171",
+"name": "Bash",
+"input": {
+"command": "echo 171"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu171",
+"content": "171\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 171"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 172"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu172",
+"name": "Bash",
+"input": {
+"command": "echo 172"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu172",
+"content": "172\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 172"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 173"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu173",
+"name": "Bash",
+"input": {
+"command": "echo 173"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu173",
+"content": "173\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 173"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 174"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu174",
+"name": "Bash",
+"input": {
+"command": "echo 174"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu174",
+"content": "174\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 174"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 175"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu175",
+"name": "Bash",
+"input": {
+"command": "echo 175"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu175",
+"content": "175\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 175"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 176"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu176",
+"name": "Bash",
+"input": {
+"command": "echo 176"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu176",
+"content": "176\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 176"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 177"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu177",
+"name": "Bash",
+"input": {
+"command": "echo 177"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu177",
+"content": "177\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 177"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 178"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu178",
+"name": "Bash",
+"input": {
+"command": "echo 178"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu178",
+"content": "178\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 178"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 179"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu179",
+"name": "Bash",
+"input": {
+"command": "echo 179"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu179",
+"content": "179\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 179"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 180"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu180",
+"name": "Bash",
+"input": {
+"command": "echo 180"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu180",
+"content": "180\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 180"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 181"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu181",
+"name": "Bash",
+"input": {
+"command": "echo 181"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu181",
+"content": "181\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 181"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 182"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu182",
+"name": "Bash",
+"input": {
+"command": "echo 182"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu182",
+"content": "182\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 182"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 183"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu183",
+"name": "Bash",
+"input": {
+"command": "echo 183"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu183",
+"content": "183\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 183"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 184"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu184",
+"name": "Bash",
+"input": {
+"command": "echo 184"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu184",
+"content": "184\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 184"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 185"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu185",
+"name": "Bash",
+"input": {
+"command": "echo 185"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu185",
+"content": "185\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 185"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 186"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu186",
+"name": "Bash",
+"input": {
+"command": "echo 186"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu186",
+"content": "186\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 186"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 187"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu187",
+"name": "Bash",
+"input": {
+"command": "echo 187"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu187",
+"content": "187\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 187"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 188"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu188",
+"name": "Bash",
+"input": {
+"command": "echo 188"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu188",
+"content": "188\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 188"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 189"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu189",
+"name": "Bash",
+"input": {
+"command": "echo 189"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu189",
+"content": "189\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 189"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 190"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu190",
+"name": "Bash",
+"input": {
+"command": "echo 190"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu190",
+"content": "190\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 190"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 191"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu191",
+"name": "Bash",
+"input": {
+"command": "echo 191"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu191",
+"content": "191\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 191"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 192"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu192",
+"name": "Bash",
+"input": {
+"command": "echo 192"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu192",
+"content": "192\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 192"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 193"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu193",
+"name": "Bash",
+"input": {
+"command": "echo 193"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu193",
+"content": "193\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 193"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 194"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu194",
+"name": "Bash",
+"input": {
+"command": "echo 194"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu194",
+"content": "194\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 194"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 195"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu195",
+"name": "Bash",
+"input": {
+"command": "echo 195"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu195",
+"content": "195\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 195"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 196"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu196",
+"name": "Bash",
+"input": {
+"command": "echo 196"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu196",
+"content": "196\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 196"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 197"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu197",
+"name": "Bash",
+"input": {
+"command": "echo 197"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu197",
+"content": "197\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 197"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 198"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu198",
+"name": "Bash",
+"input": {
+"command": "echo 198"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu198",
+"content": "198\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 198"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 199"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu199",
+"name": "Bash",
+"input": {
+"command": "echo 199"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu199",
+"content": "199\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 199"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 200"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu200",
+"name": "Bash",
+"input": {
+"command": "echo 200"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu200",
+"content": "200\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 200"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 201"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu201",
+"name": "Bash",
+"input": {
+"command": "echo 201"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu201",
+"content": "201\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 201"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 202"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu202",
+"name": "Bash",
+"input": {
+"command": "echo 202"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu202",
+"content": "202\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 202"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 203"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu203",
+"name": "Bash",
+"input": {
+"command": "echo 203"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu203",
+"content": "203\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 203"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 204"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu204",
+"name": "Bash",
+"input": {
+"command": "echo 204"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu204",
+"content": "204\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 204"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 205"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu205",
+"name": "Bash",
+"input": {
+"command": "echo 205"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu205",
+"content": "205\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 205"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 206"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu206",
+"name": "Bash",
+"input": {
+"command": "echo 206"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu206",
+"content": "206\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 206"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 207"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu207",
+"name": "Bash",
+"input": {
+"command": "echo 207"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu207",
+"content": "207\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 207"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 208"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu208",
+"name": "Bash",
+"input": {
+"command": "echo 208"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu208",
+"content": "208\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 208"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 209"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu209",
+"name": "Bash",
+"input": {
+"command": "echo 209"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu209",
+"content": "209\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 209"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 210"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu210",
+"name": "Bash",
+"input": {
+"command": "echo 210"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu210",
+"content": "210\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 210"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 211"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu211",
+"name": "Bash",
+"input": {
+"command": "echo 211"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu211",
+"content": "211\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 211"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 212"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu212",
+"name": "Bash",
+"input": {
+"command": "echo 212"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu212",
+"content": "212\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 212"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 213"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu213",
+"name": "Bash",
+"input": {
+"command": "echo 213"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu213",
+"content": "213\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 213"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 214"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu214",
+"name": "Bash",
+"input": {
+"command": "echo 214"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu214",
+"content": "214\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 214"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 215"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu215",
+"name": "Bash",
+"input": {
+"command": "echo 215"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu215",
+"content": "215\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 215"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 216"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu216",
+"name": "Bash",
+"input": {
+"command": "echo 216"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu216",
+"content": "216\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 216"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 217"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu217",
+"name": "Bash",
+"input": {
+"command": "echo 217"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu217",
+"content": "217\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 217"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 218"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu218",
+"name": "Bash",
+"input": {
+"command": "echo 218"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu218",
+"content": "218\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 218"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 219"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu219",
+"name": "Bash",
+"input": {
+"command": "echo 219"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu219",
+"content": "219\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 219"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 220"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu220",
+"name": "Bash",
+"input": {
+"command": "echo 220"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu220",
+"content": "220\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 220"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 221"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu221",
+"name": "Bash",
+"input": {
+"command": "echo 221"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu221",
+"content": "221\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 221"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 222"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu222",
+"name": "Bash",
+"input": {
+"command": "echo 222"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu222",
+"content": "222\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 222"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 223"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu223",
+"name": "Bash",
+"input": {
+"command": "echo 223"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu223",
+"content": "223\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 223"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 224"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu224",
+"name": "Bash",
+"input": {
+"command": "echo 224"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu224",
+"content": "224\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 224"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 225"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu225",
+"name": "Bash",
+"input": {
+"command": "echo 225"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu225",
+"content": "225\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 225"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 226"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu226",
+"name": "Bash",
+"input": {
+"command": "echo 226"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu226",
+"content": "226\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 226"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 227"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu227",
+"name": "Bash",
+"input": {
+"command": "echo 227"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu227",
+"content": "227\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 227"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 228"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu228",
+"name": "Bash",
+"input": {
+"command": "echo 228"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu228",
+"content": "228\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 228"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 229"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu229",
+"name": "Bash",
+"input": {
+"command": "echo 229"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu229",
+"content": "229\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 229"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 230"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu230",
+"name": "Bash",
+"input": {
+"command": "echo 230"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu230",
+"content": "230\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 230"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 231"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu231",
+"name": "Bash",
+"input": {
+"command": "echo 231"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu231",
+"content": "231\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 231"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 232"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu232",
+"name": "Bash",
+"input": {
+"command": "echo 232"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu232",
+"content": "232\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 232"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 233"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu233",
+"name": "Bash",
+"input": {
+"command": "echo 233"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu233",
+"content": "233\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 233"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 234"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu234",
+"name": "Bash",
+"input": {
+"command": "echo 234"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu234",
+"content": "234\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 234"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 235"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu235",
+"name": "Bash",
+"input": {
+"command": "echo 235"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu235",
+"content": "235\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 235"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 236"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu236",
+"name": "Bash",
+"input": {
+"command": "echo 236"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu236",
+"content": "236\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 236"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 237"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu237",
+"name": "Bash",
+"input": {
+"command": "echo 237"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu237",
+"content": "237\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 237"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 238"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu238",
+"name": "Bash",
+"input": {
+"command": "echo 238"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu238",
+"content": "238\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 238"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 239"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu239",
+"name": "Bash",
+"input": {
+"command": "echo 239"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu239",
+"content": "239\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 239"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 240"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu240",
+"name": "Bash",
+"input": {
+"command": "echo 240"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu240",
+"content": "240\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 240"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 241"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu241",
+"name": "Bash",
+"input": {
+"command": "echo 241"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu241",
+"content": "241\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 241"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 242"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu242",
+"name": "Bash",
+"input": {
+"command": "echo 242"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu242",
+"content": "242\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 242"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 243"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu243",
+"name": "Bash",
+"input": {
+"command": "echo 243"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu243",
+"content": "243\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 243"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 244"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu244",
+"name": "Bash",
+"input": {
+"command": "echo 244"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu244",
+"content": "244\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 244"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 245"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu245",
+"name": "Bash",
+"input": {
+"command": "echo 245"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu245",
+"content": "245\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 245"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 246"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu246",
+"name": "Bash",
+"input": {
+"command": "echo 246"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu246",
+"content": "246\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 246"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 247"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu247",
+"name": "Bash",
+"input": {
+"command": "echo 247"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu247",
+"content": "247\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 247"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 248"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu248",
+"name": "Bash",
+"input": {
+"command": "echo 248"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu248",
+"content": "248\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 248"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 249"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu249",
+"name": "Bash",
+"input": {
+"command": "echo 249"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu249",
+"content": "249\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 249"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 250"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu250",
+"name": "Bash",
+"input": {
+"command": "echo 250"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu250",
+"content": "250\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 250"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 251"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu251",
+"name": "Bash",
+"input": {
+"command": "echo 251"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu251",
+"content": "251\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 251"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 252"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu252",
+"name": "Bash",
+"input": {
+"command": "echo 252"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu252",
+"content": "252\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 252"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 253"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu253",
+"name": "Bash",
+"input": {
+"command": "echo 253"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu253",
+"content": "253\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 253"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 254"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu254",
+"name": "Bash",
+"input": {
+"command": "echo 254"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu254",
+"content": "254\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 254"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 255"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu255",
+"name": "Bash",
+"input": {
+"command": "echo 255"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu255",
+"content": "255\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 255"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 256"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu256",
+"name": "Bash",
+"input": {
+"command": "echo 256"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu256",
+"content": "256\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 256"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 257"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu257",
+"name": "Bash",
+"input": {
+"command": "echo 257"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu257",
+"content": "257\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 257"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 258"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu258",
+"name": "Bash",
+"input": {
+"command": "echo 258"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu258",
+"content": "258\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 258"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 259"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu259",
+"name": "Bash",
+"input": {
+"command": "echo 259"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu259",
+"content": "259\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 259"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 260"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu260",
+"name": "Bash",
+"input": {
+"command": "echo 260"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu260",
+"content": "260\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 260"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 261"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu261",
+"name": "Bash",
+"input": {
+"command": "echo 261"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu261",
+"content": "261\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 261"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 262"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu262",
+"name": "Bash",
+"input": {
+"command": "echo 262"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu262",
+"content": "262\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 262"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 263"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu263",
+"name": "Bash",
+"input": {
+"command": "echo 263"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu263",
+"content": "263\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 263"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 264"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu264",
+"name": "Bash",
+"input": {
+"command": "echo 264"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu264",
+"content": "264\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 264"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 265"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu265",
+"name": "Bash",
+"input": {
+"command": "echo 265"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu265",
+"content": "265\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 265"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 266"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu266",
+"name": "Bash",
+"input": {
+"command": "echo 266"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu266",
+"content": "266\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 266"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 267"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu267",
+"name": "Bash",
+"input": {
+"command": "echo 267"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu267",
+"content": "267\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 267"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 268"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu268",
+"name": "Bash",
+"input": {
+"command": "echo 268"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu268",
+"content": "268\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 268"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 269"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu269",
+"name": "Bash",
+"input": {
+"command": "echo 269"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu269",
+"content": "269\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 269"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 270"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu270",
+"name": "Bash",
+"input": {
+"command": "echo 270"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu270",
+"content": "270\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 270"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 271"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu271",
+"name": "Bash",
+"input": {
+"command": "echo 271"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu271",
+"content": "271\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 271"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 272"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu272",
+"name": "Bash",
+"input": {
+"command": "echo 272"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu272",
+"content": "272\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 272"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 273"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu273",
+"name": "Bash",
+"input": {
+"command": "echo 273"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu273",
+"content": "273\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 273"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 274"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu274",
+"name": "Bash",
+"input": {
+"command": "echo 274"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu274",
+"content": "274\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 274"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 275"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu275",
+"name": "Bash",
+"input": {
+"command": "echo 275"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu275",
+"content": "275\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 275"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 276"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu276",
+"name": "Bash",
+"input": {
+"command": "echo 276"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu276",
+"content": "276\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 276"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 277"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu277",
+"name": "Bash",
+"input": {
+"command": "echo 277"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu277",
+"content": "277\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 277"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 278"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu278",
+"name": "Bash",
+"input": {
+"command": "echo 278"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu278",
+"content": "278\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 278"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 279"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu279",
+"name": "Bash",
+"input": {
+"command": "echo 279"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu279",
+"content": "279\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 279"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 280"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu280",
+"name": "Bash",
+"input": {
+"command": "echo 280"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu280",
+"content": "280\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 280"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 281"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu281",
+"name": "Bash",
+"input": {
+"command": "echo 281"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu281",
+"content": "281\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 281"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 282"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu282",
+"name": "Bash",
+"input": {
+"command": "echo 282"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu282",
+"content": "282\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 282"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 283"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu283",
+"name": "Bash",
+"input": {
+"command": "echo 283"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu283",
+"content": "283\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 283"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 284"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu284",
+"name": "Bash",
+"input": {
+"command": "echo 284"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu284",
+"content": "284\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 284"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 285"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu285",
+"name": "Bash",
+"input": {
+"command": "echo 285"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu285",
+"content": "285\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 285"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 286"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu286",
+"name": "Bash",
+"input": {
+"command": "echo 286"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu286",
+"content": "286\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 286"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 287"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu287",
+"name": "Bash",
+"input": {
+"command": "echo 287"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu287",
+"content": "287\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 287"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 288"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu288",
+"name": "Bash",
+"input": {
+"command": "echo 288"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu288",
+"content": "288\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 288"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 289"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu289",
+"name": "Bash",
+"input": {
+"command": "echo 289"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu289",
+"content": "289\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 289"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 290"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu290",
+"name": "Bash",
+"input": {
+"command": "echo 290"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu290",
+"content": "290\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 290"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 291"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu291",
+"name": "Bash",
+"input": {
+"command": "echo 291"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu291",
+"content": "291\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 291"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 292"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu292",
+"name": "Bash",
+"input": {
+"command": "echo 292"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu292",
+"content": "292\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 292"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 293"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu293",
+"name": "Bash",
+"input": {
+"command": "echo 293"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu293",
+"content": "293\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 293"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 294"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu294",
+"name": "Bash",
+"input": {
+"command": "echo 294"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu294",
+"content": "294\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 294"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 295"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu295",
+"name": "Bash",
+"input": {
+"command": "echo 295"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu295",
+"content": "295\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 295"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 296"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu296",
+"name": "Bash",
+"input": {
+"command": "echo 296"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu296",
+"content": "296\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 296"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 297"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu297",
+"name": "Bash",
+"input": {
+"command": "echo 297"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu297",
+"content": "297\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 297"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 298"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu298",
+"name": "Bash",
+"input": {
+"command": "echo 298"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu298",
+"content": "298\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 298"
+}
+]
+},
+{
+"role": "user",
+"content": "do thing 299"
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "tool_use",
+"id": "tu299",
+"name": "Bash",
+"input": {
+"command": "echo 299"
+}
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "tool_result",
+"tool_use_id": "tu299",
+"content": "299\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": [
+{
+"type": "text",
+"text": "done 299"
+}
+]
+}
+]

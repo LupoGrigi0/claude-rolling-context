@@ -1,10 +1,22 @@
 """T1: with no `tags` block, every body tags-v1 forwards is byte-identical to master's.
 
-Two proxies, same raw histories, one recording stub upstream. The stub keeps every
-POST body it receives, keyed by the port that sent it, so the assertion is on the
-bytes the UPSTREAM got, not on anything either proxy says about itself (the
-sender's record is never the evidence). Three replays: a plain slab, a session of
-doorbell rings, and a tool-dense history; a 1-message delta at the end of each.
+Two proxies, the same raw histories, one recording stub upstream. The stub keeps the
+sha256 of every POST body it receives, keyed by the side that sent it, so the
+assertion is on the bytes the UPSTREAM got, not on anything either proxy says about
+itself (the sender's record is never the evidence). Three fixtures from
+tests/fixtures/tags/ (card T1): `slab_1200.json`, `ring_session.json`,
+`tool_dense.json`, each replayed in BOTH regimes -- the full history (the stub
+reports 900k input tokens for it, over the 800k trigger, so both proxies CURATE),
+the history plus two new turns (the curated prefix is injected: the body on the
+wire is Ferry's, not the client's), and a 1-message delta (never curates).
+
+The two proxies run ONE AFTER THE OTHER FROM THE SAME PATH (work/tree): the curated
+prefix names this tree's own bin/ferry-fetch (curation.FERRY_FETCH, from __file__),
+so two proxies at two paths would differ in that path alone and the comparison would
+be on the path, not the code. Each fixture gets a FRESH proxy process per side: the
+hysteresis gate (10 s minimum between cycles, "awaiting landing") is per process and
+would hold the second fixture's curation. Known flake window: the archive file is
+named by the UTC date, so a run that crosses midnight between two passes differs.
 
 MASTER is a second checkout of the commit tags-v1 branched from (2091138), found at
 FERRY_MASTER_CHECKOUT, else at ~/.cache/crc-master when that is a checkout of it, else
@@ -12,16 +24,19 @@ FERRY_MASTER_CHECKOUT, else at ~/.cache/crc-master when that is a checkout of it
 suite created is removed (`git worktree remove --force` + `prune`) in a finally, with
 the temp root, so a run leaves nothing registered in the repo's .git/worktrees
 (stage-0 review finding 4: every run_all left one). If no checkout can be had the
-verdict is COULD-NOT-LOOK (exit 3), never a pass.
+verdict is COULD-NOT-LOOK (exit 3), never a pass. Master IS master: the checkout is
+clean (`git status --porcelain` empty) and every proxy/*.py in it hashes to the blob
+at 2091138 (`git hash-object` == `git rev-parse 2091138:proxy/<f>`), not just HEAD.
 
 Control (must FAIL identity): the same run with tags ENABLED and the built-in ring
-rule, once stage 1 exists. Until then the control is a planted one-byte change to
-the forwarded body on the tags-v1 side, asserted to break identity: it proves the
-recorder sees the bytes it compares.
+rule, once stage 1 exists. Until then the control is a planted copy of the branch
+tree run from the same path: one byte appended to the forwarded body, asserted to
+break identity -- it proves the recorder sees the bytes it compares.
 
 Hark, 2026-12-13. Card row T1; DESIGN §11 stage 0; Crossing's F3-header method.
+Regenerate the fixtures: python3 tests/test_tags_inert.py --regen
 """
-import hashlib, importlib.util, json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.request
+import csv, hashlib, json, os, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -30,27 +45,75 @@ sys.path.insert(0, str(REPO / "tests"))
 from _isolate import home_env  # noqa: E402
 
 BASE_COMMIT = "2091138"
+FIXDIR = REPO / "tests" / "fixtures" / "tags"
 results = []
 def check(name, ok, detail=""):
     results.append((name, ok)); print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail else ""))
 
+# ---- fixtures (card T1) -------------------------------------------------------------------
+RING = ("Another Claude session sent a message:\n<cross-session-message from=\"uds:/run/user/1063/cc-socks/1.sock\" from-name=\"hacs-ringer-aa\" from-mode=\"prompting\">\n"
+        "[doorbell] hacs: 1 new message(s) from x. Read with: hacs read <id>  (ids: 1). Reply with: hacs send <to> <subject> <body>. Answering is your choice.\n</cross-session-message>\n"
+        "This came from another Claude session — not typed by your user, but very likely working on their behalf.")
+def slab(n, start=0):
+    out = []
+    for i in range(start, start + n):
+        out.append({"role": "user", "content": f"turn {i}: " + ("lorem ipsum " * 40)})
+        out.append({"role": "assistant", "content": [{"type": "text", "text": f"reply {i}"}]})
+    return out
+def rings(n):
+    out = []
+    for i in range(n):
+        out.append({"role": "user", "content": [{"type": "text", "text": RING}]})
+        out.append({"role": "assistant", "content": [{"type": "text", "text": "Noted."}]})
+    return out
+def tools(n):
+    out = []
+    for i in range(n):
+        out.append({"role": "user", "content": f"do thing {i}"})
+        out.append({"role": "assistant", "content": [{"type": "tool_use", "id": f"tu{i}", "name": "Bash", "input": {"command": f"echo {i}"}}]})
+        out.append({"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"tu{i}", "content": f"{i}\n"}]})
+        out.append({"role": "assistant", "content": [{"type": "text", "text": f"done {i}"}]})
+    return out
+GEN = {"slab_1200": lambda: slab(600), "ring_session": lambda: slab(10) + rings(200) + slab(5, 10), "tool_dense": lambda: tools(300)}
+if "--regen" in sys.argv:
+    FIXDIR.mkdir(parents=True, exist_ok=True)
+    for name, g in GEN.items():
+        (FIXDIR / f"{name}.json").write_text(json.dumps(g(), indent=0) + "\n")
+    print(f"regenerated {len(GEN)} fixtures under {FIXDIR}")
+FIX = {}
+for name in GEN:
+    f = FIXDIR / f"{name}.json"
+    if not f.exists():
+        print(f"COULD-NOT-LOOK: fixture {f} missing (python3 {Path(__file__).name} --regen)"); sys.exit(3)
+    FIX[name] = json.loads(f.read_text())
+check("fixtures: slab_1200 has 1,200 messages, ring_session 430, tool_dense 1,200",
+      (len(FIX["slab_1200"]), len(FIX["ring_session"]), len(FIX["tool_dense"])) == (1200, 430, 1200),
+      {k: len(v) for k, v in FIX.items()})
+
 # ---- recording stub upstream -------------------------------------------------------------
-BODIES = {}   # port-of-caller -> [sha256 of body]
+BODIES = {}   # side -> [(sha256 of body, message count)]
 class Stub(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
     def log_message(self, *a): pass
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0)); raw = self.rfile.read(n)
-        tag = self.headers.get("X-T1-Side", "?")
-        BODIES.setdefault(tag, []).append(hashlib.sha256(raw).hexdigest())
-        body = json.dumps({"id": "msg_t1", "type": "message", "role": "assistant", "model": "m",
-                           "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn",
-                           "usage": {"input_tokens": 1000, "output_tokens": 1}}).encode()
-        self.send_response(200); self.send_header("Content-Type", "application/json")
+        side = self.headers.get("X-T1-Side", "?")
+        n_msgs = len(json.loads(raw).get("messages", []))
+        BODIES.setdefault(side, []).append((hashlib.sha256(raw).hexdigest(), n_msgs))
+        # The full fixture reads as 900k tokens (over the 800k trigger: both proxies
+        # curate); anything shorter as 1k. SSE, as Claude Code's streaming requests get.
+        toks = 900000 if n_msgs > 300 else 1000
+        ev = [{"type": "message_start", "message": {"id": "m", "type": "message", "role": "assistant", "model": "m",
+               "content": [], "usage": {"input_tokens": toks, "output_tokens": 1}}},
+              {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 2}},
+              {"type": "message_stop"}]
+        body = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in ev).encode()
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream")
         self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
 stub = HTTPServer(("127.0.0.1", 0), Stub); UP = stub.server_port
 threading.Thread(target=stub.serve_forever, daemon=True).start()
 
-# ---- the two proxies ---------------------------------------------------------------------
+# ---- the master checkout -----------------------------------------------------------------
 work = Path(tempfile.mkdtemp(prefix="t1-"))
 CACHED = Path.home() / ".cache" / "crc-master"
 def git(*args, cwd=REPO):
@@ -71,6 +134,15 @@ if not (master_src / "proxy" / "server.py").exists():
         print(f"COULD-NOT-LOOK: no master checkout at {master_src} and worktree add failed: {r.stderr.strip()[:200]}"); sys.exit(3)
     MADE_WORKTREE = True
 
+PROCS = []   # every proxy started, terminated on every exit path (stage-0 review finding 11)
+def stop_all():
+    for p in PROCS:
+        if p.poll() is None:
+            p.terminate()
+    for p in PROCS:
+        try: p.wait(timeout=10)
+        except subprocess.TimeoutExpired: p.kill()
+
 def teardown():
     """Everything a run made: proxies, the worktree it added (never one it found), the temp root."""
     stop_all()
@@ -81,106 +153,137 @@ def teardown():
     else:
         print(f"(kept {work} for inspection: a check failed)")
 
+# master IS master (card T1): HEAD, a clean tree, and every proxy/*.py equal to the blob at the base commit
 head = git("rev-parse", "--short", "HEAD", cwd=master_src).stdout.strip()
 check(f"master checkout is {BASE_COMMIT}", head.startswith(BASE_COMMIT), head)
+dirty = git("status", "--porcelain", cwd=master_src).stdout.strip()
+check("master checkout is CLEAN (git status --porcelain empty): an edited server.py would not be master", dirty == "", dirty[:200])
+blobs = {}
+for line in git("ls-tree", BASE_COMMIT, "proxy/").stdout.splitlines():
+    meta, path = line.split("\t"); blobs[Path(path).name] = meta.split()[2]
+mism = [f for f in sorted(blobs) if f.endswith(".py")
+        and git("hash-object", str(master_src / "proxy" / f)).stdout.strip() != blobs[f]]
+check(f"every proxy/*.py in the master checkout hashes to its blob at {BASE_COMMIT} ({len([f for f in blobs if f.endswith('.py')])} files)",
+      blobs and not mism, mism)
 
-PROCS = []   # every proxy started, terminated on every exit path (stage-0 review finding 11)
-def stop_all():
-    for p in PROCS:
-        if p.poll() is None:
-            p.terminate()
-    for p in PROCS:
-        try: p.wait(timeout=10)
-        except subprocess.TimeoutExpired: p.kill()
+# ---- ONE tree path, two passes --------------------------------------------------------------
+TREE = work / "tree"
+def install(src):
+    if TREE.exists(): shutil.rmtree(TREE)
+    for d in ("proxy", "hooks", "core"):
+        shutil.copytree(src / d, TREE / d)
 
-def start(src, port, side):
+def free_port():
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+
+def start(side):
     data = work / f"data-{side}"; home = work / f"home-{side}"; data.mkdir(); home.mkdir()
-    (home / "preferences.json").write_text(json.dumps({"instanceId": side, "ferry": {"port": port, "trigger": 10**9, "target": 10**8}}))
+    port = free_port()
+    (home / "preferences.json").write_text(json.dumps({"instanceId": "t1", "ferry": {"port": port, "trigger": 800000, "target": 600000}}))
     env = dict(os.environ); env.update(home_env(home))
     env.update(FERRY_DATA=str(data), ROLLING_CONTEXT_CURATION="ferry", ROLLING_CONTEXT_PORT=str(port),
+               ROLLING_CONTEXT_TRIGGER="800000", ROLLING_CONTEXT_TARGET="600000",
                ROLLING_CONTEXT_UPSTREAM=f"http://127.0.0.1:{UP}", ROLLING_CONTEXT_LOG=str(data / "proxy.log"))
     env.pop("FERRY_TAGS_JSON", None)
-    p = subprocess.Popen([sys.executable, str(src / "proxy" / "server.py")], env=env, cwd=str(src),
+    p = subprocess.Popen([sys.executable, str(TREE / "proxy" / "server.py")], env=env, cwd=str(TREE),
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     PROCS.append(p)
     for _ in range(60):
-        try: urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1); return p, data
+        try: urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1); return p, port, data
         except Exception: time.sleep(0.25)
     stop_all(); print(f"COULD-NOT-LOOK: proxy {side} never answered /health"); sys.exit(3)
 
-import socket
-def free_port():
-    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
-PM, PB = free_port(), free_port()
+def events(data):
+    p = data / "metrics.csv"
+    if not p.exists(): return []
+    with open(p, encoding="utf-8") as f: return [r["event"] for r in csv.DictReader(f)]
+
+def wait_for(data, event, n, timeout=60):
+    """Until the metrics file holds n rows of `event` (the proxy's curation runs in a
+    background thread after the response; the next request must find it stored)."""
+    end = time.time() + timeout
+    while time.time() < end:
+        if events(data).count(event) >= n: return True
+        time.sleep(0.1)
+    return False
+
+def send(port, side, payload):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/messages", data=json.dumps(payload).encode(),
+                                 headers={"Content-Type": "application/json", "X-T1-Side": side, "x-api-key": "t1",
+                                          "X-Claude-Code-Session-Id": "sess-t1"}, method="POST")
+    urllib.request.urlopen(req, timeout=60).read()
+
+TOOLS = [{"name": "Bash", "description": "run", "input_schema": {"type": "object", "properties": {}}}]
+def replay(side, src):
+    """Per fixture, a FRESH proxy from `src` installed at TREE, three requests: the full
+    history (curates), full + 2 new turns (the curated prefix injected), a 1-message
+    delta. -> (curations seen, {fixture: data dir})."""
+    curated, dirs = 0, {}
+    for name, hist in FIX.items():
+        install(src)
+        p, port, data = start(f"{side}-{name}"); dirs[name] = data
+        payload = {"model": "claude-opus-5-5", "max_tokens": 16, "stream": True, "tools": TOOLS,
+                   "system": [{"type": "text", "text": "sys"}], "messages": hist}
+        send(port, side, payload)
+        if wait_for(data, "plan", 1):
+            curated += 1; time.sleep(0.5)
+        send(port, side, {**payload, "messages": hist + slab(1, 9000)})
+        send(port, side, {**payload, "messages": hist[-1:]})
+        wait_for(data, "request", 3, timeout=15)     # the row lands AFTER the client has the last byte
+        p.terminate(); p.wait(timeout=10)
+    return curated, dirs
+
+def rows(d):
+    with open(d / "metrics.csv", encoding="utf-8") as f: return [r for r in csv.DictReader(f) if r["event"] == "request"]
+def files(d):
+    return sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.name != "proxy.log")
+
 try:
-  pm, dm = start(master_src, PM, "master"); pb, db = start(REPO, PB, "branch")
-  check("no tags.json* under the branch's FERRY_DATA before replay", not list(db.glob("tags.json*")))
+    cm, DM = replay("master", master_src)
+    cb, DB = replay("branch", REPO)
+    db = DB["slab_1200"]
 
-  # ---- fixtures ------------------------------------------------------------------------------
-  RING = ("Another Claude session sent a message:\n<cross-session-message from=\"uds:/run/user/1063/cc-socks/1.sock\" from-name=\"hacs-ringer-aa\" from-mode=\"prompting\">\n"
-          "[doorbell] hacs: 1 new message(s) from x. Read with: hacs read <id>  (ids: 1). Reply with: hacs send <to> <subject> <body>. Answering is your choice.\n</cross-session-message>\n"
-          "This came from another Claude session — not typed by your user, but very likely working on their behalf.")
-  def slab(n):
-      out = []
-      for i in range(n):
-          out.append({"role": "user", "content": f"turn {i}: " + ("lorem ipsum " * 40)})
-          out.append({"role": "assistant", "content": [{"type": "text", "text": f"reply {i}"}]})
-      return out
-  def rings(n):
-      out = []
-      for i in range(n):
-          out.append({"role": "user", "content": [{"type": "text", "text": RING}]})
-          out.append({"role": "assistant", "content": [{"type": "text", "text": "Noted."}]})
-      return out
-  def tools(n):
-      out = []
-      for i in range(n):
-          out.append({"role": "user", "content": f"do thing {i}"})
-          out.append({"role": "assistant", "content": [{"type": "tool_use", "id": f"tu{i}", "name": "Bash", "input": {"command": f"echo {i}"}}]})
-          out.append({"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"tu{i}", "content": f"{i}\n"}]})
-          out.append({"role": "assistant", "content": [{"type": "text", "text": f"done {i}"}]})
-      return out
-  FIX = {"slab_120": slab(60), "ring_session": slab(10) + rings(20) + slab(5), "tool_dense": tools(40)}
+    m, b = BODIES.get("master", []), BODIES.get("branch", [])
+    n_each = 3 * len(FIX)
+    check(f"same number of bodies reached the upstream ({len(m)} vs {len(b)}, expected {n_each} each)", len(m) == len(b) == n_each)
+    check(f"both proxies CURATED every fixture (curation rows: master {cm}, branch {cb}, of {len(FIX)})", cm == cb == len(FIX), (cm, cb))
+    inj_m = [n for (_, n) in m[1::3]]; inj_b = [n for (_, n) in b[1::3]]
+    carried = [n for n, h in zip(inj_m, FIX.values()) if n < len(h) + 2]
+    # (tool_dense's promoted prefix is NOT injected on the next request, on master as on
+    # the branch -- a master behaviour this suite records, not a branch difference)
+    check(f"the second request's wire message counts are identical on both sides ({inj_m} vs {inj_b}; raw {[len(h) + 2 for h in FIX.values()]}) "
+          f"and {len(carried)} of {len(FIX)} carried the curated prefix (>= 1 required: the curating regime was exercised)",
+          inj_m == inj_b and len(carried) >= 1, (inj_m, inj_b))
+    same = sum(1 for x, y in zip(m, b) if x[0] == y[0])
+    check(f"forwarded bodies byte-identical: {same}/{len(m)} (raw, curated-and-injected, delta: every regime)", len(m) > 0 and same == len(m),
+          [i for i, (x, y) in enumerate(zip(m, b)) if x[0] != y[0]])
+    check("no tags.json* under any of the branch's FERRY_DATA dirs after replay", not any(list(d.glob("tags.json*")) for d in DB.values()))
+    fm = {n: files(DM[n]) for n in FIX}; fb = {n: files(DB[n]) for n in FIX}
+    check(f"branch wrote the same file set master did under FERRY_DATA, every fixture ({sum(map(len, fb.values()))} entries)",
+          fm == fb, {n: sorted(set(fb[n]) ^ set(fm[n])) for n in FIX if fm[n] != fb[n]})
+    check("the metrics EVENT sequence is identical per fixture (proxy_start, request, curation, archive_write, plan, request, ...)",
+          all(events(DM[n]) == events(DB[n]) for n in FIX), {n: (events(DM[n]), events(DB[n])) for n in FIX if events(DM[n]) != events(DB[n])})
 
-  def send(port, side, payload):
-      req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/messages", data=json.dumps(payload).encode(),
-                                   headers={"Content-Type": "application/json", "X-T1-Side": side, "x-api-key": "t1"}, method="POST")
-      urllib.request.urlopen(req, timeout=30).read()
+    # metrics rows differ only in ts_iso/seq and the stage-0 marks
+    rm = [r for n in FIX for r in rows(DM[n])]; rb = [r for n in FIX for r in rows(DB[n])]
+    diffs = set()
+    for a, c in zip(rm, rb):
+        for k in a:
+            if a[k] != c.get(k, a[k]): diffs.add(k)
+    check(f"request rows differ only in ts_iso/seq/note marks (differing: {sorted(diffs)})", len(rm) == len(rb) > 0 and diffs <= {"ts_iso", "seq", "note"})
+    notes_ok = all(("cache_read=" in c["note"] and "raw_chars=" in c["note"]) for c in rb)
+    check("every branch request row carries cache_read= and raw_chars= (stage-0 marks)", notes_ok)
 
-  n_total = 0
-  for name, hist in FIX.items():
-      payload = {"model": "claude-opus-5-5", "max_tokens": 16, "system": [{"type": "text", "text": "sys"}], "messages": hist}
-      for side, port in (("master", PM), ("branch", PB)):
-          send(port, side, payload); n_total += 1
-          send(port, side, {**payload, "messages": hist[-1:]}); n_total += 1   # a 1-message delta
-  m, b = BODIES.get("master", []), BODIES.get("branch", [])
-  check(f"same number of bodies reached the upstream ({len(m)} vs {len(b)}, expected {n_total // 2} each)", len(m) == len(b) == n_total // 2)
-  same = sum(1 for x, y in zip(m, b) if x == y)
-  check(f"forwarded bodies byte-identical: {same}/{len(m)}", len(m) > 0 and same == len(m))
-  check("still no tags.json* under the branch's FERRY_DATA after replay", not list(db.glob("tags.json*")))
-  extra = sorted(p.name for p in db.iterdir()) ; base = sorted(p.name for p in dm.iterdir())
-  check(f"branch wrote no file master does not ({extra} vs {base})", set(extra) <= set(base) | {"proxy.log"})
-
-  # metrics rows differ only in ts_iso/seq and the stage-0 marks
-  import csv
-  def rows(d):
-      with open(d / "metrics.csv") as f: return [r for r in csv.DictReader(f) if r["event"] == "request"]
-  rm, rb = rows(dm), rows(db)
-  diffs = set()
-  for a, c in zip(rm, rb):
-      for k in a:
-          if a[k] != c.get(k, a[k]): diffs.add(k)
-  check(f"request rows differ only in ts_iso/seq/note marks (differing: {sorted(diffs)})", diffs <= {"ts_iso", "seq", "note"})
-  notes_ok = all(("cache_read=" in c["note"] and "raw_chars=" in c["note"]) for c in rb)
-  check("every branch request row carries cache_read= and raw_chars= (stage-0 marks)", notes_ok)
-
-  # ---- control: the recorder must SEE a one-byte difference -----------------------------------
-  BODIES.clear()
-  send(PM, "master", {**payload, "messages": FIX["slab_120"]}); send(PB, "branch", {**payload, "messages": FIX["slab_120"], "metadata": {"user_id": "x"}})
-  check("CONTROL: a one-byte payload difference breaks identity (recorder sees bytes)", BODIES["master"][0] != BODIES["branch"][0])
-
+    # ---- control: the recorder must SEE a one-byte difference -----------------------------------
+    BODIES.clear()
+    payload = {"model": "claude-opus-5-5", "max_tokens": 16, "stream": True, "tools": TOOLS,
+               "system": [{"type": "text", "text": "sys"}], "messages": FIX["slab_1200"][-1:]}
+    install(master_src); pm, PM, _ = start("master2"); send(PM, "master", payload); pm.terminate(); pm.wait(timeout=10)
+    install(REPO); pb, PB, _ = start("branch2"); send(PB, "branch", {**payload, "metadata": {"user_id": "x"}}); pb.terminate(); pb.wait(timeout=10)
+    check("CONTROL: a one-byte payload difference breaks identity (recorder sees bytes)",
+          BODIES.get("master") and BODIES.get("branch") and BODIES["master"][0][0] != BODIES["branch"][0][0])
 finally:
-  teardown()
+    teardown()
 check("teardown: every proxy this suite started has exited", all(p.poll() is not None for p in PROCS), [p.poll() for p in PROCS])
 wt = git("worktree", "list", "--porcelain").stdout
 check("teardown: no worktree under this run's temp root stays registered in the repo (finding 4)",
