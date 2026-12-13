@@ -953,6 +953,12 @@ def _clear_alarm():
 # key-file refusal above is for a secret the proxy cannot operate without; a
 # tags setting is not that, and a mind must never meet a dead port over it.
 _HOOKS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks")
+# Mirror of hooks/ferry_config.DEFAULT_KILL_SWITCH, for the one path on which that
+# module cannot be imported (below); tests/test_tags_health.py asserts the two are
+# equal so the mirror cannot drift.
+_DEFAULT_KILL_SWITCH = (os.path.join(os.environ.get("ProgramData") or r"C:\ProgramData",
+                                     "ferry", "tags-kill-switch")
+                        if os.name == "nt" else "/etc/ferry/tags-kill-switch")
 
 
 def _tags_scaffold():
@@ -963,10 +969,18 @@ def _tags_scaffold():
         import ferry_config
         return ferry_config.tags_view(raw), ferry_config.tags_error(raw)
     except Exception as e:                    # the validator itself unusable: still no dead port
-        return ({"state": "config-error", "enabled": False, "switch_path": None,
+        why = f"{type(e).__name__}: {e}"
+        if raw == "":
+            # NO BLOCK: there is nothing to validate, so nothing is invalid. The
+            # unusable validator is logged, never alarmed -- an alarm here would
+            # report ok:false for the life of the process over a block that does
+            # not exist (stage-0 review finding 3). State absent, the defaults.
+            log.error(f"[FERRY] hooks/ferry_config.py unusable ({why}); no tags block, defaults apply")
+            return ({"state": "absent", "enabled": False, "switch_path": _DEFAULT_KILL_SWITCH,
+                     "raw_size_alarm_chars": None, "reason": None}, None)
+        return ({"state": "config-error", "enabled": False, "switch_path": _DEFAULT_KILL_SWITCH,
                  "raw_size_alarm_chars": None,
-                 "reason": f"hooks/ferry_config.py could not validate the block: "
-                           f"{type(e).__name__}: {e}"},
+                 "reason": f"hooks/ferry_config.py could not validate the block: {why}"},
                 ("tags", f"validator unavailable: {type(e).__name__}"))
 
 

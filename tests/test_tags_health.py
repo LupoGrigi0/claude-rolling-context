@@ -295,6 +295,39 @@ try:
           "(the feature's '/health 200' check would FAIL -- so it measures something)",
           not up and code is None and rc not in (None, 0), (up, code, rc))
 
+    # --- 4. the validator itself unusable (stage-0 review finding 3) --------------
+    # hooks/ferry_config.py with a syntax error beside this proxy. With NO block
+    # there is nothing to validate: state absent, the default switch path, NO
+    # alarm (before the fix: config-error + "tags config invalid" for the life of
+    # the process over a block that did not exist). With a block present the
+    # validator's absence IS a config error, and the proxy still stays up.
+    plant3 = root / "plant_broken_validator"
+    for d in ("proxy", "hooks", "core"):
+        shutil.copytree(REPO / d, plant3 / d)
+    (plant3 / "hooks" / "ferry_config.py").write_text("def tags_view(raw:\n    pass\n", encoding="utf-8")
+    port, p, data = start_proxy("broken_validator_no_block", None, proxy_dir=plant3 / "proxy")
+    up = wait_port(port, p)
+    code, h = get_health(port)
+    t = h.get("tags") or {}
+    check("broken validator, NO block: /health 200, tags.state absent (nothing to validate)",
+          up and code == 200 and t.get("state") == "absent", (up, code, t))
+    # (the proxy's own mirror of the default path, used only on this path, is
+    # measured here against ferry_config's constant: it cannot drift unseen)
+    check("broken validator, NO block: switch_path is the documented default (the proxy's mirror == ferry_config's), reason None",
+          t.get("switch_path") == fc.DEFAULT_KILL_SWITCH and t.get("reason") is None, t)
+    check("broken validator, NO block: NO alarm, no alarm row, status.json not ok:false",
+          h.get("alarm") is None and not [r for r in rows(data) if r["event"] == "alarm"]
+          and (status(data) or {}).get("ok") is not False, (h.get("alarm"), status(data)))
+    port, p, data = start_proxy("broken_validator_with_block", '{"enabled": false}', proxy_dir=plant3 / "proxy")
+    up = wait_port(port, p)
+    code, h = get_health(port)
+    t = h.get("tags") or {}
+    check("broken validator, block PRESENT: still up (200), state config-error, alarm 'tags config invalid: tags'",
+          up and code == 200 and t.get("state") == "config-error"
+          and (h.get("alarm") or {}).get("alarm") == "tags config invalid: tags", (up, code, t, h.get("alarm")))
+    check("broken validator, block PRESENT: the reason names the validator; switch_path still the default",
+          "could not validate" in (t.get("reason") or "") and t.get("switch_path") == fc.DEFAULT_KILL_SWITCH, t)
+
     # (b) a planted ferry_config.py WITHOUT the tags FIELDS entry: `env` exports no
     # FERRY_TAGS_JSON, so the transport check above would FAIL.
     plant2 = root / "plant_fields"
