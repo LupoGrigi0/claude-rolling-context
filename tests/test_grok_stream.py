@@ -8,10 +8,11 @@ Two live cases against a mock that only speaks /v1/responses:
   2. FERRY_BACKEND=grok. The same turn is rewritten to /v1/responses and
      the Responses SSE comes back as Anthropic events.
 
-A turn that carries tools is refused with 501 and never reaches the mock.
+An image turn is refused with 501 and never reaches the mock.
 
-Nothing here reads ~/.grok/auth.json. The bearer in the request is the
-literal string the test sends.
+The Grok bearer comes from a temp auth file this test writes. The client's
+own Authorization is a decoy and must not reach the mock. Nothing here
+reads ~/.grok/auth.json.
 
 Run: python3 tests/test_grok_stream.py
 """
@@ -124,6 +125,23 @@ def sse_text(body: bytes) -> str:
     return "".join(out)
 
 
+FILE_TOKEN = "grok-access-from-file"
+
+
+def write_auth(root):
+    """Issuer-keyed shape, with a refresh token that must never be forwarded."""
+    path = os.path.join(root, "auth.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({
+            "https://auth.x.ai::test-client": {
+                "key": FILE_TOKEN,
+                "refresh_token": "refresh-must-not-leak",
+                "expires_at": "2099-01-01T00:00:00Z",
+            }
+        }, f)
+    return path
+
+
 def start_pair(root, backend):
     home = os.path.join(root, "home")
     os.makedirs(os.path.join(home, ".claude"), exist_ok=True)
@@ -143,6 +161,7 @@ def start_pair(root, backend):
     if backend:
         env["FERRY_BACKEND"] = backend
         env["FERRY_GROK_CLIENT_VERSION"] = "1.0.112"
+        env["FERRY_GROK_AUTH_FILE"] = write_auth(root)
     mock = subprocess.Popen([sys.executable, MOCK, str(mock_port), log],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     proxy = subprocess.Popen([sys.executable, "server.py"], cwd=PROXY, env=env,
@@ -160,9 +179,30 @@ def stop(proc):
             proc.wait(5)
 
 
-print("unit: prepare_turn")
+print("unit: access token")
 sys.path.insert(0, PROXY)
 import grok_backend  # noqa: E402
+auth_dir = tempfile.mkdtemp(prefix="ferry-grok-auth-")
+os.environ["FERRY_GROK_AUTH_FILE"] = os.path.join(auth_dir, "missing.json")
+try:
+    grok_backend.access_token()
+    check("a missing auth file is refused", False)
+except grok_backend.NotThisSlice as exc:
+    check("a missing auth file is refused", "cannot read" in str(exc), exc)
+expired = os.path.join(auth_dir, "expired.json")
+with open(expired, "w", encoding="utf-8") as f:
+    json.dump({"key": "stale", "expires_at": "2020-01-01T00:00:00Z"}, f)
+os.environ["FERRY_GROK_AUTH_FILE"] = expired
+try:
+    grok_backend.access_token()
+    check("an expired token is refused and not returned", False)
+except grok_backend.NotThisSlice as exc:
+    check("an expired token is refused and not returned",
+          "expired" in str(exc) and "stale" not in str(exc), exc)
+os.environ.pop("FERRY_GROK_AUTH_FILE", None)
+shutil.rmtree(auth_dir, ignore_errors=True)
+
+print("\nunit: prepare_turn")
 
 body, path = grok_backend.prepare_turn(text_turn())
 req = json.loads(body)
@@ -293,9 +333,11 @@ try:
           sent.get("instructions") == "be brief"
           and sent.get("input") == [{"role": "user", "content": "say hello"}]
           and "messages" not in sent, sent)
-    check("client bearer was forwarded",
-          rows and rows[0]["authorization"] == "Bearer probe-token",
+    check("the client bearer was replaced by the auth-file token",
+          rows and rows[0]["authorization"] == "Bearer " + FILE_TOKEN,
           rows[0]["authorization"] if rows else None)
+    check("the refresh token was not forwarded",
+          rows and "refresh-must-not-leak" not in json.dumps(rows[0]))
     check("x-grok-client-version was set from FERRY_GROK_CLIENT_VERSION",
           rows and rows[0].get("x-grok-client-version") == "1.0.112",
           rows[0].get("x-grok-client-version") if rows else None)

@@ -5,10 +5,11 @@ byte for byte. With the flag, a streamed turn is rewritten into an OpenAI
 Responses request at /v1/responses, and the SSE stream is rewritten back
 into Anthropic events.
 
-This module does not read ~/.grok/auth.json and does not refresh anything.
-The bearer is whatever the proxy already forwards. Images and thinking
-blocks are refused before the request is sent. Reasoning events from the
-upstream are ignored.
+When the flag is on, the client's Authorization is dropped and replaced
+with the access token from FERRY_GROK_AUTH_FILE, or ~/.grok/auth.json.
+The file is read only. An expired token is refused. This slice does not
+refresh. Images and thinking blocks are refused before the request is
+sent. Reasoning events from the upstream are ignored.
 
 Measured against cli-chat-proxy.grok.com:
   * no x-grok-client-version -> 426, version "(none)". Header 1.0.112 -> 200.
@@ -20,6 +21,7 @@ The window header x-grok-context-window is still not sent.
 """
 import json
 import os
+from datetime import datetime, timezone
 
 RESPONSES_PATH = "/v1/responses"
 
@@ -53,6 +55,81 @@ def client_version() -> str:
             f"Set FERRY_GROK_CLIENT_VERSION, or write {path}."
         )
     return version
+
+
+def auth_path() -> str:
+    override = (os.environ.get("FERRY_GROK_AUTH_FILE") or "").strip()
+    if override:
+        return override
+    return os.path.join(os.path.expanduser("~"), ".grok", "auth.json")
+
+
+def _parse_expiry(value):
+    """A timezone-aware datetime, or None if the field is absent or unreadable.
+
+    Unreadable is not expired. The caller refuses only a time it could parse
+    that is already past.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    if "." in text:
+        head, tail = text.split(".", 1)
+        frac = []
+        rest = ""
+        for i, ch in enumerate(tail):
+            if ch.isdigit():
+                frac.append(ch)
+            else:
+                rest = tail[i:]
+                break
+        text = head + "." + ("".join(frac) + "000000")[:6] + rest
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _auth_records(data) -> list:
+    if not isinstance(data, dict):
+        return []
+    if isinstance(data.get("key"), str):
+        return [data]
+    return [value for value in data.values()
+            if isinstance(value, dict) and isinstance(value.get("key"), str)]
+
+
+def access_token() -> str:
+    """The Grok access token. Never the refresh token. Never logged by us.
+
+    Raises NotThisSlice when the file is missing, empty, or the only token
+    in it is already expired. Does not write the file and does not refresh.
+    """
+    path = auth_path()
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as exc:
+        raise NotThisSlice(f"cannot read Grok auth file {path}: {exc.__class__.__name__}")
+    now = datetime.now(timezone.utc)
+    saw_expired = False
+    for record in _auth_records(data):
+        token = record["key"].strip()
+        if not token:
+            continue
+        expires = _parse_expiry(record.get("expires_at"))
+        if expires is not None and expires <= now:
+            saw_expired = True
+            continue
+        return token
+    if saw_expired:
+        raise NotThisSlice(
+            f"Grok access token in {path} is expired. This slice does not refresh."
+        )
+    raise NotThisSlice(f"Grok auth file {path} has no access token")
 
 
 def _text_of(content, where: str) -> str:

@@ -1361,6 +1361,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             try:
                 body, upstream_full_path = grok_backend.prepare_turn(payload)
                 grok_version = grok_backend.client_version()
+                grok_token = grok_backend.access_token()
             except grok_backend.NotThisSlice as exc:
                 error_body = json.dumps({
                     "error": {"type": "not_this_slice", "message": str(exc)}
@@ -1376,8 +1377,14 @@ class ProxyHandler(BaseHTTPRequestHandler):
             # Measured: without this header the upstream says version "(none)"
             # and returns 426. A client-sent value must not be able to blank it.
             headers["x-grok-client-version"] = grok_version
+            # Claude Code's Authorization is an Anthropic token. cli-chat-proxy
+            # wants the Grok subscription bearer. Drop both spellings of the
+            # client credential, including one FERRY_UPSTREAM_KEY just injected.
+            for name in [h for h in headers if h.lower() in ("authorization", "x-api-key")]:
+                del headers[name]
+            headers["authorization"] = "Bearer " + grok_token
             log.info(f"[MSG] Grok slice: POST {upstream_full_path} "
-                     f"({len(body):,} bytes, client-version set)")
+                     f"({len(body):,} bytes, client-version set, grok bearer set)")
         else:
             body = json.dumps(payload).encode()
             headers = _forward_headers(req_headers, body, strip_encoding=True)
