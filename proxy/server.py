@@ -1638,6 +1638,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # Hash all messages for content-based matching
         msg_hashes = _hash_messages(messages)
         msg_chars = compressor._count_chars(messages)
+        raw_chars = msg_chars          # the RAW size, captured BEFORE injection reassigns msg_chars
+                                       # (Forge, volunteer run of PR #7: the mark carried the wire size)
 
         # Claude Code sends this on every request, and a subagent inherits its
         # parent's — it gets its own transcript, not its own session. That is
@@ -1653,7 +1655,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # must neither raise nor clear the slot (see _check_raw_size).
         if _is_main_request(self.path, self.headers.get("x-claude-code-agent-id") or "",
                             len(payload.get("tools") or []), is_streaming, session_id):
-            _check_raw_size(msg_chars)      # an instrument on the RAW size; changes nothing
+            _check_raw_size(raw_chars)      # an instrument on the RAW size; changes nothing
 
         log.info(
             f"[MSG] model={model} stream={is_streaming} "
@@ -2087,7 +2089,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 # Stage 0 of ferry-tags (card T38 marks, T40): the two numbers
                 # every request row carries from now on. Appended, so every
                 # reader that splits the note on "," keeps working.
-                marks.extend(_stage0_marks(locals().get("cache_read"), msg_chars))
+                marks.extend(_stage0_marks(locals().get("cache_read"), raw_chars))
                 # A REJECTED REQUEST IS NOT A TURN. On 2026-08-25 three
                 # instances hit an OpenRouter free-tier wall five seconds
                 # after waking and spent FOURTEEN HOURS in exponential
