@@ -39,6 +39,12 @@ Card rows (21-SHIP-CARD-ferry-tags-v1.md, section B) and the brief's controls:
        canary is unsourced; /health.rule_detail shows source_prefix PER KIND
        control: a wrapped launch rule (one source_prefix for all kinds) removes the
                 wrapped launch text
+  T2t  the third ring body (doorbell.py, Cairn): "[doorbell] telegram: ..." in the
+       captured wrapper is the ring kind: two telegram rings, the older removed as a
+       closed group, the most recent kept; a near-miss "[doorbell] sms: ..." is not
+       matched (kept, counted only by the wrapped fallback doorbell-ring-unsourced).
+       The channel list stays EXPLICIT.
+       control: the OLD (hacs|email) pattern planted leaves both telegram rings on the wire
 
 In-process against proxy/ferry_tags.py, the hashes from pagekey as server.py computes
 them, server.py's own _validate_tool_pairs as the H2 validator. Texts are built from
@@ -617,6 +623,63 @@ try:
           "and removes one",
           len(dc.matches) == 2 and wc is not None and len(wc) == len(rawc) - 2 and not dc.counted,
           (len(dc.matches), wc and len(wc), dc.counted))
+
+    # =========================================================================================
+    print("T2t: the third ring body (telegram) is the ring kind; an unknown channel (sms) is kept")
+    # =========================================================================================
+    # Cairn's exact body text, inside the captured preface / open tag / close tag / harness tail
+    TG_BODY = ("[doorbell] telegram: 2 new message(s) from cairn-2001, lupo. "
+               "Read with: read_message refs tg-1 tg-2. Answering is your choice.")
+    SMS_BODY = TG_BODY.replace("[doorbell] telegram:", "[doorbell] sms:")
+    check("the fixture's channel list is explicit: (hacs|email|telegram), no wildcard",
+          "(hacs|email|telegram)" in FORM["body_pattern"] and "[a-z]" not in FORM["body_pattern"].split(":")[0])
+
+    def tg_group(tag, body=TG_BODY):
+        return [user(ring_text(body=body)), assistant(f"Noted ({tag}).")]
+
+    tt, _, rows_t, _ = make("t2t")
+    rt = tt.rules["doorbell-ring"]
+    check("rule.match_prompt: the telegram ring -> ('ok', 1); the sms near-miss -> (None, 0)",
+          rt.match_prompt(ring_text(body=TG_BODY)) == ("ok", 1) and rt.match_prompt(ring_text(body=SMS_BODY)) == (None, 0),
+          (rt.match_prompt(ring_text(body=TG_BODY)), rt.match_prompt(ring_text(body=SMS_BODY))))
+    tg1, tg2, sms1 = tg_group("tg1"), tg_group("tg2"), tg_group("sms1", SMS_BODY)
+    hacs1 = ring_group("h1")
+    rawt = slab(2) + tg1 + sms1 + tg2 + event("go")
+    dt, wt = turn(tt, rawt, validate=VALIDATE)
+    check(f"two telegram rings + one sms near-miss: 2 matches, 1 closed group removed, wire = raw - 2 ({len(rawt) - 2})",
+          len(dt.matches) == 2 and len(dt.removed) == 1 and wt is not None and len(wt) == len(rawt) - 2
+          and removed_pages(dt) == 2, (len(dt.matches), len(dt.removed), wt and len(wt)))
+    check("the OLDER telegram ring left whole (both pages); the most recent stays (by identity and page key); "
+          "the sms ring and its reply stay",
+          not on_wire(wt, tg1[0]) and not on_wire(wt, tg1[1]) and on_wire(wt, tg2[0]) and on_wire(wt, tg2[1])
+          and on_wire(wt, sms1[0]) and on_wire(wt, sms1[1])
+          and tt.state["kinds"]["doorbell-ring"]["resident_key"] == key_of(rawt, idx(rawt, tg2[0])),
+          tt.state["kinds"].get("doorbell-ring"))
+    check("every wire element IS a raw element, roles alternate, _validate_tool_pairs dropped nothing",
+          identity_ok(wt, rawt) and alternates(wt) and VALIDATE(list(wt)) == wt)
+    check("the sms ring is kept and falls to the existing wrapped-but-unrecognised fallback (counted "
+          "doorbell-ring-unsourced, never removed); one discard row: the older telegram ring",
+          dt.counted == [(UNSOURCED, key_of(rawt, idx(rawt, sms1[0])))] and not dt.kept
+          and len(rows_t.tags("discard")) == 1, (dt.counted, dt.kept))
+    # the telegram and hacs rings are one kind: a hacs ring after a telegram ring removes the telegram one
+    th, _, _, _ = make("t2t-mixed")
+    rawm = slab(2) + tg1 + hacs1 + event("go")
+    dm, wm = turn(th, rawm, validate=VALIDATE)
+    check("telegram then hacs: one kind, the telegram group removed, the hacs ring (most recent) kept",
+          len(dm.matches) == 2 and not on_wire(wm, tg1[0]) and on_wire(wm, hacs1[0]), (len(dm.matches), wm and len(wm)))
+
+    # CONTROL: the OLD (hacs|email) pattern planted -- must FAIL the removal claim (nothing removed)
+    OLD_BODY = r"\[doorbell\] (hacs|email): \d+ new message\(s\) from [^\n]*\n"
+    assert OLD_BODY != FORM["body_pattern"] and OLD_BODY == FORM["body_pattern"].replace("|telegram", "")
+    tco, _, _, _ = make("t2t-oldpattern")
+    tco.rules["doorbell-ring"].prefix_re = ft.wrapper_regex(FORM, OLD_BODY, close_re, "hacs-ringer-")    # PLANTED
+    dco, wco = turn(tco, rawt, validate=VALIDATE)
+    old_removed = wco is not None and not on_wire(wco, tg1[0])
+    check("CONTROL (must fail the claim): with the OLD pattern the older telegram ring is NOT removed "
+          "(no match, wire None; all three wrapped rings fall to doorbell-ring-unsourced, never doorbell-ring)",
+          not old_removed and not dco.matches and wco is None
+          and [c for c, _ in dco.counted] == [UNSOURCED] * 3 and "doorbell-ring" not in tco.state["kinds"],
+          (len(dco.matches), wco and len(wco), dco.counted))
 
 finally:
     teardown()
