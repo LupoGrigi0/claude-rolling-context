@@ -231,8 +231,11 @@ try:
     up = wait_port(port, p)
     code, h = get_health(port)
     t = h.get("tags") or {}
-    check("enabled:true: /health 200, tags.state == scaffold (block present, no module yet)",
-          up and code == 200 and t.get("state") == "scaffold", (code, t))
+    # Stage 0 read "scaffold" here (block present, no module yet); stage 1 ships
+    # proxy/ferry_tags.py, so a valid, enabled block constructs it and the live
+    # state is "on" (the module's health merged into the scaffold's view).
+    check("enabled:true: /health 200, tags.state == on (the stage-1 module constructed; stage 0 read scaffold)",
+          up and code == 200 and t.get("state") == "on", (code, t))
     check("enabled:true: switch_path is the CONFIGURED kill_switch (Forge C3: per box, reported)",
           t.get("switch_path") == sw, t)
     check("enabled:true: raw_size_alarm_chars is the configured 1,500,000",
@@ -241,8 +244,8 @@ try:
     check("enabled:true: nothing but master's files under $FERRY_DATA (no tags.json*, no spool, no receipts)",
           not [f for f in os.listdir(data) if f.startswith("tags.")], os.listdir(data))
     ps = [r for r in rows(data) if r["event"] == "proxy_start"]
-    check("enabled:true: proxy_start note carries tags=scaffold", ps and "tags=scaffold" in ps[-1]["note"],
-          ps and ps[-1]["note"])
+    check("enabled:true: proxy_start note carries tags=on (stage 1; stage 0 wrote tags=scaffold)",
+          ps and "tags=on" in ps[-1]["note"], ps and ps[-1]["note"])
 
     # invalid JSON
     port, p, data = start_proxy("badjson", '{"enabled": tru')

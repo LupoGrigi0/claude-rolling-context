@@ -48,7 +48,18 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tests"))
 from _isolate import home_env  # noqa: E402
 
-BASE_COMMIT = "2091138"
+# The master this branch is measured against: FERRY_T1_BASE if set, else the merge-base of
+# HEAD with origin/master (else master). A hardcoded hash went stale the first time master
+# moved (2091138 -> 795bd10) and made the guard refuse a correct checkout.
+def _base_commit():
+    if os.environ.get("FERRY_T1_BASE"):
+        return os.environ["FERRY_T1_BASE"]
+    for ref in ("origin/master", "master"):
+        r = subprocess.run(["git", "-C", str(REPO), "merge-base", "HEAD", ref], capture_output=True, text=True)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()[:7]
+    print("COULD-NOT-LOOK: no merge-base with master"); sys.exit(3)
+BASE_COMMIT = _base_commit()
 FIXDIR = REPO / "tests" / "fixtures" / "tags"
 results = []
 def check(name, ok, detail=""):
@@ -285,7 +296,8 @@ try:
         for k in a:
             if k == "note":
                 if not MARKS_RE.search(c["note"]): no_marks.append(c["note"])
-                elif strip_marks(c["note"]) != a["note"]: note_bad.append((a["note"], c["note"]))
+                # master carries the stage-0 marks itself once stage 0 merged (892d7d7): strip both sides
+                elif strip_marks(c["note"]) != strip_marks(a["note"]): note_bad.append((a["note"], c["note"]))
             elif a[k] != c.get(k, a[k]): diffs.add(k)
     check(f"request rows differ only in ts_iso/seq outside the note ({len(rm)} rows; differing: {sorted(diffs)})",
           len(rm) == len(rb) > 0 and diffs <= {"ts_iso", "seq"})
@@ -316,7 +328,7 @@ try:
           len(bm) == len(bp) == 1 and bm[0][0] != bp[0][0], (bm, bp))
     rmc, rpc = rows(d2m), rows(d2p)
     check("CONTROL: the planted third mark makes the note check FAIL (marks segment not found, or remainder != master's)",
-          len(rmc) == len(rpc) == 1 and (not MARKS_RE.search(rpc[0]["note"]) or strip_marks(rpc[0]["note"]) != rmc[0]["note"]),
+          len(rmc) == len(rpc) == 1 and (not MARKS_RE.search(rpc[0]["note"]) or strip_marks(rpc[0]["note"]) != strip_marks(rmc[0]["note"])),
           (rmc and rmc[0]["note"], rpc and rpc[0]["note"]))
 finally:
     teardown()

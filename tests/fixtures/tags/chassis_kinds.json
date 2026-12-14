@@ -1,0 +1,25 @@
+{
+ "source": "Human-Adjacent-Coordination/src/chassis/claude-code-linux/chassis.py lines 340, 482, 567 and claude-code-windows/launch.ps1 line 254, read 2026-12-13",
+ "chassis_prompt_version": "chassis.py@2026-12-13 (Cairn is rewriting the launch prompt: Forge C2; re-capture when it lands)",
+ "kinds": {
+  "chassis-launch": {
+   "wrapped": false,
+   "source_prefix": null,
+   "user_text_variants": [
+    "You have been launched by the claude-code-linux chassis. Acknowledge in one short line and stop.",
+    "You have been launched by the claude-code-windows harness. Acknowledge in one short line and stop."
+   ],
+   "reply_tools": "none",
+   "note": "a plain user message, no cross-session wrapper. The Windows variant says 'harness' not 'chassis'. After Cairn's rewrite the reply will carry a run_in_background Bash: under reply_tools none the group is KEPT and counted as chassis-kind-unrecognised (Forge C2)."
+  },
+  "chassis-canary": {
+   "wrapped": true,
+   "source_prefix": "hacs-ringer-",
+   "user_body_pattern": "Chassis launch check: reply in one short line containing the phrase canary-[a-z]+-[a-z]+-\\d{4}, then stop\\.",
+   "nonce_shape": "canary-<W1>-<W2>-<1000-9999> (chassis.py:340)",
+   "reply_tools": "none",
+   "note": "delivered as a ring (chassis.py:567 calls ring()), so it carries the preface + cross-session wrapper + harness tail like a doorbell ring; the body differs."
+  }
+ },
+ "api_form_reference": "ring_api_form.json (preface, open tag pattern, close tag, versioned harness tail)"
+}

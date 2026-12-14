@@ -1,0 +1,230 @@
+"""A REAL proxy process for the tags suites that need the WIRE (what the upstream got).
+
+Shared by test_tags_off.py (T28a), test_tags_failopen.py (T5) and
+test_tags_matching.py (T4). The pattern is test_tags_core.py's real-proxy half,
+lifted out so the three suites do not carry three copies of it:
+
+  * Recorder: a stub upstream on port 0 that keeps every POST body it receives
+    (path, message count, sha256, the parsed messages), so the evidence is the
+    RECEIVER's record, never the sender's. `tokens_for(n_messages)` says what
+    input_tokens the SSE usage reports: a suite that needs a curation makes it
+    report over the trigger for a long history.
+  * plant_tree: a copy of the repo's proxy/, hooks/, core/, bin/ and the tags
+    fixtures under a private root, with exact-once source edits applied. Every
+    needle must be found exactly once or the plant is refused: a control whose
+    plant silently missed would measure nothing.
+  * start_proxy: `python3 server.py` from a tree's proxy/ dir, a private HOME,
+    FERRY_DATA, ROLLING_CONTEXT_HOME (the machine-wide switch flag lives there),
+    curation "ferry", the stub as upstream, FERRY_TAGS_JSON = the block. Waits
+    for /health; raises CouldNotLook if the process never answers.
+
+Nothing here reads anything outside its temp root and the repo.
+"""
+import csv
+import hashlib
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tests"))
+from _isolate import home_env  # noqa: E402
+
+TREE_DIRS = ("proxy", "hooks", "core", "bin", "tests/fixtures/tags")
+
+
+class CouldNotLook(Exception):
+    """A verdict, not a failure: the thing to be measured never came up."""
+
+
+class Recorder:
+    """The stub upstream. `got` is the list of bodies received, oldest first."""
+
+    def __init__(self, tokens_for=lambda n_msgs: 1000):
+        self.got = []            # {path, n, sha, messages}
+        self.tokens_for = tokens_for
+        # Optional per-request answers for /v1/messages POSTs (count_tokens untouched):
+        # each queued (status, body_bytes) is popped by the next such POST; empty -> 200 SSE.
+        self.statuses = []
+        rec = self
+
+        class Stub(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length", 0))
+                raw = self.rfile.read(n)
+                msgs = json.loads(raw).get("messages", [])
+                rec.got.append({"path": self.path, "n": len(msgs),
+                                "sha": hashlib.sha256(raw).hexdigest(), "messages": msgs})
+                if "count_tokens" not in self.path and rec.statuses:
+                    st, body = rec.statuses.pop(0)
+                    self.send_response(st)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if "count_tokens" in self.path:
+                    body = json.dumps({"input_tokens": 4242, "stub": "probe-reply-verbatim"}).encode()
+                    ctype = "application/json"
+                else:
+                    toks = rec.tokens_for(len(msgs))
+                    ev = [{"type": "message_start", "message": {"id": "m", "type": "message", "role": "assistant",
+                           "model": "m", "content": [], "usage": {"input_tokens": toks, "output_tokens": 1}}},
+                          {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 2}},
+                          {"type": "message_stop"}]
+                    body = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in ev).encode()
+                    ctype = "text/event-stream"
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = HTTPServer(("127.0.0.1", 0), Stub)
+        self.port = self.server.server_port
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    @property
+    def last(self):
+        return self.got[-1] if self.got else None
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def plant_tree(root, name, edits=None):
+    """-> (tree, problems). `edits` = {relative file: [(needle, replacement), ...]}; each
+    needle must occur EXACTLY ONCE in the file or it is listed in `problems` and the
+    file is left as copied."""
+    tree = Path(root) / name
+    for d in TREE_DIRS:
+        shutil.copytree(REPO / d, tree / d, ignore=shutil.ignore_patterns("__pycache__"))
+    problems = []
+    for rel, pairs in (edits or {}).items():
+        f = tree / rel
+        src = f.read_text(encoding="utf-8")
+        out = src
+        for needle, repl in pairs:
+            c = src.count(needle)
+            if c != 1:
+                problems.append(f"{rel}: needle found {c} times: {needle[:60]!r}")
+                continue
+            out = out.replace(needle, repl, 1)
+        if out != src:
+            f.write_text(out, encoding="utf-8")
+    return tree, problems
+
+
+class Proxy:
+    def __init__(self, proc, port, data, rch, home):
+        self.proc, self.port, self.data, self.rch, self.home = proc, port, data, rch, home
+
+    def stop(self):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+        try:
+            self.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+
+
+def start_proxy(root, name, block, upstream_port, procs, tree=REPO, data=None,
+                trigger=800000, target=600000):
+    """A real proxy from `tree`/proxy/server.py. -> Proxy. Raises CouldNotLook."""
+    root = Path(root)
+    data = Path(data) if data else root / name / "ferry-data"
+    data.mkdir(parents=True, exist_ok=True)
+    phome = root / name / "home"
+    (phome / ".claude").mkdir(parents=True, exist_ok=True)
+    rch = root / name / "rch"
+    port = free_port()
+    (phome / "preferences.json").write_text(json.dumps(
+        {"instanceId": name, "ferry": {"port": port, "trigger": trigger, "target": target}}))
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("ROLLING_CONTEXT_", "FERRY_", "ANTHROPIC_")) and k != "CLAUDE_CONFIG_DIR"}
+    env.update(home_env(phome), CLAUDE_CONFIG_DIR=str(phome / ".claude"), FERRY_DATA=str(data),
+               ROLLING_CONTEXT_CURATION="ferry", ROLLING_CONTEXT_PORT=str(port),
+               ROLLING_CONTEXT_UPSTREAM=f"http://127.0.0.1:{upstream_port}",
+               ROLLING_CONTEXT_TRIGGER=str(trigger), ROLLING_CONTEXT_TARGET=str(target),
+               ROLLING_CONTEXT_LOG=str(root / name / "debug.log"), ROLLING_CONTEXT_HOME=str(rch))
+    if block is not None:
+        env["FERRY_TAGS_JSON"] = json.dumps(block)
+    logf = open(root / name / "proxy.log", "a")
+    p = subprocess.Popen([sys.executable, "server.py"], cwd=str(Path(tree) / "proxy"), env=env,
+                         stdout=logf, stderr=subprocess.STDOUT)
+    procs.append(p)
+    for _ in range(80):
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1)
+            return Proxy(p, port, data, rch, phome)
+        except Exception:
+            if p.poll() is not None:
+                break
+            time.sleep(0.25)
+    raise CouldNotLook(f"proxy {name} never answered /health (see {root / name / 'proxy.log'})")
+
+
+def stop_all(procs):
+    for p in procs:
+        if p.poll() is None:
+            p.terminate()
+    for p in procs:
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+
+
+def health(port):
+    return json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=10).read())
+
+
+def send(port, pl, path="/v1/messages?beta=true", session="sess-proxy"):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=json.dumps(pl).encode(),
+                                 headers={"Content-Type": "application/json", "x-api-key": "t",
+                                          "X-Claude-Code-Session-Id": session}, method="POST")
+    return urllib.request.urlopen(req, timeout=120).read()
+
+
+def rows_of(data):
+    p = Path(data) / "metrics.csv"
+    return list(csv.DictReader(open(p, encoding="utf-8"))) if p.exists() else []
+
+
+def request_rows(data):
+    return [r for r in rows_of(data) if r["event"] == "request"]
+
+
+def marks(row):
+    return [m.strip() for m in (row.get("note") or "").split(",")]
+
+
+def wait_until(pred, timeout=15):
+    end = time.time() + timeout
+    while time.time() < end:
+        if pred():
+            return True
+        time.sleep(0.1)
+    return pred()
+
+
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
