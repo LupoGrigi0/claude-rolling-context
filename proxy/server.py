@@ -1416,61 +1416,86 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
             log.info(f"[MSG] Upstream response: {resp.status} {resp.reason}")
             _upstream_status = resp.status
-            if grok_on and resp.status == 200 and is_streaming:
-                translator = grok_backend.AnthropicStream(payload.get("model") or model)
-
-            self.send_response(resp.status)
-            if translator:
-                # The upstream length and content-type describe Responses
-                # bytes. The client is about to receive Anthropic SSE.
-                self.send_header("content-type", "text/event-stream")
-                self.send_header("cache-control", "no-cache")
-                self.send_header("Connection", "close")
+            # /model validates with a non-streaming /v1/messages. Translate
+            # the completed Responses object and do not enter the SSE loop.
+            if grok_on and resp.status == 200 and not is_streaming:
+                raw = resp.read()
+                try:
+                    out_obj = grok_backend.responses_to_anthropic(
+                        json.loads(raw.decode("utf-8")),
+                        payload.get("model") or model,
+                    )
+                    out = json.dumps(out_obj).encode()
+                except (json.JSONDecodeError, UnicodeError, grok_backend.NotThisSlice) as exc:
+                    log.info(f"[MSG] Grok non-stream body left untranslated: {exc}")
+                    out_obj = None
+                    out = raw
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(out)))
                 self.end_headers()
+                self.wfile.write(out)
+                log.info(f"[MSG] Grok non-stream reply {len(out)} bytes")
+                buffer = b""
+                total_bytes = len(out)
+                total_input = int(((out_obj or {}).get("usage") or {}).get("input_tokens") or 0)
             else:
-                resp_headers = resp.getheaders()
-                log.debug(f"[MSG] Response headers: {resp_headers}")
-                has_content_length = False
-                for key, value in resp_headers:
-                    lower = key.lower()
-                    if lower in ("connection", "transfer-encoding"):
-                        continue
-                    if lower == "content-length":
-                        has_content_length = True
-                    self.send_header(key, value)
-                if not has_content_length:
-                    self.send_header("Connection", "close")
-                self.end_headers()
-
-            log.info(f"[MSG] Streaming response...")
-
-            # Stream response and capture SSE token data
-            buffer = b""
-            total_bytes = 0
-            total_input = 0
-            while True:
-                chunk = resp.read(8192)
-                if not chunk:
-                    break
-                if translator:
-                    piece = translator.feed(chunk)
+                if grok_on and resp.status == 200 and is_streaming:
+                    translator = grok_backend.AnthropicStream(payload.get("model") or model)
                 else:
-                    piece = chunk
-                if piece:
-                    self.wfile.write(piece)
-                    self.wfile.flush()
-                    total_bytes += len(piece)
-                    if is_streaming:
-                        buffer += piece
-            if translator:
-                tail = translator.finish()
-                if tail:
-                    self.wfile.write(tail)
-                    self.wfile.flush()
-                    total_bytes += len(tail)
-                    buffer += tail
+                    translator = None
 
-            log.info(f"[MSG] Done streaming {total_bytes:,} bytes")
+                self.send_response(resp.status)
+                if translator:
+                    # The upstream length and content-type describe Responses
+                    # bytes. The client is about to receive Anthropic SSE.
+                    self.send_header("content-type", "text/event-stream")
+                    self.send_header("cache-control", "no-cache")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                else:
+                    resp_headers = resp.getheaders()
+                    log.debug(f"[MSG] Response headers: {resp_headers}")
+                    has_content_length = False
+                    for key, value in resp_headers:
+                        lower = key.lower()
+                        if lower in ("connection", "transfer-encoding"):
+                            continue
+                        if lower == "content-length":
+                            has_content_length = True
+                        self.send_header(key, value)
+                    if not has_content_length:
+                        self.send_header("Connection", "close")
+                    self.end_headers()
+
+                log.info(f"[MSG] Streaming response...")
+
+                buffer = b""
+                total_bytes = 0
+                total_input = 0
+                while True:
+                    chunk = resp.read(8192)
+                    if not chunk:
+                        break
+                    if translator:
+                        piece = translator.feed(chunk)
+                    else:
+                        piece = chunk
+                    if piece:
+                        self.wfile.write(piece)
+                        self.wfile.flush()
+                        total_bytes += len(piece)
+                        if is_streaming:
+                            buffer += piece
+                if translator:
+                    tail = translator.finish()
+                    if tail:
+                        self.wfile.write(tail)
+                        self.wfile.flush()
+                        total_bytes += len(tail)
+                        buffer += tail
+
+                log.info(f"[MSG] Done streaming {total_bytes:,} bytes")
 
             # Extract input tokens from SSE stream
             if is_streaming and buffer:

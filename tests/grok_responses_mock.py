@@ -76,6 +76,23 @@ class Handler(BaseHTTPRequestHandler):
             "body": payload,
         })
         path = self.path.split("?", 1)[0]
+        if path == "/v1/responses" and not (payload or {}).get("stream"):
+            body = json.dumps({
+                "id": "resp_mock",
+                "status": "completed",
+                "output": [{
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "pong"}],
+                }],
+                "usage": {"input_tokens": 12, "output_tokens": 1},
+            }).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path != "/v1/responses":
             body = json.dumps({
                 "error": "responses-only mock",

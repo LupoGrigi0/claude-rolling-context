@@ -261,12 +261,10 @@ def prepare_turn(payload: dict) -> tuple:
     """
     if not isinstance(payload, dict):
         raise NotThisSlice("request body is not a JSON object")
-    if not payload.get("stream"):
-        raise NotThisSlice("this slice only streams")
 
     req = {
         "model": payload.get("model") or "grok-4.7",
-        "stream": True,
+        "stream": bool(payload.get("stream")),
         "input": [],
     }
     system = payload.get("system")
@@ -293,6 +291,62 @@ def prepare_turn(payload: dict) -> tuple:
     if not req["input"]:
         raise NotThisSlice("no messages")
     return json.dumps(req).encode(), RESPONSES_PATH
+
+
+def responses_to_anthropic(data: dict, model: str) -> dict:
+    """One completed Responses object, as an Anthropic message.
+
+    Claude Code's /model probe is a non-streaming /v1/messages call. Reasoning
+    items are dropped, same as on the stream.
+    """
+    if not isinstance(data, dict):
+        raise NotThisSlice("upstream body is not a JSON object")
+    content = []
+    saw_tool = False
+    for item in data.get("output") or []:
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("type")
+        if kind == "message":
+            for part in item.get("content") or []:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") in ("output_text", "text") and isinstance(part.get("text"), str):
+                    content.append({"type": "text", "text": part["text"]})
+        elif kind == "function_call":
+            saw_tool = True
+            raw_args = item.get("arguments")
+            if isinstance(raw_args, dict):
+                parsed = raw_args
+            elif isinstance(raw_args, str) and raw_args:
+                try:
+                    parsed = json.loads(raw_args)
+                except json.JSONDecodeError:
+                    parsed = {}
+            else:
+                parsed = {}
+            content.append({
+                "type": "tool_use",
+                "id": item.get("call_id") or item.get("id") or "tool",
+                "name": item.get("name") or "",
+                "input": parsed if isinstance(parsed, dict) else {},
+            })
+    if not content:
+        content = [{"type": "text", "text": ""}]
+    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+    return {
+        "id": "msg_grok_slice",
+        "type": "message",
+        "role": "assistant",
+        "model": model or "grok-4.7",
+        "content": content,
+        "stop_reason": "tool_use" if saw_tool else "end_turn",
+        "stop_sequence": None,
+        "usage": {
+            "input_tokens": int(usage.get("input_tokens") or 0),
+            "output_tokens": int(usage.get("output_tokens") or 0),
+        },
+    }
 
 
 def _sse(obj: dict) -> bytes:

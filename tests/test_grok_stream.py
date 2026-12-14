@@ -261,6 +261,22 @@ try:
 except grok_backend.NotThisSlice as exc:
     check("an image block is refused", "image" in str(exc), exc)
 
+quiet = text_turn()
+quiet["stream"] = False
+body, _ = grok_backend.prepare_turn(quiet)
+check("a non-streaming turn is sent with stream false",
+      json.loads(body)["stream"] is False)
+msg = grok_backend.responses_to_anthropic({
+    "output": [{
+        "type": "message",
+        "content": [{"type": "output_text", "text": "pong"}],
+    }],
+    "usage": {"input_tokens": 12, "output_tokens": 1},
+}, "grok-4.7")
+check("a completed Responses object is an anthropic message",
+      msg["type"] == "message" and msg["content"] == [{"type": "text", "text": "pong"}]
+      and msg["stop_reason"] == "end_turn", msg)
+
 print("\nunit: a function_call stream becomes tool_use")
 stream = grok_backend.AnthropicStream("grok-4.7")
 raw = (
@@ -354,6 +370,19 @@ try:
         counted = None
     check("count_tokens returns a token estimate", isinstance(counted, int) and counted > 0, counted)
     check("count_tokens never reached the mock", len(read_log(log)) == before, len(read_log(log)))
+
+    probe = text_turn()
+    probe["stream"] = False
+    probe["messages"] = [{"role": "user", "content": "hi"}]
+    status, resp = post(proxy_port, probe)
+    try:
+        got = json.loads(resp)
+    except json.JSONDecodeError:
+        got = {}
+    check("a non-streaming turn returns 200", status == 200, (status, resp[:300]))
+    check("the client got an anthropic message, not a Responses object",
+          got.get("type") == "message" and got.get("content") == [{"type": "text", "text": "pong"}]
+          and "output" not in got, got)
 
     call = text_turn()
     call["tools"] = [{
