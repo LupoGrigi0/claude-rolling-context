@@ -57,6 +57,9 @@ FIELDS = {
     "upstream": "ROLLING_CONTEXT_UPSTREAM",
     "trigger": "ROLLING_CONTEXT_TRIGGER",   # curate when context passes this (tokens)
     "target": "ROLLING_CONTEXT_TARGET",     # ...down to about this
+    # Optional. Only "grok" changes the turn path. Absent stays Anthropic-
+    # shaped forwarding. Ferry reads this. Ferry does not write preferences.
+    "backend": "FERRY_BACKEND",
 }
 DEFAULTS = {
     "data_dir": os.path.join(os.path.expanduser("~"), "ferry-data"),

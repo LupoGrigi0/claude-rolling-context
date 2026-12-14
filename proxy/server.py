@@ -1098,10 +1098,28 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         log.info(f"[REQ] POST {self.path}")
-        if self.path.startswith("/v1/messages"):
+        path = urlparse(self.path).path.rstrip("/")
+        if path == "/v1/messages/count_tokens" and grok_backend.enabled():
+            # Claude Code meters with this. The Responses host has no
+            # Anthropic count endpoint. Answer locally and do not spend a
+            # token or a turn. chars/4 is a meter, not a provider count.
+            self._handle_grok_count_tokens()
+        elif self.path.startswith("/v1/messages"):
             self._handle_messages()
         else:
             self._proxy_raw("POST")
+
+    def _handle_grok_count_tokens(self):
+        raw = self._read_body()
+        n = len(raw) // 4
+        log.info(f"[MSG] Grok count_tokens local estimate {n} "
+                 f"(body {len(raw)} bytes, no upstream)")
+        body = json.dumps({"input_tokens": n}).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_PUT(self):
         log.info(f"[REQ] PUT {self.path}")

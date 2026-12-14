@@ -47,12 +47,18 @@ prefs({"port": 5799})
 out = conf_env()
 check("default trigger is 800000", "ROLLING_CONTEXT_TRIGGER=800000" in out, out)
 check("default target is 600000", "ROLLING_CONTEXT_TARGET=600000" in out, out)
+check("backend defaults to empty", "FERRY_BACKEND=''" in out, out)
 check("defaults are not a config error", "FERRY_CONFIG_ERROR=''" in out or "FERRY_CONFIG_ERROR=" not in out.replace("FERRY_CONFIG_ERROR=''", ""), out)
 
 prefs({"port": 5799, "trigger": 300000, "target": 200000})
 out = conf_env()
 check("preferences trigger is honoured", "ROLLING_CONTEXT_TRIGGER=300000" in out, out)
 check("preferences target is honoured", "ROLLING_CONTEXT_TARGET=200000" in out, out)
+
+prefs({"port": 5799, "trigger": 450000, "target": 400000, "backend": "grok"})
+out = conf_env()
+check("backend grok is exported", "FERRY_BACKEND=grok" in out, out)
+check("a grok backend is not a config error", "FERRY_CONFIG_ERROR=''" in out, out)
 
 prefs({"port": 5799, "trigger": 500000, "target": 500000})
 out = conf_env()

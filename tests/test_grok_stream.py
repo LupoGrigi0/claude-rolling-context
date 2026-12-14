@@ -84,10 +84,10 @@ def text_turn():
     }
 
 
-def post(port, payload):
+def post(port, payload, path="/v1/messages"):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     raw = json.dumps(payload).encode()
-    conn.request("POST", "/v1/messages", body=raw, headers={
+    conn.request("POST", path, body=raw, headers={
         "content-type": "application/json",
         "authorization": "Bearer probe-token",
     })
@@ -344,6 +344,16 @@ try:
     check("client received the text as anthropic deltas",
           sse_text(resp) == "hello from grok", sse_text(resp))
     check("client received message_stop", b"message_stop" in resp)
+
+    before = len(read_log(log))
+    status, resp = post(proxy_port, text_turn(), path="/v1/messages/count_tokens")
+    check("count_tokens is a local 200", status == 200, (status, resp[:200]))
+    try:
+        counted = json.loads(resp).get("input_tokens")
+    except json.JSONDecodeError:
+        counted = None
+    check("count_tokens returns a token estimate", isinstance(counted, int) and counted > 0, counted)
+    check("count_tokens never reached the mock", len(read_log(log)) == before, len(read_log(log)))
 
     call = text_turn()
     call["tools"] = [{
