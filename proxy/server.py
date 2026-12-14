@@ -1970,7 +1970,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     _raise_alarm(f"upstream {resp.status} TWICE: once raw, once curated -- needs a human",
                                  messages=len(messages), retried_messages=len(retry),
                                  chars=msg_chars, tokens=est)
-                elif resp.status == 200 and (_alarm or {}).get("kind") not in _PERSISTENT_ALARMS:
+                elif (resp.status == 200 and _alarm is not None and _alarm is _alarm_at_entry
+                      and _alarm.get("kind") not in _PERSISTENT_ALARMS):
+                    # Same rule as the plain 200 below (Crossing, PR #9 review): a success clears
+                    # only an alarm that PREDATES this request. An overlay refused earlier in THIS
+                    # request must survive its own curated retry.
                     _clear_alarm()
             elif (resp.status == 200 and _alarm is not None and _alarm is _alarm_at_entry
                   and _alarm.get("kind") not in _PERSISTENT_ALARMS and _is_turn_path(self.path)):

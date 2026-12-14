@@ -51,6 +51,9 @@ class Recorder:
     def __init__(self, tokens_for=lambda n_msgs: 1000):
         self.got = []            # {path, n, sha, messages}
         self.tokens_for = tokens_for
+        # Optional per-request answers for /v1/messages POSTs (count_tokens untouched):
+        # each queued (status, body_bytes) is popped by the next such POST; empty -> 200 SSE.
+        self.statuses = []
         rec = self
 
         class Stub(BaseHTTPRequestHandler):
@@ -65,6 +68,14 @@ class Recorder:
                 msgs = json.loads(raw).get("messages", [])
                 rec.got.append({"path": self.path, "n": len(msgs),
                                 "sha": hashlib.sha256(raw).hexdigest(), "messages": msgs})
+                if "count_tokens" not in self.path and rec.statuses:
+                    st, body = rec.statuses.pop(0)
+                    self.send_response(st)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 if "count_tokens" in self.path:
                     body = json.dumps({"input_tokens": 4242, "stub": "probe-reply-verbatim"}).encode()
                     ctype = "application/json"

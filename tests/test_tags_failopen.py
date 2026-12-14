@@ -223,6 +223,67 @@ try:
               px.health(pa.port).get("alarm") is None and rec.last["n"] == 17, (px.health(pa.port).get("alarm"), rec.last["n"]))
         pa.stop()
 
+    # ---- F13 x H2 (Crossing, PR #9 review): the curated retry's 200 must not clear an alarm raised
+    # in THIS request. Plant A refuses the overlay (alarm raised during the request); the stub answers
+    # the raw body 400 with a size-shaped error, so F13 curates NOW and retries; the retry gets 200.
+    SIZE_400 = (b'{"type":"error","error":{"type":"invalid_request_error",'
+                b'"message":"prompt is too long: 900000 tokens > 800000 maximum"}}')
+    NEW_RETRY_CLEAR = ('                elif (resp.status == 200 and _alarm is not None and _alarm is _alarm_at_entry\n'
+                       '                      and _alarm.get("kind") not in _PERSISTENT_ALARMS):\n')
+    OLD_RETRY_CLEAR = ('                elif resp.status == 200 and (_alarm or {}).get("kind") not in _PERSISTENT_ALARMS:\n'
+                       '                    # PLANTED: the pre-review unconditional clear at the curated-retry site\n')
+
+    def f13_run(name, tree):
+        """-> (client body, the stub's message POSTs, /health.alarm after, status.json after, proxy)."""
+        p = px.start_proxy(root, name, BLOCK, rec.port, PROCS, tree=tree)
+        before = len(rec.got)
+        rec.statuses[:] = [(400, SIZE_400)]
+        body = px.send(p.port, payload(HIST), session=f"sess-{name}")
+        got = [g for g in rec.got[before:] if "count_tokens" not in g["path"]]
+        return body, got, px.health(p.port).get("alarm"), status(p.data), p
+
+    ftree, problems = px.plant_tree(root, "plant-badplan-f13", {"proxy/ferry_tags.py": [(PLAN_SITE, BAD_PLAN)]})
+    check("F13 setup: plant A takes on a fresh tree (the server.py retry site is the committed one)", not problems, problems)
+    if not problems:
+        try:
+            body, got, alarm_after, st, pf = f13_run("plant-badplan-f13", ftree)
+        except px.CouldNotLook as e:
+            print(f"COULD-NOT-LOOK: {e}"); teardown(); sys.exit(3)
+        check(f"F13: the stub got the raw {RAW_N} (answered 400), then a SMALLER curated retry (answered 200); "
+              "the client got the 200 stream",
+              len(got) == 2 and got[0]["n"] == RAW_N and got[1]["n"] < RAW_N and b"message_stop" in body
+              and not rec.statuses, ([g["n"] for g in got], body[:80], rec.statuses))
+        check("F13: the overlay alarm was raised in this request (alarm row `overlay refused`)",
+              px.wait_until(lambda: bool(alarm_rows(pf.data))), [r["note"][:120] for r in px.rows_of(pf.data)
+                                                                  if r["event"] == "alarm"])
+        check("F13: after the curated retry's 200, /health.alarm STILL names the overlay refusal",
+              (alarm_after or {}).get("alarm") == "tags: overlay refused: orphaned tool_result", alarm_after)
+        check("F13: status.json ok is false (the alarm survived its own request's retry)",
+              st is not None and st.get("ok") is False and st.get("alarm", "").startswith("tags: overlay refused"), st)
+        px.send(pf.port, payload(slab(8) + event("go")), session="sess-f13-clean")
+        st2 = status(pf.data)
+        check("F13: a later clean request's 200 clears it: /health.alarm null, status.json ok true",
+              px.health(pf.port).get("alarm") is None and st2 is not None and st2.get("ok") is True,
+              (px.health(pf.port).get("alarm"), st2))
+        pf.stop()
+
+    ctree3, problems = px.plant_tree(root, "plant-badplan-f13-oldclear",
+                                     {"proxy/ferry_tags.py": [(PLAN_SITE, BAD_PLAN)],
+                                      "proxy/server.py": [(NEW_RETRY_CLEAR, OLD_RETRY_CLEAR)]})
+    check("F13 control setup: plant A + the retry site's condition each occur exactly once", not problems, problems)
+    if not problems:
+        try:
+            body, got, alarm_after, st, pc3 = f13_run("plant-badplan-f13-oldclear", ctree3)
+        except px.CouldNotLook as e:
+            print(f"COULD-NOT-LOOK: {e}"); teardown(); sys.exit(3)
+        check("F13 CONTROL (must fail the claim): with the OLD unconditional clear at the retry site, the same "
+              "400 -> curated 200 leaves /health.alarm null (the overlay alarm was wiped by its own retry)",
+              len(got) == 2 and got[1]["n"] < RAW_N and alarm_after is None
+              and px.wait_until(lambda: bool(alarm_rows(pc3.data))),
+              ([g["n"] for g in got], alarm_after, len(alarm_rows(pc3.data))))
+        pc3.stop()
+    rec.statuses.clear()
+
     # ---- CONTROL: plant A + no refusal -----------------------------------------------------------
     ctree2, problems = px.plant_tree(root, "plant-badplan-norefuse",
                                      {"proxy/ferry_tags.py": [(PLAN_SITE, BAD_PLAN), (REFUSAL, NO_REFUSAL)]})
