@@ -1830,11 +1830,18 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # and feeds the curation key; the hashes never see this. On refusal
         # (orphan tool_result, broken alternation, a changed final turn, <2
         # messages) the module alarms and returns None: the un-overlaid body ships.
+        #
+        # SIZES (Forge, PR #9 review): `msg_chars` stays the post-injection,
+        # PRE-overlay size -- what F13's retry is built from (un-overlaid) and
+        # must be compared against. `wire_chars` is the body actually shipped when
+        # it differs (the overlay; then F13's curated retry), read only by the
+        # chars/4 tokens fallback, which describes what the upstream received.
+        wire_chars = None
         if _tdec is not None and _tdec.live:
             _wire = _tagger.resolve(_tdec, current_messages, _validate_tool_pairs)
             if _wire is not None:
                 payload["messages"] = _wire
-                msg_chars = compressor._count_chars(_wire)
+                wire_chars = compressor._count_chars(_wire)
 
         # NON-ANTHROPIC UPSTREAM (Lupo, via Forge 2026-12-10): Claude Code's
         # billing-header system block is for Anthropic only -- OpenRouter hands it
@@ -1956,6 +1963,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     return
                 payload["messages"] = retry
                 current_messages = retry
+                wire_chars = compressor._count_chars(retry)   # the retry is what ships now
                 injected = True
                 body = json.dumps(payload).encode()
                 headers = _forward_headers(req_headers, body, strip_encoding=True)
@@ -2092,13 +2100,16 @@ class ProxyHandler(BaseHTTPRequestHandler):
             conn.close()
 
             # Fallback: estimate tokens from chars if SSE didn't provide usage
+            # (of the body actually SHIPPED: the overlaid wire / curated retry when
+            # there was one, else msg_chars)
             estimated = False
-            if total_input == 0 and msg_chars > 0:
-                total_input = msg_chars // 4  # rough chars-to-tokens estimate
+            _sent_chars = wire_chars if wire_chars is not None else msg_chars
+            if total_input == 0 and _sent_chars > 0:
+                total_input = _sent_chars // 4  # rough chars-to-tokens estimate
                 estimated = True
                 log.info(
                     f"[MSG] No tokens from SSE, estimating from chars: "
-                    f"{msg_chars:,} chars -> ~{total_input:,} tokens"
+                    f"{_sent_chars:,} chars -> ~{total_input:,} tokens"
                 )
 
             # Ferry metrics: the REAL input tokens, as reported upstream. Note

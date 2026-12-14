@@ -177,6 +177,10 @@ Two fields in the mind's `~/preferences.json` "ferry" block, nothing else:
 - `context_tokens` in metrics.csv is the UPSTREAM's usage report. On a non-Anthropic
   upstream it can be far below what Ferry sent (a provider that truncates reports what it
   kept), so a drop there is not relief. Read the proxy log's chars too.
+- A request row whose note carries `estimate:chars/4` had no usage from the upstream; its
+  `context_tokens` is chars/4 of the body Ferry actually SHIPPED. With tags on, an overlaid
+  turn's estimate describes the overlaid WIRE, not the raw history Claude Code sent (and after
+  an F13 curated retry, the retry). The raw size is in the proxy log's `chars=` line.
 
 ## 4. Prove the route — the canary
 ```bash

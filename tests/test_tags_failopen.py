@@ -33,6 +33,14 @@ REAL PROXY (the wire = what the stub upstream received):
     `overlay refused` alarm row, /health.alarm null.
   Baseline on the unplanted tree first: 13 of 17, no alarm.
 
+F13 x tags (PR #9 reviews):
+  * Crossing: plant A + a size-400 on the raw body; F13's curated retry gets 200 and must
+    NOT clear the overlay alarm raised in the same request (it predates nothing). CONTROL:
+    the old unconditional clear at the retry site, planted, leaves /health.alarm null.
+  * Forge: the overlay shrinks the wire; the curated retry (built un-overlaid) is smaller
+    than the raw but larger than the wire and MUST be sent. CONTROL: msg_chars reassigned
+    to the wire size, planted, drops it as "nothing evicted" (client gets the 400).
+
 Plants are refused unless every needle occurs exactly once. Private temp root, removed
 at exit unless a check failed. Ports: stub on 0, proxies on free ports.
 Hark, 2026-12-13. Design v1 §3.6/§4 (the overlay REFUSED: un-overlaid body ships, alarm), card T5.
@@ -44,12 +52,14 @@ import shutil
 import sys
 import tempfile
 import time
+import urllib.error
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tests"))
 sys.path.insert(0, str(REPO / "proxy"))
 import ferry_tags as ft  # noqa: E402
+import compressor as _cmod  # noqa: E402
 from _tags_fixtures import (ring_group, slab, event, payload, user, assistant, tool_use, tool_result,  # noqa: E402
                             make, turn, block_for, idx)
 import _tags_proxy as px  # noqa: E402
@@ -283,6 +293,63 @@ try:
               ([g["n"] for g in got], alarm_after, len(alarm_rows(pc3.data))))
         pc3.stop()
     rec.statuses.clear()
+
+    # ---- F13 x overlay size (Forge, PR #9 review): the curated retry is built UN-OVERLAID from the
+    # raw messages, so its "nothing evicted" guard must compare against the PRE-overlay size. Here the
+    # overlay removes 9 rings (the wire is much smaller than the raw), the stub answers the wire with a
+    # size-400 (wording we do not parse: the chars estimate), and the curated retry evicts old slabs:
+    # smaller than the raw, LARGER than the wire. It must still be sent.
+    count = lambda ms: _cmod.RollingCompressor._count_chars(None, ms)  # noqa: E731
+    PLAIN_400 = b'{"type":"error","error":{"type":"invalid_request_error","message":"some wording we do not parse"}}'
+    RINGS = []
+    for i in range(10):
+        RINGS += ring_group(f"r{i}")
+    HIST2 = slab(40) + RINGS + slab(1, "y", 70) + event("go")
+    WIRE_FIX = '                wire_chars = compressor._count_chars(_wire)\n'
+    WIRE_OLD = '                msg_chars = compressor._count_chars(_wire)  # PLANTED: the pre-review reassignment\n'
+
+    def size_run(name, tree):
+        p = px.start_proxy(root, name, BLOCK, rec.port, PROCS, tree=tree, trigger=15000, target=12000)
+        before = len(rec.got)
+        rec.statuses[:] = [(400, PLAIN_400)]
+        try:
+            code = 200
+            body = px.send(p.port, payload(HIST2), session=f"sess-{name}")
+        except urllib.error.HTTPError as e:
+            code, body = e.code, e.read()
+        got = [g for g in rec.got[before:] if "count_tokens" not in g["path"]]
+        rec.statuses.clear()
+        return code, body, got, p
+
+    stree, problems = px.plant_tree(root, "f13-overlay-size")
+    try:
+        code, body, got, ps = size_run("f13-overlay-size", stree)
+    except px.CouldNotLook as e:
+        print(f"COULD-NOT-LOOK: {e}"); teardown(); sys.exit(3)
+    raw_c = count(HIST2)
+    wire_c = count(got[0]["messages"]) if got else None
+    retry_c = count(got[1]["messages"]) if len(got) > 1 else None
+    check(f"overlay size: the first request ships the OVERLAID wire ({len(HIST2) - 18} of {len(HIST2)}: 9 rings "
+          "removed) and the stub answers it 400",
+          bool(got) and got[0]["n"] == len(HIST2) - 18, [g["n"] for g in got])
+    check("overlay size: the curated retry IS sent (stub records it), client gets 200; its size is below the raw "
+          "and ABOVE the wire (the case the old guard dropped)",
+          code == 200 and len(got) == 2 and retry_c is not None and wire_c < retry_c < raw_c,
+          (code, [g["n"] for g in got], raw_c, wire_c, retry_c))
+    ps.stop()
+
+    otree, problems = px.plant_tree(root, "f13-overlay-size-old", {"proxy/server.py": [(WIRE_FIX, WIRE_OLD)]})
+    check("overlay size control setup: the wire_chars assignment occurs exactly once in server.py", not problems, problems)
+    if not problems:
+        try:
+            code, body, got, po = size_run("f13-overlay-size-old", otree)
+        except px.CouldNotLook as e:
+            print(f"COULD-NOT-LOOK: {e}"); teardown(); sys.exit(3)
+        check("overlay size CONTROL (must fail the claim): with msg_chars reassigned to the wire, the same retry "
+              "(smaller than raw, larger than wire) is DROPPED as 'nothing evicted': the stub records only the "
+              "first request and the client gets the 400",
+              code == 400 and len(got) == 1, (code, [g["n"] for g in got], body[:120]))
+        po.stop()
 
     # ---- CONTROL: plant A + no refusal -----------------------------------------------------------
     ctree2, problems = px.plant_tree(root, "plant-badplan-norefuse",

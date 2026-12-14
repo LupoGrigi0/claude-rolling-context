@@ -146,10 +146,10 @@ try:
     # ---- CONTROL: the overlay fed to the key --------------------------------------------------------
     SITE = ('            if _wire is not None:\n'
             '                payload["messages"] = _wire\n'
-            '                msg_chars = compressor._count_chars(_wire)\n')
+            '                wire_chars = compressor._count_chars(_wire)\n')
     PLANT = ('            if _wire is not None:\n'
              '                payload["messages"] = _wire\n'
-             '                msg_chars = compressor._count_chars(_wire)\n'
+             '                wire_chars = compressor._count_chars(_wire)\n'
              '                current_messages = _wire  # PLANTED: the overlay fed to the curation key\n')
     tree, problems = px.plant_tree(root, "plant-key", {"proxy/server.py": [(SITE, PLANT)]})
     check("control setup: the overlay site occurs exactly once in server.py (the plant took)", not problems, problems)
