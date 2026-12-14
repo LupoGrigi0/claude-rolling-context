@@ -267,11 +267,15 @@ def prepare_turn(payload: dict) -> tuple:
         "stream": bool(payload.get("stream")),
         "input": [],
     }
+    # Claude Code puts some instructions in the messages array as
+    # role "system" (message 1 on the first real turn). The Responses
+    # API takes those as instructions, not as a chat turn.
+    instructions = []
     system = payload.get("system")
     if system:
         text = _text_of(system, "system")
         if text:
-            req["instructions"] = text
+            instructions.append(text)
     if "max_tokens" in payload and payload["max_tokens"] is not None:
         req["max_output_tokens"] = payload["max_tokens"]
     tools = _tools(payload.get("tools") or [])
@@ -287,7 +291,14 @@ def prepare_turn(payload: dict) -> tuple:
     for i, msg in enumerate(messages):
         if not isinstance(msg, dict):
             raise NotThisSlice(f"message {i} is not an object")
+        if msg.get("role") == "system":
+            text = _text_of(msg.get("content"), f"message {i}")
+            if text:
+                instructions.append(text)
+            continue
         req["input"].extend(_message_items(msg, i))
+    if instructions:
+        req["instructions"] = "\n\n".join(instructions)
     if not req["input"]:
         raise NotThisSlice("no messages")
     return json.dumps(req).encode(), RESPONSES_PATH

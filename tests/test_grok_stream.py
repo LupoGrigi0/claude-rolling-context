@@ -266,6 +266,17 @@ quiet["stream"] = False
 body, _ = grok_backend.prepare_turn(quiet)
 check("a non-streaming turn is sent with stream false",
       json.loads(body)["stream"] is False)
+
+with_system = text_turn()
+with_system["messages"] = [
+    {"role": "user", "content": "say hello"},
+    {"role": "system", "content": "remember the routing test"},
+]
+body, _ = grok_backend.prepare_turn(with_system)
+req = json.loads(body)
+check("a system-role message joins instructions",
+      req["instructions"] == "be brief\n\nremember the routing test"
+      and req["input"] == [{"role": "user", "content": "say hello"}], req)
 msg = grok_backend.responses_to_anthropic({
     "output": [{
         "type": "message",
