@@ -89,7 +89,10 @@ echo "[ferry-watchdog] $ts: restarting because the canary said (exit $canary_rc)
 case "$canary_out" in
     *"did not answer /health"*)
         hung=$(python3 "$HERE/hooks/ferry_config.py" who-holds "${ROLLING_CONTEXT_PORT:-}" 2>/dev/null)
-        if [ -n "$hung" ] && kill -USR1 "$hung" 2>/dev/null; then
+        # is-proxy: SIGUSR1's DEFAULT action terminates a process, so signal only a
+        # pid whose cmdline is Ferry's server.py (it installs the handler).
+        if [ -n "$hung" ] && python3 "$HERE/hooks/ferry_config.py" is-proxy "$hung" 2>/dev/null \
+                && kill -USR1 "$hung" 2>/dev/null; then
             sleep 2
             echo "[ferry-watchdog] $ts: asked pid $hung for a stack dump -> $DATA/stacks.log"
         fi ;;
