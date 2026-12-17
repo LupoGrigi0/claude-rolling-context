@@ -142,6 +142,14 @@ def main():
         done(FAIL, f"curation disabled (thrash lockout) on port {port}: "
                    f"{health.get('lockout_note') or 'no note'} -- the mind is on "
                    f"native compaction; see docs/RUNBOOK.md")
+    # Pin starvation (ferry-tags §6.4, card T13): the pins plus the frame leave curation
+    # no room to land below target. Ferry still serves, but the mind will thrash; a human
+    # must unpin or raise the target, so the canary says FAIL with the numbers.
+    _al = health.get("alarm")
+    if isinstance(_al, dict) and _al.get("kind") == "pin-starvation":
+        done(FAIL, f"pin starvation on port {port}: pinned ~{_al.get('pinned_est')} + frame "
+                   f"~{_al.get('floor_est')} >= target {_al.get('target')} - margin {_al.get('margin')} "
+                   f"(est) -- unpin (ferry_tag.py ls / unpin) or raise the target")
     # Up and forwarding is not enough: a proxy NOT in ferry mode SUMMARISES the
     # mind's oldest turns -- a paraphrase. First production install, 2026-11-16:
     # nothing could tell which mode a live proxy was in.

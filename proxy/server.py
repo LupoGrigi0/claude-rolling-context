@@ -889,7 +889,9 @@ _alarm = None
 # Alarm kinds a 200 turn does NOT clear: their cause outlives one good response
 # and each has its own clearing rule (thrash: the lockout ends, _thrash_maybe_clear;
 # raw-size: a request under the limit, _check_raw_size).
-_PERSISTENT_ALARMS = ("thrash", "raw-size")
+# "pin-starvation" (ferry-tags §6.4, T13): the pins are still there after a 200, so a
+# success does not clear it; ferry_tags.check_starvation clears it when it no longer holds.
+_PERSISTENT_ALARMS = ("thrash", "raw-size", "pin-starvation")
 _last_session = None   # the main session last seen (not subagents)
 # An alarm written while this proxy was NOT running (ferry_config's DEAF, a
 # previous process's F13) is adopted at start, so the next successful turn
@@ -2310,6 +2312,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     )
                     if _gate_why != "ok":
                         log.info(f"[MSG] {_gate_why}")
+                    # Pin starvation at every curation plan (ferry-tags §6.4, T13): an
+                    # alarm, never a gate -- curation proceeds as before. Never raises.
+                    if _tdec is not None and _tdec.live:
+                        _tagger.check_starvation(payload, "curation plan")
                     entry = store.add()
                     _convergence["awaiting"] = True
                     _hysteresis_note_cycle(total_input, _now)

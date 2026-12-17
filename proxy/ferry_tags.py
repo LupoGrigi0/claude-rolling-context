@@ -1209,11 +1209,13 @@ class Tags:
         if d is None or not d.live or d.shape != "FULL" or d.agent:
             return None
         try:
-            return self._consume(d, payload)
+            out = self._consume(d, payload)
         except Exception as e:
             self._log("error", f"[TAGS] spool consume failed: {type(e).__name__}: {e}")
             self._row("error", f"tags: spool consume failed: {type(e).__name__}", session=d.session)
-            return None
+            out = None
+        self.check_starvation(payload, "pin time (consume step)")
+        return out
 
     def _untrusted(self, st):
         """-> why the spool must not be read, or None. Wrong owner or any group/other
@@ -1491,6 +1493,99 @@ class Tags:
                         del bindings[k]
         r.update(outcome="applied", groups=len(groups), n=n, applied_ts=d.ts, applied_at_ord=d.n)
         return r
+
+    # -- pin + quota (design §6.4; card T12, T13) -----------------------------------------
+    def _op_pin(self, d, r, groups, tag=None):
+        """Tag `pinned` on whole closed groups under the cap. REFUSED BEFORE ANY WRITE
+        when pinned_est + new_est > budget: nothing in the sidecar changes, the receipt
+        and the tag row say refused:budget, and an alarm row is written."""
+        pins = self.state.setdefault("pins", {})
+        raw = d.messages
+        new = [(s, e) for (s, e) in groups if d.keys[s] not in pins]
+        est = {(s, e): sum(page_chars(raw[i]) for i in range(s, e)) // 4 for (s, e) in new}
+        new_est = sum(est.values())
+        pinned_est = self._pinned_est()
+        r.update(groups=len(new), n=sum(e - s for (s, e) in new), tokens_est=new_est,
+                 pinned_est=pinned_est, pin_budget=self.pin_budget)
+        if new and (self.pin_budget is None or pinned_est + new_est > self.pin_budget):
+            r["outcome"] = "refused:budget"
+            r["why"] = (f"pinned {pinned_est} + new {new_est} > cap {self.pin_budget} est "
+                        f"({self.pin_set_by})")
+            self._alarm("tags: pin refused: budget", kind="tags-pin-budget", op_id=r["op_id"],
+                        pinned_est=pinned_est, new_est=new_est, pin_budget=self.pin_budget,
+                        step="unpin something (ferry_tag.py ls; ferry_tag.py unpin --ord A-B) or pin less")
+            return r
+        for (s, e) in new:
+            gid = d.keys[s]
+            pins[gid] = {"keys": list(d.keys[s:e]), "chars": sum(page_chars(raw[i]) for i in range(s, e)),
+                         "tokens_est": est[(s, e)], "pointer": None, "op_id": r["op_id"], "pinned_ts": d.ts,
+                         "by": r["by"], "agreed": r["agreed"], "via": r["via"], "pin_reason": None,
+                         "tool_use_ids": [b.get("id") for i in range(s, e) for b in _blocks(raw[i])
+                                          if b.get("type") == "tool_use"]}
+            for i in range(s, e):
+                b = self._binding(d.keys[i])
+                if "pinned" not in b["tags"]:
+                    b["tags"].append("pinned")
+                b["pin"] = gid
+                b["tokens_est"] = page_chars(raw[i]) // 4
+        r.update(outcome="applied", pinned_est=self._pinned_est(), already=len(groups) - len(new),
+                 applied_ts=d.ts, applied_at_ord=d.n, landed="in-place",
+                 # every thunked set whose whole restore would no longer fit (§6.4): sets are stage 3
+                 would_not_fit=[])
+        return r
+
+    def _op_unpin(self, d, r, groups, tag=None):
+        pins = self.state.setdefault("pins", {})
+        bindings = self.state.setdefault("bindings", {})
+        gone = 0
+        for (s, e) in groups:
+            gid = d.keys[s]
+            p = pins.pop(gid, None)
+            if p is None:
+                continue
+            gone += 1
+            for k in p.get("keys", []):
+                b = bindings.get(k)
+                if not b:
+                    continue
+                if "pinned" in b.get("tags", []):
+                    b["tags"].remove("pinned")
+                b.pop("pin", None)
+                if not b["tags"]:
+                    del bindings[k]
+        r.update(outcome="applied", groups=gone, pinned_est=self._pinned_est(), pin_budget=self.pin_budget,
+                 applied_ts=d.ts, applied_at_ord=d.n)
+        return r
+
+    def check_starvation(self, payload, where):
+        """pinned_est + floor_est >= target - margin raises `pin_starvation` (§6.4, T13):
+        at pin time (every consume step) and at every curation plan. floor_est is the
+        frame (system + tools, chars/4). Re-raised at most once per alarm_rearm_seconds
+        while it holds; cleared when it no longer does. Never raises. -> True if starved."""
+        try:
+            with self.lock:
+                pinned = self._pinned_est()
+            held = self._alarm_kind() == STARVATION_KIND
+            if not pinned or not self.target:
+                if held:
+                    self._clear_alarm()
+                return False
+            floor = frame_est(payload)
+            line = self.target - self.margin
+            if pinned + floor >= line:
+                if not held or time.monotonic() - self._starve_at >= self.alarm_rearm:
+                    self._alarm(STARVATION_ALARM, kind=STARVATION_KIND, pinned_est=pinned, floor_est=floor,
+                                target=self.target, margin=self.margin, pin_budget=self.pin_budget, where=where,
+                                step="unpin (ferry_tag.py ls, then unpin) or raise target: with these pins "
+                                     "curation cannot land below target")
+                    self._starve_at = time.monotonic()
+                return True
+            if held:
+                self._clear_alarm()
+            return False
+        except Exception as e:
+            self._log("error", f"[TAGS] starvation check failed: {type(e).__name__}: {e}")
+            return False
 
     # -- quota ------------------------------------------------------------------------
     def _pinned_est(self):
