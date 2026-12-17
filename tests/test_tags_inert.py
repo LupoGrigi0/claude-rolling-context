@@ -280,8 +280,23 @@ try:
           [i for i, (x, y) in enumerate(zip(m, b)) if x[0] != y[0]])
     check("no tags.json* under any of the branch's FERRY_DATA dirs after replay", not any(list(d.glob("tags.json*")) for d in DB.values()))
     fm = {n: files(DM[n]) for n in FIX}; fb = {n: files(DB[n]) for n in FIX}
-    check(f"branch wrote the same file set master did under FERRY_DATA, every fixture ({sum(map(len, fb.values()))} entries)",
-          fm == fb, {n: sorted(set(fb[n]) ^ set(fm[n])) for n in FIX if fm[n] != fb[n]})
+    # T1 is about TAGS being inert. A file only this branch writes is a failure when it is the tags
+    # layer's (its name says so); any other new file belongs to some other feature on the branch
+    # (e.g. Forge's stacks.log, 2026-12-17) and is REPORTED, not failed: a check that fails on every
+    # unrelated core change gets ignored, which is worse than a narrower one that is believed.
+    TAGSY = re.compile(r"tag|ledger|spool|overlay", re.I)
+    diff = {n: sorted(set(fb[n]) ^ set(fm[n])) for n in FIX if fm[n] != fb[n]}
+    tagsy = {n: [f for f in fs if TAGSY.search(f)] for n, fs in diff.items()}
+    tagsy = {n: fs for n, fs in tagsy.items() if fs}
+    check(f"no file under FERRY_DATA that only the branch writes belongs to the tags layer, every fixture ({sum(map(len, fb.values()))} entries)",
+          not tagsy, tagsy)
+    other = {n: [f for f in fs if not TAGSY.search(f)] for n, fs in diff.items()}
+    other = {n: fs for n, fs in other.items() if fs}
+    if other:
+        print(f"  NOTE  files only the branch writes, not the tags layer's (not a T1 failure): {other}")
+    check("CONTROL: the tags-file pattern catches the tags layer's names and lets an unrelated file through",
+          all(TAGSY.search(f) for f in ("tags.json", "tags.json.tmp", "tags.ops.jsonl", "overlay.log"))
+          and not any(TAGSY.search(f) for f in ("stacks.log", "metrics.csv", "proxy-state.json", "archive")))
     check("the metrics EVENT sequence is identical per fixture (proxy_start, request, curation, archive_write, plan, request, ...)",
           all(events(DM[n]) == events(DB[n]) for n in FIX), {n: (events(DM[n]), events(DB[n])) for n in FIX if events(DM[n]) != events(DB[n])})
 
