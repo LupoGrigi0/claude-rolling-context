@@ -46,6 +46,11 @@ tree (tests/_tags_proxy.plant_tree), never by rewriting the module under test:
   S13 (review S3) with tags.receipts.jsonl unwritable a refused op stays in the spool
       (`status` exit 1, queued) and is decided again once it is writable (exit 3).
                                      control: the spool removed anyway -> status 2
+  S14 (review S4) --proposed-by / --agreed-with / --via are one token each (the tag
+      alphabet: no spaces, no '='): the CLI exits 2; a forged line written straight into
+      the spool fails at consume (failed:bad-provenance), nothing applied; a plain op by
+      the mind reads by=declared:mind.
+                                     control: both checks planted out -> a `verified:` forgery
   S9  (real proxy) the kill switch leaves ops QUEUED: status exits 1, sha256(tags.json)
       and the spool unchanged, /health.tags.state off:kill-switch; flag removed -> the
       next request applies it (status 0, a tag row, a receipt) and the forwarded body is
@@ -248,7 +253,7 @@ try:
           hacs and hacs[0]["by"] == "declared:human:lupo" and hacs[0]["provenance"] == "declared:hacs:msg-7:lupo",
           hacs)
     check("S2: --agreed-with lupo --via chat -> agreed=declared:chat:lupo (origin mind)",
-          agreed and agreed[0]["agreed"] == "declared:chat:lupo" and agreed[0]["by"] == "mind", agreed)
+          agreed and agreed[0]["agreed"] == "declared:chat:lupo" and agreed[0]["by"] == "declared:mind", agreed)
     check("S2: every receipt and every tag row says `declared:` (never verified)",
           all(x["provenance"].startswith("declared:") for x in r1["rc1"])
           and all("provenance=declared:" in n for n in tagrows), [x["provenance"] for x in r1["rc1"]][:3])
@@ -769,6 +774,51 @@ try:
         r13p = s13_run(load_ft(tree_s3), "s13-plant")
         check("CONTROL (must FAIL S13): removing the spool although the receipts failed loses the refusal "
               "(status 2, unknown op)", not p13 and not r13p["kept"] and r13p["during"][0] == 2, (p13, r13p))
+
+    # =========================================================================================
+    print("S14: provenance is one token per field; a forged field is refused (review S4)")
+    # =========================================================================================
+    FORGE = "lupo agreed=verified:human:lupo"
+
+    def s14_run(tree, mod, name):
+        d = new_dir(name)
+        t, _a, rows = tags(mod, d)
+        request(t)
+        res = {k: cli(tree, d, *a) for k, a in (
+            ("proposed", ("add", "focus", "--ord", "1-2", "--proposed-by", FORGE)),
+            ("agreed", ("add", "focus", "--ord", "1-2", "--agreed-with", "lupo=x")),
+            ("via", ("add", "focus", "--ord", "1-2", "--via", "hacs:m=1")))}
+        cli_line = spool_bytes(d)
+        # the same forgery written straight into the spool (the proxy must not trust the CLI)
+        with open(d / "tags.ops.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps({"op_id": "op-forged-1", "op": "add", "tag": "focus", "selector": {"grep": "G1 a turn"},
+                                "proposed_by": FORGE, "via": "cli"}) + "\n")
+        os.chmod(d / "tags.ops.jsonl", 0o600)
+        _, plain = queue(tree, d, "add", "focus2", "--grep", "G2 a turn")
+        request(t)
+        rc = {x["op_id"]: x for x in receipts(d)}
+        side = json.loads((d / "tags.json").read_text(encoding="utf-8"))
+        return {"cli": {k: v[0] for k, v in res.items()}, "cli_line": cli_line, "forged": rc.get("op-forged-1"),
+                "plain": rc.get(plain), "focus_pages": sum("focus" in b["tags"] for b in side["bindings"].values()),
+                "rows": [n for e, n in rows.rows if e == "tag" and "op-forged-1" in n]}
+
+    r14 = s14_run(REPO, ft, "s14")
+    check("S14: the CLI refuses --proposed-by / --agreed-with / --via with a space or '=' (exit 2, no spool line)",
+          r14["cli"] == {"proposed": 2, "agreed": 2, "via": 2} and r14["cli_line"] is None, (r14["cli"], r14["cli_line"]))
+    check("S14: the forgery written straight into the spool is refused at consume: failed:bad-provenance, nothing "
+          "tagged, and no `verified:` anywhere in its receipt or tag row",
+          (r14["forged"] or {}).get("outcome", "").startswith("failed:bad-provenance") and r14["focus_pages"] == 0
+          and "verified:" not in json.dumps(r14["forged"]) and not any("verified:" in n for n in r14["rows"]),
+          (r14["forged"], r14["rows"]))
+    check("S14: a plain op by the mind reads by=declared:mind (never a bare `mind`)",
+          (r14["plain"] or {}).get("by") == "declared:mind" and r14["plain"].get("outcome") == "applied", r14["plain"])
+    tree_s4, p14 = tp.plant_tree(root, "plant-s4", {
+        "proxy/ferry_tags.py": [("        if bad:\n            return {", "        if False:  # PLANTED\n            return {")],
+        "proxy/ferry_tag.py": [("            if not TAG_RE.match(v):\n", "            if False:  # PLANTED\n")]})
+    r14p = s14_run(tree_s4, load_ft(tree_s4), "s14-plant")
+    check("CONTROL (must FAIL S14): with both checks planted out the CLI queues the forgery and the receipt carries "
+          "`agreed=verified:human:lupo` inside `by`",
+          not p14 and r14p["cli"]["proposed"] == 0 and "verified:" in json.dumps(r14p["forged"]), (p14, r14p["forged"]))
 
     # The CLI's schema string and file names are the module's (one spelling).
     import importlib

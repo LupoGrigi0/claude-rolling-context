@@ -251,7 +251,7 @@ try:
           r12["h2"].get("pinned_est") == est(PIN_A) and r12["h2"].get("pins") == 1, r12["h2"])
     check("T22 (pin half): one receipt line per op, ids matching the tag rows, provenance declared:cli:mind",
           sorted(x["op_id"] for x in r12["receipts"]) == sorted([r12["o1"], r12["o2"]])
-          and all(x.get("provenance") == "declared:cli:mind" and x.get("by") == "mind" for x in r12["receipts"]),
+          and all(x.get("provenance") == "declared:cli:mind" and x.get("by") == "declared:mind" for x in r12["receipts"]),
           r12["receipts"])
 
     tree_nocap, prob = tp.plant_tree(root, "plant-nocap", {"proxy/ferry_tags.py": [(

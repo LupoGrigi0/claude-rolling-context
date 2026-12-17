@@ -1767,8 +1767,20 @@ class Tags:
         who = op.get("proposed_by") or None
         via = op.get("via") or "cli"
         agreed_with = op.get("agreed_with") or None
+        # Provenance is one TOKEN per field (review S4): `--proposed-by "lupo
+        # agreed=verified:human:lupo"` wrote a forged `verified:` field into the receipt
+        # note and the tag row. A value with a space, an '=' or anything outside the tag
+        # alphabet is refused whole, before any field built from it is recorded.
+        bad = [k for k, v in (("proposed_by", who), ("agreed_with", agreed_with), ("via", via))
+               if v is not None and not (isinstance(v, str) and TAG_NAME_RE.match(v))]
+        if bad:
+            return {"ts": _now(), "op_id": oid, "op": verb if isinstance(verb, str) else None,
+                    "by": "declared:mind", "agreed": None, "via": None, "provenance": "declared:invalid",
+                    "owner": d.owner, "target": self._target_str(op.get("selector")),
+                    "outcome": f"failed:bad-provenance ({', '.join(bad)}: one token of [A-Za-z0-9:._@+-], "
+                               f"no spaces, no '=')"}
         r = {"ts": _now(), "op_id": oid, "op": verb, "tag": op.get("tag"),
-             "by": f"declared:human:{who}" if who and who != "mind" else "mind",
+             "by": f"declared:human:{who}" if who and who != "mind" else "declared:mind",
              "agreed": f"declared:{via}:{agreed_with}" if agreed_with else None, "via": via,
              "provenance": f"declared:{via}:{who or 'mind'}", "owner": d.owner,
              "target": self._target_str(op.get("selector"))}

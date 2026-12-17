@@ -105,7 +105,12 @@ def parse_op(verb, args):
         elif a in PROVENANCE:
             if not args:
                 die(EXIT_MALFORMED, f"{a} needs a value")
-            op[PROVENANCE[a]] = args.pop(0)
+            v = args.pop(0)
+            # One token (review S4): no spaces, no '=', the tag alphabet. A value like
+            # "lupo agreed=verified:human:lupo" would forge a field in the receipt note.
+            if not TAG_RE.match(v):
+                die(EXIT_MALFORMED, f"malformed {a} {v!r} (one token of [A-Za-z0-9:._@+-]: no spaces, no '=')")
+            op[PROVENANCE[a]] = v
         else:
             die(EXIT_MALFORMED, f"malformed selector {a!r} (known: {', '.join(SELECTORS)})")
     if len(sel) != 1:
@@ -127,7 +132,8 @@ def parse_op(verb, args):
         die(EXIT_MALFORMED, "--grep needs text")
     op["selector"] = sel
     via = op.get("via")
-    if via is not None and not (via in ("cli", "chat") or re.match(r"^hacs:[^\s]+$", via)):
+    if via is not None and not (via in ("cli", "chat") or (via.startswith("hacs:") and len(via) > 5
+                                                             and TAG_RE.match(via))):
         die(EXIT_MALFORMED, f"malformed --via {via!r} (cli | chat | hacs:<id>)")
     return op
 
