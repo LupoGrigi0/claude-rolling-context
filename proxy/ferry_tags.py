@@ -95,16 +95,26 @@ RING_TAIL_ALARM = "ring-tail-unrecognised"               # the RUNBOOK string (T
 # at the first ". " followed by the next sentence (an email address keeps its dots),
 # else at the end of the line.
 RING_KINDS = ("doorbell-ring",)
-RING_SENDER_RE = re.compile(r"\[doorbell\] ([^:\s]+): \d+ new message\(s\) from "
-                            r"(?:([^\n]+?)\. (?=[A-Z])|([^\n]*?)\.?(?:\n|$))")
+# The senders sit between " new message(s) from " and the doorbell's OWN fixed tail ". Read with: "
+# (doorbell.py: hacs, email; telegram per Cairn). Anchoring on that tail, not on prose punctuation,
+# keeps a human display name intact: "Dr. Paula Tobar <...>" was cut to "Dr" when the end was the first
+# ". <Capital>" (Forge, PR #12 review). The LAST occurrence on the ring's line is the tail. Known limit:
+# senders are joined with ", " by doorbell.py, so a display name that itself contains ", " splits;
+# the fix for that is the marker spec's machine field, not more parsing.
+RING_HEAD_RE = re.compile(r"\[doorbell\] ([^:\s]+): \d+ new message\(s\) from ")
+RING_TAIL = ". Read with: "
 
 
 def ring_sender(text):
     """-> (channel, [senders]) from a ring's body, or (None, None) when it states none."""
-    m = RING_SENDER_RE.search(text or "")
+    m = RING_HEAD_RE.search(text or "")
     if not m:
         return None, None
-    senders = m.group(2) if m.group(2) is not None else m.group(3)
+    line = text[m.end():].split("\n", 1)[0]
+    end = line.rfind(RING_TAIL)
+    senders = (line[:end] if end >= 0 else line.rstrip(". ")).strip()
+    if not senders:
+        return m.group(1), None
     return m.group(1), senders.split(", ")
 
 

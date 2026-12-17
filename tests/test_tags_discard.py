@@ -510,5 +510,27 @@ try:
 finally:
     teardown()
 
+# G2 parser: the senders end at the doorbell's own fixed tail ". Read with: ", never at prose
+# punctuation in a name a human controls (Forge, PR #12 review: "Dr. Paula Tobar" parsed as "Dr").
+# Synthetic names and example addresses only: this repo is public. Body forms from doorbell.py.
+print("G2 parser: senders bounded by the doorbell's fixed tail, not by punctuation in a display name")
+G2P = [
+    ("hacs one", "[doorbell] hacs: 1 new message(s) from hark. Read with: hacs read <id>  (ids: 1). Reply with: hacs send <to> <subject> <body>. Answering is your choice.", ("hacs", ["hark"])),
+    ("hacs two", "[doorbell] hacs: 2 new message(s) from crossing-2d23, waketest-8bc1. Read with: hacs read <id>  (ids: 1 2). Answering is your choice.", ("hacs", ["crossing-2d23", "waketest-8bc1"])),
+    ("telegram", "[doorbell] telegram: 2 new message(s) from cairn-2001, lupo. Read with: read_message refs tg-1 tg-2. Answering is your choice.", ("telegram", ["cairn-2001", "lupo"])),
+    ("email, dotted address", "[doorbell] email: 1 new message(s) from first.last.10.5@example.com. Read with: cat /m/<file>  (files: a.eml). Answering is your choice.", ("email", ["first.last.10.5@example.com"])),
+    ("email, 'Dr.' display name", "[doorbell] email: 1 new message(s) from Dr. Ana Example <ana@example.org>. Read with: cat /m/<file>  (files: b.eml). Answering is your choice.", ("email", ["Dr. Ana Example <ana@example.org>"])),
+    ("email, 'Sra.' + a second sender", "[doorbell] email: 2 new message(s) from Sra. Rosa Ejemplo <rosa@example.cl>, first.last@example.com. Read with: cat /m/<file>  (files: c.eml d.eml). Answering is your choice.", ("email", ["Sra. Rosa Ejemplo <rosa@example.cl>", "first.last@example.com"])),
+]
+for label, body, want in G2P:
+    got = ft.ring_sender(body)
+    check(f"ring_sender, {label}: {want[1]}", got == want, got)
+# Control: the pre-fix end rule (the first ". <Capital>") on the same display name gives "Dr", so the
+# check above would FAIL on the old parser.
+_old = re.compile(r"\[doorbell\] ([^:\s]+): \d+ new message\(s\) from (?:([^\n]+?)\. (?=[A-Z])|([^\n]*?)\.?(?:\n|$))")
+_m = _old.search(G2P[4][1])
+check("CONTROL: the old punctuation end rule cuts 'Dr. Ana Example <...>' to 'Dr' (the claim above would fail)",
+      _m is not None and (_m.group(2) or _m.group(3)) == "Dr", _m and _m.groups())
+
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
