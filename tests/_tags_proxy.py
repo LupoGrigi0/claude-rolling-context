@@ -211,10 +211,11 @@ def health(port):
     return json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=10).read())
 
 
-def send(port, pl, path="/v1/messages?beta=true", session="sess-proxy"):
+def send(port, pl, path="/v1/messages?beta=true", session="sess-proxy", extra_headers=None):
     req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=json.dumps(pl).encode(),
                                  headers={"Content-Type": "application/json", "x-api-key": "t",
-                                          "X-Claude-Code-Session-Id": session}, method="POST")
+                                          "X-Claude-Code-Session-Id": session, **(extra_headers or {})},
+                                 method="POST")
     return urllib.request.urlopen(req, timeout=120).read()
 
 

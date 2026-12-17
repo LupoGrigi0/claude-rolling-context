@@ -24,6 +24,11 @@ rewriting the module under test:
        pin-starvation-suspended ("suspended: kill switch"; the canary exits 0: the
        remedy cannot run) and restored when the switch lifts with the pins still there.
        control: the suspension removed (planted) -> canary exits 1 under the switch
+  S5   (review S5) (a) the curation plan checks starvation itself (a subagent request
+       over trigger: no consume step, the plan raises it, where=curation plan); (b) pinned
+       beats discard: a pinned older doorbell ring stays on the wire while an unpinned
+       one is removed; (c) the alarm clears when the frame shrinks with the pin still
+       there. controls: each planted out (the reviewer's plants 4, 5, 6)
   T14  a pinned tool-bearing group inside the evicted slice is archived AND present
        verbatim on the wire after the ack: at the first legal() index (right after a
        plain ack; past the group that closes the tool_use an ack CARRIES), validated
@@ -406,6 +411,97 @@ try:
     check("CONTROL (must FAIL S1): without the suspension the alarm stays pin-starvation and the canary exits 1 "
           "under the switch", not prob and rksp["on"][0] == "pin-starvation" and rksp["on"][2][0] == 1,
           (prob, rksp["on"]))
+
+    # =========================================================================================
+    print("S5 three claims with no test until now (review S5): starvation at the curation plan, "
+          "pinned beats discard, the alarm clearing with pins still present")
+    # =========================================================================================
+    # (a) THE CURATION PLAN checks starvation too, not only the consume step. A subagent's
+    # request never consumes the spool (so the consume-step check never runs for it) but its
+    # curation does plan: the plan's check is the only one that can see it.
+    S5_FLAG = {"over": False}
+    rec_s5 = tp.Recorder(tokens_for_body=lambda msgs: 90000 if S5_FLAG["over"] else 1000)
+
+    def s5a_run(name, tree):
+        S5_FLAG["over"] = False
+        px = tp.start_proxy(root, name, BLOCK13, rec_s5.port, PROCS, tree=tree, trigger=80000, target=50000,
+                            extra_env={"ROLLING_CONTEXT_MIN_INTERVAL": "0"})
+        queue(tree, px.data, "pin", "--grep", "PINSIX")
+        tp.send(px.port, payload(HIST13, system=SMALL_FRAME))          # applied; 250-est frame: not starved
+        before = tp.health(px.port).get("alarm")
+        S5_FLAG["over"] = True                                           # a subagent's request over trigger
+        tp.send(px.port, payload(HIST13 + [{"role": "assistant", "content": "a"}, {"role": "user", "content": "sub"}],
+                                 system=BIG_FRAME), extra_headers={"x-claude-code-agent-id": "agent-s5"})
+        S5_FLAG["over"] = False
+        curated = tp.wait_until(lambda: any(r["event"] in ("plan", "archive_write") for r in tp.rows_of(px.data)),
+                                timeout=30)
+        al = tp.health(px.port).get("alarm") or {}
+        px.stop()
+        return {"before": before, "curated": curated, "kind": al.get("kind"), "where": al.get("where")}
+
+    r5a = s5a_run("s5a", REPO)
+    check("S5a setup: pinned under a 250-est frame, no alarm; then a subagent request over trigger planned a curation",
+          r5a["before"] is None and r5a["curated"], r5a)
+    check("S5a: the curation plan raised pin-starvation itself (where=curation plan)",
+          r5a["kind"] == "pin-starvation" and r5a["where"] == "curation plan", r5a)
+    tree_5a, prob = tp.plant_tree(root, "plant-s5a", {"proxy/server.py": [(
+        '                        _tagger.check_starvation(payload, "curation plan")\n',
+        '                        pass  # PLANTED: no starvation check at the curation plan\n')]})
+    r5ap = s5a_run("s5a-plant", tree_5a)
+    check("CONTROL (must FAIL S5a): with the plan's check planted out nothing is raised",
+          not prob and r5ap["curated"] and r5ap["kind"] is None, (prob, r5ap))
+
+    # (b) PINNED BEATS DISCARD: a pinned doorbell ring is never removed, though it is an older
+    # instance of the kind (two older rings; only the unpinned one leaves the wire).
+    import _tags_fixtures as fx                                          # noqa: E402
+    RING_A, RING_B, RING_C = (fx.ring_group(n) for n in ("1797000000000101", "1797000000000102",
+                                                         "1797000000000103"))
+    HIST5B = fx.slab(2, "s5b") + RING_A + fx.slab(1, "s5b", 2) + RING_B + fx.slab(1, "s5b", 3) + RING_C \
+        + fx.event("what next?")
+
+    def s5b_run(name, tree):
+        px = tp.start_proxy(root, name, {"enabled": True, "kill_switch": KS}, UP, PROCS, tree=tree)
+        tp.send(px.port, fx.payload(HIST5B), session="sess-s5b")
+        rc, oid = queue(tree, px.data, "pin", "--grep", "1797000000000101")
+        h = HIST5B + [fx.assistant("ok"), fx.user("and now?")]
+        tp.send(px.port, fx.payload(h), session="sess-s5b")
+        st_ = cli(tree, px.data, "status", oid)
+        wire = rec.last["messages"]
+        px.stop()
+        return {"status": st_[0], "a_on": RING_A[0] in wire, "b_on": RING_B[0] in wire, "c_on": RING_C[0] in wire,
+                "n": (len(h), len(wire))}
+
+    r5b = s5b_run("s5b", REPO)
+    check("S5b: the oldest ring, PINNED, stays on the wire; the middle (unpinned) ring is removed; the most "
+          "recent stays", r5b["status"] == 0 and r5b["a_on"] and not r5b["b_on"] and r5b["c_on"], r5b)
+    tree_5b, prob = tp.plant_tree(root, "plant-s5b", {"proxy/ferry_tags.py": [(
+        "        if pinned_keys:\n            removed = [m", "        if False:  # PLANTED\n            removed = [m")]})
+    r5bp = s5b_run("s5b-plant", tree_5b)
+    check("CONTROL (must FAIL S5b): with pinned-beats-discard planted out the pinned ring is removed",
+          not prob and r5bp["status"] == 0 and not r5bp["a_on"], (prob, r5bp))
+
+    # (c) THE ALARM CLEARS when the condition stops holding although the pins are still there
+    # (the frame shrank): not only on unpin.
+    def s5c_run(name, tree):
+        px = tp.start_proxy(root, name, BLOCK13, UP, PROCS, tree=tree, trigger=80000, target=50000)
+        queue(tree, px.data, "pin", "--grep", "PINSIX")
+        tp.send(px.port, payload(HIST13, system=BIG_FRAME))
+        starved_ = (tp.health(px.port).get("alarm") or {}).get("kind")
+        tp.send(px.port, payload(HIST13 + [{"role": "assistant", "content": "a"}, {"role": "user", "content": "e2"}],
+                                 system=SMALL_FRAME))
+        h = tp.health(px.port)
+        px.stop()
+        return {"starved": starved_, "after": h.get("alarm"), "pinned_est": h["tags"].get("pinned_est")}
+
+    r5c = s5c_run("s5c", REPO)
+    check("S5c: starved under a 45,000-est frame; the frame drops to 250 est with the pin STILL there -> cleared",
+          r5c["starved"] == "pin-starvation" and r5c["after"] is None and r5c["pinned_est"] == est(PIN6), r5c)
+    tree_5c, prob = tp.plant_tree(root, "plant-s5c", {"proxy/ferry_tags.py": [(
+        "            if held:\n                self._clear_alarm()\n            return False\n        except",
+        "            return False  # PLANTED: never cleared while pins exist\n        except")]})
+    r5cp = s5c_run("s5c-plant", tree_5c)
+    check("CONTROL (must FAIL S5c): with the clear planted out the alarm stays though the condition is gone",
+          not prob and (r5cp["after"] or {}).get("kind") == "pin-starvation", (prob, r5cp))
 
     # =========================================================================================
     print("T14 a pinned tool-bearing group survives curation: re-inserted verbatim after the ack")
