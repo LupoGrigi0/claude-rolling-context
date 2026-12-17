@@ -165,7 +165,7 @@ def request(t, msgs=HIST, headers=HEAD, path="/v1/messages"):
 
 def receipts(d):
     p = Path(d) / "tags.receipts.jsonl"
-    return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+    return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
 
 
 def spool_bytes(d):
@@ -201,7 +201,7 @@ try:
         lines = spool_bytes(d)
         _, n1 = request(t)
         rc1 = receipts(d)
-        side = json.loads((d / "tags.json").read_text())
+        side = json.loads((d / "tags.json").read_text(encoding="utf-8"))
         size_after = len(spool_bytes(d) or b"")
         with open(d / "tags.ops.jsonl", "ab") as f:        # the same 12 lines again: a replay
             f.write(lines)
@@ -305,15 +305,47 @@ try:
         out["after"] = receipts(d)
         return out
 
-    r4 = s4_run(ft, "s4")
-    check("S4: 0644 -> the spool is not read (bytes unchanged, no receipt) and spool-untrusted is alarmed",
-          r4["same"] and r4["receipts"] == [] and "spool-untrusted" in r4["alarms"], r4)
-    check("S4: chmod 600 -> the next request applies it", [x["outcome"] for x in r4["after"]] == ["applied"], r4["after"])
-    tree_tr, p4 = tp.plant_tree(root, "plant-notrust", {"proxy/ferry_tags.py": [(
-        "                    why = self._untrusted(os.fstat(fd))\n", "                    why = None  # PLANTED: no trust check\n")]})
-    r4p = s4_run(load_ft(tree_tr), "s4-plant")
-    check("CONTROL (must FAIL S4): with the trust check removed the 0644 spool is read and applied",
-          not p4 and not r4p["same"] and r4p["receipts"], (p4, r4p))
+    if os.name == "nt":
+        # Windows has no uid/mode bits: the trust check cannot refuse a spool there and
+        # /health.tags.spool_trust says "unenforced" (review M3). Allow-listed in
+        # run_all.ENV_BOUND_PARTIAL_WINDOWS; the rest of this suite still counts.
+        print("  SKIP(env): S4 (and S11's POSIX flock half) are POSIX uid/mode and flock checks; "
+              "on Windows /health.tags.spool_trust reads unenforced -- UNMEASURED there, not passed")
+    else:
+        r4 = s4_run(ft, "s4")
+        check("S4: 0644 -> the spool is not read (bytes unchanged, no receipt) and spool-untrusted is alarmed",
+              r4["same"] and r4["receipts"] == [] and "spool-untrusted" in r4["alarms"], r4)
+        check("S4: chmod 600 -> the next request applies it", [x["outcome"] for x in r4["after"]] == ["applied"],
+              r4["after"])
+        tree_tr, p4 = tp.plant_tree(root, "plant-notrust", {"proxy/ferry_tags.py": [(
+            "                    why = self._untrusted(os.fstat(fd))\n",
+            "                    why = None  # PLANTED: no trust check\n")]})
+        r4p = s4_run(load_ft(tree_tr), "s4-plant")
+        check("CONTROL (must FAIL S4): with the trust check removed the 0644 spool is read and applied",
+              not p4 and not r4p["same"] and r4p["receipts"], (p4, r4p))
+
+    # /health.tags names what the trust check can enforce on this OS (review M3).
+    def s4_trust(mod, name):
+        t, _a, _r = tags(mod, new_dir(name))
+        here = t.health().get("spool_trust")
+        real = os.name
+        try:
+            os.name = "nt"                                # what a Windows proxy reports
+            nt = t.health().get("spool_trust")
+        finally:
+            os.name = real
+        return here, nt
+
+    here, nt = s4_trust(ft, "s4-trust")
+    check("S4: /health.tags.spool_trust reads `enforced` on POSIX and `unenforced` on Windows (never a silent claim)",
+          str(nt).startswith("unenforced") and (str(here).startswith("enforced") if os.name != "nt"
+                                                else str(here).startswith("unenforced")), (here, nt))
+    tree_st4, p4b = tp.plant_tree(root, "plant-trust-claim", {"proxy/ferry_tags.py": [(
+        '        if os.name == "nt":\n            return "unenforced',
+        '        if False:  # PLANTED: claims enforcement everywhere\n            return "unenforced')]})
+    here_p, nt_p = s4_trust(load_ft(tree_st4), "s4-trust-plant")
+    check("CONTROL (must FAIL S4 trust): a spool_trust that claims enforcement on Windows fails the claim",
+          not p4b and not str(nt_p).startswith("unenforced"), (p4b, nt_p))
 
     # =========================================================================================
     print("S5: `status <op_id>`: queued 1, applied 0, refused 3, failed 2, store unreadable 4")
@@ -328,7 +360,7 @@ try:
         request(t)
         out = {"queued": queued, "applied": cli(tree, d, "status", o_app), "refused": cli(tree, d, "status", o_ref),
                "failed": cli(tree, d, "status", o_fail)}
-        (d / "tags.json").write_text("{ not json")
+        (d / "tags.json").write_text("{ not json", encoding="utf-8")
         out["unreadable"] = cli(tree, d, "status", o_app)
         return out
 
@@ -395,11 +427,11 @@ try:
         finally:
             os.unlink = real
         mid = {"spool": len(spool_bytes(d) or b"") + len(consuming_bytes(d) or b""), "receipts": len(receipts(d)),
-               "applied": json.loads((d / "tags.json").read_text()).get("applied_ops")}
+               "applied": json.loads((d / "tags.json").read_text(encoding="utf-8")).get("applied_ops")}
         t2, _a2, _r2 = tags(mod, d)                         # a restart: state from disk
         request(t2)
         rc = receipts(d)
-        side = json.loads((d / "tags.json").read_text())
+        side = json.loads((d / "tags.json").read_text(encoding="utf-8"))
         return {"mid": mid, "receipts": rc, "spool": (spool_bytes(d) or b"") + (consuming_bytes(d) or b""),
                 "ok": o_ok, "no": o_no,
                 "x_pages": sum("x" in b["tags"] for b in side["bindings"].values())}
@@ -454,7 +486,7 @@ try:
         tp.send(px.port, {**PL, "messages": HIST}, session="sess-s9")
         tp.wait_until(lambda: (px.data / "tags.json").exists())
         rc, oid = queue(tree, px.data, "add", "for:s9", "--grep", "G3 a turn")
-        ks.write_text("on\n")
+        ks.write_text("on\n", encoding="utf-8")
         sha0 = tp.sha(px.data / "tags.json")
         sp0 = spool_bytes(px.data)
         tp.send(px.port, {**PL, "messages": HIST}, session="sess-s9")
@@ -515,7 +547,7 @@ try:
         line = json.loads((spool_bytes(d) or b"{}").splitlines()[0]) if spool_bytes(d) else {}
         request(t, msgs=later)
         rcs = [x for x in receipts(d) if x["op_id"] == oid]
-        side = json.loads((d / "tags.json").read_text())
+        side = json.loads((d / "tags.json").read_text(encoding="utf-8"))
         return {"rc": rc, "stamp": line.get("expect"), "receipt": rcs[-1] if rcs else None,
                 "status": cli(REPO, d, "status", oid), "pins": side.get("pins") or {},
                 "diary_key": ft.Tags.page_keys_of(hash_messages(H10))[0]}
@@ -537,7 +569,7 @@ try:
     hand = new_dir("s10-unstamped")
     t10, _a, _r = tags(ft, hand)
     request(t10, msgs=H10)
-    with open(hand / "tags.ops.jsonl", "a") as f:          # an --ord line nobody stamped (hand-written)
+    with open(hand / "tags.ops.jsonl", "a", encoding="utf-8") as f:          # an --ord line nobody stamped (hand-written)
         f.write(json.dumps({"op_id": "op-hand-1", "op": "pin", "selector": {"ord": "1-2"}, "via": "cli"}) + "\n")
     os.chmod(hand / "tags.ops.jsonl", 0o600)
     request(t10, msgs=H10)

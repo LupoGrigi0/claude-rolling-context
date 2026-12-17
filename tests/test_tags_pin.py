@@ -215,7 +215,7 @@ try:
         out = {"rc": (rc1, rc2), "s1": s1, "s2": s2, "h1": h1, "h2": tp.health(px.port)["tags"],
                "same": before is not None and before == after, "rows": rows,
                "alarms": alarm_rows(px.data)[n_alarms:], "o1": o1, "o2": o2,
-               "receipts": [json.loads(x) for x in (px.data / "tags.receipts.jsonl").read_text().splitlines()]
+               "receipts": [json.loads(x) for x in (px.data / "tags.receipts.jsonl").read_text(encoding="utf-8").splitlines()]
                if (px.data / "tags.receipts.jsonl").exists() else []}
         px.stop()
         return out
@@ -304,7 +304,7 @@ try:
         rc, oid = queue(tree, px.data, "pin", "--grep", "PINSIX")
         tp.send(px.port, payload(HIST13, system=frame))
         st_ = cli(tree, px.data, "status", oid)
-        status_json = json.loads((px.data / "status.json").read_text()) if (px.data / "status.json").exists() else {}
+        status_json = json.loads((px.data / "status.json").read_text(encoding="utf-8")) if (px.data / "status.json").exists() else {}
         h = tp.health(px.port)
         can = subprocess.run([sys.executable, str(REPO / "tools" / "ferry-canary"), "--port", str(px.port),
                               "--data", os.path.realpath(px.data)], capture_output=True, text=True, timeout=60)
@@ -425,7 +425,7 @@ try:
             cycles.append({"curated": ok, "wire": wire, "raw_n": len(hist), "last": hist[-1],
                            "archive": archive_lines(px.data)})
         st_ = cli(tree, px.data, "status", oid)
-        side = json.loads((px.data / "tags.json").read_text())
+        side = json.loads((px.data / "tags.json").read_text(encoding="utf-8"))
         alarms = [a["note"] for a in alarm_rows(px.data)]
         rows = [r["note"] for r in tag_rows(px.data)]
         out = {"cycles": cycles, "status": st_, "side": side, "alarms": alarms, "rows": rows, "data": px.data}

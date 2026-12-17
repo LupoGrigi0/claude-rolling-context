@@ -74,6 +74,11 @@ ENV_BOUND_WINDOWS = {
 ENV_BOUND_PARTIAL_WINDOWS = {
     "test_upstream_key_file.py":
         "Python-only checks run; its bin/ferry-restart (bash) checks are UNMEASURED on Windows",
+    # Hark, 2026-12-17 (ferry-tags 2a review M3): S4 is the spool's POSIX uid/mode trust
+    # check and S11's second half the POSIX flock re-check; Windows reports
+    # /health.tags.spool_trust "unenforced" instead.
+    "test_tags_spool.py":
+        "spool checks run; S4 (uid/mode trust) and S11's POSIX flock half: rest UNMEASURED on Windows",
 }
 ENV_BOUND_PARTIAL = {}
 if os.name == "nt":

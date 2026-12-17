@@ -816,7 +816,18 @@ class Tags:
         return {"state": st, "switch_path": self.kill_switch, "sidecar": self.path,
                 "rules": list(self.rules), "rule_detail": detail, "owners": owners, "kinds": kinds,
                 "pinned_est": pinned, "pin_budget": self.pin_budget, "target": self.target,
-                "set_by": self.pin_set_by, "pins": n_pins, "spool": self.spool_path}
+                "set_by": self.pin_set_by, "pins": n_pins, "spool": self.spool_path,
+                "spool_trust": self.spool_trust()}
+
+    @staticmethod
+    def spool_trust():
+        """What the spool trust check (§3.7) can enforce HERE (review M3). On POSIX the
+        spool is ignored whole unless it is owned by the proxy's uid with mode 0600. On
+        Windows there are no uid/mode bits to read: `_untrusted` cannot refuse anything,
+        and /health says so rather than implying a check that does not run."""
+        if os.name == "nt":
+            return "unenforced: Windows has no uid/mode bits; the data dir's ACL is the only boundary"
+        return "enforced: owner uid + mode 0600"
 
     # -- owner -----------------------------------------------------------------
     @staticmethod
