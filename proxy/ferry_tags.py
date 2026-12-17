@@ -88,6 +88,39 @@ CHASSIS_UNRECOGNISED = "chassis-kind-unrecognised"
 RING_TAIL_ALARM = "ring-tail-unrecognised"               # the RUNBOOK string (T29)
 
 
+# Ring senders (card G2, Lupo 2026-12-17): a ring kind's fire records WHO the ring
+# named, so the record answers "when did I get a notification from Lupo". Read from
+# the ring body exactly as it states them ("[doorbell] <channel>: N new message(s)
+# from <senders>. ..."), split on ", "; never resolved or validated. The senders end
+# at the first ". " followed by the next sentence (an email address keeps its dots),
+# else at the end of the line.
+RING_KINDS = ("doorbell-ring",)
+RING_SENDER_RE = re.compile(r"\[doorbell\] ([^:\s]+): \d+ new message\(s\) from "
+                            r"(?:([^\n]+?)\. (?=[A-Z])|([^\n]*?)\.?(?:\n|$))")
+
+
+def ring_sender(text):
+    """-> (channel, [senders]) from a ring's body, or (None, None) when it states none."""
+    m = RING_SENDER_RE.search(text or "")
+    if not m:
+        return None, None
+    senders = m.group(2) if m.group(2) is not None else m.group(3)
+    return m.group(1), senders.split(", ")
+
+
+def fire_entry(e):
+    """A kind record's fired[] entry in either shape -> {"ts", "channel", "from"}.
+    Old sidecars carry a plain timestamp (or None, backfilled after a reset); a
+    ring kind's entry since G2 is {"ts", "channel", "from"}. Readers use this."""
+    if isinstance(e, dict):
+        return {"ts": e.get("ts"), "channel": e.get("channel"), "from": e.get("from")}
+    return {"ts": e, "channel": None, "from": None}
+
+
+def fire_ts(e):
+    return fire_entry(e)["ts"]
+
+
 def _now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
@@ -801,9 +834,11 @@ class Tags:
                         else:
                             d.kept.append((rule.name, key, why))
                     else:
-                        d.matches.append({"kind": rule.name, "start": s, "end": e, "copies": copies,
-                                          "key": key,
-                                          "chars": sum(page_chars(messages[i]) for i in range(s, e))})
+                        mt = {"kind": rule.name, "start": s, "end": e, "copies": copies, "key": key,
+                              "chars": sum(page_chars(messages[i]) for i in range(s, e))}
+                        if rule.name in RING_KINDS:
+                            mt["channel"], mt["from"] = ring_sender(text)
+                        d.matches.append(mt)
                 break
             if decided:
                 continue
@@ -917,7 +952,9 @@ class Tags:
                 self.tag(d.session, op="discard", owner=d.owner, applied_ts=d.ts,
                          withheld_est=m["chars"] // 4,
                          outcome=(f"applied kind={m['kind']} key={m['key']} chars={m['chars']} "
-                                  f"why={rule.why} example={k.get('example')}"),
+                                  + (f"channel={m.get('channel')} from={', '.join(m['from'])} "
+                                     if m.get("from") is not None else "")
+                                  + f"why={rule.why} example={k.get('example')}"),
                          provenance=f"rule:{m['kind']}")
         self._log("info", f"[TAGS] overlay: removed {len(removed)} group(s), "
                           f"{len(current_messages)} -> {len(wire)} messages (wire-only)")
@@ -992,7 +1029,11 @@ class Tags:
             k["count"] = k.get("count", 0) + 1
             k["copies"] = k.get("copies", 0) + m["copies"]
             fired = k.setdefault("fired", [])
-            fired.append(None if d.reset else d.ts)       # backfilled after a reset: no invented time
+            ts = None if d.reset else d.ts                 # backfilled after a reset: no invented time
+            if m["kind"] in RING_KINDS:                    # G2: who the ring named (old plain entries still load)
+                fired.append({"ts": ts, "channel": m.get("channel"), "from": m.get("from")})
+            else:
+                fired.append(ts)
             del fired[:-FIRED_MAX]
             if d.reset:
                 k["note"] = "backfilled"

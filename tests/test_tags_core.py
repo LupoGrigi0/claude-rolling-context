@@ -356,7 +356,7 @@ try:
           "discovered on the reset request: backfilled (ts null, note), c1/c2 re-occupy r1/r2's keys and are not recounted",
           len(receipts(t, "history-reset")) == 1 and receipts(t, "history-reset")[0]["owner"] == own
           and receipts(t, "history-reset")[0]["old_head"] != receipts(t, "history-reset")[0]["new_head"]
-          and t.state["kinds"]["doorbell-ring"]["fired"][-1] is None
+          and ft.fire_ts(t.state["kinds"]["doorbell-ring"]["fired"][-1]) is None
           and t.state["kinds"]["doorbell-ring"].get("note") == "backfilled"
           and t.state["kinds"]["doorbell-ring"]["count"] == 3,
           (receipts(t, "history-reset"), t.state["kinds"]["doorbell-ring"].get("fired")))
