@@ -1379,15 +1379,19 @@ _last_injection_ts = 0.0
 
 
 def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
-                               real_token_count: int = None, payload: dict = None):
-    """Compress messages. Key = hashes of messages that were summarized (not kept verbatim)."""
+                               real_token_count: int = None, payload: dict = None,
+                               pinned: dict = None):
+    """Compress messages. Key = hashes of messages that were summarized (not kept verbatim).
+    `pinned` (ferry-tags §3.9): the pinned pages curation must count as unevictable;
+    None when tags are off -> compress() is called exactly as before."""
     global _compression_failed_at
     log.info(f"[BG] Starting compression of {len(messages)} messages...")
     try:
+        _ckw = {"pinned": pinned} if pinned else {}
         compressed = compressor.compress(messages, auth_headers,
                                          real_token_count=real_token_count,
                                          observed_floor=_observed["floor"],
-                                         payload=payload)
+                                         payload=payload, **_ckw)
         if compressed is None:
             # Nothing worth compressing — don't leave an empty entry behind
             store.remove(entry)
@@ -1397,8 +1401,10 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         # ACTUAL landing is the next injected request's context_tokens.
         _plan = getattr(compressor, "planned_landing", None)
         if _metrics and _plan:
+            _pin_note = (f"; pinned_est={getattr(compressor, 'planned_pinned', 0)}"
+                         if pinned else "")
             _metrics.row("plan", context_tokens=real_token_count,
-                         note=f"planned_landing={_plan}; target={TARGET_TOKENS}")
+                         note=f"planned_landing={_plan}; target={TARGET_TOKENS}{_pin_note}")
         # compressed = [summary, ack] + recent_verbatim
         # Prefix = ONLY [summary, ack] — verbatim messages come from the
         # original request during injection, so including them in the prefix
@@ -2314,15 +2320,23 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         log.info(f"[MSG] {_gate_why}")
                     # Pin starvation at every curation plan (ferry-tags §6.4, T13): an
                     # alarm, never a gate -- curation proceeds as before. Never raises.
+                    _pinned_arg = None
                     if _tdec is not None and _tdec.live:
                         _tagger.check_starvation(payload, "curation plan")
+                        # The plan counts the pins (§3.9; review M1): pinned pages are
+                        # on the wire after this curation whichever side of the cut
+                        # they fall, so compress() must not plan to evict them.
+                        _pinned_arg = _tagger.curation_pins(_tdec, current_messages,
+                                                            payload.get("messages"),
+                                                            compressor._count_chars)
                     entry = store.add()
                     _convergence["awaiting"] = True
                     _hysteresis_note_cycle(total_input, _now)
                     t = threading.Thread(
                         target=_do_background_compression,
                         args=(entry, current_messages, auth_headers),
-                        kwargs={"real_token_count": total_input, "payload": payload},
+                        kwargs={"real_token_count": total_input, "payload": payload,
+                                "pinned": _pinned_arg},
                         daemon=True,
                     )
                     t.start()

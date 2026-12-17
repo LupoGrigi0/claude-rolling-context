@@ -1750,6 +1750,35 @@ class Tags:
                  applied_ts=d.ts, applied_at_ord=d.n)
         return r
 
+    def curation_pins(self, d, current_messages, wire, count_chars):
+        """-> {"idx": [...], "extra_chars": N, "pages": n} for curation's plan, or None
+        (no pin in this request). `idx` = indices into `current_messages` (what curation
+        cuts) of the pinned pages still resident there; `extra_chars` = the pinned pages
+        on the WIRE but not in `current_messages` (re-inserted after the ack). Both ride
+        the wire after the next curation whichever side of the cut they fall, so the
+        plan counts them as unevictable (design §3.9; review M1). By identity: nothing
+        is copied. Never raises."""
+        try:
+            if not d.live or not d.keys or not d.messages:
+                return None
+            with self.lock:
+                keys = self._pinned_keys()
+            if not keys:
+                return None
+            pinned_ids = {id(d.messages[i]) for i, k in enumerate(d.keys) if k in keys}
+            if not pinned_ids:
+                return None
+            idx = [i for i, m in enumerate(current_messages) if id(m) in pinned_ids]
+            on_cur = {id(current_messages[i]) for i in idx}
+            extra = [m for m in (wire or []) if id(m) in pinned_ids and id(m) not in on_cur]
+            if not idx and not extra:
+                return None
+            return {"idx": idx, "extra_chars": count_chars(extra) if extra else 0,
+                    "pages": len(idx) + len(extra)}
+        except Exception as e:
+            self._log("error", f"[TAGS] curation pins failed: {type(e).__name__}: {e}")
+            return None
+
     def check_starvation(self, payload, where):
         """pinned_est + floor_est >= target - margin raises `pin_starvation` (§6.4, T13):
         at pin time (every consume step) and at every curation plan. floor_est is the

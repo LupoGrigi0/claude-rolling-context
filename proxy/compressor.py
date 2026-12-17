@@ -356,16 +356,22 @@ class RollingCompressor:
             accumulated += msg_chars
         return 0
 
-    def _find_keep_index(self, messages: list, keep_ratio: float) -> int:
-        """Find the cut point: keep the last keep_ratio fraction of content."""
+    def _find_keep_index(self, messages: list, keep_ratio: float, skip=None) -> int:
+        """Find the cut point: keep the last keep_ratio fraction of content.
+
+        `skip` (ferry-tags §3.9): indices of PINNED pages. They ride the wire
+        whichever side of the cut they fall (resident, or re-inserted after the
+        ack), so they are not evictable content: neither the total nor the
+        accumulation counts them. Empty/None -> exactly the old arithmetic."""
         if len(messages) <= 4:
             return 0
+        skip = skip or ()
         max_idx = len(messages) - 4
-        total_chars = self._count_chars(messages)
+        total_chars = self._count_chars([m for k, m in enumerate(messages) if k not in skip])
         target_chars = int(total_chars * keep_ratio)
         accumulated = 0
         for i in range(len(messages) - 1, -1, -1):
-            msg_chars = self._count_chars([messages[i]])
+            msg_chars = 0 if i in skip else self._count_chars([messages[i]])
             if accumulated + msg_chars > target_chars:
                 for j in range(i + 1, len(messages)):
                     if messages[j].get("role") == "user":
@@ -765,7 +771,7 @@ class RollingCompressor:
 
     def compress(self, messages: list, auth_headers: dict, real_token_count: int = None,
                  observed_floor: int = None,
-                 payload: dict = None) -> list:
+                 payload: dict = None, pinned: dict = None) -> list:
         """Compress messages using rolling summarization (synchronous).
 
         Returns the compressed message list, or None when there is nothing
@@ -790,10 +796,36 @@ class RollingCompressor:
         # both stalled at a floor of ~134,000.
         #
         # Subtract the unevictable scaffolding from BOTH sides before dividing.
+        # PINS (ferry-tags §3.9, §6.4; review M1, 2026-12-17). `pinned` =
+        # {"idx": indices of pinned pages resident in `messages`, "extra_chars":
+        # chars of pinned pages ON THE WIRE but not in `messages` (re-inserted
+        # after the ack by the overlay)}. A pinned page is on the wire after this
+        # curation whichever side of the cut it falls, so it is UNEVICTABLE: the
+        # plan sizes the bite on the evictable rest and `planned_landing` counts
+        # the pins. Without this the first curation after a pin near the cap
+        # landed the pin's size above plan (80k/60k, pin 19,165 -> 79,376 on a
+        # 75,000 ceiling). None / empty -> exactly the old arithmetic.
+        self.planned_pinned = 0
+        _pin_idx = set((pinned or {}).get("idx") or ())
+        _pin_extra = int((pinned or {}).get("extra_chars") or 0)
         if real_token_count and real_token_count > 0:
             msg_chars = self._count_chars(messages)
+            _pin_chars = _pin_extra + self._count_chars(
+                [messages[i] for i in sorted(_pin_idx) if 0 <= i < len(messages)])
+            # The wire carries the re-inserted pins: they are in the usage total,
+            # so they belong in the character ruler too (§3.9 msg_chars_wire).
+            msg_chars_wire = msg_chars + _pin_extra
             msg_tokens, unevictable, _split_src = measured_split(
-                real_token_count, msg_chars, payload, observed_floor)
+                real_token_count, msg_chars_wire, payload, observed_floor)
+            pinned_tokens = (int(msg_tokens * _pin_chars / msg_chars_wire)
+                             if _pin_chars and msg_chars_wire else 0)
+            self.planned_pinned = pinned_tokens
+            if pinned_tokens:
+                log.info(f"[PLAN] pinned ~{pinned_tokens:,} tokens ({_pin_chars:,} chars, "
+                         f"{len(_pin_idx)} resident page(s) + {_pin_extra:,} re-inserted chars) "
+                         f"counted as unevictable")
+                msg_tokens = max(1, msg_tokens - pinned_tokens)
+                unevictable += pinned_tokens
 
             # MEASURED FLOOR, reported alongside the estimate so the two can be
             # compared on live traffic instead of argued about.
@@ -815,11 +847,12 @@ class RollingCompressor:
                 _total = _sc + _tc + msg_chars
                 if _total > 0 and real_token_count:
                     _measured = int(real_token_count * (_sc + _tc) / _total)
+                    _scaff = unevictable - self.planned_pinned   # scaffolding alone, not the pins
                     log.info(
                         f"[FLOOR] measured scaffolding {_measured:,} tok "
                         f"(system {_sc:,} ch + {_nt} tools {_tc:,} ch of "
-                        f"{_total:,} total) vs ESTIMATED {unevictable:,} tok "
-                        f"-- difference {unevictable - _measured:+,}")
+                        f"{_total:,} total) vs ESTIMATED {_scaff:,} tok "
+                        f"-- difference {_scaff - _measured:+,}")
             except Exception as _e:
                 log.debug(f"[FLOOR] unavailable: {_e}")
             allowed = self.target_tokens - unevictable
@@ -872,7 +905,7 @@ class RollingCompressor:
             keep_ratio = 0.5
             log.info(f"Keep ratio: {keep_ratio:.1%} (fallback, no real token count)")
 
-        keep_from_idx = self._find_keep_index(messages, keep_ratio)
+        keep_from_idx = self._find_keep_index(messages, keep_ratio, skip=_pin_idx)
 
         # WHY THE TARGET IS MISSED, INSTRUMENTED RATHER THAN ARGUED (§21.4).
         # Observed 2026-08-26: keep_ratio is a steady ~66% (evict ~34%, ~51k

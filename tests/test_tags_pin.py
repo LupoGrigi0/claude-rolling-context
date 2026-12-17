@@ -29,6 +29,10 @@ rewriting the module under test:
        once; one slug line per archived record).
        control: insertion directly after the ack (planted) orphans the carried
        tool_use's result: the overlay is refused and the group is absent -> FAILS
+  M1   (review M1) curation's plan counts the pins: trigger 80,000 / target 60,000, a
+       ~19,200-est pin -> the first curation after it lands at or below target x 1.25
+       and the plan row's planned_landing is within 10% of the measured landing.
+       control: the pins not passed to compress() (planted) -> lands ~79k, plan 60k
 
 A REAL proxy (python3 server.py) for every claim, against a recording stub upstream
 (port 0); the wire evidence is what the stub received. Private temp dirs, removed at
@@ -514,6 +518,87 @@ try:
           not prob and find_run(w2, PINNED) is None
           and any("pin re-insertion: orphaned tool_result" in a for a in r14p["alarms"]),
           (prob, find_run(w2, PINNED), r14p["alarms"]))
+
+    # =========================================================================================
+    print("M1 the curation plan counts the pins (trigger 80,000, target 60,000, a ~19,200-est pin)")
+    # =========================================================================================
+    # Review M1 (2026-12-17): curation was handed the pinned group as evictable and nothing
+    # put its size into planned_landing, so the first curation after a pin near the cap
+    # landed the pin's size above plan (79,376 on a 75,000 ceiling) and the plan row lied.
+    M1_TRIG, M1_TARG = 80000, 60000
+    M1_SYS = "You are a mind. " * 200
+    M1_FLAG = {"over": False}
+
+    def m1_toks(msgs):
+        n = (len(json.dumps(msgs)) + len(M1_SYS)) // 4
+        return max(M1_TRIG + 500, n) if M1_FLAG["over"] else n
+
+    rec_m1 = tp.Recorder(tokens_for_body=m1_toks)
+    M1_PIN = [{"role": "user", "content": "PINM1NONCE identity guide " + "p" * (int(M1_TRIG * 0.24 * 4) - 200)},
+              {"role": "assistant", "content": [{"type": "text", "text": "noted"}]}]
+
+    def m1_pair(n):
+        return [{"role": "user", "content": f"m1turn{n} " + "lorem ipsum " * 330},
+                {"role": "assistant", "content": [{"type": "text", "text": f"ok {n}"}]}]
+
+    def m1_run(name, tree):
+        px = tp.start_proxy(root, name, {"enabled": True, "kill_switch": KS, "capacity_margin_tokens": 1000},
+                            rec_m1.port, PROCS, tree=tree, trigger=M1_TRIG, target=M1_TARG,
+                            extra_env={"ROLLING_CONTEXT_MIN_INTERVAL": "0", "ROLLING_CONTEXT_MAX_CYCLES": "50"})
+        k = [0]
+
+        def pair():
+            k[0] += 1
+            return m1_pair(k[0])
+        hist = pair() + M1_PIN
+        for _ in range(4):
+            hist += pair()
+        pl = lambda h: payload(h, system=M1_SYS)  # noqa: E731
+        tp.send(px.port, pl(hist + [{"role": "user", "content": "go"}]), session="sess-m1")
+        rc, oid = queue(tree, px.data, "pin", "--grep", "PINM1NONCE")
+        hist += [{"role": "user", "content": "go"}, {"role": "assistant", "content": [{"type": "text", "text": "p"}]}]
+        tp.send(px.port, pl(hist + [{"role": "user", "content": "go2"}]), session="sess-m1")
+        st_ = cli(tree, px.data, "status", oid)
+        while True:                                          # grow until the shipped body crosses the trigger
+            hist += pair()
+            tp.send(px.port, pl(hist + [{"role": "user", "content": "e1"}]), session="sess-m1")
+            if m1_toks(rec_m1.last["messages"]) > M1_TRIG or k[0] > 200:
+                break
+        hist += [{"role": "user", "content": "e1"}]
+        cur = tp.wait_until(lambda: any(r["event"] == "archive_write" for r in tp.rows_of(px.data)), timeout=60)
+        hist += [{"role": "assistant", "content": [{"type": "text", "text": "r"}]}, {"role": "user", "content": "after"}]
+        tp.send(px.port, pl(hist), session="sess-m1")
+        wire = rec_m1.last["messages"]
+        plans = [r["note"] for r in tp.rows_of(px.data) if r["event"] == "plan"]
+        px.stop()
+        planned = None
+        if plans:
+            try:
+                planned = int(plans[-1].split("planned_landing=")[1].split(";")[0])
+            except (IndexError, ValueError):
+                planned = None
+        return {"status": st_, "curated": cur, "landing": m1_toks(wire), "planned": planned, "plans": plans,
+                "pin_on_wire": any(m.get("content") == M1_PIN[0]["content"] for m in wire)}
+
+    def m1_claim(r):
+        return (r["landing"] <= int(M1_TARG * 1.25) and r["planned"] is not None
+                and abs(r["planned"] - r["landing"]) <= 0.10 * r["landing"])
+
+    rm1 = m1_run("m1", REPO)
+    check(f"M1 setup: the ~{est(M1_PIN)}-est pin applied (status 0), one curation ran, the pin rides the wire after it",
+          rm1["status"][0] == 0 and rm1["curated"] and rm1["pin_on_wire"], (rm1["status"], rm1["curated"]))
+    check(f"M1: the first curation after the pin lands at or below target x 1.25 ({int(M1_TARG * 1.25)}): "
+          f"landed {rm1['landing']}", rm1["landing"] <= int(M1_TARG * 1.25), rm1["landing"])
+    check("M1: the plan row tells the truth: planned_landing within 10% of the measured landing, pinned_est named",
+          m1_claim(rm1) and "pinned_est=" in rm1["plans"][-1], (rm1["planned"], rm1["landing"], rm1["plans"]))
+    tree_m1, prob = tp.plant_tree(root, "plant-m1", {"proxy/server.py": [(
+        "                        _pinned_arg = _tagger.curation_pins(_tdec, current_messages,",
+        "                        _pinned_arg = None and _tagger.curation_pins(_tdec, current_messages,  # PLANTED")]})
+    rm1p = m1_run("m1-plant", tree_m1)
+    check("CONTROL (must FAIL M1): the pins not passed to the plan -> the landing overshoots the ceiling "
+          "by the pin's size and the plan row lies",
+          not prob and rm1p["curated"] and not m1_claim(rm1p) and rm1p["landing"] > int(M1_TARG * 1.25),
+          (prob, rm1p["planned"], rm1p["landing"]))
 finally:
     teardown()
 
