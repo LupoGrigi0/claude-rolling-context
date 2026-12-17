@@ -96,9 +96,11 @@ def tool_result(tid, content):
 
 
 # ---- groups ------------------------------------------------------------------------------------
-def ring_group(nonce, channel="hacs", from_name=CAPTURED_FROM_NAME, tail=TAIL, reply=None, preface=PREFACE):
-    """A closed 2-message ring group; `nonce` goes into the body's ids field and the reply."""
-    return [user(ring_text(ring_body(channel, ids=nonce), from_name, tail, preface)),
+def ring_group(nonce, channel="hacs", from_name=CAPTURED_FROM_NAME, tail=TAIL, reply=None, preface=PREFACE,
+               sender=CAPTURED_SENDER):
+    """A closed 2-message ring group; `nonce` goes into the body's ids field and the reply;
+    `sender` is the body's senders string ("cairn-2001, lupo")."""
+    return [user(ring_text(ring_body(channel, ids=nonce, sender=sender), from_name, tail, preface)),
             assistant(reply if reply is not None else f"Noted ({nonce}).")]
 
 

@@ -288,6 +288,88 @@ try:
           all(isinstance(ft.DEFAULT_WHY.get(k), str) and len(ft.DEFAULT_WHY[k]) > 20 for k in ft.BUILTIN_KINDS))
 
     # =========================================================================================
+    print("G2: a ring kind's fire records WHO the ring named (channel + senders, as stated); old sidecars load")
+    # =========================================================================================
+    def g2_run(name):
+        """Two removed rings (hacs from lupo; telegram from cairn-2001, lupo), a resident hacs
+        ring from hark, two keepalive groups (a non-ring kind). -> (tags, decision, rows)."""
+        tg, _, rows_g, _ = make(name)
+        rawg = (slab(3) + ring_group("g1", channel="hacs", sender="lupo")
+                + ring_group("g2", channel="telegram", sender="cairn-2001, lupo")
+                + fx.keepalive_group() + fx.keepalive_group() + ring_group("g3") + event("go"))
+        dg, _ = turn(tg, rawg)
+        return tg, dg, rows_g
+
+    def g2_claims(tg, dg, rows_g):
+        fired = tg.state["kinds"].get("doorbell-ring", {}).get("fired", [])
+        outs = [fields(r["note"])["outcome"] for r in rows_g.tags("discard")
+                if "kind=doorbell-ring" in r["note"]]
+        froms = sorted((re.search(r" from=(.*?) why=", o) or re.match(r"()", "")).group(1) for o in outs)
+        return {
+            "fires": fired == [{"ts": dg.ts, "channel": "hacs", "from": ["lupo"]},
+                               {"ts": dg.ts, "channel": "telegram", "from": ["cairn-2001", "lupo"]},
+                               {"ts": dg.ts, "channel": "hacs", "from": [fx.CAPTURED_SENDER]}],
+            "rows": len(outs) == 2 and froms == ["cairn-2001, lupo", "lupo"]
+                    and any("channel=hacs from=lupo why=" in o for o in outs)
+                    and any("channel=telegram from=cairn-2001, lupo why=" in o for o in outs),
+            "fired": fired, "outs": outs}
+
+    tg, dg, rows_g = g2_run("g2/mindG")
+    cg = g2_claims(tg, dg, rows_g)
+    check("the kind record's fire entries carry channel and from exactly as the rings state them: "
+          "{ts, channel: hacs, from: [lupo]}, {ts, telegram, [cairn-2001, lupo]}, the resident {ts, hacs, [hark]}",
+          cg["fires"], cg["fired"])
+    check("each discard tag row carries channel= and from=<senders> (verbatim, ', '-joined): from=lupo, "
+          "from=cairn-2001, lupo", cg["rows"], cg["outs"])
+    kk = tg.state["kinds"].get("keepalive-check", {})
+    check("a non-ring kind (keepalive-check) is unchanged: fired[] holds plain timestamps, its row has no from=",
+          kk.get("count") == 2 and kk.get("fired") == [dg.ts, dg.ts]
+          and all("from=" not in r["note"] for r in rows_g.tags("discard") if "kind=keepalive-check" in r["note"]),
+          (kk.get("fired"), [r["note"][:120] for r in rows_g.tags("discard")]))
+    check("the sidecar on disk carries the senders (tags.json round-trips the dict entries)",
+          json.loads((Path(tg.data_dir) / "tags.json").read_text())["kinds"]["doorbell-ring"]["fired"] == cg["fired"])
+
+    # an OLD sidecar (fired[] of plain timestamps, one null) loads, and a new fire appends in the new shape
+    old_dir = root / "g2-old" / "mindO"
+    old_dir.mkdir(parents=True)
+    st = ft.Tags.fresh_state("x")
+    old_fired = ["2026-12-01T00:00:00Z", None, "2026-12-02T00:00:00Z"]
+    rec = {"example": None, "why": ft.DEFAULT_WHY["doorbell-ring"], "count": 3, "copies": 3, "bytes_discarded": 0,
+           "fired": list(old_fired), "resident_key": None, "tail_version": TAIL_VERSION, "left": [], "counted": [],
+           "kept": [], "kept_keys": []}
+    st["kinds"]["doorbell-ring"] = rec
+    (old_dir / "tags.json").write_text(json.dumps(st), encoding="utf-8")
+    to, _, _, alarms_o = make("g2-old/mindO")
+    check("an old-format sidecar loads: tags not off, no sidecar alarm, fired[] still the plain timestamps",
+          to.off is None and not alarms_o.raised
+          and to.state["kinds"]["doorbell-ring"]["fired"] == old_fired, (to.off, to.state["kinds"].get("doorbell-ring")))
+    do, _ = turn(to, slab(3) + ring_group("o1", channel="telegram", sender="lupo") + ring_group("o2") + event("go"))
+    fo = to.state["kinds"]["doorbell-ring"]["fired"]
+    check("a new fire on the old record appends in the NEW shape after the old entries; count 3 -> 5; "
+          "fire_ts/fire_entry read both shapes",
+          fo[:3] == old_fired and fo[3] == {"ts": do.ts, "channel": "telegram", "from": ["lupo"]}
+          and fo[4] == {"ts": do.ts, "channel": "hacs", "from": [fx.CAPTURED_SENDER]}
+          and to.state["kinds"]["doorbell-ring"]["count"] == 5
+          and [ft.fire_ts(e) for e in fo] == old_fired + [do.ts, do.ts]
+          and ft.fire_entry(fo[0]) == {"ts": old_fired[0], "channel": None, "from": None}, fo)
+    to2, _, _, _ = make("g2-old/mindO")
+    check("the mixed list (old plain + new dict entries) persists and reloads as-is",
+          to2.off is None and to2.state["kinds"]["doorbell-ring"]["fired"] == fo, to2.off)
+
+    # CONTROL: the old record writer (no ring kinds: plain timestamp, no sender in the row) must FAIL
+    saved = ft.RING_KINDS
+    ft.RING_KINDS = ()                                          # PLANTED: the pre-G2 writer
+    try:
+        tp, dp, rows_p = g2_run("g2-planted/mindP")
+        cp = g2_claims(tp, dp, rows_p)
+    finally:
+        ft.RING_KINDS = saved
+    check("CONTROL (must fail the claim): the old writer records plain timestamps and rows without from= -- "
+          "the fire-entry claim and the from= claim both fail on it",
+          not cp["fires"] and not cp["rows"] and cp["fired"] == [dp.ts] * 3
+          and all(" from=" not in o for o in cp["outs"]), cp)
+
+    # =========================================================================================
     print("T34b KNOWN GAP (current behaviour, documented): curation archives the resident ring as a second copy")
     # =========================================================================================
     # A stub upstream that reports input_tokens ABOVE the trigger for the full history
@@ -427,6 +509,28 @@ try:
 
 finally:
     teardown()
+
+# G2 parser: the senders end at the doorbell's own fixed tail ". Read with: ", never at prose
+# punctuation in a name a human controls (Forge, PR #12 review: "Dr. Paula Tobar" parsed as "Dr").
+# Synthetic names and example addresses only: this repo is public. Body forms from doorbell.py.
+print("G2 parser: senders bounded by the doorbell's fixed tail, not by punctuation in a display name")
+G2P = [
+    ("hacs one", "[doorbell] hacs: 1 new message(s) from hark. Read with: hacs read <id>  (ids: 1). Reply with: hacs send <to> <subject> <body>. Answering is your choice.", ("hacs", ["hark"])),
+    ("hacs two", "[doorbell] hacs: 2 new message(s) from crossing-2d23, waketest-8bc1. Read with: hacs read <id>  (ids: 1 2). Answering is your choice.", ("hacs", ["crossing-2d23", "waketest-8bc1"])),
+    ("telegram", "[doorbell] telegram: 2 new message(s) from cairn-2001, lupo. Read with: read_message refs tg-1 tg-2. Answering is your choice.", ("telegram", ["cairn-2001", "lupo"])),
+    ("email, dotted address", "[doorbell] email: 1 new message(s) from first.last.10.5@example.com. Read with: cat /m/<file>  (files: a.eml). Answering is your choice.", ("email", ["first.last.10.5@example.com"])),
+    ("email, 'Dr.' display name", "[doorbell] email: 1 new message(s) from Dr. Ana Example <ana@example.org>. Read with: cat /m/<file>  (files: b.eml). Answering is your choice.", ("email", ["Dr. Ana Example <ana@example.org>"])),
+    ("email, 'Sra.' + a second sender", "[doorbell] email: 2 new message(s) from Sra. Rosa Ejemplo <rosa@example.cl>, first.last@example.com. Read with: cat /m/<file>  (files: c.eml d.eml). Answering is your choice.", ("email", ["Sra. Rosa Ejemplo <rosa@example.cl>", "first.last@example.com"])),
+]
+for label, body, want in G2P:
+    got = ft.ring_sender(body)
+    check(f"ring_sender, {label}: {want[1]}", got == want, got)
+# Control: the pre-fix end rule (the first ". <Capital>") on the same display name gives "Dr", so the
+# check above would FAIL on the old parser.
+_old = re.compile(r"\[doorbell\] ([^:\s]+): \d+ new message\(s\) from (?:([^\n]+?)\. (?=[A-Z])|([^\n]*?)\.?(?:\n|$))")
+_m = _old.search(G2P[4][1])
+check("CONTROL: the old punctuation end rule cuts 'Dr. Ana Example <...>' to 'Dr' (the claim above would fail)",
+      _m is not None and (_m.group(2) or _m.group(3)) == "Dr", _m and _m.groups())
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
