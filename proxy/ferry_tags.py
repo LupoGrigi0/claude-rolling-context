@@ -97,6 +97,7 @@ PIN_CAP_FRACTION = 0.25                  # the pin cap defaults to 25% of trigge
 DEFAULT_CAPACITY_MARGIN = 20000
 STARVATION_ALARM = "pin_starvation"      # design §6.4: the alarm's name
 STARVATION_KIND = "pin-starvation"       # its kind (server.py keeps it until the condition clears)
+STARVATION_SUSPENDED = "pin-starvation-suspended"   # the same alarm while the kill switch is on (review S1)
 SPOOL_UNTRUSTED = "spool-untrusted"
 TAG_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._@+-]{0,127}$")
 # A curated prefix's slug pointer (curation._SLUG_PTR, the same pattern): one per archived
@@ -646,6 +647,7 @@ class Tags:
         self._alarm_kind = alarm_kind or (lambda: None)
         self._terminal = None                             # op ids with a refused/failed receipt (lazy)
         self._starve_at = 0.0
+        self._starve_detail = {}
         self._untrusted_at = 0.0
         self.state = self._load()
 
@@ -1877,6 +1879,29 @@ class Tags:
                  applied_ts=d.ts, applied_at_ord=d.n)
         return r
 
+    def suspend_alarms(self, d):
+        """Under the kill switch (review S1). The decision is null, so no pin rides the
+        wire and curation plans without them: a pin-starvation alarm no longer describes
+        this proxy, and its remedy (unpin) cannot run (the op stays queued until the
+        switch lifts). Left as it was it kept the canary at exit 1 with nothing anyone
+        could do. It is RE-LABELLED `pin-starvation-suspended` ("suspended: kill switch",
+        the numbers kept; the canary does not fail on it) and restored by
+        check_starvation at the first live request after the switch lifts if the
+        condition still holds, cleared if it does not. Never raises."""
+        try:
+            if d is None or d.live or d.reason != "off:kill-switch":
+                return False
+            if self._alarm_kind() != STARVATION_KIND:
+                return False
+            self._alarm(f"{STARVATION_ALARM} (suspended: kill switch)", kind=STARVATION_SUSPENDED,
+                        suspended="kill switch", switch_path=self.kill_switch, **self._starve_detail,
+                        step="nothing to do while the kill switch is on; re-checked at the first request "
+                             "after it is removed")
+            return True
+        except Exception as e:
+            self._log("error", f"[TAGS] starvation suspend failed: {type(e).__name__}: {e}")
+            return False
+
     def curation_pins(self, d, current_messages, wire, count_chars):
         """-> {"idx": [...], "extra_chars": N, "pages": n} for curation's plan, or None
         (no pin in this request). `idx` = indices into `current_messages` (what curation
@@ -1914,7 +1939,8 @@ class Tags:
         try:
             with self.lock:
                 pinned = self._pinned_est()
-            held = self._alarm_kind() == STARVATION_KIND
+            kind = self._alarm_kind()
+            held = kind in (STARVATION_KIND, STARVATION_SUSPENDED)
             if not pinned or not self.target:
                 if held:
                     self._clear_alarm()
@@ -1922,9 +1948,12 @@ class Tags:
             floor = frame_est(payload)
             line = self.target - self.margin
             if pinned + floor >= line:
-                if not held or time.monotonic() - self._starve_at >= self.alarm_rearm:
-                    self._alarm(STARVATION_ALARM, kind=STARVATION_KIND, pinned_est=pinned, floor_est=floor,
-                                target=self.target, margin=self.margin, pin_budget=self.pin_budget, where=where,
+                # A suspended alarm (the kill switch was on) is RESTORED here, at the first
+                # live check after the switch lifts, if the condition still holds (review S1).
+                if kind != STARVATION_KIND or time.monotonic() - self._starve_at >= self.alarm_rearm:
+                    self._starve_detail = dict(pinned_est=pinned, floor_est=floor, target=self.target,
+                                               margin=self.margin, pin_budget=self.pin_budget)
+                    self._alarm(STARVATION_ALARM, kind=STARVATION_KIND, where=where, **self._starve_detail,
                                 step="unpin (ferry_tag.py ls, then unpin) or raise target: with these pins "
                                      "curation cannot land below target")
                     self._starve_at = time.monotonic()

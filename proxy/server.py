@@ -891,7 +891,9 @@ _alarm = None
 # raw-size: a request under the limit, _check_raw_size).
 # "pin-starvation" (ferry-tags §6.4, T13): the pins are still there after a 200, so a
 # success does not clear it; ferry_tags.check_starvation clears it when it no longer holds.
-_PERSISTENT_ALARMS = ("thrash", "raw-size", "pin-starvation")
+# "pin-starvation-suspended" (review S1): the same alarm re-labelled while the tags kill
+# switch is on; it outlives a 200 too, and check_starvation restores or clears it.
+_PERSISTENT_ALARMS = ("thrash", "raw-size", "pin-starvation", "pin-starvation-suspended")
 _last_session = None   # the main session last seen (not subagents)
 # An alarm written while this proxy was NOT running (ferry_config's DEAF, a
 # previous process's F13) is adopted at start, so the next successful turn
@@ -1723,6 +1725,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
                  if _tagger is not None else None)
         if _tdec is not None:
             msg_hashes = _tdec.hashes
+            if not _tdec.live:
+                # Kill switch on: a pin-starvation alarm is re-labelled suspended (it no
+                # longer describes the wire, and unpin cannot run until the switch lifts).
+                _tagger.suspend_alarms(_tdec)
         msg_chars = compressor._count_chars(messages)
         raw_chars = msg_chars          # the RAW size, captured BEFORE injection reassigns msg_chars
                                        # (Forge, volunteer run of PR #7: the mark carried the wire size)

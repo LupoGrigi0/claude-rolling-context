@@ -20,6 +20,10 @@ rewriting the module under test:
        tools/ferry-canary exits 1; it survives the next 200 and clears on unpin.
        control (below the line): a 250-est frame raises nothing, canary exits 0;
        control (planted): the starvation comparison removed raises nothing -> FAILS
+  S1   (review S1) under the kill switch the starvation alarm is re-labelled
+       pin-starvation-suspended ("suspended: kill switch"; the canary exits 0: the
+       remedy cannot run) and restored when the switch lifts with the pins still there.
+       control: the suspension removed (planted) -> canary exits 1 under the switch
   T14  a pinned tool-bearing group inside the evicted slice is archived AND present
        verbatim on the wire after the ack: at the first legal() index (right after a
        plain ack; past the group that closes the tool_use an ack CARRIES), validated
@@ -352,6 +356,56 @@ try:
     r13p = t13_run("t13-plant", tree_ns, BIG_FRAME)
     check("CONTROL (must FAIL the claim): the starvation comparison removed (planted) raises nothing",
           not prob and not starved(r13p) and r13p["alarm"] is None, (prob, r13p["alarm"], r13p["canary"]))
+
+    # =========================================================================================
+    print("T13 under the kill switch: the starvation alarm is SUSPENDED, restored when the switch lifts (review S1)")
+    # =========================================================================================
+    def canary_of(px):
+        c = subprocess.run([sys.executable, str(REPO / "tools" / "ferry-canary"), "--port", str(px.port),
+                            "--data", os.path.realpath(px.data)], capture_output=True, text=True, timeout=60)
+        return c.returncode, (c.stdout + c.stderr).strip()
+
+    def ks_run(name, tree):
+        ks = root / name / "fleet" / "tags-kill-switch"
+        ks.parent.mkdir(parents=True)
+        px = tp.start_proxy(root, name, dict(BLOCK13, kill_switch=str(ks)), UP, PROCS, tree=tree,
+                            trigger=80000, target=50000)
+        h = list(HIST13)
+
+        def turn(tag):
+            h.extend([{"role": "assistant", "content": "a"}, {"role": "user", "content": tag}])
+            tp.send(px.port, payload(h, system=BIG_FRAME))
+            return (tp.health(px.port).get("alarm") or {}).get("kind")
+        queue(tree, px.data, "pin", "--grep", "PINSIX")
+        tp.send(px.port, payload(h, system=BIG_FRAME))
+        out = {"before": ((tp.health(px.port).get("alarm") or {}).get("kind"), canary_of(px)[0])}
+        ks.write_text("on\n", encoding="utf-8")
+        k1 = turn("ks1")
+        k2 = turn("ks2")                                   # a second 200 under the switch
+        al = tp.health(px.port).get("alarm") or {}
+        out["on"] = (k1, k2, canary_of(px), al.get("suspended"), al.get("pinned_est"))
+        ks.unlink()
+        out["off"] = (turn("ks3"), canary_of(px)[0])
+        px.stop()
+        return out
+
+    rks = ks_run("t13-ks", REPO)
+    check("S1 setup: pin + a 45,000-est frame -> pin-starvation, canary exits 1", rks["before"] == ("pin-starvation", 1),
+          rks["before"])
+    check("S1: kill switch on -> the alarm is re-labelled pin-starvation-suspended (\"suspended: kill switch\", "
+          "the numbers kept) and survives a second 200",
+          rks["on"][0] == rks["on"][1] == "pin-starvation-suspended" and rks["on"][3] == "kill switch"
+          and rks["on"][4] == est(PIN6), rks["on"])
+    check("S1: ... and tools/ferry-canary exits 0 under the switch (the remedy cannot run; nothing to fail on)",
+          rks["on"][2][0] == 0, rks["on"][2])
+    check("S1: switch lifted, the pins still there -> pin-starvation restored at the next request, canary exits 1",
+          rks["off"] == ("pin-starvation", 1), rks["off"])
+    tree_ks, prob = tp.plant_tree(root, "plant-ks", {"proxy/server.py": [(
+        "                _tagger.suspend_alarms(_tdec)\n", "                pass  # PLANTED: no suspension\n")]})
+    rksp = ks_run("t13-ks-plant", tree_ks)
+    check("CONTROL (must FAIL S1): without the suspension the alarm stays pin-starvation and the canary exits 1 "
+          "under the switch", not prob and rksp["on"][0] == "pin-starvation" and rksp["on"][2][0] == 1,
+          (prob, rksp["on"]))
 
     # =========================================================================================
     print("T14 a pinned tool-bearing group survives curation: re-inserted verbatim after the ack")
