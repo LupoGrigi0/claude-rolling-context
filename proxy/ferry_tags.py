@@ -87,6 +87,89 @@ UNSOURCED = "doorbell-ring-unsourced"
 CHASSIS_UNRECOGNISED = "chassis-kind-unrecognised"
 RING_TAIL_ALARM = "ring-tail-unrecognised"               # the RUNBOOK string (T29)
 
+# ---- stage 2a: the spool, receipts, pins (design §3.7, §5, §6.4, §10) ----------------------
+SPOOL_NAME = "tags.ops.jsonl"            # written by proxy/ferry_tag.py, consumed here under the lock
+RECEIPTS_NAME = "tags.receipts.jsonl"    # one line per op state change, appended here only
+APPLIED_OPS_MAX = 2000
+OP_VERBS = ("pin", "unpin", "add", "rm")  # 2a: reversible, lossless ops only (sets/yeet are stage 3)
+PIN_CAP_FRACTION = 0.25                  # the pin cap defaults to 25% of trigger (Lupo c)
+DEFAULT_CAPACITY_MARGIN = 20000
+STARVATION_ALARM = "pin_starvation"      # design §6.4: the alarm's name
+STARVATION_KIND = "pin-starvation"       # its kind (server.py keeps it until the condition clears)
+SPOOL_UNTRUSTED = "spool-untrusted"
+TAG_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._@+-]{0,127}$")
+# A curated prefix's slug pointer (curation._SLUG_PTR, the same pattern): one per archived
+# record, ranges after compaction. Used to find where curation archived a pinned group.
+SLUG_PTR_RE = re.compile(r"→\s*(?P<file>archive_[0-9]{8}\.jsonl)#L(?P<first>[0-9]+)(?:-L?(?P<last>[0-9]+))?\s*$")
+
+try:
+    import fcntl as _fcntl                 # POSIX: the spool is flocked by the CLI and by the consumer
+except ImportError:                        # Windows: no flock; the in-process lock still serialises
+    _fcntl = None
+
+
+def _flock(fd, on):
+    if _fcntl is None:
+        return
+    try:
+        _fcntl.flock(fd, _fcntl.LOCK_EX if on else _fcntl.LOCK_UN)
+    except OSError:
+        pass
+
+
+def frame_est(payload):
+    """system + tools, chars/4: the frame no curation can evict (floor_est, §6.4)."""
+    if not isinstance(payload, dict):
+        return 0
+    chars = 0
+    system = payload.get("system")
+    if isinstance(system, str):
+        chars += len(system)
+    elif isinstance(system, list):
+        for b in system:
+            chars += len(str(b.get("text", ""))) if isinstance(b, dict) else len(str(b))
+    for t in payload.get("tools") or []:
+        try:
+            chars += len(json.dumps(t, ensure_ascii=False))
+        except Exception:
+            pass
+    return chars // 4
+
+
+def _search_text(msg):
+    """What `--grep` searches in one page: text, tool_use input, tool_result text."""
+    out = []
+    for b in _blocks(msg):
+        t = b.get("type")
+        if t == "text" and isinstance(b.get("text"), str):
+            out.append(b["text"])
+        elif t == "tool_use":
+            try:
+                out.append(json.dumps(b.get("input"), ensure_ascii=False))
+            except Exception:
+                pass
+        elif t == "tool_result":
+            c = b.get("content")
+            if isinstance(c, str):
+                out.append(c)
+            elif isinstance(c, list):
+                out.extend(x.get("text", "") for x in c if isinstance(x, dict) and isinstance(x.get("text"), str))
+    return "\n".join(out)
+
+
+def _issues_ferry_tag(messages, s, e):
+    """A group in which the mind ran ferry_tag.py: never a --grep hit (the command and its
+    queued line quote the search text)."""
+    for i in range(s, e):
+        for b in _blocks(messages[i]):
+            if b.get("type") == "tool_use":
+                try:
+                    if "ferry_tag" in json.dumps(b.get("input"), ensure_ascii=False):
+                        return True
+                except Exception:
+                    pass
+    return False
+
 
 # Ring senders (card G2, Lupo 2026-12-17): a ring kind's fire records WHO the ring
 # named, so the record answers "when did I get a notification from Lupo". Read from
@@ -502,7 +585,8 @@ class _NoMetrics:
 
 class Tags:
     def __init__(self, block, data_dir, *, log=None, metrics=None, tag_row=None, raise_alarm=None,
-                 is_turn_path=None, api_form=None, chassis=None, flush_seconds=None):
+                 is_turn_path=None, api_form=None, chassis=None, flush_seconds=None,
+                 trigger=None, target=None, clear_alarm=None, alarm_kind=None):
         self.block = dict(block or {})
         self.data_dir = data_dir
         self.path = os.path.join(data_dir, "tags.json")
@@ -527,6 +611,24 @@ class Tags:
         self._dirty = False
         self._last_flush = 0.0
         self._unrec_ts = []                               # ring-tail alarm window
+        # Stage 2a (§3.7, §6.4). The pin cap is the block's pin_budget_tokens, else
+        # 25% of trigger; ferry_config refuses a cap above that before we get here.
+        self.spool_path = os.path.join(data_dir, SPOOL_NAME)
+        self.receipts_path = os.path.join(data_dir, RECEIPTS_NAME)
+        self.trigger, self.target = trigger, target
+        if isinstance(self.block.get("pin_budget_tokens"), int):
+            self.pin_budget, self.pin_set_by = self.block["pin_budget_tokens"], "preferences.json ferry.tags"
+        elif trigger:
+            self.pin_budget = int(trigger * PIN_CAP_FRACTION)
+            self.pin_set_by = f"default: 25% of trigger {trigger}"
+        else:
+            self.pin_budget, self.pin_set_by = None, "unknown: no trigger (every pin is refused)"
+        self.margin = self.block.get("capacity_margin_tokens", DEFAULT_CAPACITY_MARGIN)
+        self._clear_alarm = clear_alarm or (lambda: None)
+        self._alarm_kind = alarm_kind or (lambda: None)
+        self._terminal = None                             # op ids with a refused/failed receipt (lazy)
+        self._starve_at = 0.0
+        self._untrusted_at = 0.0
         self.state = self._load()
 
     # -- logging / rows --------------------------------------------------------
@@ -565,7 +667,7 @@ class Tags:
         return {"schema": SCHEMA, "written": None, "config_hash": config_hash,
                 "ledger": {}, "elements": {}, "bindings": {}, "sets": {}, "kinds": {},
                 "proposals": {}, "receipts": [], "applied_ops": [], "open_minimal": {},
-                "quota": {}, "stale": {}, "next_receipt": 1}
+                "quota": {}, "stale": {}, "next_receipt": 1, "pins": {}}
 
     def _load(self):
         if not os.path.exists(self.path):
@@ -688,11 +790,15 @@ class Tags:
         with self.lock:
             owners = len(self.state.get("ledger", {}))
             kinds = {k: v.get("count", 0) for k, v in self.state.get("kinds", {}).items()}
+            pinned = self._pinned_est()
+            n_pins = len(self.state.get("pins") or {})
         detail = {name: {"wrapped": r.wrapped, "source_prefix": r.source_prefix, "reply_tools": r.reply_tools,
                          "tail_version": r.tail_version, "policy": r.policy}
                   for name, r in self.rules.items()}
         return {"state": st, "switch_path": self.kill_switch, "sidecar": self.path,
-                "rules": list(self.rules), "rule_detail": detail, "owners": owners, "kinds": kinds}
+                "rules": list(self.rules), "rule_detail": detail, "owners": owners, "kinds": kinds,
+                "pinned_est": pinned, "pin_budget": self.pin_budget, "target": self.target,
+                "set_by": self.pin_set_by, "pins": n_pins, "spool": self.spool_path}
 
     # -- owner -----------------------------------------------------------------
     @staticmethod
@@ -1087,3 +1193,312 @@ class Tags:
             self.tag(d.session, op="kept", owner=d.owner, applied_ts=d.ts,
                      outcome=f"kept: {kind} found something ({why}) key={key}", provenance=f"rule:{kind}")
         return changed
+
+    # -- H1b: the spool (design §3.7, §4; card T22) ---------------------------------
+    def consume(self, d, payload=None):
+        """The locked WRITE step beside H1, after `disabled` is known: read the spool,
+        apply each op_id once, persist the sidecar, append the receipts, THEN truncate
+        the spool, all under the sidecar lock (and the spool's flock, so a CLI append
+        cannot land between the read and the truncate). Never inside classify().
+
+        Only a live FULL request of a main owner (no agent id) consumes: a probe, a
+        SHORT request or a subagent's stream leaves every op queued for main's next
+        full-history request (§3.7's guard; there is no --owner in 2a). Under the kill
+        switch or `disabled` the decision is null and this is never called: the spool
+        is not read (T30). Never raises; -> the number of ops decided, or None."""
+        if d is None or not d.live or d.shape != "FULL" or d.agent:
+            return None
+        try:
+            return self._consume(d, payload)
+        except Exception as e:
+            self._log("error", f"[TAGS] spool consume failed: {type(e).__name__}: {e}")
+            self._row("error", f"tags: spool consume failed: {type(e).__name__}", session=d.session)
+            return None
+
+    def _untrusted(self, st):
+        """-> why the spool must not be read, or None. Wrong owner or any group/other
+        bit: the spool is ignored WHOLE (never partially read) and alarmed (§3.7)."""
+        if os.name == "nt":
+            return None
+        getuid = getattr(os, "getuid", None)
+        if getuid is not None and st.st_uid != getuid():
+            return f"owner uid {st.st_uid} is not this proxy's uid {getuid()}"
+        if st.st_mode & 0o077:
+            return f"mode {oct(st.st_mode & 0o777)} is not 0600"
+        return None
+
+    def _load_terminal(self):
+        """op ids whose receipt is terminal and left no trace in the sidecar (refused,
+        failed): a replayed spool line for one of them is a no-op, like applied_ops."""
+        out = set()
+        try:
+            with open(self.receipts_path, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(r, dict) and str(r.get("outcome", "")).startswith(("refused", "failed")):
+                        out.add(r.get("op_id"))
+        except OSError:
+            pass
+        return out
+
+    def _consume(self, d, payload):
+        if not os.path.exists(self.spool_path):
+            return 0
+        with self.lock:
+            try:
+                fd = os.open(self.spool_path, os.O_RDWR)
+            except OSError as e:
+                self._log("error", f"[TAGS] spool not openable: {e}")
+                return None
+            try:
+                why = self._untrusted(os.fstat(fd))
+                if why:
+                    if time.monotonic() - self._untrusted_at >= self.alarm_rearm or not self._untrusted_at:
+                        self._alarm(SPOOL_UNTRUSTED, kind="tags-spool", spool=self.spool_path, reason=why,
+                                    step="the spool is ignored whole: chmod 600 it as the mind's user, or remove it")
+                        self._untrusted_at = time.monotonic()
+                    return None
+                _flock(fd, True)
+                chunks = []
+                while True:
+                    b = os.read(fd, 65536)
+                    if not b:
+                        break
+                    chunks.append(b)
+                data = b"".join(chunks)
+                if not data.strip():
+                    return 0
+                ops = []
+                for ln in data.split(b"\n"):
+                    if not ln.strip():
+                        continue
+                    try:
+                        op = json.loads(ln.decode("utf-8"))
+                    except (ValueError, UnicodeDecodeError):
+                        op = None
+                    if not isinstance(op, dict) or not isinstance(op.get("op_id"), str):
+                        self._log("error", "[TAGS] spool: a line without an op_id was skipped")
+                        continue
+                    ops.append(op)
+                if self._terminal is None:
+                    self._terminal = self._load_terminal()
+                snapshot = json.dumps(self.state)
+                applied_ops = self.state.setdefault("applied_ops", [])
+                done = set(applied_ops)
+                results, changed = [], False
+                for op in ops:
+                    oid = op["op_id"]
+                    if oid in done or oid in self._terminal:
+                        continue                          # a replayed line: a no-op (§3.7 order)
+                    done.add(oid)
+                    r = self._apply_op(d, op, payload)
+                    results.append(r)
+                    if r["outcome"] == "applied":
+                        applied_ops.append(oid)
+                        self._receipt(**{k: v for k, v in r.items() if k not in ("id", "ts")})
+                        r["id"] = self.state["receipts"][-1]["id"]
+                        changed = True
+                del applied_ops[:-APPLIED_OPS_MAX]
+                # A refusal or a failure writes NOTHING to tags.json (refused before any
+                # write, §6.4): its record is the receipts line and the tag row.
+                if changed:
+                    self._quota()
+                    if not self.persist(force=True):
+                        self.state = json.loads(snapshot)     # nothing applied; the spool stays
+                        return None
+                self._append_receipts(results)
+                for r in results:
+                    if r["outcome"] != "applied":
+                        self._terminal.add(r["op_id"])
+                    self.tag(d.session, op=r["op"], op_id=r["op_id"], owner=d.owner,
+                             applied_ts=r.get("applied_ts"), applied_at_ord=r.get("applied_at_ord"),
+                             outcome=self._outcome_note(r), provenance=r["provenance"])
+                os.ftruncate(fd, 0)                       # ONLY after persist + receipts
+                try:
+                    os.fsync(fd)
+                except OSError:
+                    pass
+                if results:
+                    self._log("info", f"[TAGS] spool: {len(results)} op(s) decided: "
+                                      + ", ".join(f"{r['op_id']}={r['outcome']}" for r in results))
+                return len(results)
+            finally:
+                _flock(fd, False)
+                os.close(fd)
+
+    @staticmethod
+    def _outcome_note(r):
+        bits = [r["outcome"]]
+        for k in ("tag", "target", "groups", "n", "tokens_est", "pinned_est", "pin_budget", "by", "agreed", "via", "why"):
+            v = r.get(k)
+            if v is not None and v != []:
+                bits.append(f"{k}={v}")
+        return " ".join(str(b) for b in bits)
+
+    def _append_receipts(self, results):
+        """tags.receipts.jsonl: 0600, append, fsync. Never raises (a failure is logged
+        and alarmed; the applied ones are also in the sidecar's receipt ring)."""
+        if not results:
+            return True
+        try:
+            fd = os.open(self.receipts_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            try:
+                os.write(fd, b"".join((json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+                                      for r in results))
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            return True
+        except OSError as e:
+            self._log("error", f"[TAGS] receipts not written: {e}")
+            self._alarm("tags: receipts not written", kind="tags-receipts", reason=str(e))
+            return False
+
+    # -- ops ------------------------------------------------------------------------
+    @staticmethod
+    def _target_str(sel):
+        """The receipt's target, never the --grep text itself (no content: §5)."""
+        sel = sel or {}
+        if "ord" in sel:
+            return f"ords:{sel['ord']}"
+        if "grep" in sel:
+            return f"grep:{len(str(sel['grep']))} chars"
+        for k in ("line", "set", "from_find"):
+            if k in sel:
+                return f"{k}:{sel[k]}"
+        return "none"
+
+    def _select(self, d, sel):
+        """-> (indices into the raw history, None) or (None, why). Resolved by the proxy
+        against the RAW history of the consuming request (§3.7). --ord is the 1-based
+        position in that history (2a has no element table; see the stage notes)."""
+        raw = d.messages or []
+        n = len(raw)
+        if not isinstance(sel, dict) or len(sel) != 1:
+            return None, "malformed-selector"
+        if "ord" in sel:
+            m = re.fullmatch(r"([1-9][0-9]*)(?:-([1-9][0-9]*))?", str(sel["ord"]))
+            if not m:
+                return None, "malformed-selector"
+            a = int(m.group(1))
+            b = int(m.group(2) or a)
+            if b < a:
+                return None, "malformed-selector"
+            if b > n:
+                return None, f"no-such-ord (this history has {n} pages)"
+            return list(range(a - 1, b)), None
+        if "grep" in sel:
+            text = sel["grep"]
+            if not isinstance(text, str) or not text:
+                return None, "malformed-selector"
+            groups = segment(raw)
+            skip = set()
+            if groups:
+                skip.update(range(groups[-1][0], groups[-1][1]))        # the trailing group: the event
+                for (s, e) in groups:
+                    if _issues_ferry_tag(raw, s, e):
+                        skip.update(range(s, e))
+            hits = [i for i in range(n) if i not in skip and text in _search_text(raw[i])]
+            return (hits, None) if hits else (None, "no-match")
+        for k in ("line", "set", "from_find"):
+            if k in sel:
+                return None, f"unsupported-selector:{k}"
+        return None, "malformed-selector"
+
+    @staticmethod
+    def _whole_groups(raw, idxs):
+        """The CLOSED history groups holding `idxs` (the unit is the group: §6.4)."""
+        groups = segment(raw)
+        if not groups:
+            return None, "no-group"
+        hit = [(s, e) for (s, e) in groups[:-1] if any(s <= i < e for i in idxs)]
+        if not hit:
+            if any(i >= groups[-1][0] for i in idxs):
+                return None, "open-group (the trailing group closes first)"
+            return None, "no-group"
+        for (s, e) in hit:
+            if not is_closed(raw, s, e):
+                return None, f"not-closed-group:{s + 1}-{e}"
+        return hit, None
+
+    def _apply_op(self, d, op, payload):
+        """Decide ONE op. Caller holds the lock. -> a receipt dict. Provenance is
+        DECLARED, never verified (§5, T38): who the CLI was told proposed / agreed."""
+        oid, verb = op.get("op_id"), op.get("op")
+        who = op.get("proposed_by") or None
+        via = op.get("via") or "cli"
+        agreed_with = op.get("agreed_with") or None
+        r = {"ts": _now(), "op_id": oid, "op": verb, "tag": op.get("tag"),
+             "by": f"declared:human:{who}" if who and who != "mind" else "mind",
+             "agreed": f"declared:{via}:{agreed_with}" if agreed_with else None, "via": via,
+             "provenance": f"declared:{via}:{who or 'mind'}", "owner": d.owner,
+             "target": self._target_str(op.get("selector"))}
+        if verb not in OP_VERBS:
+            r["outcome"] = f"failed:unknown-op ({verb!r}; this stage knows {', '.join(OP_VERBS)})"
+            return r
+        tag = op.get("tag")
+        if verb in ("add", "rm"):
+            if not isinstance(tag, str) or not TAG_NAME_RE.match(tag):
+                r["outcome"] = "failed:bad-tag-name"
+                return r
+            if tag == "pinned":                            # a pin is a tag + a cap: one code path
+                verb = "pin" if verb == "add" else "unpin"
+            elif tag == "private":
+                r["outcome"] = "failed:private-not-in-this-stage (stage 2b)"
+                return r
+        idxs, why = self._select(d, op.get("selector"))
+        if why:
+            r["outcome"] = f"failed:{why}"
+            return r
+        groups, why = self._whole_groups(d.messages, idxs)
+        if why:
+            r["outcome"] = f"failed:{why}"
+            return r
+        handler = getattr(self, f"_op_{verb}", None)
+        if handler is None:
+            r["outcome"] = f"failed:unknown-op ({verb!r})"
+            return r
+        return handler(d, r, groups, tag)
+
+    def _binding(self, key):
+        return self.state.setdefault("bindings", {}).setdefault(
+            key, {"tags": [], "pointer": None, "tokens_est": None, "private": False, "pin_reason": None})
+
+    def _op_add(self, d, r, groups, tag):
+        n = 0
+        for (s, e) in groups:
+            for k in d.keys[s:e]:
+                b = self._binding(k)
+                if tag not in b["tags"]:
+                    b["tags"].append(tag)
+                    n += 1
+        r.update(outcome="applied", groups=len(groups), n=n, applied_ts=d.ts, applied_at_ord=d.n)
+        return r
+
+    def _op_rm(self, d, r, groups, tag):
+        n = 0
+        bindings = self.state.setdefault("bindings", {})
+        for (s, e) in groups:
+            for k in d.keys[s:e]:
+                b = bindings.get(k)
+                if b and tag in b.get("tags", []):
+                    b["tags"].remove(tag)
+                    n += 1
+                    if not b["tags"] and not b.get("pin"):
+                        del bindings[k]
+        r.update(outcome="applied", groups=len(groups), n=n, applied_ts=d.ts, applied_at_ord=d.n)
+        return r
+
+    # -- quota ------------------------------------------------------------------------
+    def _pinned_est(self):
+        return sum(int(p.get("tokens_est") or 0) for p in (self.state.get("pins") or {}).values())
+
+    def _pinned_keys(self):
+        return {k for p in (self.state.get("pins") or {}).values() for k in p.get("keys", [])}
+
+    def _quota(self):
+        q = self.state.setdefault("quota", {})
+        q.update(pin_budget_tokens=self.pin_budget, pinned_est=self._pinned_est(), set_by=self.pin_set_by)

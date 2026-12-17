@@ -1133,7 +1133,10 @@ if (ferry_tags is not None and _ferry_curation and _tags_err is None
     try:
         _tagger = ferry_tags.Tags(_tags_block, _ferry_data, log=log, metrics=_metrics,
                                   tag_row=(metrics.tag_row if metrics else None),
-                                  raise_alarm=_raise_alarm, is_turn_path=_is_turn_path)
+                                  raise_alarm=_raise_alarm, is_turn_path=_is_turn_path,
+                                  trigger=TRIGGER_TOKENS, target=TARGET_TOKENS,
+                                  clear_alarm=_clear_alarm,
+                                  alarm_kind=lambda: (_alarm or {}).get("kind"))
         _tags["state"] = "on"
         _tags["sidecar"] = _tagger.path
     except Exception as _e:
@@ -1787,6 +1790,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
             )
             if _tdec is not None and _tdec.live:
                 _tdec = _tagger.null(_tdec, "disabled")     # Ferry off = tags off (§4, T28)
+
+        # H1b consume the spool (ferry-tags design §3.7, §4; card T22): a WRITE under
+        # the sidecar lock, never inside classify(), and AFTER `disabled` is known, so
+        # every off path (per-session, machine-wide, the kill switch) leaves the spool
+        # unread and its ops queued. Only a live FULL main request consumes. Never raises.
+        if _tdec is not None and _tdec.live:
+            _tagger.consume(_tdec, payload)
 
         # Promote any pending compressions
         promoted = False
