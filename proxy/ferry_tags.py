@@ -653,6 +653,7 @@ class Tags:
         self._terminal = None                             # op ids with a refused/failed receipt (lazy)
         self._starve_at = 0.0
         self._starve_detail = {}
+        self._receipts_alarm_at = 0.0
         self._untrusted_at = 0.0
         self.state = self._load()
 
@@ -1614,13 +1615,23 @@ class Tags:
             if not self.persist(force=True):
                 self.state = json.loads(snapshot)         # nothing applied; `.consuming` stays
                 return None
-        self._append_receipts(results)
+        written = self._append_receipts(results)
         for r in results:
+            if r["outcome"] != "applied" and not written:
+                continue                                  # not decided for the record: re-decided next time
             if r["outcome"] != "applied":
                 self._terminal.add(r["op_id"])
             self.tag(d.session, op=r["op"], op_id=r["op_id"], owner=d.owner,
                      applied_ts=r.get("applied_ts"), applied_at_ord=r.get("applied_at_ord"),
                      outcome=self._outcome_note(r), provenance=r["provenance"])
+        if not written:
+            # Review S3: a refusal or a failure lives ONLY in the receipts file (it writes
+            # nothing to tags.json). With that file unwritable, removing the spool would
+            # lose the decision: `status` answered 2 (unknown op) for a refused pin. So the
+            # ops stay (`.consuming`, read by `status` as queued: exit 1) and are decided
+            # again at the next request; the applied ones are no-ops then (applied_ops)
+            # and their receipts are in the sidecar's ring, which `status` also reads.
+            return None
         os.unlink(consuming)                              # ONLY after persist + receipts
         if results:
             self._log("info", f"[TAGS] spool: {len(results)} op(s) decided: "
@@ -1675,7 +1686,11 @@ class Tags:
             return True
         except OSError as e:
             self._log("error", f"[TAGS] receipts not written: {e}")
-            self._alarm("tags: receipts not written", kind="tags-receipts", reason=str(e))
+            if time.monotonic() - self._receipts_alarm_at >= self.alarm_rearm or not self._receipts_alarm_at:
+                self._alarm("tags: receipts not written", kind="tags-receipts", reason=str(e),
+                            step="the ops stay queued and are decided again at each request until "
+                                 "tags.receipts.jsonl is writable")
+                self._receipts_alarm_at = time.monotonic()
             return False
 
     # -- ops ------------------------------------------------------------------------

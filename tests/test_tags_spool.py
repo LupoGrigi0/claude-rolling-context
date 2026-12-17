@@ -43,6 +43,9 @@ tree (tests/_tags_proxy.plant_tree), never by rewriting the module under test:
       alarmed, its target untouched, and the CLI will not append through it (exit 4);
       spool lines that are not ops are MOVED verbatim to tags.ops.rejected (0600).
                                      control: no O_NOFOLLOW / S_ISREG / rejected file
+  S13 (review S3) with tags.receipts.jsonl unwritable a refused op stays in the spool
+      (`status` exit 1, queued) and is decided again once it is writable (exit 3).
+                                     control: the spool removed anyway -> status 2
   S9  (real proxy) the kill switch leaves ops QUEUED: status exits 1, sha256(tags.json)
       and the spool unchanged, /health.tags.state off:kill-switch; flag removed -> the
       next request applies it (status 0, a tag row, a receipt) and the forwarded body is
@@ -731,6 +734,41 @@ try:
           "(read, removed; the CLI appends to its target) and the junk lines vanish",
           not p12 and r12p["rejected"] is None and (os.name == "nt" or (not r12p["link_kept"] and not r12p["after_cli"])),
           (p12, r12p))
+
+    # =========================================================================================
+    print("S13: receipts unwritable -> a refused op is NOT lost: it stays queued, then reads refused (review S3)")
+    # =========================================================================================
+    def s13_run(mod, name):
+        d = new_dir(name)
+        t, alarms, _r = tags(mod, d, block={"pin_budget_tokens": 10})
+        request(t)
+        rp = d / "tags.receipts.jsonl"
+        rp.write_text("", encoding="utf-8")
+        os.chmod(rp, 0o400)                               # the receipts file cannot be appended to
+        _, oid = queue(REPO, d, "pin", "--grep", "G2 a turn")   # > 10 est: refused:budget
+        try:
+            request(t)
+            during = cli(REPO, d, "status", oid)
+            still = (spool_bytes(d) or b"") + (consuming_bytes(d) or b"")
+        finally:
+            os.chmod(rp, 0o600)
+        request(t)
+        return {"during": during, "kept": oid.encode() in still, "after": cli(REPO, d, "status", oid),
+                "alarms": [w for w, _ in alarms]}
+
+    if os.name == "nt" or os.geteuid() != 0:           # root ignores 0400; Windows: the read-only attribute
+        r13 = s13_run(ft, "s13")
+        check("S13: receipts unwritable -> the refused op is still in the spool and `status` answers queued (exit 1), "
+              "never `unknown op`", r13["kept"] and r13["during"][0] == 1, r13)
+        check("S13: ... `tags: receipts not written` is alarmed; receipts writable again -> the next request decides "
+              "it: status exits 3 refused:budget",
+              "tags: receipts not written" in r13["alarms"] and r13["after"][0] == 3
+              and "refused:budget" in r13["after"][1], r13)
+        tree_s3, p13 = tp.plant_tree(root, "plant-s3", {"proxy/ferry_tags.py": [(
+            "        if not written:\n            # Review S3", "        if False:  # PLANTED\n            # Review S3")]})
+        r13p = s13_run(load_ft(tree_s3), "s13-plant")
+        check("CONTROL (must FAIL S13): removing the spool although the receipts failed loses the refusal "
+              "(status 2, unknown op)", not p13 and not r13p["kept"] and r13p["during"][0] == 2, (p13, r13p))
 
     # The CLI's schema string and file names are the module's (one spelling).
     import importlib
