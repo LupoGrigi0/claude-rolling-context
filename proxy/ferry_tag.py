@@ -48,6 +48,7 @@ import time
 
 SCHEMA = "ferry-tags/1"                 # proxy/ferry_tags.SCHEMA (tests assert they agree)
 SPOOL_NAME = "tags.ops.jsonl"
+CONSUMING_SUFFIX = ".consuming"         # the proxy renames the spool to this while deciding it
 RECEIPTS_NAME = "tags.receipts.jsonl"
 SIDECAR_NAME = "tags.json"
 OP_VERBS = ("pin", "unpin", "add", "rm")
@@ -161,13 +162,32 @@ def queue(ddir, op):
     op_id = f"op-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{secrets.token_hex(4)}"
     line = dict(op_id=op_id, ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **op)
     path = os.path.join(ddir, SPOOL_NAME)
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    except OSError as e:
-        die(EXIT_UNWRITABLE, f"spool unwritable: {e}")
-    try:
-        if fcntl is not None:
+    fd = None
+    for _attempt in range(50):
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        except OSError as e:
+            die(EXIT_UNWRITABLE, f"spool unwritable: {e}")
+        if fcntl is None:
+            break
+        try:
             fcntl.flock(fd, fcntl.LOCK_EX)
+            # The proxy consumes by RENAMING the spool (review M2). If it renamed the
+            # file while this call waited for the lock, `fd` is the renamed file and a
+            # line written there could be removed unread: reopen the path instead.
+            st, cur = os.fstat(fd), os.stat(path)
+            if (st.st_dev, st.st_ino) == (cur.st_dev, cur.st_ino):
+                break
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            os.close(fd)
+            die(EXIT_UNWRITABLE, f"spool unwritable: {e}")
+        os.close(fd)
+        fd = None
+    if fd is None:
+        die(EXIT_UNWRITABLE, "spool unwritable: it kept being renamed under this call")
+    try:
         os.write(fd, (json.dumps(line, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
         os.fsync(fd)
     except OSError as e:
@@ -218,6 +238,11 @@ def read_receipts(ddir):
     return out
 
 
+def spool_paths(ddir):
+    sp = os.path.join(ddir, SPOOL_NAME)
+    return [sp + CONSUMING_SUFFIX, sp]
+
+
 def status(ddir, op_id):
     st = read_store(ddir)
     rows = [r for r in read_receipts(ddir) if r.get("op_id") == op_id]
@@ -234,20 +259,20 @@ def status(ddir, op_id):
         if out.startswith("failed"):
             sys.exit(ST_FAILED)
         sys.exit(ST_QUEUED)                         # queued / pending-*: not decided yet
-    sp = os.path.join(ddir, SPOOL_NAME)
-    try:
-        with open(sp, encoding="utf-8") as f:
-            for line in f:
-                try:
-                    if json.loads(line).get("op_id") == op_id:
-                        print(f"queued {op_id}: pending: waiting for a full-history request")
-                        sys.exit(ST_QUEUED)
-                except (ValueError, AttributeError):
-                    continue
-    except FileNotFoundError:
-        pass
-    except OSError as e:
-        die(ST_UNREADABLE, f"COULD-NOT-LOOK: spool unreadable ({e})")
+    for sp in spool_paths(ddir):                    # the spool, and one being decided right now
+        try:
+            with open(sp, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        if json.loads(line).get("op_id") == op_id:
+                            print(f"queued {op_id}: pending: waiting for a full-history request")
+                            sys.exit(ST_QUEUED)
+                    except (ValueError, AttributeError):
+                        continue
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            die(ST_UNREADABLE, f"COULD-NOT-LOOK: spool unreadable ({e})")
     die(ST_FAILED, f"failed: unknown op id {op_id!r} (no receipt, not in the spool)")
 
 
@@ -275,14 +300,15 @@ def ls(ddir):
 
 def health(ddir):
     st = read_store(ddir)
-    sp = os.path.join(ddir, SPOOL_NAME)
-    try:
-        with open(sp, encoding="utf-8") as f:
-            queued = sum(1 for ln in f if ln.strip())
-    except FileNotFoundError:
-        queued = 0
-    except OSError as e:
-        die(ST_UNREADABLE, f"COULD-NOT-LOOK: spool unreadable ({e})")
+    queued = 0
+    for sp in spool_paths(ddir):
+        try:
+            with open(sp, encoding="utf-8") as f:
+                queued += sum(1 for ln in f if ln.strip())
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            die(ST_UNREADABLE, f"COULD-NOT-LOOK: spool unreadable ({e})")
     print(json.dumps({"store": "absent" if not st else "readable", "schema": st.get("schema"),
                       "written": st.get("written"), "pins": len(st.get("pins") or {}),
                       "queued": queued, "applied_ops": len(st.get("applied_ops") or [])}))

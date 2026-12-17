@@ -1390,10 +1390,11 @@ class Tags:
 
     # -- H1b: the spool (design §3.7, §4; card T22) ---------------------------------
     def consume(self, d, payload=None):
-        """The locked WRITE step beside H1, after `disabled` is known: read the spool,
-        apply each op_id once, persist the sidecar, append the receipts, THEN truncate
-        the spool, all under the sidecar lock (and the spool's flock, so a CLI append
-        cannot land between the read and the truncate). Never inside classify().
+        """The locked WRITE step beside H1, after `disabled` is known: rename the spool
+        to `.consuming`, apply each op_id once, persist the sidecar, append the receipts,
+        THEN remove `.consuming`, all under the sidecar lock (and, on POSIX, the spool's
+        flock). A CLI append after the rename goes into a new spool (review M2).
+        Never inside classify().
 
         Only a live FULL request of a main owner (no agent id) consumes: a probe, a
         SHORT request or a subagent's stream leaves every op queued for main's next
@@ -1459,90 +1460,140 @@ class Tags:
             pass
         return out
 
+    def _untrusted_alarm(self, why, path):
+        if time.monotonic() - self._untrusted_at >= self.alarm_rearm or not self._untrusted_at:
+            self._alarm(SPOOL_UNTRUSTED, kind="tags-spool", spool=path, reason=why,
+                        step="the spool is ignored whole: chmod 600 it as the mind's user, or remove it")
+            self._untrusted_at = time.monotonic()
+
     def _consume(self, d, payload):
-        if not os.path.exists(self.spool_path):
-            return 0
+        """Consume by RENAME (review M2). Under the sidecar lock the spool is renamed to
+        `tags.ops.jsonl.consuming` and only that file is read and decided; a CLI append
+        after the rename creates a NEW spool, consumed at the next request. v1 read the
+        spool and then `ftruncate`d it: on Windows there is no flock, and a CLI append
+        that landed between the consumer's last read and the truncate was cut away (no
+        receipt, not in the spool: status 2, unknown op). On POSIX the flock is kept:
+        the consumer takes it on the spool before renaming, so a CLI mid-append finishes
+        first, and the CLI re-checks after its own flock that the path is still the
+        file it opened (else it reopens: the rename happened while it waited).
+
+        Durability order unchanged: persist the sidecar and append the receipts FIRST,
+        then remove `.consuming`. A kill before the removal leaves `.consuming`; the next
+        consume decides it first (applied_ops / the terminal receipts make each a no-op)."""
+        consuming = self.spool_path + ".consuming"
         with self.lock:
-            try:
-                fd = os.open(self.spool_path, os.O_RDWR)
-            except OSError as e:
-                self._log("error", f"[TAGS] spool not openable: {e}")
-                return None
-            try:
-                why = self._untrusted(os.fstat(fd))
-                if why:
-                    if time.monotonic() - self._untrusted_at >= self.alarm_rearm or not self._untrusted_at:
-                        self._alarm(SPOOL_UNTRUSTED, kind="tags-spool", spool=self.spool_path, reason=why,
-                                    step="the spool is ignored whole: chmod 600 it as the mind's user, or remove it")
-                        self._untrusted_at = time.monotonic()
-                    return None
-                _flock(fd, True)
-                chunks = []
-                while True:
-                    b = os.read(fd, 65536)
-                    if not b:
-                        break
-                    chunks.append(b)
-                data = b"".join(chunks)
-                if not data.strip():
-                    return 0
-                ops = []
-                for ln in data.split(b"\n"):
-                    if not ln.strip():
-                        continue
-                    try:
-                        op = json.loads(ln.decode("utf-8"))
-                    except (ValueError, UnicodeDecodeError):
-                        op = None
-                    if not isinstance(op, dict) or not isinstance(op.get("op_id"), str):
-                        self._log("error", "[TAGS] spool: a line without an op_id was skipped")
-                        continue
-                    ops.append(op)
-                if self._terminal is None:
-                    self._terminal = self._load_terminal()
-                snapshot = json.dumps(self.state)
-                applied_ops = self.state.setdefault("applied_ops", [])
-                done = set(applied_ops)
-                results, changed = [], False
-                for op in ops:
-                    oid = op["op_id"]
-                    if oid in done or oid in self._terminal:
-                        continue                          # a replayed line: a no-op (§3.7 order)
-                    done.add(oid)
-                    r = self._apply_op(d, op, payload)
-                    results.append(r)
-                    if r["outcome"] == "applied":
-                        applied_ops.append(oid)
-                        self._receipt(**{k: v for k, v in r.items() if k not in ("id", "ts")})
-                        r["id"] = self.state["receipts"][-1]["id"]
-                        changed = True
-                del applied_ops[:-APPLIED_OPS_MAX]
-                # A refusal or a failure writes NOTHING to tags.json (refused before any
-                # write, §6.4): its record is the receipts line and the tag row.
-                if changed:
-                    self._quota()
-                    if not self.persist(force=True):
-                        self.state = json.loads(snapshot)     # nothing applied; the spool stays
-                        return None
-                self._append_receipts(results)
-                for r in results:
-                    if r["outcome"] != "applied":
-                        self._terminal.add(r["op_id"])
-                    self.tag(d.session, op=r["op"], op_id=r["op_id"], owner=d.owner,
-                             applied_ts=r.get("applied_ts"), applied_at_ord=r.get("applied_at_ord"),
-                             outcome=self._outcome_note(r), provenance=r["provenance"])
-                os.ftruncate(fd, 0)                       # ONLY after persist + receipts
+            if os.path.lexists(consuming):                # a previous consume did not finish
+                return self._consume_path(d, payload, consuming)
+            if not os.path.lexists(self.spool_path):
+                return 0
+            if _fcntl is not None:
                 try:
-                    os.fsync(fd)
-                except OSError:
-                    pass
-                if results:
-                    self._log("info", f"[TAGS] spool: {len(results)} op(s) decided: "
-                                      + ", ".join(f"{r['op_id']}={r['outcome']}" for r in results))
-                return len(results)
-            finally:
-                _flock(fd, False)
-                os.close(fd)
+                    fd = os.open(self.spool_path, os.O_RDWR)
+                except OSError as e:
+                    self._log("error", f"[TAGS] spool not openable: {e}")
+                    return None
+                try:
+                    why = self._untrusted(os.fstat(fd))
+                    if why:
+                        self._untrusted_alarm(why, self.spool_path)
+                        return None
+                    _flock(fd, True)                      # a CLI mid-append finishes first
+                    os.replace(self.spool_path, consuming)
+                    return self._consume_fd(d, payload, fd, consuming)
+                finally:
+                    _flock(fd, False)
+                    os.close(fd)
+            try:                                          # no flock (Windows): the rename IS the cut
+                why = self._untrusted(os.stat(self.spool_path))
+                if why:
+                    self._untrusted_alarm(why, self.spool_path)
+                    return None
+                os.replace(self.spool_path, consuming)
+            except OSError as e:
+                # Windows refuses to rename a file another process holds open (a CLI
+                # mid-append): nothing was read, the ops stay queued for the next request.
+                self._log("info", f"[TAGS] spool busy, left queued: {e}")
+                return None
+            return self._consume_path(d, payload, consuming)
+
+    def _consume_path(self, d, payload, path):
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except OSError as e:
+            self._log("error", f"[TAGS] spool not openable: {e}")
+            return None
+        try:
+            why = self._untrusted(os.fstat(fd))
+            if why:
+                self._untrusted_alarm(why, path)
+                return None
+            return self._consume_fd(d, payload, fd, path)
+        finally:
+            os.close(fd)
+
+    def _consume_fd(self, d, payload, fd, consuming):
+        """Read the renamed spool from `fd`, decide each op once, persist, receipts,
+        THEN remove `consuming`. Caller holds the lock."""
+        chunks = []
+        while True:
+            b = os.read(fd, 65536)
+            if not b:
+                break
+            chunks.append(b)
+        data = b"".join(chunks)
+        if not data.strip():
+            os.unlink(consuming)
+            return 0
+        ops = []
+        for ln in data.split(b"\n"):
+            if not ln.strip():
+                continue
+            try:
+                op = json.loads(ln.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                op = None
+            if not isinstance(op, dict) or not isinstance(op.get("op_id"), str):
+                self._log("error", "[TAGS] spool: a line without an op_id was skipped")
+                continue
+            ops.append(op)
+        if self._terminal is None:
+            self._terminal = self._load_terminal()
+        snapshot = json.dumps(self.state)
+        applied_ops = self.state.setdefault("applied_ops", [])
+        done = set(applied_ops)
+        results, changed = [], False
+        for op in ops:
+            oid = op["op_id"]
+            if oid in done or oid in self._terminal:
+                continue                                  # a replayed line: a no-op (§3.7 order)
+            done.add(oid)
+            r = self._apply_op(d, op, payload)
+            results.append(r)
+            if r["outcome"] == "applied":
+                applied_ops.append(oid)
+                self._receipt(**{k: v for k, v in r.items() if k not in ("id", "ts")})
+                r["id"] = self.state["receipts"][-1]["id"]
+                changed = True
+        del applied_ops[:-APPLIED_OPS_MAX]
+        # A refusal or a failure writes NOTHING to tags.json (refused before any
+        # write, §6.4): its record is the receipts line and the tag row.
+        if changed:
+            self._quota()
+            if not self.persist(force=True):
+                self.state = json.loads(snapshot)         # nothing applied; `.consuming` stays
+                return None
+        self._append_receipts(results)
+        for r in results:
+            if r["outcome"] != "applied":
+                self._terminal.add(r["op_id"])
+            self.tag(d.session, op=r["op"], op_id=r["op_id"], owner=d.owner,
+                     applied_ts=r.get("applied_ts"), applied_at_ord=r.get("applied_at_ord"),
+                     outcome=self._outcome_note(r), provenance=r["provenance"])
+        os.unlink(consuming)                              # ONLY after persist + receipts
+        if results:
+            self._log("info", f"[TAGS] spool: {len(results)} op(s) decided: "
+                              + ", ".join(f"{r['op_id']}={r['outcome']}" for r in results))
+        return len(results)
 
     @staticmethod
     def _outcome_note(r):
