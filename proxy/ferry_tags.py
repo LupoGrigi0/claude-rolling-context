@@ -47,6 +47,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import threading
 import time
 from collections import OrderedDict
@@ -99,6 +100,10 @@ STARVATION_ALARM = "pin_starvation"      # design §6.4: the alarm's name
 STARVATION_KIND = "pin-starvation"       # its kind (server.py keeps it until the condition clears)
 STARVATION_SUSPENDED = "pin-starvation-suspended"   # the same alarm while the kill switch is on (review S1)
 SPOOL_UNTRUSTED = "spool-untrusted"
+REJECTED_NAME = "tags.ops.rejected"      # spool lines that are not ops, kept verbatim (review S2)
+# Opening the spool never follows a symlink (a link to any same-uid 0600 file had its
+# target read and, in v1, truncated) and never blocks on a FIFO. 0 where unsupported.
+_O_SAFE = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 TAG_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._@+-]{0,127}$")
 # A curated prefix's slug pointer (curation._SLUG_PTR, the same pattern): one per archived
 # record, ranges after compaction. Used to find where curation archived a pinned group.
@@ -1445,8 +1450,11 @@ class Tags:
             self._log("error", f"[TAGS] view not recorded: {type(e).__name__}: {e}")
 
     def _untrusted(self, st):
-        """-> why the spool must not be read, or None. Wrong owner or any group/other
-        bit: the spool is ignored WHOLE (never partially read) and alarmed (§3.7)."""
+        """-> why the spool must not be read, or None. Not a regular file (a symlink, a
+        FIFO, a directory: review S2), wrong owner or any group/other bit: the spool is
+        ignored WHOLE (never partially read) and alarmed (§3.7)."""
+        if not stat.S_ISREG(st.st_mode):
+            return f"not a regular file (mode {oct(stat.S_IFMT(st.st_mode))})"
         if os.name == "nt":
             return None
         getuid = getattr(os, "getuid", None)
@@ -1501,9 +1509,12 @@ class Tags:
                 return 0
             if _fcntl is not None:
                 try:
-                    fd = os.open(self.spool_path, os.O_RDWR)
+                    fd = os.open(self.spool_path, os.O_RDWR | _O_SAFE)
                 except OSError as e:
-                    self._log("error", f"[TAGS] spool not openable: {e}")
+                    if os.path.islink(self.spool_path):   # O_NOFOLLOW refused a symlink (ELOOP)
+                        self._untrusted_alarm("a symlink, not a regular file", self.spool_path)
+                    else:
+                        self._log("error", f"[TAGS] spool not openable: {e}")
                     return None
                 try:
                     why = self._untrusted(os.fstat(fd))
@@ -1517,7 +1528,7 @@ class Tags:
                     _flock(fd, False)
                     os.close(fd)
             try:                                          # no flock (Windows): the rename IS the cut
-                why = self._untrusted(os.stat(self.spool_path))
+                why = self._untrusted(os.lstat(self.spool_path))
                 if why:
                     self._untrusted_alarm(why, self.spool_path)
                     return None
@@ -1531,9 +1542,12 @@ class Tags:
 
     def _consume_path(self, d, payload, path):
         try:
-            fd = os.open(path, os.O_RDONLY)
+            fd = os.open(path, os.O_RDONLY | _O_SAFE)
         except OSError as e:
-            self._log("error", f"[TAGS] spool not openable: {e}")
+            if os.path.islink(path):
+                self._untrusted_alarm("a symlink, not a regular file", path)
+            else:
+                self._log("error", f"[TAGS] spool not openable: {e}")
             return None
         try:
             why = self._untrusted(os.fstat(fd))
@@ -1557,7 +1571,7 @@ class Tags:
         if not data.strip():
             os.unlink(consuming)
             return 0
-        ops = []
+        ops, rejected = [], []
         for ln in data.split(b"\n"):
             if not ln.strip():
                 continue
@@ -1566,9 +1580,14 @@ class Tags:
             except (ValueError, UnicodeDecodeError):
                 op = None
             if not isinstance(op, dict) or not isinstance(op.get("op_id"), str):
-                self._log("error", "[TAGS] spool: a line without an op_id was skipped")
+                rejected.append(ln)
                 continue
             ops.append(op)
+        # Lines that are not ops are MOVED to tags.ops.rejected (0600, verbatim), never
+        # cut away with the spool (review S2): before any op is applied, so a failure
+        # here leaves `.consuming` whole and nothing decided.
+        if rejected and not self._reject_lines(rejected, d):
+            return None
         if self._terminal is None:
             self._terminal = self._load_terminal()
         snapshot = json.dumps(self.state)
@@ -1607,6 +1626,29 @@ class Tags:
             self._log("info", f"[TAGS] spool: {len(results)} op(s) decided: "
                               + ", ".join(f"{r['op_id']}={r['outcome']}" for r in results))
         return len(results)
+
+    def _reject_lines(self, lines, d):
+        """Append unparseable spool lines to tags.ops.rejected (0600, O_APPEND, never
+        through a symlink, fsync). -> True when they are durable. Caller holds the lock."""
+        path = os.path.join(self.data_dir, REJECTED_NAME)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise OSError(f"{path} is not a regular file")
+                os.write(fd, b"".join(ln + b"\n" for ln in lines))
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError as e:
+            self._log("error", f"[TAGS] rejected spool lines not written: {e}")
+            self._alarm("tags: rejected spool lines not written", kind="tags-spool", reason=str(e),
+                        step="the spool stays as it is (tags.ops.jsonl.consuming); fix the data dir")
+            return False
+        self._log("error", f"[TAGS] spool: {len(lines)} line(s) that are not ops moved to {path}")
+        self._row("error", f"tags: {len(lines)} spool line(s) are not ops; moved to {REJECTED_NAME}",
+                  session=d.session)
+        return True
 
     @staticmethod
     def _outcome_note(r):

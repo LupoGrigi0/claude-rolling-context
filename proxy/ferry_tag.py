@@ -43,6 +43,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import sys
 import time
 
@@ -165,9 +166,14 @@ def queue(ddir, op):
     fd = None
     for _attempt in range(50):
         try:
-            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            # Never through a symlink (review S2): a link would append to its target.
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
         except OSError as e:
-            die(EXIT_UNWRITABLE, f"spool unwritable: {e}")
+            die(EXIT_UNWRITABLE, f"spool unwritable: {e}" + (" (a symlink: the spool must be a regular file)"
+                                                             if os.path.islink(path) else ""))
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            die(EXIT_UNWRITABLE, f"spool unwritable: {path} is not a regular file")
         if fcntl is None:
             break
         try:

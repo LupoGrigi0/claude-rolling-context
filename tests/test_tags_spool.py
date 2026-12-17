@@ -39,6 +39,10 @@ tree (tests/_tags_proxy.plant_tree), never by rewriting the module under test:
       the consume step after its read hit EOF goes into a NEW spool (the consumer
       renamed the old one to .consuming) and is applied at the next request.
                                      control: consuming in place (v1) loses it
+  S12 (review S2) a spool that is a symlink (to a same-uid 0600 file) is ignored whole,
+      alarmed, its target untouched, and the CLI will not append through it (exit 4);
+      spool lines that are not ops are MOVED verbatim to tags.ops.rejected (0600).
+                                     control: no O_NOFOLLOW / S_ISREG / rejected file
   S9  (real proxy) the kill switch leaves ops QUEUED: status exits 1, sha256(tags.json)
       and the spool unchanged, /health.tags.state off:kill-switch; flag removed -> the
       next request applies it (status 0, a tag row, a receipt) and the forwarded body is
@@ -309,8 +313,8 @@ try:
         # Windows has no uid/mode bits: the trust check cannot refuse a spool there and
         # /health.tags.spool_trust says "unenforced" (review M3). Allow-listed in
         # run_all.ENV_BOUND_PARTIAL_WINDOWS; the rest of this suite still counts.
-        print("  SKIP(env): S4 (and S11's POSIX flock half) are POSIX uid/mode and flock checks; "
-              "on Windows /health.tags.spool_trust reads unenforced -- UNMEASURED there, not passed")
+        print("  SKIP(env): S4, S11's POSIX flock half and S12's symlink half are POSIX uid/mode, flock and "
+              "symlink checks; on Windows /health.tags.spool_trust reads unenforced -- UNMEASURED there, not passed")
     else:
         r4 = s4_run(ft, "s4")
         check("S4: 0644 -> the spool is not read (bytes unchanged, no receipt) and spool-untrusted is alarmed",
@@ -666,6 +670,67 @@ try:
         r11bp = s11b_run(tree_m2b, "s11b-plant")
         check("CONTROL (must FAIL S11 POSIX): without the re-check the line goes into the removed file (lost)",
               not p11b and r11bp["rc"] == 0 and r11bp["oid"].encode() not in r11bp["spool"], (p11b, r11bp))
+
+    # =========================================================================================
+    print("S12: a symlinked spool is ignored whole (its target untouched); non-op lines are moved, not cut (review S2)")
+    # =========================================================================================
+    def s12_run(tree, mod, name):
+        d = new_dir(name)
+        t, alarms, _r = tags(mod, d)
+        request(t)
+        out = {}
+        if os.name != "nt":
+            victim = root / f"{name}-victim.md"
+            victim.write_text("line one\nline two of something the mind cares about\n", encoding="utf-8")
+            os.chmod(victim, 0o600)
+            before = victim.read_bytes()
+            os.symlink(victim, d / "tags.ops.jsonl")
+            rc, _oid = queue(tree, d, "add", "x", "--grep", "G1 a turn")
+            out["cli_rc"], out["after_cli"] = rc, victim.read_bytes() == before
+            request(t)
+            out["after_consume"] = victim.read_bytes() == before
+            out["link_kept"] = os.path.islink(d / "tags.ops.jsonl")
+            out["alarms"] = [(w, k.get("reason")) for w, k in alarms]
+            out["receipts"] = receipts(d)
+            if os.path.lexists(d / "tags.ops.jsonl"):
+                os.unlink(d / "tags.ops.jsonl")
+        # unparseable lines next to a real op: the op applies, the junk is MOVED, verbatim
+        rc, oid = queue(tree, d, "add", "y", "--grep", "G2 a turn")
+        with open(d / "tags.ops.jsonl", "ab") as f:
+            f.write(b"this is not json\n{\"no_op_id\": true}\n")
+        request(t)
+        rej = d / "tags.ops.rejected"
+        out["op"] = [x["outcome"] for x in receipts(d) if x["op_id"] == oid]
+        out["rejected"] = rej.read_bytes() if rej.exists() else None
+        out["rejected_mode"] = (os.stat(rej).st_mode & 0o777) if rej.exists() else None
+        return out
+
+    r12 = s12_run(REPO, ft, "s12")
+    if os.name != "nt":
+        check("S12: a spool that is a symlink to a same-uid 0600 file: the target's bytes are untouched, the link "
+              "is left in place, nothing is decided",
+              r12["after_consume"] and r12["link_kept"] and r12["receipts"] == [], r12)
+        check("S12: ... and spool-untrusted is alarmed, naming a symlink / not a regular file",
+              any(w == "spool-untrusted" and "regular file" in str(why) for w, why in r12["alarms"]), r12["alarms"])
+        check("S12: the CLI refuses to append through the symlink (exit 4) and the target is still untouched",
+              r12["cli_rc"] == 4 and r12["after_cli"], (r12["cli_rc"], r12["after_cli"]))
+    check("S12: two lines that are not ops beside a real op: the op applies; the two lines are MOVED verbatim to "
+          "tags.ops.rejected, mode 0600",
+          r12["op"] == ["applied"] and r12["rejected"] == b"this is not json\n{\"no_op_id\": true}\n"
+          and (os.name == "nt" or r12["rejected_mode"] == 0o600), (r12["op"], r12["rejected"], r12["rejected_mode"]))
+    tree_s2, p12 = tp.plant_tree(root, "plant-s2", {
+        "proxy/ferry_tags.py": [
+            ('_O_SAFE = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)\n', '_O_SAFE = 0  # PLANTED\n'),
+            ("        if not stat.S_ISREG(st.st_mode):\n", "        if False:  # PLANTED\n"),
+            ("        if rejected and not self._reject_lines(rejected, d):\n", "        if False:  # PLANTED\n")],
+        "proxy/ferry_tag.py": [
+            ('| os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)', '| os.O_CREAT, 0o600)  # PLANTED'),
+            ("        if not stat.S_ISREG(os.fstat(fd).st_mode):\n", "        if False:  # PLANTED\n")]})
+    r12p = s12_run(tree_s2, load_ft(tree_s2), "s12-plant")
+    check("CONTROL (must FAIL S12): without O_NOFOLLOW / S_ISREG / the rejected file, the symlink is followed "
+          "(read, removed; the CLI appends to its target) and the junk lines vanish",
+          not p12 and r12p["rejected"] is None and (os.name == "nt" or (not r12p["link_kept"] and not r12p["after_cli"])),
+          (p12, r12p))
 
     # The CLI's schema string and file names are the module's (one spelling).
     import importlib
