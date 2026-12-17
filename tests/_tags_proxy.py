@@ -48,9 +48,12 @@ class CouldNotLook(Exception):
 class Recorder:
     """The stub upstream. `got` is the list of bodies received, oldest first."""
 
-    def __init__(self, tokens_for=lambda n_msgs: 1000):
+    def __init__(self, tokens_for=lambda n_msgs: 1000, tokens_for_body=None):
         self.got = []            # {path, n, sha, messages}
         self.tokens_for = tokens_for
+        # Optional: input_tokens computed from the received messages themselves (a suite
+        # that needs curation to size its bite on the body it actually shipped).
+        self.tokens_for_body = tokens_for_body
         # Optional per-request answers for /v1/messages POSTs (count_tokens untouched):
         # each queued (status, body_bytes) is popped by the next such POST; empty -> 200 SSE.
         self.statuses = []
@@ -80,7 +83,8 @@ class Recorder:
                     body = json.dumps({"input_tokens": 4242, "stub": "probe-reply-verbatim"}).encode()
                     ctype = "application/json"
                 else:
-                    toks = rec.tokens_for(len(msgs))
+                    toks = (rec.tokens_for_body(msgs) if rec.tokens_for_body is not None
+                            else rec.tokens_for(len(msgs)))
                     ev = [{"type": "message_start", "message": {"id": "m", "type": "message", "role": "assistant",
                            "model": "m", "content": [], "usage": {"input_tokens": toks, "output_tokens": 1}}},
                           {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 2}},
@@ -89,6 +93,15 @@ class Recorder:
                     ctype = "text/event-stream"
                 self.send_response(200)
                 self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                # tools/ferry-canary's forwarded probe (GET /v1/models): a plain 200.
+                body = json.dumps({"data": [], "stub": True}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -147,7 +160,7 @@ class Proxy:
 
 
 def start_proxy(root, name, block, upstream_port, procs, tree=REPO, data=None,
-                trigger=800000, target=600000):
+                trigger=800000, target=600000, extra_env=None):
     """A real proxy from `tree`/proxy/server.py. -> Proxy. Raises CouldNotLook."""
     root = Path(root)
     data = Path(data) if data else root / name / "ferry-data"
@@ -167,6 +180,7 @@ def start_proxy(root, name, block, upstream_port, procs, tree=REPO, data=None,
                ROLLING_CONTEXT_LOG=str(root / name / "debug.log"), ROLLING_CONTEXT_HOME=str(rch))
     if block is not None:
         env["FERRY_TAGS_JSON"] = json.dumps(block)
+    env.update(extra_env or {})          # e.g. ROLLING_CONTEXT_MIN_INTERVAL for a multi-cycle suite
     logf = open(root / name / "proxy.log", "a")
     p = subprocess.Popen([sys.executable, "server.py"], cwd=str(Path(tree) / "proxy"), env=env,
                          stdout=logf, stderr=subprocess.STDOUT)

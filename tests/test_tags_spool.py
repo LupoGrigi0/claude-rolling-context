@@ -1,0 +1,487 @@
+#!/usr/bin/env python3
+"""Ferry tags, stage 2a: THE SPOOL, the CLI and the receipts (card T22, the T38 provenance half,
+T30 for queued ops).
+
+Each claim with a must-fail control that removes or plants the feature in a COPY of the
+tree (tests/_tags_proxy.plant_tree), never by rewriting the module under test:
+
+  S1  12 ops appended by `proxy/ferry_tag.py` (a subprocess, the test uid) -> every op
+      command exits 0; consumed at the next full-history request; the spool truncated;
+      each applied ONCE; tags.json's mtime is not touched by the CLI; the same 12 lines
+      replayed are a no-op.          control: the op_id dedupe removed applies the replay
+  S2  one receipt line and one `tag` row per op, matching op_ids; provenance DECLARED:
+      `--proposed-by lupo --via hacs:<id>` -> by=declared:human:lupo; `--agreed-with
+      lupo --via chat` -> agreed=declared:chat:lupo; every receipt `provenance:
+      declared:...`.                 control: a planted `verified:` provenance fails
+  S3  classify() (H1) never reads the spool: it is consumed in the separate locked step.
+                                     control: consume planted inside classify truncates it
+  S4  a spool with group/other bits (0644) is ignored WHOLE + alarm spool-untrusted.
+                                     control: the trust check removed reads it
+  S5  `status <op_id>` reads the five outcomes and exits 1 queued (before any request),
+      0 applied, 3 refused, 2 failed, 4 store unreadable.
+                                     controls: a status that reports a queued op as 0,
+                                     and one that swallows an unreadable store
+  S6  the CLI decides nothing but what it can see: `--seq`, an open `--ord 12-`, a set
+      name with `/` exit 2 and write no spool line.
+                                     control: a CLI that accepts any --ord writes the line
+  S7  a kill between the sidecar persist and the spool ftruncate: the replayed ops are
+      no-ops after a restart (applied_ops; a failed op from its receipt).
+                                     control: the dedupe removed applies the replay twice
+  S8  only a live FULL main request consumes: a SHORT request and a subagent's leave the
+      ops queued.                    control: consume on any shape takes them
+  S9  (real proxy) the kill switch leaves ops QUEUED: status exits 1, sha256(tags.json)
+      and the spool unchanged, /health.tags.state off:kill-switch; flag removed -> the
+      next request applies it (status 0, a tag row, a receipt) and the forwarded body is
+      the client's.                  control: consume not gated on the decision takes it
+
+In-process (proxy/ferry_tags.py driven directly, hashes from pagekey as server.py
+computes them) where the claim is the module's; a REAL proxy (S9) where it is the
+handler's. Private temp dirs, removed at exit unless a check failed. Hark, 2026-12-17.
+Design v1 §3.7, §4 (H0, H1b), §5, §10, "The off switch".
+"""
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tests"))
+sys.path.insert(0, str(REPO / "proxy"))
+import _tags_proxy as tp  # noqa: E402
+import ferry_tags as ft  # noqa: E402
+import metrics as mx  # noqa: E402
+from pagekey import hash_messages  # noqa: E402
+
+passed = failed = 0
+
+
+def check(desc, cond, ctx=None):
+    global passed, failed
+    if cond:
+        passed += 1
+        print(f"  ok   {desc}")
+    else:
+        failed += 1
+        print(f"  FAIL {desc}" + (f"  ({str(ctx)[:500]})" if ctx is not None else ""))
+
+
+root = Path(tempfile.mkdtemp(prefix="ferry-tags-spool-"))
+PROCS = []
+_n = [0]
+
+
+def teardown():
+    tp.stop_all(PROCS)
+    if failed:
+        print(f"(kept {root} for inspection: {failed} failed)")
+    else:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def load_ft(tree):
+    """proxy/ferry_tags.py from a (planted) tree, under its own module name."""
+    _n[0] += 1
+    spec = importlib.util.spec_from_file_location(f"ferry_tags_plant_{_n[0]}", str(Path(tree) / "proxy" / "ferry_tags.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class Rows:
+    """A MetricsWriter stand-in: keeps (event, note) for every row."""
+
+    def __init__(self):
+        self.rows = []
+
+    def row(self, event, session=None, stream=None, note="", **kw):
+        self.rows.append((event, note))
+
+
+def new_dir(name):
+    d = root / name
+    d.mkdir(parents=True)
+    os.chmod(d, 0o700)
+    return d
+
+
+def tags(mod, d, block=None, **kw):
+    alarms, rows = [], Rows()
+    blk = {"enabled": True, "kill_switch": str(root / "no-such-flag")}
+    blk.update(block or {})
+    t = mod.Tags(blk, str(d), metrics=rows, tag_row=mx.tag_row, flush_seconds=0,
+                 raise_alarm=lambda why, **k: alarms.append((why, k)), trigger=800000, target=600000, **kw)
+    return t, alarms, rows
+
+
+def cli(tree, d, *args):
+    r = subprocess.run([sys.executable, str(Path(tree) / "proxy" / "ferry_tag.py"), "--data", str(d), *args],
+                       capture_output=True, text=True, timeout=30)
+    return r.returncode, r.stdout + r.stderr
+
+
+def queue(tree, d, *args):
+    rc, out = cli(tree, d, *args)
+    return rc, (out.split()[1].rstrip(":") if rc == 0 and out.startswith("queued ") else None)
+
+
+def group(nonce, tool=False):
+    if not tool:
+        return [{"role": "user", "content": f"{nonce} a turn " + "x" * 200},
+                {"role": "assistant", "content": [{"type": "text", "text": f"reply {nonce}"}]}]
+    tid = f"toolu_{nonce}"
+    return [{"role": "user", "content": f"{nonce} read it"},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": "Read", "input": {"file_path": "/a"}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": "body"}]},
+            {"role": "assistant", "content": [{"type": "text", "text": "read"}]}]
+
+
+HIST = []
+for i in range(8):
+    HIST += group(f"G{i}")
+HIST += group("GT", tool=True) + [{"role": "user", "content": "the event"}]
+HEAD = {"x-claude-code-session-id": "sess-spool"}
+PL = {"model": "claude-opus-4-1", "stream": True, "tools": []}
+
+
+def request(t, msgs=HIST, headers=HEAD, path="/v1/messages"):
+    d = t.classify(msgs, hash_messages(msgs), path, headers, PL)
+    return d, t.consume(d, PL)
+
+
+def receipts(d):
+    p = Path(d) / "tags.receipts.jsonl"
+    return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+
+
+def spool_bytes(d):
+    p = Path(d) / "tags.ops.jsonl"
+    return p.read_bytes() if p.exists() else None
+
+
+TWELVE = [("add", "for:a", "--grep", "G0 a turn"), ("add", "for:a", "--grep", "G1 a turn"),
+          ("add", "for:b", "--grep", "G2 a turn"), ("add", "for:b", "--ord", "7-8"),
+          ("rm", "for:b", "--ord", "7-8"), ("pin", "--grep", "G4 a turn"), ("unpin", "--grep", "G4 a turn"),
+          ("pin", "--ord", "17-18"),
+          ("add", "dm", "--grep", "G5 a turn", "--proposed-by", "lupo", "--via", "hacs:msg-7"),
+          ("add", "keep", "--grep", "G6 a turn", "--proposed-by", "mind", "--agreed-with", "lupo", "--via", "chat"),
+          ("add", "for:c", "--ord", "1-2"), ("add", "for:c", "--grep", "GT read it")]
+
+try:
+    # =========================================================================================
+    print("S1 + S2: twelve CLI ops, consumed once, receipts and tag rows paired, provenance declared")
+    # =========================================================================================
+    def s1_run(mod, name):
+        d = new_dir(name)
+        t, alarms, rows = tags(mod, d)
+        t.flush()                                          # tags.json exists before the CLI runs
+        m0 = os.stat(d / "tags.json").st_mtime_ns
+        q = [queue(REPO, d, *a) for a in TWELVE]
+        m1 = os.stat(d / "tags.json").st_mtime_ns
+        lines = spool_bytes(d)
+        _, n1 = request(t)
+        rc1 = receipts(d)
+        side = json.loads((d / "tags.json").read_text())
+        size_after = len(spool_bytes(d) or b"")
+        with open(d / "tags.ops.jsonl", "ab") as f:        # the same 12 lines again: a replay
+            f.write(lines)
+        _, n2 = request(t)
+        return {"q": q, "m": (m0, m1), "n": (n1, n2), "rc1": rc1, "rc2": receipts(d), "side": side,
+                "size_after": size_after, "size_after2": len(spool_bytes(d) or b""), "rows": rows.rows,
+                "alarms": alarms}
+
+    r1 = s1_run(ft, "s1")
+    check("S1: every one of the 12 op commands exits 0 (queued) and prints its op_id",
+          all(rc == 0 and oid for rc, oid in r1["q"]), r1["q"])
+    check("S1: the CLI never touches tags.json (mtime unchanged by 12 CLI calls)", r1["m"][0] == r1["m"][1], r1["m"])
+    check("S1: the next full-history request decides all 12; the spool is truncated to 0 bytes",
+          r1["n"][0] == 12 and r1["size_after"] == 0, (r1["n"], r1["size_after"]))
+    check("S1: all 12 applied, each op_id exactly once in the receipts and in applied_ops",
+          len(r1["rc1"]) == 12 and all(x["outcome"] == "applied" for x in r1["rc1"])
+          and sorted(x["op_id"] for x in r1["rc1"]) == sorted(o for _, o in r1["q"])
+          and sorted(r1["side"]["applied_ops"]) == sorted(o for _, o in r1["q"]),
+          [x["outcome"] for x in r1["rc1"]])
+    check("S1: the effects are the ops' (for:a on G0/G1 pages, for:b added then removed, G4 pinned then "
+          "unpinned, the tool group pinned by --ord)",
+          sum("for:a" in b["tags"] for b in r1["side"]["bindings"].values()) == 4
+          and sum("for:b" in b["tags"] for b in r1["side"]["bindings"].values()) == 2
+          and sum("for:c" in b["tags"] for b in r1["side"]["bindings"].values()) == 6
+          and len(r1["side"]["pins"]) == 1 and len(next(iter(r1["side"]["pins"].values()))["keys"]) == 4,
+          (len(r1["side"]["pins"]), r1["side"]["bindings"]))
+    check("S1: the same 12 lines replayed are a no-op (0 decided, no new receipt), the spool truncated again",
+          r1["n"][1] == 0 and len(r1["rc2"]) == 12 and r1["size_after2"] == 0, (r1["n"], len(r1["rc2"])))
+    tagrows = [n for e, n in r1["rows"] if e == "tag"]
+    ids_rows = sorted(n.split("op_id=")[1].split(";")[0] for n in tagrows if "op_id=" in n)
+    check("S2: one `tag` row per op, op_ids equal to the receipts' (12 and 12)",
+          ids_rows == sorted(x["op_id"] for x in r1["rc1"]), (len(ids_rows), tagrows[:2]))
+    hacs = [x for x in r1["rc1"] if x.get("tag") == "dm"]
+    agreed = [x for x in r1["rc1"] if x.get("tag") == "keep"]
+    check("S2: --proposed-by lupo --via hacs:msg-7 -> by=declared:human:lupo, provenance declared:hacs:msg-7:lupo",
+          hacs and hacs[0]["by"] == "declared:human:lupo" and hacs[0]["provenance"] == "declared:hacs:msg-7:lupo",
+          hacs)
+    check("S2: --agreed-with lupo --via chat -> agreed=declared:chat:lupo (origin mind)",
+          agreed and agreed[0]["agreed"] == "declared:chat:lupo" and agreed[0]["by"] == "mind", agreed)
+    check("S2: every receipt and every tag row says `declared:` (never verified)",
+          all(x["provenance"].startswith("declared:") for x in r1["rc1"])
+          and all("provenance=declared:" in n for n in tagrows), [x["provenance"] for x in r1["rc1"]][:3])
+    check("S2: receipts hold no --grep text (target is `grep:<n> chars`)",
+          not any("a turn" in json.dumps(x) for x in r1["rc1"]), [x["target"] for x in r1["rc1"]][:3])
+
+    tree_dd, p1 = tp.plant_tree(root, "plant-nodedupe", {"proxy/ferry_tags.py": [(
+        "                    if oid in done or oid in self._terminal:\n                        continue",
+        "                    if False:  # PLANTED: no op_id dedupe\n                        continue")]})
+    rp = s1_run(load_ft(tree_dd), "s1-plant")
+    check("CONTROL (must FAIL S1): with the op_id dedupe removed the replay is applied again (24 receipts)",
+          not p1 and rp["n"][1] == 12 and len(rp["rc2"]) == 24, (p1, rp["n"], len(rp["rc2"])))
+    tree_ver, p2 = tp.plant_tree(root, "plant-verified", {"proxy/ferry_tags.py": [(
+        "\"provenance\": f\"declared:{via}:{who or 'mind'}\"", "\"provenance\": f\"verified:{via}:{who or 'mind'}\"")]})
+    rv = s1_run(load_ft(tree_ver), "s2-plant")
+    check("CONTROL (must FAIL S2): a planted `verified:` provenance fails the exact declared: match",
+          not p2 and not all(x["provenance"].startswith("declared:") for x in rv["rc1"]), (p2, rv["rc1"][:1]))
+
+    # =========================================================================================
+    print("S3: classify() never reads the spool; the separate locked step does")
+    # =========================================================================================
+    def s3_run(mod, name):
+        d = new_dir(name)
+        t, _a, _r = tags(mod, d)
+        queue(REPO, d, "add", "x", "--grep", "G1 a turn")
+        before = spool_bytes(d)
+        t.classify(HIST, hash_messages(HIST), "/v1/messages", HEAD, PL)
+        t.classify(HIST, hash_messages(HIST), "/v1/messages", HEAD, PL)
+        mid = spool_bytes(d)
+        rc_mid = receipts(d)
+        request(t)
+        return before, mid, rc_mid, spool_bytes(d)
+
+    b, m, rcm, a = s3_run(ft, "s3")
+    check("S3: two classify() calls leave the spool byte-identical and write no receipt",
+          b and m == b and rcm == [], (len(b or b""), len(m or b""), rcm))
+    check("S3: the consume step then takes it (spool empty)", a == b"", a)
+    tree_cc, p3 = tp.plant_tree(root, "plant-consume-in-classify", {"proxy/ferry_tags.py": [(
+        "            return self._classify(d, messages, hashes, path, headers, payload)",
+        "            _d = self._classify(d, messages, hashes, path, headers, payload)\n"
+        "            self.consume(_d, payload)  # PLANTED: consume inside classify\n"
+        "            return _d")]})
+    b, m, rcm, a = s3_run(load_ft(tree_cc), "s3-plant")
+    check("CONTROL (must FAIL S3): consume planted inside classify() empties the spool during H1",
+          not p3 and b and m != b, (p3, len(b or b""), len(m or b"")))
+
+    # =========================================================================================
+    print("S4: an untrusted spool (0644) is ignored whole, with the alarm spool-untrusted")
+    # =========================================================================================
+    def s4_run(mod, name):
+        d = new_dir(name)
+        t, alarms, _r = tags(mod, d)
+        queue(REPO, d, "add", "x", "--grep", "G1 a turn")
+        os.chmod(d / "tags.ops.jsonl", 0o644)
+        before = spool_bytes(d)
+        request(t)
+        out = {"same": spool_bytes(d) == before, "receipts": receipts(d), "alarms": [w for w, _ in alarms]}
+        os.chmod(d / "tags.ops.jsonl", 0o600)
+        request(t)
+        out["after"] = receipts(d)
+        return out
+
+    r4 = s4_run(ft, "s4")
+    check("S4: 0644 -> the spool is not read (bytes unchanged, no receipt) and spool-untrusted is alarmed",
+          r4["same"] and r4["receipts"] == [] and "spool-untrusted" in r4["alarms"], r4)
+    check("S4: chmod 600 -> the next request applies it", [x["outcome"] for x in r4["after"]] == ["applied"], r4["after"])
+    tree_tr, p4 = tp.plant_tree(root, "plant-notrust", {"proxy/ferry_tags.py": [(
+        "                why = self._untrusted(os.fstat(fd))", "                why = None  # PLANTED: no trust check")]})
+    r4p = s4_run(load_ft(tree_tr), "s4-plant")
+    check("CONTROL (must FAIL S4): with the trust check removed the 0644 spool is read and applied",
+          not p4 and not r4p["same"] and r4p["receipts"], (p4, r4p))
+
+    # =========================================================================================
+    print("S5: `status <op_id>`: queued 1, applied 0, refused 3, failed 2, store unreadable 4")
+    # =========================================================================================
+    def s5_run(tree, name):
+        d = new_dir(name)
+        t, _a, _r = tags(ft, d, block={"pin_budget_tokens": 10})
+        _, o_app = queue(tree, d, "add", "x", "--grep", "G1 a turn")
+        _, o_ref = queue(tree, d, "pin", "--grep", "G2 a turn")         # > 10 est: refused:budget
+        _, o_fail = queue(tree, d, "add", "x", "--grep", "no such text anywhere")
+        queued = cli(tree, d, "status", o_app)
+        request(t)
+        out = {"queued": queued, "applied": cli(tree, d, "status", o_app), "refused": cli(tree, d, "status", o_ref),
+               "failed": cli(tree, d, "status", o_fail)}
+        (d / "tags.json").write_text("{ not json")
+        out["unreadable"] = cli(tree, d, "status", o_app)
+        return out
+
+    r5 = s5_run(REPO, "s5")
+    check("S5: before any request the op reads `queued` from the spool itself: exit 1",
+          r5["queued"][0] == 1 and "queued" in r5["queued"][1], r5["queued"])
+    check("S5: applied -> exit 0", r5["applied"][0] == 0 and '"outcome": "applied"' in r5["applied"][1], r5["applied"])
+    check("S5: refused (pin past the cap) -> exit 3, refused:budget",
+          r5["refused"][0] == 3 and "refused:budget" in r5["refused"][1], r5["refused"])
+    check("S5: failed (no --grep match, decided by the proxy) -> exit 2, failed:no-match",
+          r5["failed"][0] == 2 and "failed:no-match" in r5["failed"][1], r5["failed"])
+    check("S5: tag store unreadable -> exit 4, COULD-NOT-LOOK (never a silent 0)",
+          r5["unreadable"][0] == 4 and "COULD-NOT-LOOK" in r5["unreadable"][1], r5["unreadable"])
+    tree_st, p5 = tp.plant_tree(root, "plant-status", {
+        "proxy/ferry_tag.py": [("                        sys.exit(ST_QUEUED)",
+                                "                        sys.exit(ST_APPLIED)  # PLANTED: queued reads as 0"),
+                               ("        die(ST_UNREADABLE, f\"COULD-NOT-LOOK: tag store unreadable ({type(e).__name__}: {e})\")",
+                                "        return {}  # PLANTED: an unreadable store reads as empty")]})
+    r5p = s5_run(tree_st, "s5-plant")
+    check("CONTROL (must FAIL S5): a status that reports a queued op as 0 fails the exit-1 claim",
+          not p5 and r5p["queued"][0] == 0, (p5, r5p["queued"]))
+    check("CONTROL (must FAIL S5): a status that swallows an unreadable store answers 0, not 4",
+          not p5 and r5p["unreadable"][0] == 0, r5p["unreadable"])
+
+    # =========================================================================================
+    print("S6: the CLI refuses only what it can see (exit 2, no spool line)")
+    # =========================================================================================
+    def s6_run(tree, name):
+        d = new_dir(name)
+        res = {k: cli(tree, d, *a) for k, a in (("seq", ("add", "x", "--seq", "3")),
+                                                 ("open", ("pin", "--ord", "12-")),
+                                                 ("slash", ("add", "x", "--set", "a/b")),
+                                                 ("tagslash", ("add", "a/b", "--ord", "1")))}
+        return res, spool_bytes(d)
+
+    r6, sp6 = s6_run(REPO, "s6")
+    check("S6: --seq, an open --ord 12-, a set name with '/', a tag with '/' each exit 2",
+          all(v[0] == 2 for v in r6.values()), {k: v[0] for k, v in r6.items()})
+    check("S6: and not one spool line was written", sp6 is None, sp6)
+    rc, _o = queue(REPO, root / "no-such-data-dir", "add", "x", "--ord", "1")
+    check("S6: a missing data dir is `spool unwritable`: exit 4", rc == 4, rc)
+    tree_ord, p6 = tp.plant_tree(root, "plant-ord", {"proxy/ferry_tag.py": [(
+        'ORD_RE = re.compile(r"^[1-9][0-9]*(-[1-9][0-9]*)?$")', 'ORD_RE = re.compile(r".*")  # PLANTED')]})
+    r6p, sp6p = s6_run(tree_ord, "s6-plant")
+    check("CONTROL (must FAIL S6): a CLI that accepts any --ord queues `--ord 12-` (exit 0, a line written)",
+          not p6 and r6p["open"][0] == 0 and sp6p, (p6, r6p["open"], sp6p))
+
+    # =========================================================================================
+    print("S7: a kill between the sidecar persist and the spool ftruncate: the replay is a no-op")
+    # =========================================================================================
+    def s7_run(mod, name):
+        d = new_dir(name)
+        t, _a, _r = tags(mod, d)
+        _, o_ok = queue(REPO, d, "add", "x", "--grep", "G1 a turn")
+        _, o_no = queue(REPO, d, "add", "x", "--grep", "nothing matches this")
+        real = os.ftruncate
+
+        def killed(*a):
+            raise RuntimeError("killed before ftruncate")
+        os.ftruncate = killed
+        try:
+            request(t)
+        finally:
+            os.ftruncate = real
+        mid = {"spool": len(spool_bytes(d) or b""), "receipts": len(receipts(d)),
+               "applied": json.loads((d / "tags.json").read_text()).get("applied_ops")}
+        t2, _a2, _r2 = tags(mod, d)                         # a restart: state from disk
+        request(t2)
+        rc = receipts(d)
+        side = json.loads((d / "tags.json").read_text())
+        return {"mid": mid, "receipts": rc, "spool": spool_bytes(d), "ok": o_ok, "no": o_no,
+                "x_pages": sum("x" in b["tags"] for b in side["bindings"].values())}
+
+    r7 = s7_run(ft, "s7")
+    check("S7 setup: at the kill the sidecar holds the applied op, both receipts are written, the spool is intact",
+          r7["mid"]["applied"] == [r7["ok"]] and r7["mid"]["receipts"] == 2 and r7["mid"]["spool"] > 0, r7["mid"])
+    check("S7: after a restart the replayed spool decides nothing: still 2 receipts, one per op, spool emptied",
+          len(r7["receipts"]) == 2 and sorted(x["op_id"] for x in r7["receipts"]) == sorted([r7["ok"], r7["no"]])
+          and r7["spool"] == b"", ([x["outcome"] for x in r7["receipts"]], r7["spool"]))
+    check("S7: the applied op's effect is there once (2 pages tagged x)", r7["x_pages"] == 2, r7["x_pages"])
+    r7p = s7_run(load_ft(tree_dd), "s7-plant")
+    check("CONTROL (must FAIL S7): with the dedupe removed the replay is decided again (4 receipts)",
+          len(r7p["receipts"]) == 4, len(r7p["receipts"]))
+
+    # =========================================================================================
+    print("S8: only a live FULL main request consumes; SHORT and subagent requests leave ops queued")
+    # =========================================================================================
+    def s8_run(mod, name):
+        d = new_dir(name)
+        t, _a, _r = tags(mod, d)
+        queue(REPO, d, "add", "x", "--grep", "G1 a turn")
+        before = spool_bytes(d)
+        request(t, msgs=HIST[:5])
+        short_same = spool_bytes(d) == before
+        request(t, headers={**HEAD, "x-claude-code-agent-id": "agent-1"})
+        agent_same = spool_bytes(d) == before
+        request(t, path="/v1/messages/count_tokens")
+        probe_same = spool_bytes(d) == before
+        request(t)
+        return short_same, agent_same, probe_same, spool_bytes(d)
+
+    s8 = s8_run(ft, "s8")
+    check("S8: a SHORT request (5 messages), a subagent's request and a count_tokens probe leave the spool as it was",
+          s8[:3] == (True, True, True), s8[:3])
+    check("S8: main's next full-history request takes it", s8[3] == b"", s8[3])
+    tree_any, p8 = tp.plant_tree(root, "plant-anyshape", {"proxy/ferry_tags.py": [(
+        '        if d is None or not d.live or d.shape != "FULL" or d.agent:\n            return None\n        try:\n            out = self._consume',
+        '        if d is None or not d.live:  # PLANTED: any shape consumes\n            return None\n        try:\n            out = self._consume')]})
+    s8p = s8_run(load_ft(tree_any), "s8-plant")
+    check("CONTROL (must FAIL S8): consume on any shape takes the op on the SHORT request",
+          not p8 and s8p[0] is False, (p8, s8p[:3]))
+
+    # =========================================================================================
+    print("S9 (real proxy): the kill switch leaves ops queued, the sidecar untouched; lifted -> applied")
+    # =========================================================================================
+    def s9_run(name, tree):
+        rec = tp.Recorder()
+        ks = root / name / "fleet" / "tags-kill-switch"
+        ks.parent.mkdir(parents=True)
+        px = tp.start_proxy(root, name, {"enabled": True, "kill_switch": str(ks)}, rec.port, PROCS, tree=tree)
+        tp.send(px.port, {**PL, "messages": HIST}, session="sess-s9")
+        tp.wait_until(lambda: (px.data / "tags.json").exists())
+        rc, oid = queue(tree, px.data, "add", "for:s9", "--grep", "G3 a turn")
+        ks.write_text("on\n")
+        sha0 = tp.sha(px.data / "tags.json")
+        sp0 = spool_bytes(px.data)
+        tp.send(px.port, {**PL, "messages": HIST}, session="sess-s9")
+        out = {"rc": rc, "off": cli(tree, px.data, "status", oid), "state": tp.health(px.port)["tags"].get("state"),
+               "sha_same": tp.sha(px.data / "tags.json") == sha0, "spool_same": spool_bytes(px.data) == sp0}
+        ks.unlink()
+        tp.send(px.port, {**PL, "messages": HIST}, session="sess-s9")
+        out.update(on=cli(tree, px.data, "status", oid), spool=spool_bytes(px.data),
+                   rows=[r["note"] for r in tp.rows_of(px.data) if r["event"] == "tag" and f"op_id={oid}" in r["note"]],
+                   wire_is_client=rec.last["messages"] == HIST, receipts=receipts(px.data))
+        px.stop()
+        return out
+
+    r9 = s9_run("s9", REPO)
+    check("S9: the op command exits 0", r9["rc"] == 0, r9["rc"])
+    check("S9: with the flag file present: status exits 1 (queued), /health.tags.state off:kill-switch",
+          r9["off"][0] == 1 and r9["state"] == "off:kill-switch", (r9["off"], r9["state"]))
+    check("S9: ... and sha256(tags.json) and the spool bytes are unchanged (nothing read, nothing refused)",
+          r9["sha_same"] and r9["spool_same"], (r9["sha_same"], r9["spool_same"]))
+    check("S9: flag removed -> the next request applies it: status exits 0, the spool is emptied",
+          r9["on"][0] == 0 and r9["spool"] == b"", (r9["on"], r9["spool"]))
+    check("S9: exactly one `tag` row and one receipt line for the op, applied, provenance declared:cli:mind",
+          len(r9["rows"]) == 1 and "applied" in r9["rows"][0] and "provenance=declared:cli:mind" in r9["rows"][0]
+          and len(r9["receipts"]) == 1, (r9["rows"], r9["receipts"]))
+    check("S9: an add op changes nothing on the wire: the stub received the client's messages",
+          r9["wire_is_client"])
+    tree_ug, p9 = tp.plant_tree(root, "plant-ungated", {
+        "proxy/server.py": [("        if _tdec is not None and _tdec.live:\n            _tagger.consume(_tdec, payload)",
+                             "        if _tdec is not None:  # PLANTED: consume not gated on the decision\n"
+                             "            _tagger.consume(_tdec, payload)")],
+        "proxy/ferry_tags.py": [('        if d is None or not d.live or d.shape != "FULL" or d.agent:\n            return None\n        try:\n            out = self._consume',
+                                 '        if d is None:  # PLANTED\n            return None\n        try:\n            out = self._consume')]})
+    r9p = s9_run("s9-plant", tree_ug)
+    check("CONTROL (must FAIL S9): consume not gated on the decision reads the spool under the kill switch "
+          "(the op is decided, status is not 1)",
+          not p9 and r9p["off"][0] != 1 and not r9p["spool_same"], (p9, r9p["off"], r9p["spool_same"]))
+
+    # The CLI's schema string and file names are the module's (one spelling).
+    import importlib
+    spec = importlib.util.spec_from_file_location("ferry_tag_cli", str(REPO / "proxy" / "ferry_tag.py"))
+    cli_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli_mod)
+    check("the CLI and the module agree on the schema, the spool and the receipts file names",
+          (cli_mod.SCHEMA, cli_mod.SPOOL_NAME, cli_mod.RECEIPTS_NAME, cli_mod.OP_VERBS)
+          == (ft.SCHEMA, ft.SPOOL_NAME, ft.RECEIPTS_NAME, ft.OP_VERBS))
+finally:
+    teardown()
+
+print(f"\n{passed} passed, {failed} failed")
+sys.exit(1 if failed else 0)
