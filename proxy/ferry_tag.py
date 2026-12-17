@@ -28,6 +28,13 @@ Exit codes, two tables because the transport is asynchronous (§10):
 Provenance is DECLARED, never verified: `--proposed-by lupo --via hacs:<id>` is what
 the mind says happened, recorded as `declared:` in the receipt.
 
+--ord counts pages of the history Ferry last recorded (tags.json `view`, the last
+full-history request): the op is stamped with that history's page count and the
+page keys at the range's ends, and the proxy fails it (failed:history-changed)
+rather than apply it to a history that no longer carries those pages there (a
+/compact rewrite, say). Every applied receipt lists the groups it landed on
+(`fp`: page key, role, pages, chars). --grep is resolved by content and needs no stamp.
+
 Stage 2a ships pin / unpin / add / rm. --line, --set and --from-find are queued and
 then failed by the proxy (`failed:unsupported-selector`) until the stages that
 supply them (the Observatory's line map, named sets, find). stdlib only.
@@ -123,13 +130,37 @@ def parse_op(verb, args):
     return op
 
 
+def stamp_ord(ddir, op):
+    """An --ord op is stamped with the history it was counted in (review M4): the
+    proxy's recorded view (tags.json `view`: the last full-history request's page
+    keys) gives the page count and the page keys at the range's start and end. At
+    consume the proxy applies the op only if that history still carries those pages
+    at those positions; otherwise failed:history-changed, nothing applied. Exit 2
+    when there is no view yet or the range runs past it (visible here)."""
+    sel = op.get("selector") or {}
+    if "ord" not in sel or "expect" in op:
+        return op
+    v = read_store(ddir).get("view") or {}
+    keys = v.get("keys") if isinstance(v.get("keys"), list) else None
+    if not keys:
+        die(EXIT_MALFORMED, "--ord counts pages of a history Ferry has not recorded yet "
+                            "(no full-history request since this store was made); use --grep, or retry after one")
+    a, _, b = str(sel["ord"]).partition("-")
+    a, b = int(a), int(b or a)
+    if b > len(keys):
+        die(EXIT_MALFORMED, f"--ord {sel['ord']} runs past the last recorded history ({len(keys)} pages)")
+    op["expect"] = {"n": len(keys), "key": keys[a - 1], "end_key": keys[b - 1]}
+    return op
+
+
 def queue(ddir, op):
     """Append one line to the spool: O_APPEND + flock + fsync, 0600. -> op_id."""
+    if not os.path.isdir(ddir):
+        die(EXIT_UNWRITABLE, f"spool unwritable: no data dir {ddir} (is Ferry installed for this mind?)")
+    op = stamp_ord(ddir, op)
     op_id = f"op-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{secrets.token_hex(4)}"
     line = dict(op_id=op_id, ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **op)
     path = os.path.join(ddir, SPOOL_NAME)
-    if not os.path.isdir(ddir):
-        die(EXIT_UNWRITABLE, f"spool unwritable: no data dir {ddir} (is Ferry installed for this mind?)")
     try:
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     except OSError as e:

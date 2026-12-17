@@ -29,6 +29,12 @@ tree (tests/_tags_proxy.plant_tree), never by rewriting the module under test:
                                      control: the dedupe removed applies the replay twice
   S8  only a live FULL main request consumes: a SHORT request and a subagent's leave the
       ops queued.                    control: consume on any shape takes them
+  S10 (review M4) an --ord op is stamped at queue time with the recorded history's page
+      count and its start/end page keys; consumed on a /compact-rewritten history it
+      FAILS (failed:history-changed, status 2, nothing pinned); on the same history
+      grown it applies, the receipt's per-group fingerprint naming the group; an
+      unstamped --ord line is never applied.
+                                     control: the history check removed pins the summary
   S9  (real proxy) the kill switch leaves ops QUEUED: status exits 1, sha256(tags.json)
       and the spool unchanged, /health.tags.state off:kill-switch; flag removed -> the
       next request applies it (status 0, a tag row, a receipt) and the forwarded body is
@@ -178,6 +184,7 @@ try:
     def s1_run(mod, name):
         d = new_dir(name)
         t, alarms, rows = tags(mod, d)
+        request(t)                                         # a recorded view: --ord is checkable
         t.flush()                                          # tags.json exists before the CLI runs
         m0 = os.stat(d / "tags.json").st_mtime_ns
         q = [queue(REPO, d, *a) for a in TWELVE]
@@ -340,6 +347,7 @@ try:
     # =========================================================================================
     def s6_run(tree, name):
         d = new_dir(name)
+        request(tags(ft, d)[0])                            # a recorded view: --ord is checkable
         res = {k: cli(tree, d, *a) for k, a in (("seq", ("add", "x", "--seq", "3")),
                                                  ("open", ("pin", "--ord", "12-")),
                                                  ("slash", ("add", "x", "--set", "a/b")),
@@ -471,6 +479,65 @@ try:
     check("CONTROL (must FAIL S9): consume not gated on the decision reads the spool under the kill switch "
           "(the op is decided, status is not 1)",
           not p9 and r9p["off"][0] != 1 and not r9p["spool_same"], (p9, r9p["off"], r9p["spool_same"]))
+
+    # =========================================================================================
+    print("S10: an --ord op is stamped with its history; a rewritten history fails it (review M4)")
+    # =========================================================================================
+    def g10(n, c=200):
+        return [{"role": "user", "content": f"{n} turn " + "x" * c},
+                {"role": "assistant", "content": [{"type": "text", "text": f"r {n}"}]}]
+
+    H10 = g10("DIARYREAD", 4000) + g10("chat1") + g10("chat2") + g10("chat3") + [{"role": "user", "content": "now"}]
+    # Claude Code /compact rewrote the history: ords 1-2 are now the summary and its "ok".
+    H10C = ([{"role": "user", "content": "This session is being continued from a previous conversation... SUMMARY "
+              + "s" * 800}, {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}]
+            + g10("chat3") + g10("chat4") + [{"role": "user", "content": "go"}])
+    H10G = H10[:-1] + [{"role": "user", "content": "now"}, {"role": "assistant", "content": [{"type": "text", "text": "k"}]},
+                       {"role": "user", "content": "next"}]
+
+    def s10_run(mod, name, later):
+        d = new_dir(name)
+        t, _a, _r = tags(mod, d)
+        request(t, msgs=H10)                               # the history the mind was shown
+        rc, oid = queue(REPO, d, "pin", "--ord", "1-2")
+        line = json.loads((spool_bytes(d) or b"{}").splitlines()[0]) if spool_bytes(d) else {}
+        request(t, msgs=later)
+        rcs = [x for x in receipts(d) if x["op_id"] == oid]
+        side = json.loads((d / "tags.json").read_text())
+        return {"rc": rc, "stamp": line.get("expect"), "receipt": rcs[-1] if rcs else None,
+                "status": cli(REPO, d, "status", oid), "pins": side.get("pins") or {},
+                "diary_key": ft.Tags.page_keys_of(hash_messages(H10))[0]}
+
+    r10 = s10_run(ft, "s10", H10C)
+    check("S10: the --ord op is stamped at queue time with the recorded history's page count and its start key",
+          r10["rc"] == 0 and (r10["stamp"] or {}).get("n") == len(H10) and r10["stamp"].get("key") == r10["diary_key"],
+          (r10["rc"], r10["stamp"]))
+    check("S10: consumed on a /compact-rewritten history -> failed:history-changed, status exits 2, NOTHING pinned",
+          (r10["receipt"] or {}).get("outcome", "").startswith("failed:history-changed")
+          and r10["status"][0] == 2 and r10["pins"] == {}, (r10["receipt"], r10["status"][0], list(r10["pins"])))
+    r10g = s10_run(ft, "s10-grown", H10G)
+    fp = (r10g["receipt"] or {}).get("fp") or []
+    check("S10: consumed on the same history grown by a turn -> applied to the diary read; the receipt's per-group "
+          "fingerprint (page key, role, chars) names it",
+          (r10g["receipt"] or {}).get("outcome") == "applied" and list(r10g["pins"]) == [r10g["diary_key"]]
+          and fp == [{"key": r10g["diary_key"], "role": "user", "pages": 2,
+                      "chars": sum(len(json.dumps(m["content"])) for m in H10[:2])}], (r10g["receipt"], fp))
+    hand = new_dir("s10-unstamped")
+    t10, _a, _r = tags(ft, hand)
+    request(t10, msgs=H10)
+    with open(hand / "tags.ops.jsonl", "a") as f:          # an --ord line nobody stamped (hand-written)
+        f.write(json.dumps({"op_id": "op-hand-1", "op": "pin", "selector": {"ord": "1-2"}, "via": "cli"}) + "\n")
+    os.chmod(hand / "tags.ops.jsonl", 0o600)
+    request(t10, msgs=H10)
+    rh = [x for x in receipts(hand) if x["op_id"] == "op-hand-1"]
+    check("S10: an unstamped --ord line is never applied (failed:history-changed, unverified)",
+          rh and rh[-1]["outcome"].startswith("failed:history-changed (unverified"), rh)
+    tree_m4, p10 = tp.plant_tree(root, "plant-m4", {"proxy/ferry_tags.py": [(
+        "        why = self._history_changed(d, op)\n", "        why = None  # PLANTED: no history check\n")]})
+    r10p = s10_run(load_ft(tree_m4), "s10-plant", H10C)
+    check("CONTROL (must FAIL S10): with the history check removed the op pins the summary and its \"ok\"",
+          not p10 and (r10p["receipt"] or {}).get("outcome") == "applied" and r10p["pins"]
+          and r10p["diary_key"] not in r10p["pins"], (p10, r10p["receipt"], list(r10p["pins"])))
 
     # The CLI's schema string and file names are the module's (one spelling).
     import importlib

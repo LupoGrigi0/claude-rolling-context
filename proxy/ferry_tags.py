@@ -91,6 +91,7 @@ RING_TAIL_ALARM = "ring-tail-unrecognised"               # the RUNBOOK string (T
 SPOOL_NAME = "tags.ops.jsonl"            # written by proxy/ferry_tag.py, consumed here under the lock
 RECEIPTS_NAME = "tags.receipts.jsonl"    # one line per op state change, appended here only
 APPLIED_OPS_MAX = 2000
+FP_MAX = 64                              # per-group fingerprints in one receipt (the rest counted)
 OP_VERBS = ("pin", "unpin", "add", "rm")  # 2a: reversible, lossless ops only (sets/yeet are stage 3)
 PIN_CAP_FRACTION = 0.25                  # the pin cap defaults to 25% of trigger (Lupo c)
 DEFAULT_CAPACITY_MARGIN = 20000
@@ -1407,8 +1408,27 @@ class Tags:
             self._log("error", f"[TAGS] spool consume failed: {type(e).__name__}: {e}")
             self._row("error", f"tags: spool consume failed: {type(e).__name__}", session=d.session)
             out = None
+        self._note_view(d)
         self.check_starvation(payload, "pin time (consume step)")
         return out
+
+    def _note_view(self, d):
+        """The VIEW (review M4): the page keys of the last live FULL main request, the
+        history `--ord` counts in. The CLI reads it at queue time and stamps an --ord op
+        with the history count and the page keys at its start and end; the consume step
+        refuses to apply the op to a history that no longer carries those pages
+        (failed:history-changed). Persisted when it changes, so the CLI reads the
+        history the mind was just shown, not one up to flush_seconds old. Never raises."""
+        try:
+            with self.lock:
+                v = self.state.get("view") or {}
+                if v.get("n") == d.n and v.get("keys") == d.keys:
+                    return
+                self.state["view"] = {"owner": d.owner, "n": d.n, "keys": list(d.keys or []), "ts": d.ts}
+                self._dirty = True
+                self.persist(force=True)
+        except Exception as e:
+            self._log("error", f"[TAGS] view not recorded: {type(e).__name__}: {e}")
 
     def _untrusted(self, st):
         """-> why the spool must not be read, or None. Wrong owner or any group/other
@@ -1644,6 +1664,10 @@ class Tags:
             elif tag == "private":
                 r["outcome"] = "failed:private-not-in-this-stage (stage 2b)"
                 return r
+        why = self._history_changed(d, op)
+        if why:
+            r["outcome"] = f"failed:history-changed ({why})"
+            return r
         idxs, why = self._select(d, op.get("selector"))
         if why:
             r["outcome"] = f"failed:{why}"
@@ -1652,11 +1676,52 @@ class Tags:
         if why:
             r["outcome"] = f"failed:{why}"
             return r
+        r["fp"] = self._fingerprint(d, groups)
+        if len(groups) > FP_MAX:
+            r["fp_more"] = len(groups) - FP_MAX
         handler = getattr(self, f"_op_{verb}", None)
         if handler is None:
             r["outcome"] = f"failed:unknown-op ({verb!r})"
             return r
         return handler(d, r, groups, tag)
+
+    @staticmethod
+    def _history_changed(d, op):
+        """-> why an --ord op must not be applied to this history, or None (review M4).
+        `--ord` is a position, and a position names a page only in the history it was
+        counted in: after a /compact rewrite (or on whatever request happens to consume)
+        `--ord 1-2` named the summary and "ok", not the diary read the mind meant. The
+        CLI stamps the op with `expect` = the recorded view's page count and the page
+        keys at its start and end; this history must still be at least that long and
+        carry those keys at those positions. An --ord op with no stamp is never
+        applied (it could not have been checked)."""
+        sel = op.get("selector") or {}
+        if "ord" not in sel:
+            return None
+        ex = op.get("expect")
+        if not isinstance(ex, dict) or not isinstance(ex.get("n"), int) or not ex.get("key"):
+            return "unverified: the op carries no history stamp (queue it with ferry_tag.py after a full-history request)"
+        m = re.fullmatch(r"([1-9][0-9]*)(?:-([1-9][0-9]*))?", str(sel["ord"]))
+        if not m:
+            return None                                   # malformed: _select fails it
+        a, b = int(m.group(1)), int(m.group(2) or m.group(1))
+        keys = d.keys or []
+        if len(keys) < ex["n"] or b > len(keys):
+            return f"history has {len(keys)} pages, the op was counted in {ex['n']}"
+        if keys[a - 1] != ex["key"]:
+            return f"ord {a} is page {keys[a - 1]}, the op was counted on {ex['key']}"
+        if ex.get("end_key") and keys[b - 1] != ex["end_key"]:
+            return f"ord {b} is page {keys[b - 1]}, the op was counted on {ex['end_key']}"
+        return None
+
+    @staticmethod
+    def _fingerprint(d, groups):
+        """Per-group fingerprint for the receipt (review M4): the page key at the group's
+        start, its first role, page count and chars. No content: enough for the mind (or
+        a reviewer) to see WHICH pages an op landed on."""
+        raw = d.messages
+        return [{"key": d.keys[s], "role": raw[s].get("role"), "pages": e - s,
+                 "chars": sum(page_chars(raw[i]) for i in range(s, e))} for (s, e) in groups[:FP_MAX]]
 
     def _binding(self, key):
         return self.state.setdefault("bindings", {}).setdefault(
