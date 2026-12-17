@@ -348,6 +348,23 @@ def is_closed(messages, s, e):
     return uses == results
 
 
+def pairs_adjacent(messages):
+    """Every tool_result answers a tool_use of the IMMEDIATELY preceding message (what
+    the API enforces). server._validate_tool_pairs only checks that the tool_use came
+    EARLIER, which a re-insertion between an ack's carried tool_use and its result
+    would pass; this is the check that catches it (card T14's control)."""
+    for i, m in enumerate(messages):
+        res = {b.get("tool_use_id") for b in _blocks(m) if b.get("type") == "tool_result"}
+        if not res:
+            continue
+        if i == 0:
+            return False
+        uses = {b.get("id") for b in _blocks(messages[i - 1]) if b.get("type") == "tool_use"}
+        if not res <= uses:
+            return False
+    return True
+
+
 def alternates(messages):
     return all(messages[i].get("role") != messages[i - 1].get("role") for i in range(1, len(messages)))
 
@@ -982,14 +999,185 @@ class Tags:
         """-> a WIRE-ONLY shallow copy with recognised history groups removed, or None
         (nothing to do, or the overlay refused). Never mutates a message; the raw
         list and `current_messages` are untouched (the curation key never sees this)."""
-        if not d.live or d.shape != "FULL" or not d.matches:
+        if not d.live or d.shape != "FULL":
             return None
+        wire = None
+        if d.matches:
+            try:
+                wire = self._resolve(d, current_messages, validate)
+            except Exception as e:
+                self._log("error", f"[TAGS] resolve failed: {type(e).__name__}: {e}")
+                self._row("error", f"tags: resolve failed: {type(e).__name__}", session=d.session)
+                wire = None
+        # Pins (§6.4, §3.6; T14): a pinned group curation evicted rides the wire again,
+        # the RAW group re-inserted verbatim after the ack. On top of the removal wire,
+        # else the un-overlaid list; a refused re-insertion leaves the removal wire.
         try:
-            return self._resolve(d, current_messages, validate)
+            pinned = self._reinsert_pins(d, wire if wire is not None else current_messages,
+                                         current_messages, validate)
         except Exception as e:
-            self._log("error", f"[TAGS] resolve failed: {type(e).__name__}: {e}")
-            self._row("error", f"tags: resolve failed: {type(e).__name__}", session=d.session)
+            self._log("error", f"[TAGS] pin re-insertion failed: {type(e).__name__}: {e}")
+            self._row("error", f"tags: pin re-insertion failed: {type(e).__name__}", session=d.session)
+            pinned = None
+        return pinned if pinned is not None else wire
+
+    @staticmethod
+    def _legal_at(wire, i):
+        """compressor's legal(i) on the wire: a user page with no tool_result whose
+        predecessor carries no tool_use (compressor.py _safe_cut)."""
+        return (0 < i < len(wire) and wire[i].get("role") == "user"
+                and not _has(wire[i], "tool_result") and not _has(wire[i - 1], "tool_use"))
+
+    def _reinsert_pins(self, d, base, current_messages, validate):
+        """-> a new wire with every pinned group that curation evicted placed back,
+        verbatim, at the first legal() index after the prefix (past the group that
+        closes any tool_use the ack carried), or None (nothing to do / refused).
+
+        The groups are the RAW pages of this very request, by identity: nothing is
+        composed, copied or rewritten (never synthesise). `current_messages` (the
+        curation key) is never touched; `base` is not mutated."""
+        with self.lock:
+            pins = {g: dict(p) for g, p in (self.state.get("pins") or {}).items()}
+        if not pins or not d.keys:
             return None
+        raw, n_raw, n_cur = d.messages, len(d.messages), len(current_messages)
+        shared = 0
+        while (shared < min(n_raw, n_cur)
+               and current_messages[n_cur - 1 - shared] is raw[n_raw - 1 - shared]):
+            shared += 1
+        evicted = n_raw - shared                  # raw[:evicted] is behind the prefix (not on the wire)
+        if evicted <= 0 or shared == 0:
+            return None                           # no prefix: pinned groups are resident in place
+        pos = {k: i for i, k in enumerate(d.keys)}
+        closed = {s: e for (s, e) in segment(raw)}
+        chosen, skipped = [], []
+        for gid, p in pins.items():
+            keys = p.get("keys") or []
+            s = pos.get(gid)
+            if s is None or [pos.get(k) for k in keys] != list(range(s, s + len(keys))):
+                continue                          # not in this request's history (another stream)
+            e = s + len(keys)
+            if e > evicted:
+                if s < evicted:
+                    skipped.append((gid, "straddles the cut: its head is behind the prefix, its tail resident"))
+                continue                          # resident: on the wire because Claude Code sent it
+            if closed.get(s) != e or not is_closed(raw, s, e):
+                skipped.append((gid, "no longer a closed group in this history"))
+                continue
+            chosen.append((s, e, gid))
+        for gid, why in skipped:
+            self._log("info", f"[TAGS] pin {gid} not re-inserted: {why}")
+        if not chosen:
+            return None
+        chosen.sort()
+        tail_ids = {id(m) for m in raw[evicted:]}
+        k0 = next((k for k, m in enumerate(base) if id(m) in tail_ids), None)
+        if k0 is None:
+            return None
+        at = next((i for i in range(max(k0, 1), len(base)) if self._legal_at(base, i)), None)
+        if at is None:
+            # Inside an unbroken tool run (the ack carried tool_use and no plain user turn
+            # has followed yet): there is no legal place, so the pin rides from the first
+            # request that has one. Logged, not alarmed: nothing is wrong.
+            self._log("info", f"[TAGS] {len(chosen)} pinned group(s) wait for a legal insertion point")
+            return None
+        insert = [raw[i] for (s, e, _g) in chosen for i in range(s, e)]
+        wire = list(base[:at]) + insert + list(base[at:])
+        why = None
+        uses = [b.get("id") for m in wire for b in _blocks(m) if b.get("type") == "tool_use"]
+        if len(validate(wire)) != len(wire) or not pairs_adjacent(wire):
+            why = "orphaned tool_result"
+        elif not alternates(wire):
+            why = "roles would not alternate"
+        elif wire[-1] is not current_messages[-1]:
+            why = "the final turn would change"
+        elif len(uses) != len(set(uses)):
+            why = "a tool_use id would appear twice"
+        if why:
+            self._alarm(f"tags: overlay refused: pin re-insertion: {why}", kind="tags-overlay",
+                        owner=d.owner, pins=len(chosen))
+            return None
+        self._note_reinserted(d, base, chosen, at, raw)
+        self._log("info", f"[TAGS] overlay: re-inserted {len(chosen)} pinned group(s) "
+                          f"({len(insert)} pages) after the ack at wire index {at} (wire-only)")
+        return wire
+
+    def _note_reinserted(self, d, base, chosen, at, raw):
+        """Once per pin per curated prefix: one `tag` row (landed after-ack) and, the
+        first time, the pointer where curation archived the group (bindings[key].pointer
+        resolves via bin/ferry-fetch to the same content)."""
+        try:
+            c0 = base[0].get("content") if base and isinstance(base[0], dict) else None
+            prefix_id = hashlib.sha256(json.dumps(c0, ensure_ascii=False, sort_keys=True)
+                                       .encode("utf-8")).hexdigest()[:16]
+            summary = c0 if isinstance(c0, str) else ""
+        except Exception:
+            prefix_id, summary = None, ""
+        with self.lock:
+            pins = self.state.get("pins") or {}
+            bindings = self.state.setdefault("bindings", {})
+            changed = False
+            for (s, e, gid) in chosen:
+                p = pins.get(gid)
+                if p is None or p.get("prefix_seen") == prefix_id:
+                    continue
+                p["prefix_seen"] = prefix_id
+                changed = True
+                if not p.get("pointer"):
+                    ptrs = self._find_pointers(summary, raw[s:e])
+                    if ptrs:
+                        for k, ptr in zip(p["keys"], ptrs):
+                            bindings.setdefault(k, {"tags": ["pinned"], "pointer": None, "tokens_est": None,
+                                                    "private": False, "pin_reason": None})["pointer"] = ptr
+                        f0, l0 = ptrs[0].split("#L")
+                        l1 = ptrs[-1].split("#L")[1]
+                        p["pointer"] = f"{f0}#L{l0}" + (f"-L{l1}" if l1 != l0 else "")
+                self.tag(d.session, op="pin-reinsert", owner=d.owner, applied_ts=d.ts,
+                         applied_at_ord=d.n, provenance="auto",
+                         outcome=f"applied pinned group={gid} pages={e - s} est={p.get('tokens_est')} "
+                                 f"landed=after-ack wire_index={at} pointer={p.get('pointer')}")
+            if changed:
+                self._dirty = True
+                self.persist(force=True)
+
+    def _find_pointers(self, summary, pages):
+        """-> ['archive_X.jsonl#Ln', ...] one per page, or None: the archive lines the
+        prefix's slugs point at whose {role, content} equal the pages, consecutively.
+        Read-only over the archive; bounded by the lines the prefix names."""
+        cands = []
+        for line in (summary or "").splitlines():
+            m = SLUG_PTR_RE.search(line)
+            if m:
+                first = int(m.group("first"))
+                last = int(m.group("last") or first)
+                cands.extend((m.group("file"), n) for n in range(first, last + 1))
+        if not cands or not pages:
+            return None
+        want = [json.dumps({"role": p.get("role"), "content": p.get("content")}, sort_keys=True,
+                           ensure_ascii=False) for p in pages]
+        cache = {}
+
+        def rec(fname, n):
+            if fname not in cache:
+                try:
+                    with open(os.path.join(self.archive_dir, fname), encoding="utf-8") as f:
+                        cache[fname] = f.read().splitlines()
+                except OSError:
+                    cache[fname] = []
+            lines = cache[fname]
+            if not 1 <= n <= len(lines):
+                return None
+            try:
+                r = json.loads(lines[n - 1])
+                return json.dumps({"role": r.get("role"), "content": r.get("content")}, sort_keys=True,
+                                  ensure_ascii=False)
+            except ValueError:
+                return None
+
+        for (fname, n) in cands:
+            if rec(fname, n) == want[0] and all(rec(fname, n + j) == want[j] for j in range(1, len(want))):
+                return [f"{fname}#L{n + j}" for j in range(len(want))]
+        return None
 
     def _resolve(self, d, current_messages, validate):
         by_kind = {}
@@ -1007,6 +1195,11 @@ class Tags:
                    if 0 <= m["start"] < m["end"] <= len(raw0)
                    and _text_only(raw0[m["start"]]) is not None
                    and is_closed(raw0, m["start"], m["end"])]
+        # Precedence (§3.5): `pinned` beats `discard`. A pinned group never leaves the wire.
+        pinned_keys = self._pinned_keys()
+        if pinned_keys:
+            removed = [m for m in removed
+                       if not any(k in pinned_keys for k in (d.keys or [])[m["start"]:m["end"]])]
         if not removed:
             return None
         # Map raw indices onto the wire list by IDENTITY from the end: after an
