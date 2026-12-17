@@ -479,8 +479,9 @@ try:
           "4 discard rows; the kind's example is c1 at L1-L2",
           STUB_GOT and STUB_GOT[-1] == RAW_N - 8
           and wait_until(lambda: (data_b / "tags.json").exists()
+                         and "doorbell-ring" in json.loads((data_b / "tags.json").read_text(encoding="utf-8")).get("kinds", {})
                          and len([r for r in rows_of(data_b) if r["event"] == "tag" and "op=discard" in r["note"]]) == 4)
-          and json.loads((data_b / "tags.json").read_text())["kinds"]["doorbell-ring"].get("example", "").endswith("#L1-L2"),
+          and json.loads((data_b / "tags.json").read_text(encoding="utf-8"))["kinds"]["doorbell-ring"].get("example", "").endswith("#L1-L2"),
           (STUB_GOT[-1:], (data_b / "tags.json").exists() and json.loads((data_b / "tags.json").read_text())["kinds"]))
     curated = wait_until(lambda: any(r["event"] == "archive_write" for r in rows_of(data_b)), timeout=60)
     check("T34b setup: the same request tripped curation (an `archive_write` row and a `plan` row landed in metrics.csv)",

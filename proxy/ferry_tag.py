@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""ferry_tag.py -- the mind's ONE way to issue a tag op (ferry-tags design v1 §3.7, §10).
+
+Run it from the Bash tool, as the mind's own user. It APPENDS one JSON line per op
+to $FERRY_DATA/tags.ops.jsonl (0600, O_APPEND, flock, fsync) and prints
+
+    queued <op_id>: applies at your next full-history request; ferry_tag.py status <op_id> to confirm
+
+THE CLI DECIDES NOTHING. A budget refusal, an unknown name or a --grep with no hit
+is the proxy's call when it consumes the spool at the next full-history request.
+The CLI never writes tags.json and never writes the receipts: the proxy is the
+only writer of both.
+
+    ferry_tag.py pin <selector> | unpin <selector>      a pin is a tag + a cap (§6.4)
+    ferry_tag.py add TAG <selector> | rm TAG <selector>
+    ferry_tag.py status <op_id> | receipts [N] | quota | ls | health
+      selector   := --ord A[-B] | --grep TEXT | --line N | --set NAME | --from-find R-ID
+      provenance := [--proposed-by NAME] [--agreed-with NAME] [--via cli|chat|hacs:<id>]
+      --data DIR overrides $FERRY_DATA (else ~/ferry-data, as the proxy resolves it)
+
+Exit codes, two tables because the transport is asynchronous (§10):
+  an op command   0 queued, 2 malformed (a selector the CLI can see is wrong:
+                  --seq, an open range `--ord 12-`, a set name with `/`), 4 spool unwritable
+  status <op_id>  0 applied, 1 still queued, 2 failed, 3 refused, 4 tag store unreadable
+                  (COULD-NOT-LOOK, never a silent 0)
+  the reads       0 read, 4 store unreadable
+
+Provenance is DECLARED, never verified: `--proposed-by lupo --via hacs:<id>` is what
+the mind says happened, recorded as `declared:` in the receipt.
+
+--ord counts pages of the history Ferry last recorded (tags.json `view`, the last
+full-history request): the op is stamped with that history's page count and the
+page keys at the range's ends, and the proxy fails it (failed:history-changed)
+rather than apply it to a history that no longer carries those pages there (a
+/compact rewrite, say). Every applied receipt lists the groups it landed on
+(`fp`: page key, role, pages, chars). --grep is resolved by content and needs no stamp.
+
+Stage 2a ships pin / unpin / add / rm. --line, --set and --from-find are queued and
+then failed by the proxy (`failed:unsupported-selector`) until the stages that
+supply them (the Observatory's line map, named sets, find). stdlib only.
+"""
+import json
+import os
+import re
+import secrets
+import stat
+import sys
+import time
+
+SCHEMA = "ferry-tags/1"                 # proxy/ferry_tags.SCHEMA (tests assert they agree)
+SPOOL_NAME = "tags.ops.jsonl"
+CONSUMING_SUFFIX = ".consuming"         # the proxy renames the spool to this while deciding it
+RECEIPTS_NAME = "tags.receipts.jsonl"
+SIDECAR_NAME = "tags.json"
+OP_VERBS = ("pin", "unpin", "add", "rm")
+READS = ("status", "receipts", "quota", "ls", "health")
+SELECTORS = {"--ord": "ord", "--grep": "grep", "--line": "line", "--set": "set", "--from-find": "from_find"}
+PROVENANCE = {"--proposed-by": "proposed_by", "--agreed-with": "agreed_with", "--via": "via"}
+ORD_RE = re.compile(r"^[1-9][0-9]*(-[1-9][0-9]*)?$")
+TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._@+-]{0,127}$")
+EXIT_QUEUED, EXIT_MALFORMED, EXIT_UNWRITABLE = 0, 2, 4
+ST_APPLIED, ST_QUEUED, ST_FAILED, ST_REFUSED, ST_UNREADABLE = 0, 1, 2, 3, 4
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
+
+def data_dir(argv):
+    if "--data" in argv:
+        i = argv.index("--data")
+        if i + 1 >= len(argv):
+            die(EXIT_MALFORMED, "--data needs a directory")
+        d = argv[i + 1]
+        del argv[i:i + 2]
+        return os.path.abspath(os.path.expanduser(d))
+    return os.environ.get("FERRY_DATA") or os.path.join(os.path.expanduser("~"), "ferry-data")
+
+
+def die(code, msg):
+    print(f"ferry_tag: {msg}", file=sys.stderr if code else sys.stdout)
+    sys.exit(code)
+
+
+# -- op commands ---------------------------------------------------------------------
+def parse_op(verb, args):
+    """-> the spool line (without op_id/ts), or exit 2. Visible malformations only."""
+    op = {"op": verb}
+    if verb in ("add", "rm"):
+        if not args or args[0].startswith("--"):
+            die(EXIT_MALFORMED, f"{verb} needs a TAG before the selector")
+        tag = args.pop(0)
+        if "/" in tag or not TAG_RE.match(tag):
+            die(EXIT_MALFORMED, f"malformed tag name {tag!r}")
+        op["tag"] = tag
+    sel = {}
+    while args:
+        a = args.pop(0)
+        if a in SELECTORS:
+            if not args:
+                die(EXIT_MALFORMED, f"{a} needs a value")
+            v = args.pop(0)
+            sel[SELECTORS[a]] = v
+        elif a in PROVENANCE:
+            if not args:
+                die(EXIT_MALFORMED, f"{a} needs a value")
+            v = args.pop(0)
+            # One token (review S4): no spaces, no '=', the tag alphabet. A value like
+            # "lupo agreed=verified:human:lupo" would forge a field in the receipt note.
+            if not TAG_RE.match(v):
+                die(EXIT_MALFORMED, f"malformed {a} {v!r} (one token of [A-Za-z0-9:._@+-]: no spaces, no '=')")
+            op[PROVENANCE[a]] = v
+        else:
+            die(EXIT_MALFORMED, f"malformed selector {a!r} (known: {', '.join(SELECTORS)})")
+    if len(sel) != 1:
+        die(EXIT_MALFORMED, f"exactly one selector is required, got {len(sel)}")
+    k, v = next(iter(sel.items()))
+    if k == "ord":
+        if not ORD_RE.match(v):
+            die(EXIT_MALFORMED, f"malformed --ord {v!r} (A or A-B, closed ranges only)")
+        a, _, b = v.partition("-")
+        if b and int(b) < int(a):
+            die(EXIT_MALFORMED, f"malformed --ord {v!r} (B < A)")
+    elif k == "line":
+        if not v.isdigit():
+            die(EXIT_MALFORMED, f"malformed --line {v!r}")
+    elif k == "set":
+        if "/" in v or not v:
+            die(EXIT_MALFORMED, f"malformed set name {v!r}")
+    elif k == "grep" and not v:
+        die(EXIT_MALFORMED, "--grep needs text")
+    op["selector"] = sel
+    via = op.get("via")
+    if via is not None and not (via in ("cli", "chat") or (via.startswith("hacs:") and len(via) > 5
+                                                             and TAG_RE.match(via))):
+        die(EXIT_MALFORMED, f"malformed --via {via!r} (cli | chat | hacs:<id>)")
+    return op
+
+
+def stamp_ord(ddir, op):
+    """An --ord op is stamped with the history it was counted in (review M4): the
+    proxy's recorded view (tags.json `view`: the last full-history request's page
+    keys) gives the page count and the page keys at the range's start and end. At
+    consume the proxy applies the op only if that history still carries those pages
+    at those positions; otherwise failed:history-changed, nothing applied. Exit 2
+    when there is no view yet or the range runs past it (visible here)."""
+    sel = op.get("selector") or {}
+    if "ord" not in sel or "expect" in op:
+        return op
+    v = read_store(ddir).get("view") or {}
+    keys = v.get("keys") if isinstance(v.get("keys"), list) else None
+    if not keys:
+        die(EXIT_MALFORMED, "--ord counts pages of a history Ferry has not recorded yet "
+                            "(no full-history request since this store was made); use --grep, or retry after one")
+    a, _, b = str(sel["ord"]).partition("-")
+    a, b = int(a), int(b or a)
+    if b > len(keys):
+        die(EXIT_MALFORMED, f"--ord {sel['ord']} runs past the last recorded history ({len(keys)} pages)")
+    op["expect"] = {"n": len(keys), "key": keys[a - 1], "end_key": keys[b - 1]}
+    return op
+
+
+def queue(ddir, op):
+    """Append one line to the spool: O_APPEND + flock + fsync, 0600. -> op_id."""
+    if not os.path.isdir(ddir):
+        die(EXIT_UNWRITABLE, f"spool unwritable: no data dir {ddir} (is Ferry installed for this mind?)")
+    op = stamp_ord(ddir, op)
+    op_id = f"op-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{secrets.token_hex(4)}"
+    line = dict(op_id=op_id, ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **op)
+    path = os.path.join(ddir, SPOOL_NAME)
+    fd = None
+    for _attempt in range(50):
+        try:
+            # Never through a symlink (review S2): a link would append to its target.
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        except OSError as e:
+            die(EXIT_UNWRITABLE, f"spool unwritable: {e}" + (" (a symlink: the spool must be a regular file)"
+                                                             if os.path.islink(path) else ""))
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            die(EXIT_UNWRITABLE, f"spool unwritable: {path} is not a regular file")
+        if fcntl is None:
+            break
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            # The proxy consumes by RENAMING the spool (review M2). If it renamed the
+            # file while this call waited for the lock, `fd` is the renamed file and a
+            # line written there could be removed unread: reopen the path instead.
+            st, cur = os.fstat(fd), os.stat(path)
+            if (st.st_dev, st.st_ino) == (cur.st_dev, cur.st_ino):
+                break
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            os.close(fd)
+            die(EXIT_UNWRITABLE, f"spool unwritable: {e}")
+        os.close(fd)
+        fd = None
+    if fd is None:
+        die(EXIT_UNWRITABLE, "spool unwritable: it kept being renamed under this call")
+    try:
+        os.write(fd, (json.dumps(line, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
+        os.fsync(fd)
+    except OSError as e:
+        die(EXIT_UNWRITABLE, f"spool unwritable: {e}")
+    finally:
+        if fcntl is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        os.close(fd)
+    return op_id
+
+
+# -- reads -----------------------------------------------------------------------------
+def read_store(ddir):
+    """-> the sidecar dict ({} when there is none yet), or exit 4 (COULD-NOT-LOOK)."""
+    p = os.path.join(ddir, SIDECAR_NAME)
+    if not os.path.exists(p):
+        return {}
+    try:
+        with open(p, encoding="utf-8") as f:
+            st = json.load(f)
+    except (OSError, ValueError) as e:
+        die(ST_UNREADABLE, f"COULD-NOT-LOOK: tag store unreadable ({type(e).__name__}: {e})")
+    if not isinstance(st, dict) or st.get("schema") != SCHEMA:
+        die(ST_UNREADABLE, f"COULD-NOT-LOOK: tag store schema {st.get('schema') if isinstance(st, dict) else '?'!r}, "
+                           f"expected {SCHEMA!r}")
+    return st
+
+
+def read_receipts(ddir):
+    p = os.path.join(ddir, RECEIPTS_NAME)
+    if not os.path.exists(p):
+        return []
+    out = []
+    try:
+        with open(p, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(r, dict):
+                    out.append(r)
+    except OSError as e:
+        die(ST_UNREADABLE, f"COULD-NOT-LOOK: receipts unreadable ({e})")
+    return out
+
+
+def spool_paths(ddir):
+    sp = os.path.join(ddir, SPOOL_NAME)
+    return [sp + CONSUMING_SUFFIX, sp]
+
+
+def status(ddir, op_id):
+    st = read_store(ddir)
+    rows = [r for r in read_receipts(ddir) if r.get("op_id") == op_id]
+    if not rows:                                   # the sidecar ring (if the file append failed)
+        rows = [r for r in st.get("receipts", []) if r.get("op_id") == op_id]
+    if rows:
+        r = rows[-1]
+        out = str(r.get("outcome", ""))
+        print(json.dumps(r, ensure_ascii=False))
+        if out == "applied":
+            sys.exit(ST_APPLIED)
+        if out.startswith("refused"):
+            sys.exit(ST_REFUSED)
+        if out.startswith("failed"):
+            sys.exit(ST_FAILED)
+        sys.exit(ST_QUEUED)                         # queued / pending-*: not decided yet
+    for sp in spool_paths(ddir):                    # the spool, and one being decided right now
+        try:
+            with open(sp, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        if json.loads(line).get("op_id") == op_id:
+                            print(f"queued {op_id}: pending: waiting for a full-history request")
+                            sys.exit(ST_QUEUED)
+                    except (ValueError, AttributeError):
+                        continue
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            die(ST_UNREADABLE, f"COULD-NOT-LOOK: spool unreadable ({e})")
+    die(ST_FAILED, f"failed: unknown op id {op_id!r} (no receipt, not in the spool)")
+
+
+def quota(ddir):
+    st = read_store(ddir)
+    q = st.get("quota") or {}
+    pinned = q.get("pinned_est", 0)
+    budget = q.get("pin_budget_tokens")
+    print(f"pinned {pinned:,} / cap {budget if budget is None else format(budget, ',')} (est); "
+          f"pins {len(st.get('pins') or {})}; set by: {q.get('set_by') or 'not yet written by the proxy'}")
+    sys.exit(0)
+
+
+def ls(ddir):
+    st = read_store(ddir)
+    for gid, p in sorted((st.get("pins") or {}).items(), key=lambda kv: kv[1].get("pinned_ts") or ""):
+        print(f"pinned  group={gid} pages={len(p.get('keys', []))} est={p.get('tokens_est')} "
+              f"pointer={p.get('pointer')} by={p.get('by')}")
+    for k, b in sorted((st.get("bindings") or {}).items()):
+        tags = [t for t in b.get("tags", []) if t != "pinned"]
+        if tags:
+            print(f"tagged  page={k} tags={','.join(tags)} pointer={b.get('pointer')}")
+    sys.exit(0)
+
+
+def health(ddir):
+    st = read_store(ddir)
+    queued = 0
+    for sp in spool_paths(ddir):
+        try:
+            with open(sp, encoding="utf-8") as f:
+                queued += sum(1 for ln in f if ln.strip())
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            die(ST_UNREADABLE, f"COULD-NOT-LOOK: spool unreadable ({e})")
+    print(json.dumps({"store": "absent" if not st else "readable", "schema": st.get("schema"),
+                      "written": st.get("written"), "pins": len(st.get("pins") or {}),
+                      "queued": queued, "applied_ops": len(st.get("applied_ops") or [])}))
+    sys.exit(0)
+
+
+def main(argv):
+    argv = list(argv)
+    ddir = data_dir(argv)
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    verb, args = argv[0], argv[1:]
+    if verb in OP_VERBS:
+        op = parse_op(verb, args)
+        op.setdefault("via", "cli")
+        op_id = queue(ddir, op)
+        print(f"queued {op_id}: applies at your next full-history request; ferry_tag.py status {op_id} to confirm")
+        return EXIT_QUEUED
+    if verb == "status":
+        if len(args) != 1:
+            die(EXIT_MALFORMED, "status needs exactly one op_id")
+        status(ddir, args[0])
+    if verb == "receipts":
+        n = int(args[0]) if args and args[0].isdigit() else 20
+        read_store(ddir)
+        for r in read_receipts(ddir)[-n:]:
+            print(json.dumps(r, ensure_ascii=False))
+        return 0
+    if verb == "quota":
+        quota(ddir)
+    if verb == "ls":
+        ls(ddir)
+    if verb == "health":
+        health(ddir)
+    die(EXIT_MALFORMED, f"unknown verb {verb!r} (ops: {', '.join(OP_VERBS)}; reads: {', '.join(READS)})")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

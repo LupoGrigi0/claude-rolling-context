@@ -47,6 +47,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import threading
 import time
 from collections import OrderedDict
@@ -86,6 +87,95 @@ UNRECOGNISED_TAIL = "doorbell-ring-unrecognised-tail"      # ONE spelling (§3.5
 UNSOURCED = "doorbell-ring-unsourced"
 CHASSIS_UNRECOGNISED = "chassis-kind-unrecognised"
 RING_TAIL_ALARM = "ring-tail-unrecognised"               # the RUNBOOK string (T29)
+
+# ---- stage 2a: the spool, receipts, pins (design §3.7, §5, §6.4, §10) ----------------------
+SPOOL_NAME = "tags.ops.jsonl"            # written by proxy/ferry_tag.py, consumed here under the lock
+RECEIPTS_NAME = "tags.receipts.jsonl"    # one line per op state change, appended here only
+APPLIED_OPS_MAX = 2000
+FP_MAX = 64                              # per-group fingerprints in one receipt (the rest counted)
+OP_VERBS = ("pin", "unpin", "add", "rm")  # 2a: reversible, lossless ops only (sets/yeet are stage 3)
+PIN_CAP_FRACTION = 0.25                  # the pin cap defaults to 25% of trigger (Lupo c)
+DEFAULT_CAPACITY_MARGIN = 20000
+STARVATION_ALARM = "pin_starvation"      # design §6.4: the alarm's name
+STARVATION_KIND = "pin-starvation"       # its kind (server.py keeps it until the condition clears)
+STARVATION_SUSPENDED = "pin-starvation-suspended"   # the same alarm while the kill switch is on (review S1)
+SPOOL_UNTRUSTED = "spool-untrusted"
+REJECTED_NAME = "tags.ops.rejected"      # spool lines that are not ops, kept verbatim (review S2)
+# Opening the spool never follows a symlink (a link to any same-uid 0600 file had its
+# target read and, in v1, truncated) and never blocks on a FIFO. 0 where unsupported.
+_O_SAFE = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+TAG_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._@+-]{0,127}$")
+# A curated prefix's slug pointer (curation._SLUG_PTR, the same pattern): one per archived
+# record, ranges after compaction. Used to find where curation archived a pinned group.
+SLUG_PTR_RE = re.compile(r"→\s*(?P<file>archive_[0-9]{8}\.jsonl)#L(?P<first>[0-9]+)(?:-L?(?P<last>[0-9]+))?\s*$")
+
+try:
+    import fcntl as _fcntl                 # POSIX: the spool is flocked by the CLI and by the consumer
+except ImportError:                        # Windows: no flock; the in-process lock still serialises
+    _fcntl = None
+
+
+def _flock(fd, on):
+    if _fcntl is None:
+        return
+    try:
+        _fcntl.flock(fd, _fcntl.LOCK_EX if on else _fcntl.LOCK_UN)
+    except OSError:
+        pass
+
+
+def frame_est(payload):
+    """system + tools, chars/4: the frame no curation can evict (floor_est, §6.4)."""
+    if not isinstance(payload, dict):
+        return 0
+    chars = 0
+    system = payload.get("system")
+    if isinstance(system, str):
+        chars += len(system)
+    elif isinstance(system, list):
+        for b in system:
+            chars += len(str(b.get("text", ""))) if isinstance(b, dict) else len(str(b))
+    for t in payload.get("tools") or []:
+        try:
+            chars += len(json.dumps(t, ensure_ascii=False))
+        except Exception:
+            pass
+    return chars // 4
+
+
+def _search_text(msg):
+    """What `--grep` searches in one page: text, tool_use input, tool_result text."""
+    out = []
+    for b in _blocks(msg):
+        t = b.get("type")
+        if t == "text" and isinstance(b.get("text"), str):
+            out.append(b["text"])
+        elif t == "tool_use":
+            try:
+                out.append(json.dumps(b.get("input"), ensure_ascii=False))
+            except Exception:
+                pass
+        elif t == "tool_result":
+            c = b.get("content")
+            if isinstance(c, str):
+                out.append(c)
+            elif isinstance(c, list):
+                out.extend(x.get("text", "") for x in c if isinstance(x, dict) and isinstance(x.get("text"), str))
+    return "\n".join(out)
+
+
+def _issues_ferry_tag(messages, s, e):
+    """A group in which the mind ran ferry_tag.py: never a --grep hit (the command and its
+    queued line quote the search text)."""
+    for i in range(s, e):
+        for b in _blocks(messages[i]):
+            if b.get("type") == "tool_use":
+                try:
+                    if "ferry_tag" in json.dumps(b.get("input"), ensure_ascii=False):
+                        return True
+                except Exception:
+                    pass
+    return False
 
 
 # Ring senders (card G2, Lupo 2026-12-17): a ring kind's fire records WHO the ring
@@ -263,6 +353,23 @@ def is_closed(messages, s, e):
             elif b.get("type") == "tool_result":
                 results.add(b.get("tool_use_id"))
     return uses == results
+
+
+def pairs_adjacent(messages):
+    """Every tool_result answers a tool_use of the IMMEDIATELY preceding message (what
+    the API enforces). server._validate_tool_pairs only checks that the tool_use came
+    EARLIER, which a re-insertion between an ack's carried tool_use and its result
+    would pass; this is the check that catches it (card T14's control)."""
+    for i, m in enumerate(messages):
+        res = {b.get("tool_use_id") for b in _blocks(m) if b.get("type") == "tool_result"}
+        if not res:
+            continue
+        if i == 0:
+            return False
+        uses = {b.get("id") for b in _blocks(messages[i - 1]) if b.get("type") == "tool_use"}
+        if not res <= uses:
+            return False
+    return True
 
 
 def alternates(messages):
@@ -502,7 +609,8 @@ class _NoMetrics:
 
 class Tags:
     def __init__(self, block, data_dir, *, log=None, metrics=None, tag_row=None, raise_alarm=None,
-                 is_turn_path=None, api_form=None, chassis=None, flush_seconds=None):
+                 is_turn_path=None, api_form=None, chassis=None, flush_seconds=None,
+                 trigger=None, target=None, clear_alarm=None, alarm_kind=None):
         self.block = dict(block or {})
         self.data_dir = data_dir
         self.path = os.path.join(data_dir, "tags.json")
@@ -527,6 +635,26 @@ class Tags:
         self._dirty = False
         self._last_flush = 0.0
         self._unrec_ts = []                               # ring-tail alarm window
+        # Stage 2a (§3.7, §6.4). The pin cap is the block's pin_budget_tokens, else
+        # 25% of trigger; ferry_config refuses a cap above that before we get here.
+        self.spool_path = os.path.join(data_dir, SPOOL_NAME)
+        self.receipts_path = os.path.join(data_dir, RECEIPTS_NAME)
+        self.trigger, self.target = trigger, target
+        if isinstance(self.block.get("pin_budget_tokens"), int):
+            self.pin_budget, self.pin_set_by = self.block["pin_budget_tokens"], "preferences.json ferry.tags"
+        elif trigger:
+            self.pin_budget = int(trigger * PIN_CAP_FRACTION)
+            self.pin_set_by = f"default: 25% of trigger {trigger}"
+        else:
+            self.pin_budget, self.pin_set_by = None, "unknown: no trigger (every pin is refused)"
+        self.margin = self.block.get("capacity_margin_tokens", DEFAULT_CAPACITY_MARGIN)
+        self._clear_alarm = clear_alarm or (lambda: None)
+        self._alarm_kind = alarm_kind or (lambda: None)
+        self._terminal = None                             # op ids with a refused/failed receipt (lazy)
+        self._starve_at = 0.0
+        self._starve_detail = {}
+        self._receipts_alarm_at = 0.0
+        self._untrusted_at = 0.0
         self.state = self._load()
 
     # -- logging / rows --------------------------------------------------------
@@ -565,7 +693,7 @@ class Tags:
         return {"schema": SCHEMA, "written": None, "config_hash": config_hash,
                 "ledger": {}, "elements": {}, "bindings": {}, "sets": {}, "kinds": {},
                 "proposals": {}, "receipts": [], "applied_ops": [], "open_minimal": {},
-                "quota": {}, "stale": {}, "next_receipt": 1}
+                "quota": {}, "stale": {}, "next_receipt": 1, "pins": {}}
 
     def _load(self):
         if not os.path.exists(self.path):
@@ -688,11 +816,26 @@ class Tags:
         with self.lock:
             owners = len(self.state.get("ledger", {}))
             kinds = {k: v.get("count", 0) for k, v in self.state.get("kinds", {}).items()}
+            pinned = self._pinned_est()
+            n_pins = len(self.state.get("pins") or {})
         detail = {name: {"wrapped": r.wrapped, "source_prefix": r.source_prefix, "reply_tools": r.reply_tools,
                          "tail_version": r.tail_version, "policy": r.policy}
                   for name, r in self.rules.items()}
         return {"state": st, "switch_path": self.kill_switch, "sidecar": self.path,
-                "rules": list(self.rules), "rule_detail": detail, "owners": owners, "kinds": kinds}
+                "rules": list(self.rules), "rule_detail": detail, "owners": owners, "kinds": kinds,
+                "pinned_est": pinned, "pin_budget": self.pin_budget, "target": self.target,
+                "set_by": self.pin_set_by, "pins": n_pins, "spool": self.spool_path,
+                "spool_trust": self.spool_trust()}
+
+    @staticmethod
+    def spool_trust():
+        """What the spool trust check (§3.7) can enforce HERE (review M3). On POSIX the
+        spool is ignored whole unless it is owned by the proxy's uid with mode 0600. On
+        Windows there are no uid/mode bits to read: `_untrusted` cannot refuse anything,
+        and /health says so rather than implying a check that does not run."""
+        if os.name == "nt":
+            return "unenforced: Windows has no uid/mode bits; the data dir's ACL is the only boundary"
+        return "enforced: owner uid + mode 0600"
 
     # -- owner -----------------------------------------------------------------
     @staticmethod
@@ -876,14 +1019,185 @@ class Tags:
         """-> a WIRE-ONLY shallow copy with recognised history groups removed, or None
         (nothing to do, or the overlay refused). Never mutates a message; the raw
         list and `current_messages` are untouched (the curation key never sees this)."""
-        if not d.live or d.shape != "FULL" or not d.matches:
+        if not d.live or d.shape != "FULL":
             return None
+        wire = None
+        if d.matches:
+            try:
+                wire = self._resolve(d, current_messages, validate)
+            except Exception as e:
+                self._log("error", f"[TAGS] resolve failed: {type(e).__name__}: {e}")
+                self._row("error", f"tags: resolve failed: {type(e).__name__}", session=d.session)
+                wire = None
+        # Pins (§6.4, §3.6; T14): a pinned group curation evicted rides the wire again,
+        # the RAW group re-inserted verbatim after the ack. On top of the removal wire,
+        # else the un-overlaid list; a refused re-insertion leaves the removal wire.
         try:
-            return self._resolve(d, current_messages, validate)
+            pinned = self._reinsert_pins(d, wire if wire is not None else current_messages,
+                                         current_messages, validate)
         except Exception as e:
-            self._log("error", f"[TAGS] resolve failed: {type(e).__name__}: {e}")
-            self._row("error", f"tags: resolve failed: {type(e).__name__}", session=d.session)
+            self._log("error", f"[TAGS] pin re-insertion failed: {type(e).__name__}: {e}")
+            self._row("error", f"tags: pin re-insertion failed: {type(e).__name__}", session=d.session)
+            pinned = None
+        return pinned if pinned is not None else wire
+
+    @staticmethod
+    def _legal_at(wire, i):
+        """compressor's legal(i) on the wire: a user page with no tool_result whose
+        predecessor carries no tool_use (compressor.py _safe_cut)."""
+        return (0 < i < len(wire) and wire[i].get("role") == "user"
+                and not _has(wire[i], "tool_result") and not _has(wire[i - 1], "tool_use"))
+
+    def _reinsert_pins(self, d, base, current_messages, validate):
+        """-> a new wire with every pinned group that curation evicted placed back,
+        verbatim, at the first legal() index after the prefix (past the group that
+        closes any tool_use the ack carried), or None (nothing to do / refused).
+
+        The groups are the RAW pages of this very request, by identity: nothing is
+        composed, copied or rewritten (never synthesise). `current_messages` (the
+        curation key) is never touched; `base` is not mutated."""
+        with self.lock:
+            pins = {g: dict(p) for g, p in (self.state.get("pins") or {}).items()}
+        if not pins or not d.keys:
             return None
+        raw, n_raw, n_cur = d.messages, len(d.messages), len(current_messages)
+        shared = 0
+        while (shared < min(n_raw, n_cur)
+               and current_messages[n_cur - 1 - shared] is raw[n_raw - 1 - shared]):
+            shared += 1
+        evicted = n_raw - shared                  # raw[:evicted] is behind the prefix (not on the wire)
+        if evicted <= 0 or shared == 0:
+            return None                           # no prefix: pinned groups are resident in place
+        pos = {k: i for i, k in enumerate(d.keys)}
+        closed = {s: e for (s, e) in segment(raw)}
+        chosen, skipped = [], []
+        for gid, p in pins.items():
+            keys = p.get("keys") or []
+            s = pos.get(gid)
+            if s is None or [pos.get(k) for k in keys] != list(range(s, s + len(keys))):
+                continue                          # not in this request's history (another stream)
+            e = s + len(keys)
+            if e > evicted:
+                if s < evicted:
+                    skipped.append((gid, "straddles the cut: its head is behind the prefix, its tail resident"))
+                continue                          # resident: on the wire because Claude Code sent it
+            if closed.get(s) != e or not is_closed(raw, s, e):
+                skipped.append((gid, "no longer a closed group in this history"))
+                continue
+            chosen.append((s, e, gid))
+        for gid, why in skipped:
+            self._log("info", f"[TAGS] pin {gid} not re-inserted: {why}")
+        if not chosen:
+            return None
+        chosen.sort()
+        tail_ids = {id(m) for m in raw[evicted:]}
+        k0 = next((k for k, m in enumerate(base) if id(m) in tail_ids), None)
+        if k0 is None:
+            return None
+        at = next((i for i in range(max(k0, 1), len(base)) if self._legal_at(base, i)), None)
+        if at is None:
+            # Inside an unbroken tool run (the ack carried tool_use and no plain user turn
+            # has followed yet): there is no legal place, so the pin rides from the first
+            # request that has one. Logged, not alarmed: nothing is wrong.
+            self._log("info", f"[TAGS] {len(chosen)} pinned group(s) wait for a legal insertion point")
+            return None
+        insert = [raw[i] for (s, e, _g) in chosen for i in range(s, e)]
+        wire = list(base[:at]) + insert + list(base[at:])
+        why = None
+        uses = [b.get("id") for m in wire for b in _blocks(m) if b.get("type") == "tool_use"]
+        if len(validate(wire)) != len(wire) or not pairs_adjacent(wire):
+            why = "orphaned tool_result"
+        elif not alternates(wire):
+            why = "roles would not alternate"
+        elif wire[-1] is not current_messages[-1]:
+            why = "the final turn would change"
+        elif len(uses) != len(set(uses)):
+            why = "a tool_use id would appear twice"
+        if why:
+            self._alarm(f"tags: overlay refused: pin re-insertion: {why}", kind="tags-overlay",
+                        owner=d.owner, pins=len(chosen))
+            return None
+        self._note_reinserted(d, base, chosen, at, raw)
+        self._log("info", f"[TAGS] overlay: re-inserted {len(chosen)} pinned group(s) "
+                          f"({len(insert)} pages) after the ack at wire index {at} (wire-only)")
+        return wire
+
+    def _note_reinserted(self, d, base, chosen, at, raw):
+        """Once per pin per curated prefix: one `tag` row (landed after-ack) and, the
+        first time, the pointer where curation archived the group (bindings[key].pointer
+        resolves via bin/ferry-fetch to the same content)."""
+        try:
+            c0 = base[0].get("content") if base and isinstance(base[0], dict) else None
+            prefix_id = hashlib.sha256(json.dumps(c0, ensure_ascii=False, sort_keys=True)
+                                       .encode("utf-8")).hexdigest()[:16]
+            summary = c0 if isinstance(c0, str) else ""
+        except Exception:
+            prefix_id, summary = None, ""
+        with self.lock:
+            pins = self.state.get("pins") or {}
+            bindings = self.state.setdefault("bindings", {})
+            changed = False
+            for (s, e, gid) in chosen:
+                p = pins.get(gid)
+                if p is None or p.get("prefix_seen") == prefix_id:
+                    continue
+                p["prefix_seen"] = prefix_id
+                changed = True
+                if not p.get("pointer"):
+                    ptrs = self._find_pointers(summary, raw[s:e])
+                    if ptrs:
+                        for k, ptr in zip(p["keys"], ptrs):
+                            bindings.setdefault(k, {"tags": ["pinned"], "pointer": None, "tokens_est": None,
+                                                    "private": False, "pin_reason": None})["pointer"] = ptr
+                        f0, l0 = ptrs[0].split("#L")
+                        l1 = ptrs[-1].split("#L")[1]
+                        p["pointer"] = f"{f0}#L{l0}" + (f"-L{l1}" if l1 != l0 else "")
+                self.tag(d.session, op="pin-reinsert", owner=d.owner, applied_ts=d.ts,
+                         applied_at_ord=d.n, provenance="auto",
+                         outcome=f"applied pinned group={gid} pages={e - s} est={p.get('tokens_est')} "
+                                 f"landed=after-ack wire_index={at} pointer={p.get('pointer')}")
+            if changed:
+                self._dirty = True
+                self.persist(force=True)
+
+    def _find_pointers(self, summary, pages):
+        """-> ['archive_X.jsonl#Ln', ...] one per page, or None: the archive lines the
+        prefix's slugs point at whose {role, content} equal the pages, consecutively.
+        Read-only over the archive; bounded by the lines the prefix names."""
+        cands = []
+        for line in (summary or "").splitlines():
+            m = SLUG_PTR_RE.search(line)
+            if m:
+                first = int(m.group("first"))
+                last = int(m.group("last") or first)
+                cands.extend((m.group("file"), n) for n in range(first, last + 1))
+        if not cands or not pages:
+            return None
+        want = [json.dumps({"role": p.get("role"), "content": p.get("content")}, sort_keys=True,
+                           ensure_ascii=False) for p in pages]
+        cache = {}
+
+        def rec(fname, n):
+            if fname not in cache:
+                try:
+                    with open(os.path.join(self.archive_dir, fname), encoding="utf-8") as f:
+                        cache[fname] = f.read().splitlines()
+                except OSError:
+                    cache[fname] = []
+            lines = cache[fname]
+            if not 1 <= n <= len(lines):
+                return None
+            try:
+                r = json.loads(lines[n - 1])
+                return json.dumps({"role": r.get("role"), "content": r.get("content")}, sort_keys=True,
+                                  ensure_ascii=False)
+            except ValueError:
+                return None
+
+        for (fname, n) in cands:
+            if rec(fname, n) == want[0] and all(rec(fname, n + j) == want[j] for j in range(1, len(want))):
+                return [f"{fname}#L{n + j}" for j in range(len(want))]
+        return None
 
     def _resolve(self, d, current_messages, validate):
         by_kind = {}
@@ -901,6 +1215,11 @@ class Tags:
                    if 0 <= m["start"] < m["end"] <= len(raw0)
                    and _text_only(raw0[m["start"]]) is not None
                    and is_closed(raw0, m["start"], m["end"])]
+        # Precedence (§3.5): `pinned` beats `discard`. A pinned group never leaves the wire.
+        pinned_keys = self._pinned_keys()
+        if pinned_keys:
+            removed = [m for m in removed
+                       if not any(k in pinned_keys for k in (d.keys or [])[m["start"]:m["end"]])]
         if not removed:
             return None
         # Map raw indices onto the wire list by IDENTITY from the end: after an
@@ -1087,3 +1406,641 @@ class Tags:
             self.tag(d.session, op="kept", owner=d.owner, applied_ts=d.ts,
                      outcome=f"kept: {kind} found something ({why}) key={key}", provenance=f"rule:{kind}")
         return changed
+
+    # -- H1b: the spool (design §3.7, §4; card T22) ---------------------------------
+    def consume(self, d, payload=None):
+        """The locked WRITE step beside H1, after `disabled` is known: rename the spool
+        to `.consuming`, apply each op_id once, persist the sidecar, append the receipts,
+        THEN remove `.consuming`, all under the sidecar lock (and, on POSIX, the spool's
+        flock). A CLI append after the rename goes into a new spool (review M2).
+        Never inside classify().
+
+        Only a live FULL request of a main owner (no agent id) consumes: a probe, a
+        SHORT request or a subagent's stream leaves every op queued for main's next
+        full-history request (§3.7's guard; there is no --owner in 2a). Under the kill
+        switch or `disabled` the decision is null and this is never called: the spool
+        is not read (T30). Never raises; -> the number of ops decided, or None."""
+        if d is None or not d.live or d.shape != "FULL" or d.agent:
+            return None
+        try:
+            out = self._consume(d, payload)
+        except Exception as e:
+            self._log("error", f"[TAGS] spool consume failed: {type(e).__name__}: {e}")
+            self._row("error", f"tags: spool consume failed: {type(e).__name__}", session=d.session)
+            out = None
+        self._note_view(d)
+        self.check_starvation(payload, "pin time (consume step)")
+        return out
+
+    def _note_view(self, d):
+        """The VIEW (review M4): the page keys of the last live FULL main request, the
+        history `--ord` counts in. The CLI reads it at queue time and stamps an --ord op
+        with the history count and the page keys at its start and end; the consume step
+        refuses to apply the op to a history that no longer carries those pages
+        (failed:history-changed). Persisted when it changes, so the CLI reads the
+        history the mind was just shown, not one up to flush_seconds old. Never raises."""
+        try:
+            with self.lock:
+                v = self.state.get("view") or {}
+                if v.get("n") == d.n and v.get("keys") == d.keys:
+                    return
+                self.state["view"] = {"owner": d.owner, "n": d.n, "keys": list(d.keys or []), "ts": d.ts}
+                self._dirty = True
+                self.persist(force=True)
+        except Exception as e:
+            self._log("error", f"[TAGS] view not recorded: {type(e).__name__}: {e}")
+
+    def _untrusted(self, st):
+        """-> why the spool must not be read, or None. Not a regular file (a symlink, a
+        FIFO, a directory: review S2), wrong owner or any group/other bit: the spool is
+        ignored WHOLE (never partially read) and alarmed (§3.7)."""
+        if not stat.S_ISREG(st.st_mode):
+            return f"not a regular file (mode {oct(stat.S_IFMT(st.st_mode))})"
+        if os.name == "nt":
+            return None
+        getuid = getattr(os, "getuid", None)
+        if getuid is not None and st.st_uid != getuid():
+            return f"owner uid {st.st_uid} is not this proxy's uid {getuid()}"
+        if st.st_mode & 0o077:
+            return f"mode {oct(st.st_mode & 0o777)} is not 0600"
+        return None
+
+    def _load_terminal(self):
+        """op ids whose receipt is terminal and left no trace in the sidecar (refused,
+        failed): a replayed spool line for one of them is a no-op, like applied_ops."""
+        out = set()
+        try:
+            with open(self.receipts_path, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(r, dict) and str(r.get("outcome", "")).startswith(("refused", "failed")):
+                        out.add(r.get("op_id"))
+        except OSError:
+            pass
+        return out
+
+    def _untrusted_alarm(self, why, path):
+        if time.monotonic() - self._untrusted_at >= self.alarm_rearm or not self._untrusted_at:
+            self._alarm(SPOOL_UNTRUSTED, kind="tags-spool", spool=path, reason=why,
+                        step="the spool is ignored whole: chmod 600 it as the mind's user, or remove it")
+            self._untrusted_at = time.monotonic()
+
+    def _consume(self, d, payload):
+        """Consume by RENAME (review M2). Under the sidecar lock the spool is renamed to
+        `tags.ops.jsonl.consuming` and only that file is read and decided; a CLI append
+        after the rename creates a NEW spool, consumed at the next request. v1 read the
+        spool and then `ftruncate`d it: on Windows there is no flock, and a CLI append
+        that landed between the consumer's last read and the truncate was cut away (no
+        receipt, not in the spool: status 2, unknown op). On POSIX the flock is kept:
+        the consumer takes it on the spool before renaming, so a CLI mid-append finishes
+        first, and the CLI re-checks after its own flock that the path is still the
+        file it opened (else it reopens: the rename happened while it waited).
+
+        Durability order unchanged: persist the sidecar and append the receipts FIRST,
+        then remove `.consuming`. A kill before the removal leaves `.consuming`; the next
+        consume decides it first (applied_ops / the terminal receipts make each a no-op)."""
+        consuming = self.spool_path + ".consuming"
+        with self.lock:
+            if os.path.lexists(consuming):                # a previous consume did not finish
+                return self._consume_path(d, payload, consuming)
+            if not os.path.lexists(self.spool_path):
+                return 0
+            if _fcntl is not None:
+                try:
+                    fd = os.open(self.spool_path, os.O_RDWR | _O_SAFE)
+                except OSError as e:
+                    if os.path.islink(self.spool_path):   # O_NOFOLLOW refused a symlink (ELOOP)
+                        self._untrusted_alarm("a symlink, not a regular file", self.spool_path)
+                    else:
+                        self._log("error", f"[TAGS] spool not openable: {e}")
+                    return None
+                try:
+                    why = self._untrusted(os.fstat(fd))
+                    if why:
+                        self._untrusted_alarm(why, self.spool_path)
+                        return None
+                    _flock(fd, True)                      # a CLI mid-append finishes first
+                    os.replace(self.spool_path, consuming)
+                    return self._consume_fd(d, payload, fd, consuming)
+                finally:
+                    _flock(fd, False)
+                    os.close(fd)
+            try:                                          # no flock (Windows): the rename IS the cut
+                why = self._untrusted(os.lstat(self.spool_path))
+                if why:
+                    self._untrusted_alarm(why, self.spool_path)
+                    return None
+                os.replace(self.spool_path, consuming)
+            except OSError as e:
+                # Windows refuses to rename a file another process holds open (a CLI
+                # mid-append): nothing was read, the ops stay queued for the next request.
+                self._log("info", f"[TAGS] spool busy, left queued: {e}")
+                return None
+            return self._consume_path(d, payload, consuming)
+
+    def _consume_path(self, d, payload, path):
+        try:
+            fd = os.open(path, os.O_RDONLY | _O_SAFE)
+        except OSError as e:
+            if os.path.islink(path):
+                self._untrusted_alarm("a symlink, not a regular file", path)
+            else:
+                self._log("error", f"[TAGS] spool not openable: {e}")
+            return None
+        try:
+            why = self._untrusted(os.fstat(fd))
+            if why:
+                self._untrusted_alarm(why, path)
+                return None
+            return self._consume_fd(d, payload, fd, path)
+        finally:
+            os.close(fd)
+
+    def _consume_fd(self, d, payload, fd, consuming):
+        """Read the renamed spool from `fd`, decide each op once, persist, receipts,
+        THEN remove `consuming`. Caller holds the lock."""
+        chunks = []
+        while True:
+            b = os.read(fd, 65536)
+            if not b:
+                break
+            chunks.append(b)
+        data = b"".join(chunks)
+        if not data.strip():
+            os.unlink(consuming)
+            return 0
+        ops, rejected = [], []
+        for ln in data.split(b"\n"):
+            if not ln.strip():
+                continue
+            try:
+                op = json.loads(ln.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                op = None
+            if not isinstance(op, dict) or not isinstance(op.get("op_id"), str):
+                rejected.append(ln)
+                continue
+            ops.append(op)
+        # Lines that are not ops are MOVED to tags.ops.rejected (0600, verbatim), never
+        # cut away with the spool (review S2): before any op is applied, so a failure
+        # here leaves `.consuming` whole and nothing decided.
+        if rejected and not self._reject_lines(rejected, d):
+            return None
+        if self._terminal is None:
+            self._terminal = self._load_terminal()
+        snapshot = json.dumps(self.state)
+        applied_ops = self.state.setdefault("applied_ops", [])
+        done = set(applied_ops)
+        results, changed = [], False
+        for op in ops:
+            oid = op["op_id"]
+            if oid in done or oid in self._terminal:
+                continue                                  # a replayed line: a no-op (§3.7 order)
+            done.add(oid)
+            r = self._apply_op(d, op, payload)
+            results.append(r)
+            if r["outcome"] == "applied":
+                applied_ops.append(oid)
+                self._receipt(**{k: v for k, v in r.items() if k not in ("id", "ts")})
+                r["id"] = self.state["receipts"][-1]["id"]
+                changed = True
+        del applied_ops[:-APPLIED_OPS_MAX]
+        # A refusal or a failure writes NOTHING to tags.json (refused before any
+        # write, §6.4): its record is the receipts line and the tag row.
+        if changed:
+            self._quota()
+            if not self.persist(force=True):
+                self.state = json.loads(snapshot)         # nothing applied; `.consuming` stays
+                return None
+        written = self._append_receipts(results)
+        for r in results:
+            if r["outcome"] != "applied" and not written:
+                continue                                  # not decided for the record: re-decided next time
+            if r["outcome"] != "applied":
+                self._terminal.add(r["op_id"])
+            self.tag(d.session, op=r["op"], op_id=r["op_id"], owner=d.owner,
+                     applied_ts=r.get("applied_ts"), applied_at_ord=r.get("applied_at_ord"),
+                     outcome=self._outcome_note(r), provenance=r["provenance"])
+        if not written:
+            # Review S3: a refusal or a failure lives ONLY in the receipts file (it writes
+            # nothing to tags.json). With that file unwritable, removing the spool would
+            # lose the decision: `status` answered 2 (unknown op) for a refused pin. So the
+            # ops stay (`.consuming`, read by `status` as queued: exit 1) and are decided
+            # again at the next request; the applied ones are no-ops then (applied_ops)
+            # and their receipts are in the sidecar's ring, which `status` also reads.
+            return None
+        os.unlink(consuming)                              # ONLY after persist + receipts
+        if results:
+            self._log("info", f"[TAGS] spool: {len(results)} op(s) decided: "
+                              + ", ".join(f"{r['op_id']}={r['outcome']}" for r in results))
+        return len(results)
+
+    def _reject_lines(self, lines, d):
+        """Append unparseable spool lines to tags.ops.rejected (0600, O_APPEND, never
+        through a symlink, fsync). -> True when they are durable. Caller holds the lock."""
+        path = os.path.join(self.data_dir, REJECTED_NAME)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise OSError(f"{path} is not a regular file")
+                os.write(fd, b"".join(ln + b"\n" for ln in lines))
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError as e:
+            self._log("error", f"[TAGS] rejected spool lines not written: {e}")
+            self._alarm("tags: rejected spool lines not written", kind="tags-spool", reason=str(e),
+                        step="the spool stays as it is (tags.ops.jsonl.consuming); fix the data dir")
+            return False
+        self._log("error", f"[TAGS] spool: {len(lines)} line(s) that are not ops moved to {path}")
+        self._row("error", f"tags: {len(lines)} spool line(s) are not ops; moved to {REJECTED_NAME}",
+                  session=d.session)
+        return True
+
+    @staticmethod
+    def _outcome_note(r):
+        bits = [r["outcome"]]
+        for k in ("tag", "target", "groups", "n", "tokens_est", "pinned_est", "pin_budget", "by", "agreed", "via", "why"):
+            v = r.get(k)
+            if v is not None and v != []:
+                bits.append(f"{k}={v}")
+        return " ".join(str(b) for b in bits)
+
+    def _append_receipts(self, results):
+        """tags.receipts.jsonl: 0600, append, fsync. Never raises (a failure is logged
+        and alarmed; the applied ones are also in the sidecar's receipt ring)."""
+        if not results:
+            return True
+        try:
+            fd = os.open(self.receipts_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            try:
+                os.write(fd, b"".join((json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+                                      for r in results))
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            return True
+        except OSError as e:
+            self._log("error", f"[TAGS] receipts not written: {e}")
+            if time.monotonic() - self._receipts_alarm_at >= self.alarm_rearm or not self._receipts_alarm_at:
+                self._alarm("tags: receipts not written", kind="tags-receipts", reason=str(e),
+                            step="the ops stay queued and are decided again at each request until "
+                                 "tags.receipts.jsonl is writable")
+                self._receipts_alarm_at = time.monotonic()
+            return False
+
+    # -- ops ------------------------------------------------------------------------
+    @staticmethod
+    def _target_str(sel):
+        """The receipt's target, never the --grep text itself (no content: §5)."""
+        sel = sel or {}
+        if "ord" in sel:
+            return f"ords:{sel['ord']}"
+        if "grep" in sel:
+            return f"grep:{len(str(sel['grep']))} chars"
+        for k in ("line", "set", "from_find"):
+            if k in sel:
+                return f"{k}:{sel[k]}"
+        return "none"
+
+    def _select(self, d, sel):
+        """-> (indices into the raw history, None) or (None, why). Resolved by the proxy
+        against the RAW history of the consuming request (§3.7). --ord is the 1-based
+        position in that history (2a has no element table; see the stage notes)."""
+        raw = d.messages or []
+        n = len(raw)
+        if not isinstance(sel, dict) or len(sel) != 1:
+            return None, "malformed-selector"
+        if "ord" in sel:
+            m = re.fullmatch(r"([1-9][0-9]*)(?:-([1-9][0-9]*))?", str(sel["ord"]))
+            if not m:
+                return None, "malformed-selector"
+            a = int(m.group(1))
+            b = int(m.group(2) or a)
+            if b < a:
+                return None, "malformed-selector"
+            if b > n:
+                return None, f"no-such-ord (this history has {n} pages)"
+            return list(range(a - 1, b)), None
+        if "grep" in sel:
+            text = sel["grep"]
+            if not isinstance(text, str) or not text:
+                return None, "malformed-selector"
+            groups = segment(raw)
+            skip = set()
+            if groups:
+                skip.update(range(groups[-1][0], groups[-1][1]))        # the trailing group: the event
+                for (s, e) in groups:
+                    if _issues_ferry_tag(raw, s, e):
+                        skip.update(range(s, e))
+            hits = [i for i in range(n) if i not in skip and text in _search_text(raw[i])]
+            return (hits, None) if hits else (None, "no-match")
+        for k in ("line", "set", "from_find"):
+            if k in sel:
+                return None, f"unsupported-selector:{k}"
+        return None, "malformed-selector"
+
+    @staticmethod
+    def _whole_groups(raw, idxs):
+        """The CLOSED history groups holding `idxs` (the unit is the group: §6.4)."""
+        groups = segment(raw)
+        if not groups:
+            return None, "no-group"
+        hit = [(s, e) for (s, e) in groups[:-1] if any(s <= i < e for i in idxs)]
+        if not hit:
+            if any(i >= groups[-1][0] for i in idxs):
+                return None, "open-group (the trailing group closes first)"
+            return None, "no-group"
+        for (s, e) in hit:
+            if not is_closed(raw, s, e):
+                return None, f"not-closed-group:{s + 1}-{e}"
+        return hit, None
+
+    def _apply_op(self, d, op, payload):
+        """Decide ONE op. Caller holds the lock. -> a receipt dict. Provenance is
+        DECLARED, never verified (§5, T38): who the CLI was told proposed / agreed."""
+        oid, verb = op.get("op_id"), op.get("op")
+        who = op.get("proposed_by") or None
+        via = op.get("via") or "cli"
+        agreed_with = op.get("agreed_with") or None
+        # Provenance is one TOKEN per field (review S4): `--proposed-by "lupo
+        # agreed=verified:human:lupo"` wrote a forged `verified:` field into the receipt
+        # note and the tag row. A value with a space, an '=' or anything outside the tag
+        # alphabet is refused whole, before any field built from it is recorded.
+        bad = [k for k, v in (("proposed_by", who), ("agreed_with", agreed_with), ("via", via))
+               if v is not None and not (isinstance(v, str) and TAG_NAME_RE.match(v))]
+        if bad:
+            return {"ts": _now(), "op_id": oid, "op": verb if isinstance(verb, str) else None,
+                    "by": "declared:mind", "agreed": None, "via": None, "provenance": "declared:invalid",
+                    "owner": d.owner, "target": self._target_str(op.get("selector")),
+                    "outcome": f"failed:bad-provenance ({', '.join(bad)}: one token of [A-Za-z0-9:._@+-], "
+                               f"no spaces, no '=')"}
+        r = {"ts": _now(), "op_id": oid, "op": verb, "tag": op.get("tag"),
+             "by": f"declared:human:{who}" if who and who != "mind" else "declared:mind",
+             "agreed": f"declared:{via}:{agreed_with}" if agreed_with else None, "via": via,
+             "provenance": f"declared:{via}:{who or 'mind'}", "owner": d.owner,
+             "target": self._target_str(op.get("selector"))}
+        if verb not in OP_VERBS:
+            r["outcome"] = f"failed:unknown-op ({verb!r}; this stage knows {', '.join(OP_VERBS)})"
+            return r
+        tag = op.get("tag")
+        if verb in ("add", "rm"):
+            if not isinstance(tag, str) or not TAG_NAME_RE.match(tag):
+                r["outcome"] = "failed:bad-tag-name"
+                return r
+            if tag == "pinned":                            # a pin is a tag + a cap: one code path
+                verb = "pin" if verb == "add" else "unpin"
+            elif tag == "private":
+                r["outcome"] = "failed:private-not-in-this-stage (stage 2b)"
+                return r
+        why = self._history_changed(d, op)
+        if why:
+            r["outcome"] = f"failed:history-changed ({why})"
+            return r
+        idxs, why = self._select(d, op.get("selector"))
+        if why:
+            r["outcome"] = f"failed:{why}"
+            return r
+        groups, why = self._whole_groups(d.messages, idxs)
+        if why:
+            r["outcome"] = f"failed:{why}"
+            return r
+        r["fp"] = self._fingerprint(d, groups)
+        if len(groups) > FP_MAX:
+            r["fp_more"] = len(groups) - FP_MAX
+        handler = getattr(self, f"_op_{verb}", None)
+        if handler is None:
+            r["outcome"] = f"failed:unknown-op ({verb!r})"
+            return r
+        return handler(d, r, groups, tag)
+
+    @staticmethod
+    def _history_changed(d, op):
+        """-> why an --ord op must not be applied to this history, or None (review M4).
+        `--ord` is a position, and a position names a page only in the history it was
+        counted in: after a /compact rewrite (or on whatever request happens to consume)
+        `--ord 1-2` named the summary and "ok", not the diary read the mind meant. The
+        CLI stamps the op with `expect` = the recorded view's page count and the page
+        keys at its start and end; this history must still be at least that long and
+        carry those keys at those positions. An --ord op with no stamp is never
+        applied (it could not have been checked)."""
+        sel = op.get("selector") or {}
+        if "ord" not in sel:
+            return None
+        ex = op.get("expect")
+        if not isinstance(ex, dict) or not isinstance(ex.get("n"), int) or not ex.get("key"):
+            return "unverified: the op carries no history stamp (queue it with ferry_tag.py after a full-history request)"
+        m = re.fullmatch(r"([1-9][0-9]*)(?:-([1-9][0-9]*))?", str(sel["ord"]))
+        if not m:
+            return None                                   # malformed: _select fails it
+        a, b = int(m.group(1)), int(m.group(2) or m.group(1))
+        keys = d.keys or []
+        if len(keys) < ex["n"] or b > len(keys):
+            return f"history has {len(keys)} pages, the op was counted in {ex['n']}"
+        if keys[a - 1] != ex["key"]:
+            return f"ord {a} is page {keys[a - 1]}, the op was counted on {ex['key']}"
+        if ex.get("end_key") and keys[b - 1] != ex["end_key"]:
+            return f"ord {b} is page {keys[b - 1]}, the op was counted on {ex['end_key']}"
+        return None
+
+    @staticmethod
+    def _fingerprint(d, groups):
+        """Per-group fingerprint for the receipt (review M4): the page key at the group's
+        start, its first role, page count and chars. No content: enough for the mind (or
+        a reviewer) to see WHICH pages an op landed on."""
+        raw = d.messages
+        return [{"key": d.keys[s], "role": raw[s].get("role"), "pages": e - s,
+                 "chars": sum(page_chars(raw[i]) for i in range(s, e))} for (s, e) in groups[:FP_MAX]]
+
+    def _binding(self, key):
+        return self.state.setdefault("bindings", {}).setdefault(
+            key, {"tags": [], "pointer": None, "tokens_est": None, "private": False, "pin_reason": None})
+
+    def _op_add(self, d, r, groups, tag):
+        n = 0
+        for (s, e) in groups:
+            for k in d.keys[s:e]:
+                b = self._binding(k)
+                if tag not in b["tags"]:
+                    b["tags"].append(tag)
+                    n += 1
+        r.update(outcome="applied", groups=len(groups), n=n, applied_ts=d.ts, applied_at_ord=d.n)
+        return r
+
+    def _op_rm(self, d, r, groups, tag):
+        n = 0
+        bindings = self.state.setdefault("bindings", {})
+        for (s, e) in groups:
+            for k in d.keys[s:e]:
+                b = bindings.get(k)
+                if b and tag in b.get("tags", []):
+                    b["tags"].remove(tag)
+                    n += 1
+                    if not b["tags"] and not b.get("pin"):
+                        del bindings[k]
+        r.update(outcome="applied", groups=len(groups), n=n, applied_ts=d.ts, applied_at_ord=d.n)
+        return r
+
+    # -- pin + quota (design §6.4; card T12, T13) -----------------------------------------
+    def _op_pin(self, d, r, groups, tag=None):
+        """Tag `pinned` on whole closed groups under the cap. REFUSED BEFORE ANY WRITE
+        when pinned_est + new_est > budget: nothing in the sidecar changes, the receipt
+        and the tag row say refused:budget, and an alarm row is written."""
+        pins = self.state.setdefault("pins", {})
+        raw = d.messages
+        new = [(s, e) for (s, e) in groups if d.keys[s] not in pins]
+        est = {(s, e): sum(page_chars(raw[i]) for i in range(s, e)) // 4 for (s, e) in new}
+        new_est = sum(est.values())
+        pinned_est = self._pinned_est()
+        r.update(groups=len(new), n=sum(e - s for (s, e) in new), tokens_est=new_est,
+                 pinned_est=pinned_est, pin_budget=self.pin_budget)
+        if new and (self.pin_budget is None or pinned_est + new_est > self.pin_budget):
+            r["outcome"] = "refused:budget"
+            r["why"] = (f"pinned {pinned_est} + new {new_est} > cap {self.pin_budget} est "
+                        f"({self.pin_set_by})")
+            self._alarm("tags: pin refused: budget", kind="tags-pin-budget", op_id=r["op_id"],
+                        pinned_est=pinned_est, new_est=new_est, pin_budget=self.pin_budget,
+                        step="unpin something (ferry_tag.py ls; ferry_tag.py unpin --ord A-B) or pin less")
+            return r
+        for (s, e) in new:
+            gid = d.keys[s]
+            pins[gid] = {"keys": list(d.keys[s:e]), "chars": sum(page_chars(raw[i]) for i in range(s, e)),
+                         "tokens_est": est[(s, e)], "pointer": None, "op_id": r["op_id"], "pinned_ts": d.ts,
+                         "by": r["by"], "agreed": r["agreed"], "via": r["via"], "pin_reason": None,
+                         "tool_use_ids": [b.get("id") for i in range(s, e) for b in _blocks(raw[i])
+                                          if b.get("type") == "tool_use"]}
+            for i in range(s, e):
+                b = self._binding(d.keys[i])
+                if "pinned" not in b["tags"]:
+                    b["tags"].append("pinned")
+                b["pin"] = gid
+                b["tokens_est"] = page_chars(raw[i]) // 4
+        r.update(outcome="applied", pinned_est=self._pinned_est(), already=len(groups) - len(new),
+                 applied_ts=d.ts, applied_at_ord=d.n, landed="in-place",
+                 # every thunked set whose whole restore would no longer fit (§6.4): sets are stage 3
+                 would_not_fit=[])
+        return r
+
+    def _op_unpin(self, d, r, groups, tag=None):
+        pins = self.state.setdefault("pins", {})
+        bindings = self.state.setdefault("bindings", {})
+        gone = 0
+        for (s, e) in groups:
+            gid = d.keys[s]
+            p = pins.pop(gid, None)
+            if p is None:
+                continue
+            gone += 1
+            for k in p.get("keys", []):
+                b = bindings.get(k)
+                if not b:
+                    continue
+                if "pinned" in b.get("tags", []):
+                    b["tags"].remove("pinned")
+                b.pop("pin", None)
+                if not b["tags"]:
+                    del bindings[k]
+        r.update(outcome="applied", groups=gone, pinned_est=self._pinned_est(), pin_budget=self.pin_budget,
+                 applied_ts=d.ts, applied_at_ord=d.n)
+        return r
+
+    def suspend_alarms(self, d):
+        """Under the kill switch (review S1). The decision is null, so no pin rides the
+        wire and curation plans without them: a pin-starvation alarm no longer describes
+        this proxy, and its remedy (unpin) cannot run (the op stays queued until the
+        switch lifts). Left as it was it kept the canary at exit 1 with nothing anyone
+        could do. It is RE-LABELLED `pin-starvation-suspended` ("suspended: kill switch",
+        the numbers kept; the canary does not fail on it) and restored by
+        check_starvation at the first live request after the switch lifts if the
+        condition still holds, cleared if it does not. Never raises."""
+        try:
+            if d is None or d.live or d.reason != "off:kill-switch":
+                return False
+            if self._alarm_kind() != STARVATION_KIND:
+                return False
+            self._alarm(f"{STARVATION_ALARM} (suspended: kill switch)", kind=STARVATION_SUSPENDED,
+                        suspended="kill switch", switch_path=self.kill_switch, **self._starve_detail,
+                        step="nothing to do while the kill switch is on; re-checked at the first request "
+                             "after it is removed")
+            return True
+        except Exception as e:
+            self._log("error", f"[TAGS] starvation suspend failed: {type(e).__name__}: {e}")
+            return False
+
+    def curation_pins(self, d, current_messages, wire, count_chars):
+        """-> {"idx": [...], "extra_chars": N, "pages": n} for curation's plan, or None
+        (no pin in this request). `idx` = indices into `current_messages` (what curation
+        cuts) of the pinned pages still resident there; `extra_chars` = the pinned pages
+        on the WIRE but not in `current_messages` (re-inserted after the ack). Both ride
+        the wire after the next curation whichever side of the cut they fall, so the
+        plan counts them as unevictable (design §3.9; review M1). By identity: nothing
+        is copied. Never raises."""
+        try:
+            if not d.live or not d.keys or not d.messages:
+                return None
+            with self.lock:
+                keys = self._pinned_keys()
+            if not keys:
+                return None
+            pinned_ids = {id(d.messages[i]) for i, k in enumerate(d.keys) if k in keys}
+            if not pinned_ids:
+                return None
+            idx = [i for i, m in enumerate(current_messages) if id(m) in pinned_ids]
+            on_cur = {id(current_messages[i]) for i in idx}
+            extra = [m for m in (wire or []) if id(m) in pinned_ids and id(m) not in on_cur]
+            if not idx and not extra:
+                return None
+            return {"idx": idx, "extra_chars": count_chars(extra) if extra else 0,
+                    "pages": len(idx) + len(extra)}
+        except Exception as e:
+            self._log("error", f"[TAGS] curation pins failed: {type(e).__name__}: {e}")
+            return None
+
+    def check_starvation(self, payload, where):
+        """pinned_est + floor_est >= target - margin raises `pin_starvation` (§6.4, T13):
+        at pin time (every consume step) and at every curation plan. floor_est is the
+        frame (system + tools, chars/4). Re-raised at most once per alarm_rearm_seconds
+        while it holds; cleared when it no longer does. Never raises. -> True if starved."""
+        try:
+            with self.lock:
+                pinned = self._pinned_est()
+            kind = self._alarm_kind()
+            held = kind in (STARVATION_KIND, STARVATION_SUSPENDED)
+            if not pinned or not self.target:
+                if held:
+                    self._clear_alarm()
+                return False
+            floor = frame_est(payload)
+            line = self.target - self.margin
+            if pinned + floor >= line:
+                # A suspended alarm (the kill switch was on) is RESTORED here, at the first
+                # live check after the switch lifts, if the condition still holds (review S1).
+                if kind != STARVATION_KIND or time.monotonic() - self._starve_at >= self.alarm_rearm:
+                    self._starve_detail = dict(pinned_est=pinned, floor_est=floor, target=self.target,
+                                               margin=self.margin, pin_budget=self.pin_budget)
+                    self._alarm(STARVATION_ALARM, kind=STARVATION_KIND, where=where, **self._starve_detail,
+                                step="unpin (ferry_tag.py ls, then unpin) or raise target: with these pins "
+                                     "curation cannot land below target")
+                    self._starve_at = time.monotonic()
+                return True
+            if held:
+                self._clear_alarm()
+            return False
+        except Exception as e:
+            self._log("error", f"[TAGS] starvation check failed: {type(e).__name__}: {e}")
+            return False
+
+    # -- quota ------------------------------------------------------------------------
+    def _pinned_est(self):
+        return sum(int(p.get("tokens_est") or 0) for p in (self.state.get("pins") or {}).values())
+
+    def _pinned_keys(self):
+        return {k for p in (self.state.get("pins") or {}).values() for k in p.get("keys", [])}
+
+    def _quota(self):
+        q = self.state.setdefault("quota", {})
+        q.update(pin_budget_tokens=self.pin_budget, pinned_est=self._pinned_est(), set_by=self.pin_set_by)

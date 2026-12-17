@@ -889,7 +889,11 @@ _alarm = None
 # Alarm kinds a 200 turn does NOT clear: their cause outlives one good response
 # and each has its own clearing rule (thrash: the lockout ends, _thrash_maybe_clear;
 # raw-size: a request under the limit, _check_raw_size).
-_PERSISTENT_ALARMS = ("thrash", "raw-size")
+# "pin-starvation" (ferry-tags §6.4, T13): the pins are still there after a 200, so a
+# success does not clear it; ferry_tags.check_starvation clears it when it no longer holds.
+# "pin-starvation-suspended" (review S1): the same alarm re-labelled while the tags kill
+# switch is on; it outlives a 200 too, and check_starvation restores or clears it.
+_PERSISTENT_ALARMS = ("thrash", "raw-size", "pin-starvation", "pin-starvation-suspended")
 _last_session = None   # the main session last seen (not subagents)
 # An alarm written while this proxy was NOT running (ferry_config's DEAF, a
 # previous process's F13) is adopted at start, so the next successful turn
@@ -1133,7 +1137,10 @@ if (ferry_tags is not None and _ferry_curation and _tags_err is None
     try:
         _tagger = ferry_tags.Tags(_tags_block, _ferry_data, log=log, metrics=_metrics,
                                   tag_row=(metrics.tag_row if metrics else None),
-                                  raise_alarm=_raise_alarm, is_turn_path=_is_turn_path)
+                                  raise_alarm=_raise_alarm, is_turn_path=_is_turn_path,
+                                  trigger=TRIGGER_TOKENS, target=TARGET_TOKENS,
+                                  clear_alarm=_clear_alarm,
+                                  alarm_kind=lambda: (_alarm or {}).get("kind"))
         _tags["state"] = "on"
         _tags["sidecar"] = _tagger.path
     except Exception as _e:
@@ -1374,15 +1381,19 @@ _last_injection_ts = 0.0
 
 
 def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
-                               real_token_count: int = None, payload: dict = None):
-    """Compress messages. Key = hashes of messages that were summarized (not kept verbatim)."""
+                               real_token_count: int = None, payload: dict = None,
+                               pinned: dict = None):
+    """Compress messages. Key = hashes of messages that were summarized (not kept verbatim).
+    `pinned` (ferry-tags §3.9): the pinned pages curation must count as unevictable;
+    None when tags are off -> compress() is called exactly as before."""
     global _compression_failed_at
     log.info(f"[BG] Starting compression of {len(messages)} messages...")
     try:
+        _ckw = {"pinned": pinned} if pinned else {}
         compressed = compressor.compress(messages, auth_headers,
                                          real_token_count=real_token_count,
                                          observed_floor=_observed["floor"],
-                                         payload=payload)
+                                         payload=payload, **_ckw)
         if compressed is None:
             # Nothing worth compressing — don't leave an empty entry behind
             store.remove(entry)
@@ -1392,8 +1403,10 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         # ACTUAL landing is the next injected request's context_tokens.
         _plan = getattr(compressor, "planned_landing", None)
         if _metrics and _plan:
+            _pin_note = (f"; pinned_est={getattr(compressor, 'planned_pinned', 0)}"
+                         if pinned else "")
             _metrics.row("plan", context_tokens=real_token_count,
-                         note=f"planned_landing={_plan}; target={TARGET_TOKENS}")
+                         note=f"planned_landing={_plan}; target={TARGET_TOKENS}{_pin_note}")
         # compressed = [summary, ack] + recent_verbatim
         # Prefix = ONLY [summary, ack] — verbatim messages come from the
         # original request during injection, so including them in the prefix
@@ -1712,6 +1725,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
                  if _tagger is not None else None)
         if _tdec is not None:
             msg_hashes = _tdec.hashes
+            if not _tdec.live:
+                # Kill switch on: a pin-starvation alarm is re-labelled suspended (it no
+                # longer describes the wire, and unpin cannot run until the switch lifts).
+                _tagger.suspend_alarms(_tdec)
         msg_chars = compressor._count_chars(messages)
         raw_chars = msg_chars          # the RAW size, captured BEFORE injection reassigns msg_chars
                                        # (Forge, volunteer run of PR #7: the mark carried the wire size)
@@ -1787,6 +1804,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
             )
             if _tdec is not None and _tdec.live:
                 _tdec = _tagger.null(_tdec, "disabled")     # Ferry off = tags off (§4, T28)
+
+        # H1b consume the spool (ferry-tags design §3.7, §4; card T22): a WRITE under
+        # the sidecar lock, never inside classify(), and AFTER `disabled` is known, so
+        # every off path (per-session, machine-wide, the kill switch) leaves the spool
+        # unread and its ops queued. Only a live FULL main request consumes. Never raises.
+        if _tdec is not None and _tdec.live:
+            _tagger.consume(_tdec, payload)
 
         # Promote any pending compressions
         promoted = False
@@ -2300,13 +2324,25 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     )
                     if _gate_why != "ok":
                         log.info(f"[MSG] {_gate_why}")
+                    # Pin starvation at every curation plan (ferry-tags §6.4, T13): an
+                    # alarm, never a gate -- curation proceeds as before. Never raises.
+                    _pinned_arg = None
+                    if _tdec is not None and _tdec.live:
+                        _tagger.check_starvation(payload, "curation plan")
+                        # The plan counts the pins (§3.9; review M1): pinned pages are
+                        # on the wire after this curation whichever side of the cut
+                        # they fall, so compress() must not plan to evict them.
+                        _pinned_arg = _tagger.curation_pins(_tdec, current_messages,
+                                                            payload.get("messages"),
+                                                            compressor._count_chars)
                     entry = store.add()
                     _convergence["awaiting"] = True
                     _hysteresis_note_cycle(total_input, _now)
                     t = threading.Thread(
                         target=_do_background_compression,
                         args=(entry, current_messages, auth_headers),
-                        kwargs={"real_token_count": total_input, "payload": payload},
+                        kwargs={"real_token_count": total_input, "payload": payload,
+                                "pinned": _pinned_arg},
                         daemon=True,
                     )
                     t.start()
