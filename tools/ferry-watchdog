@@ -82,6 +82,21 @@ fi
 
 ts=$(date -u +%FT%TZ)
 echo "[ferry-watchdog] $ts: restarting because the canary said (exit $canary_rc): $canary_out"
+# Before killing a proxy whose /health is dead, ask it for every thread's stack
+# (SIGUSR1 -> $DATA/stacks.log), so a hang leaves evidence (Forge, 2026-12-17).
+# Only when the canary says /health did not answer, and only to the pid that holds
+# our port; a missing pid or a failed kill changes nothing.
+case "$canary_out" in
+    *"did not answer /health"*)
+        hung=$(python3 "$HERE/hooks/ferry_config.py" who-holds "${ROLLING_CONTEXT_PORT:-}" 2>/dev/null)
+        # is-proxy: SIGUSR1's DEFAULT action terminates a process, so signal only a
+        # pid whose cmdline is Ferry's server.py (it installs the handler).
+        if [ -n "$hung" ] && python3 "$HERE/hooks/ferry_config.py" is-proxy "$hung" 2>/dev/null \
+                && kill -USR1 "$hung" 2>/dev/null; then
+            sleep 2
+            echo "[ferry-watchdog] $ts: asked pid $hung for a stack dump -> $DATA/stacks.log"
+        fi ;;
+esac
 # 9>&- : the proxy ferry-restart starts would otherwise INHERIT the lock fd and
 # hold it for its whole life -- every later watchdog run would see "busy" and
 # exit 0 silently. Measured in this suite, 2026-11-26: the watchdog died after
