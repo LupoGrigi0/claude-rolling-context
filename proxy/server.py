@@ -817,25 +817,6 @@ _persist_path = os.path.join(_ferry_data, "proxy-state.json") if _ferry_curation
 if _persist_path:
     os.makedirs(_ferry_data, exist_ok=True)
 
-# HANG EVIDENCE (Forge, 2026-12-17: Ferry stopped answering /health for ~4.5 min
-# with no request in flight while the pulse thread kept running; the watchdog
-# restarted it and the cause was lost). SIGUSR1 appends every thread's stack to
-# $FERRY_DATA/stacks.log (0600). tools/ferry-watchdog sends it before it restarts a
-# proxy whose /health is dead, and ONLY then: the all-threads dump is a last resort and
-# can rarely kill the process after writing (measured ~2/10). POSIX only.
-_stacks_file = None
-try:
-    import faulthandler
-    import signal
-    if hasattr(signal, "SIGUSR1"):
-        os.makedirs(_ferry_data, exist_ok=True)
-        _fd = os.open(os.path.join(_ferry_data, "stacks.log"),
-                      os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        _stacks_file = os.fdopen(_fd, "a", buffering=1)
-        faulthandler.register(signal.SIGUSR1, file=_stacks_file, all_threads=True, chain=False)
-except Exception as _e:
-    _stacks_file = None
-    logging.getLogger(__name__).warning(f"[FERRY] stack-dump handler not installed: {_e!r}")
     # Tighten a data dir an earlier Ferry created world-readable. The dir is the
     # gate: 0700 here keeps every file under it private, old modes or not.
     # ...and every file already under it (metrics.csv, proxy-state.json, the
@@ -849,6 +830,26 @@ except Exception as _e:
                     os.chmod(_name, _mode)
             except OSError:
                 pass
+# HANG EVIDENCE (Forge, 2026-12-17: Ferry stopped answering /health for ~4.5 min
+# with no request in flight while the pulse thread kept running; the watchdog
+# restarted it and the cause was lost). SIGUSR1 appends every thread's stack to
+# $FERRY_DATA/stacks.log (0600). tools/ferry-watchdog sends it before it restarts a
+# proxy whose /health is dead, and ONLY then: the all-threads dump is a last resort and
+# can rarely kill the process after writing (measured ~2/10). POSIX only.
+_stacks_file = None
+try:
+    import faulthandler
+    import signal
+    if _persist_path and hasattr(signal, "SIGUSR1"):   # Ferry mode only: never create ~/ferry-data otherwise
+        os.makedirs(_ferry_data, exist_ok=True)
+        _fd = os.open(os.path.join(_ferry_data, "stacks.log"),
+                      os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        _stacks_file = os.fdopen(_fd, "a", buffering=1)
+        faulthandler.register(signal.SIGUSR1, file=_stacks_file, all_threads=True, chain=False)
+except Exception as _e:
+    _stacks_file = None
+    logging.getLogger(__name__).warning(f"[FERRY] stack-dump handler not installed: {_e!r}")
+
 store = CompressionStore(persist_path=_persist_path)
 
 # Ferry metrics: None in default mode, and every call site is guarded — the
