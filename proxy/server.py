@@ -904,6 +904,14 @@ try:
             # Say it may be stale: an idle mind keeps it until its next turn (Forge).
             _alarm["carried_over"] = ("raised while this proxy was not running; clears "
                                       "on the next successful turn -- may be stale")
+            # A PERSISTENT kind (thrash, raw-size) describes live state this new
+            # process does not hold: the lockout is not persisted, and raw-size is
+            # re-checked on every main request. Carried over, it must clear like any
+            # other, or it never clears (Hark, TagsFx-01, 2026-12-17: a 12-14 thrash
+            # alarm still showing with locked_out false). If the condition recurs,
+            # this process raises it afresh.
+            if _alarm.get("kind") in _PERSISTENT_ALARMS:
+                _alarm["kind"] = "carried:" + _alarm["kind"]
 except (OSError, ValueError):
     pass
 

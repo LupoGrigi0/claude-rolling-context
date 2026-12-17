@@ -54,8 +54,8 @@ data = os.path.join(work, "data")
 os.makedirs(data)
 os.makedirs(os.path.join(work, ".claude"))
 with open(os.path.join(data, "status.json"), "w") as f:
-    json.dump({"ok": False, "alarm": "DEAF: Ferry is down and this mind's upstream key lives only in Ferry",
-               "at": "2026-12-10T01:34:56Z"}, f)
+    json.dump({"ok": False, "alarm": "NOT CONVERGING -- curation disabled (thrash lockout)",
+               "kind": "thrash", "at": "2026-12-14T01:34:56Z"}, f)
 os.environ.update(HOME=work, FERRY_DATA=data, ROLLING_CONTEXT_CURATION="ferry", ROLLING_CONTEXT_PORT="15799",
                   ROLLING_CONTEXT_UPSTREAM=f"http://127.0.0.1:{up.server_port}",
                   ROLLING_CONTEXT_LOG=os.path.join(work, "debug.log"))
@@ -76,8 +76,10 @@ def get(path):
     return b
 
 
-check("a DEAF alarm left in status.json is adopted at start (/health shows it)",
-      (get("/health").get("alarm") or {}).get("alarm", "").startswith("DEAF"), get("/health").get("alarm"))
+check("a THRASH alarm left in status.json is adopted at start (/health shows it)",
+      (get("/health").get("alarm") or {}).get("alarm", "").startswith("NOT CONVERGING"), get("/health").get("alarm"))
+check("...as a carried kind, not a live persistent one (this process holds no lockout)",
+      (get("/health").get("alarm") or {}).get("kind") == "carried:thrash", get("/health").get("alarm"))
 check("...marked as carried over, so a reader knows it may be stale",
       "carried_over" in (get("/health").get("alarm") or {}))
 body = json.dumps({"model": "m", "max_tokens": 5, "stream": True,
@@ -95,7 +97,7 @@ c.getresponse().read(); c.close()
 check("...then the main session's id (Hark's ask)", (get("/health").get("last_session") or {}).get("id") == "sess-HARK")
 st = json.load(open(os.path.join(data, "status.json")))
 check("...and status.json says ok, keeping the old alarm as previous_alarm",
-      st.get("ok") is True and "DEAF" in (st.get("previous_alarm") or {}).get("alarm", ""), st)
+      st.get("ok") is True and "NOT CONVERGING" in (st.get("previous_alarm") or {}).get("alarm", ""), st)
 # --- thrash lockout raises a PERSISTENT alarm (Hark, 2026-12-13) ---
 import logging as _lg
 srv._convergence.update(awaiting=True, strikes=srv.THRASH_STRIKES - 1, locked_out=False)
