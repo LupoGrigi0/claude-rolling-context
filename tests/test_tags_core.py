@@ -739,18 +739,24 @@ try:
     send(port, pl)
     check("turn after the probe: the stub received 13 messages (two ring groups removed, the latest kept)",
           GOT[-1][1] == RAW_N - 4, GOT[-1])
+    def ring_kind():
+        # The discard rows are written at H2, the kind record persisted at H4 after the relay
+        # (card follow-up 28), so wait for the RECORD itself, not the file or the rows (Crossing).
+        try:
+            return json.loads((data / "tags.json").read_text(encoding="utf-8"))["kinds"].get("doorbell-ring")
+        except (OSError, ValueError, KeyError):
+            return None
     check("the sidecar appears (0600), kind doorbell-ring count 3, two `tag` discard rows",
-          wait_until(lambda: (data / "tags.json").exists() and len([r for r in rows_of(data)
+          wait_until(lambda: (ring_kind() or {}).get("count") == 3 and len([r for r in rows_of(data)
                       if r["event"] == "tag" and "op=discard" in r["note"]]) == 2)
-          and (os.stat(data / "tags.json").st_mode & 0o777) == 0o600
-          and json.loads((data / "tags.json").read_text())["kinds"]["doorbell-ring"]["count"] == 3,
+          and (os.stat(data / "tags.json").st_mode & 0o777) == 0o600,
           (os.listdir(data), [r["note"][:100] for r in rows_of(data) if r["event"] == "tag"]))
     check("the kind's one verbatim example is archived as an ordinary record under archive/, the later instance is not",
           (lambda ex: ex and (data / "archive" / ex.split("#")[0]).exists()
            and sum(1 for ln in open(data / "archive" / ex.split("#")[0]) if "Noted (w1)" in ln) == 1
            and not any("Noted (w2)" in ln for ln in open(data / "archive" / ex.split("#")[0])))(
-              json.loads((data / "tags.json").read_text())["kinds"]["doorbell-ring"].get("example")),
-          json.loads((data / "tags.json").read_text())["kinds"]["doorbell-ring"])
+              (ring_kind() or {}).get("example")),
+          ring_kind())
     # T30(a) on the wire
     s_before = sha(data / "tags.json")
     flag.write_text("Hark: test\n")
