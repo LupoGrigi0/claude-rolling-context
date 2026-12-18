@@ -13,6 +13,7 @@ Pure stdlib — no external dependencies needed.
 """
 
 import hashlib
+import collections
 import json
 import os
 
@@ -1158,6 +1159,14 @@ if (ferry_tags is not None and _ferry_curation and _tags_err is None
 # 2026-11-29: main 187 tools streaming; side 0 tools, not streaming). A subagent
 # with the IDENTICAL tool set would read as main -- a known limit, not a claim.
 _session_tools = {}
+# The largest tool set is a WINDOWED max over the owner's recent streaming,
+# tool-carrying requests, not an all-time max: a session resumed after a
+# relaunch may come back with FEWER tools (MCP servers differ), and an all-time
+# max then labelled every main-loop request "side" forever (Crossing, measured
+# on itself 2026-12-17: last "main" row 12-15, every request since "side").
+# Side calls are 0-tool or non-streaming and never enter the window.
+_TOOLS_WINDOW = 20
+_session_recent = {}
 
 
 def classify_stream(agent_id, n_tools, streaming, session_id, model):
@@ -1174,9 +1183,11 @@ def classify_stream(agent_id, n_tools, streaming, session_id, model):
     # the agent id), so the main/side rule applies INSIDE each agent as well --
     # one chain per agent would mix them, the poisoning F3 exists to stop.
     owner = f"agent:{agent_id}" if agent_id else session_id
+    if n_tools and streaming:
+        recent = _session_recent.setdefault(owner, collections.deque(maxlen=_TOOLS_WINDOW))
+        recent.append(n_tools)
+        _session_tools[owner] = max(recent)
     top = _session_tools.get(owner, 0)
-    if n_tools > top:
-        _session_tools[owner] = top = n_tools
     kind = "main" if (n_tools and n_tools == top and streaming) else "side"
     shape = f"{model}/{n_tools}t/{'s' if streaming else 'n'}"
     if agent_id:
