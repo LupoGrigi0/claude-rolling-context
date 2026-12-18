@@ -234,6 +234,19 @@ the mind's own words. That report is the evidence.
 
 ---
 
+## 7. The watchdog — do not skip it
+
+Without it, a Ferry that dies sits dead until a human notices. Zara's stopped cleanly
+on 2026-12-17 17:14Z and stayed down ~11 h; nothing detected it. In the mind's OWN
+crontab (`crontab -e` as the mind):
+
+    */5 * * * * <clone>/tools/ferry-watchdog
+
+It runs the canary every 5 minutes, restarts a dead or hung proxy with `bin/ferry-restart`
+(which rolls back on failure), waits rather than restarts when only the upstream is
+slow, and alerts a human (`alert_to`) when it cannot fix things. See `docs/RUNBOOK.md`.
+If the mind cannot edit its own crontab, that is a step for the steward, not a skip.
+
 ## Rollback — any time, one command
 ```bash
 bash FERRY/uninstall.sh      # removes ONLY the base URL Ferry wrote
