@@ -1932,6 +1932,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
             "stored_compressions": len(store.compressions),
             "active_compressions": active,
             "curation_locked_out": _convergence["locked_out"],
+            # The smallest real context this proxy has recorded (ROLLING_CONTEXT_OBSERVED_FLOOR=1;
+            # None when off or not yet measured): an integer, no content.
+            "observed_floor": _observed["floor"],
             "alarm": _alarm,
             # T40: the raw-size limit this proxy alarms at (default-unmeasured
             # until T41 writes a finding file). The alarm itself is "alarm".
