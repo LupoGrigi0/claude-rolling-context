@@ -1435,18 +1435,26 @@ def _strip_for_non_anthropic(payload, model):
     if "claude" not in (model or "").lower():
         n = 0
 
-        def _scrub(obj):
+        def _pop_marker(b):
+            # Review S2: only where Anthropic puts the marker -- a system block, a tool's top
+            # level, a message content block (and a tool_result's own content blocks). NEVER
+            # inside a tool's input_schema or a tool_use's input: a property or an argument
+            # named "cache_control" is the mind's data.
             nonlocal n
-            if isinstance(obj, dict):
-                if obj.pop("cache_control", None) is not None:
-                    n += 1
-                for v in obj.values():
-                    _scrub(v)
-            elif isinstance(obj, list):
-                for v in obj:
-                    _scrub(v)
-        for key in ("system", "tools", "messages"):
-            _scrub(payload.get(key))
+            if isinstance(b, dict) and b.pop("cache_control", None) is not None:
+                n += 1
+
+        for key in ("system", "tools"):
+            v = payload.get(key)
+            for b in (v if isinstance(v, list) else []):
+                _pop_marker(b)
+        for msg in (payload.get("messages") if isinstance(payload.get("messages"), list) else []):
+            c = msg.get("content") if isinstance(msg, dict) else None
+            for b in (c if isinstance(c, list) else []):
+                _pop_marker(b)
+                if isinstance(b, dict) and b.get("type") == "tool_result" and isinstance(b.get("content"), list):
+                    for x in b["content"]:
+                        _pop_marker(x)
         if n:
             removed.append(f"{n} cache_control marker(s) (model {model!r} is not Claude)")
     return "; ".join(removed)

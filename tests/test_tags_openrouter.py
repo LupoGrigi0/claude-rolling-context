@@ -227,9 +227,9 @@ try:
         hr = hm / hf if hf else None
         check(f"CONTROL (must fail the claim): on {hsha[:10]} the same heartbeat costs {hr:.3f} of full context "
               f"(> {RATIO})", hr is not None and hr > RATIO and hn > 5, (hr, hn))
-    SCRUB = '                if obj.pop("cache_control", None) is not None:\n'
+    SCRUB = '            if isinstance(b, dict) and b.pop("cache_control", None) is not None:\n'
     ctree, problems = tp.plant_tree(root, "plant-noscrub", {"proxy/server.py": [
-        (SCRUB, '                if obj.get("cache_control", None) is not None and False:  # PLANTED\n')]})
+        (SCRUB, '            if isinstance(b, dict) and b.get("cache_control", None) is not None and False:  # PLANTED\n')]})
     check("control setup: the strip's cache_control scrub occurs exactly once", not problems, problems)
     if not problems:
         mc = Mind(root, "or-noscrub", BLOCK, rec, PROCS, tree=ctree)

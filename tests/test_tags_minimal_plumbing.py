@@ -8,6 +8,9 @@ introduced; HEAD while uncommitted), which must FAIL the claim.
   S1  a non-Claude model behind a non-Anthropic upstream: the RAW retry after a minimal 400 and
       the T11(a) raw fallback after an overlaid 400 carry NO cache_control (the strip runs again
       on what ships after the swap).
+  S2  the strip pops cache_control only at a system block, a tool's top level, a message content
+      block (and a tool_result's own content blocks); never inside a tool's input_schema or a
+      tool_use's input (a property or argument of that name is the mind's data).
 
 Ports: the stub on 0, proxies on free ports. Private temp root, removed unless a check failed.
 Prints "N passed, M failed". Hark, 2026-12-19.
@@ -115,9 +118,61 @@ def s1():
               ([g["raw"].count(b"cache_control") for g in hm], [g["raw"].count(b"cache_control") for g in ho]))
 
 
+# =============================================================================================
+# S2: the scrub stays at the marker's own levels
+# =============================================================================================
+CFG_TOOL = {"name": "Cfg", "description": "set a header", "cache_control": dict(CC),
+            "input_schema": {"type": "object", "properties": {"cache_control": {"type": "string"}, "x": {"type": "string"}},
+                             "required": ["cache_control"]}}
+
+
+def s2_run(name, tree=REPO):
+    r = tp.Recorder(events_for=or_events)
+    m = Mind(root, name, T.block(KS), r, PROCS, tree=tree)
+    hist = work(4, "w", 300) + [
+        u("set the header"),
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_cfg", "name": "Cfg",
+                                           "input": {"cache_control": "no-store", "x": "1"}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_cfg",
+                                      "content": [{"type": "text", "text": "done", "cache_control": dict(CC)}]}]},
+        acc("set it"), {"role": "user", "content": [{"type": "text", "text": "next", "cache_control": dict(CC)}]}]
+    pl = pl_glm(hist)
+    pl["tools"] = fx.TOOLS_MAIN + [CFG_TOOL]
+    m.hist = hist
+    g = T.send(m, pl=pl)
+    m.stop()
+    r.server.shutdown()
+    p = g["payload"]
+    tool = next(t for t in p["tools"] if t["name"] == "Cfg")
+    use = next(b for x in p["messages"] for b in (x["content"] if isinstance(x["content"], list) else [])
+               if b.get("type") == "tool_use")
+    return {"schema_prop": "cache_control" in tool["input_schema"]["properties"],
+            "required": tool["input_schema"].get("required"),
+            "tool_marker": "cache_control" in tool, "use_input": use["input"],
+            "markers_left": g["raw"].count(b'"ephemeral"')}
+
+
+def s2():
+    print("S2: the non-Anthropic scrub never reaches into tool schemas or tool_use inputs")
+    res = s2_run("s2")
+    check("S2: the tool's input_schema keeps its `cache_control` property (and `required` names it)",
+          res["schema_prop"] and res["required"] == ["cache_control"], res)
+    check("S2: the history's tool_use input keeps its `cache_control` argument", res["use_input"] == {"cache_control": "no-store", "x": "1"},
+          res)
+    check("S2: every MARKER is gone (system block, the tool's top level, message blocks, the tool_result's own "
+          "block)", not res["tool_marker"] and res["markers_left"] == 0, res)
+    htree, hsha = T.before(root, "before-s2", "def _pop_marker(b):", "proxy/server.py")
+    check("S2 control setup: the tree before the fix, from history", htree is not None, hsha)
+    if htree is not None:
+        hr = s2_run("s2-history", htree)
+        check(f"CONTROL (must fail the claim): on {hsha[:10]} the schema property and the tool_use argument are "
+              f"removed", not hr["schema_prop"] and "cache_control" not in hr["use_input"], hr)
+
+
 try:
     try:
         s1()
+        s2()
     except tp.CouldNotLook as e:
         print(f"COULD-NOT-LOOK: {e}")
         teardown()
