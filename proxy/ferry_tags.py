@@ -773,6 +773,10 @@ def build_rules(block_rules, api_form=None, chassis=None):
 # (newline, ; & |), a substitution ($( ), backticks) or a redirection (< >). Such a command stays
 # minimal only when it is listed verbatim in `command_exact`.
 UNSAFE_COMMAND_RE = re.compile(r"[\n\r`<>;&|]|\$\(")
+# Tools that read a subject (review S7): tool -> (input field, predicate key). A loop_tools entry
+# for one carries `<key>_exact: [...]` and/or `<key>_regex`, never a bare name.
+LOOP_SUBJECTS = {"Read": ("file_path", "path"), "Grep": ("path", "path"), "WebFetch": ("url", "url"),
+                 "WebSearch": ("query", "query")}
 MINIMAL_LABEL = "produced-on:minimal:"     # the label a reply produced on minimal context keeps (Crossing F-5)
 DEFAULT_MINIMAL_MAX_TOKENS = 60000
 DEFAULT_MINIMAL_MAX_STEPS = 8
@@ -796,8 +800,9 @@ class MinimalRule:
             if isinstance(t, str):
                 self.loop.append((t, None, []))
             else:
-                cr = t.get("command_regex")
-                cx = [c for c in (t.get("command_exact") or []) if isinstance(c, str)]
+                key = LOOP_SUBJECTS.get(t["tool"], ("command", "command"))[1]
+                cr = t.get(f"{key}_regex")
+                cx = [c for c in (t.get(f"{key}_exact") or []) if isinstance(c, str)]
                 self.loop.append((t["tool"], re.compile(cr) if isinstance(cr, str) else None, cx))
         self.route = route
         self._kind = Rule(name, exact_texts=self.exact_texts) if self.exact_texts else None
@@ -842,6 +847,16 @@ class MinimalRule:
             return False, name
         if inp.get("run_in_background"):
             return False, f"{name}:run_in_background"
+        if name in LOOP_SUBJECTS:
+            # Review S7: a tool that READS (a file, a URL, a search) is in the loop only for the
+            # subjects its predicate names: `Read` on a mail file must never stay minimal.
+            field, key = LOOP_SUBJECTS[name]
+            v = inp.get(field)
+            if isinstance(v, str):
+                for rx, cx in listed:
+                    if v in cx or (rx is not None and rx.fullmatch(v)):
+                        return True, None
+            return False, f"{name}:{key}"
         cmd = inp.get("command")
         if isinstance(cmd, str):
             c = cmd.strip()
@@ -878,6 +893,11 @@ def build_minimal_rules(block_rules, rules):
         if not isinstance(lt, list) or not lt:
             raise ValueError(f"minimal rule {name!r}: loop_tools is required (§3.8)")
         for t in lt:
+            subj = t if isinstance(t, str) else (t.get("tool") if isinstance(t, dict) else None)
+            if subj in LOOP_SUBJECTS:
+                key = LOOP_SUBJECTS[subj][1]
+                if isinstance(t, str) or not (isinstance(t.get(f"{key}_regex"), str) or t.get(f"{key}_exact")):
+                    raise ValueError(f"minimal rule {name!r}: {subj} needs {key}_exact or {key}_regex")
             if isinstance(t, dict) and t.get("tool") in ("Bash", "PowerShell", "Shell") \
                     and not isinstance(t.get("command_regex"), str) and not t.get("command_exact"):
                 raise ValueError(f"minimal rule {name!r}: {t.get('tool')} needs command_exact or a command_regex")

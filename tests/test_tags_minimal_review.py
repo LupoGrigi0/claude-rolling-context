@@ -27,6 +27,9 @@ synthetic; Claude Code's injected blocks are their literal tag names, as data.
       rule's text_regex, so `(?s)\[keepalive check\].*` no longer answers the prompt + "\n" + a
       human's line on minimal context (the proxy runs tags config-error). Chosen over probing the
       regex with fixed body + "\n" + text: a regex rule has no fixed body to probe with.
+  S7  a tool that reads (Read, Grep, WebFetch, WebSearch) is never a bare name in a minimal loop:
+      ferry_config refuses bare `Read` / `WebFetch`; with a path predicate a Read of the keepalive
+      file stays minimal and a Read of the mail breaks out (Read:path).
 
 Ports: the stub on 0, proxies on free ports. Private temp root, removed unless a check failed.
 Prints "N passed, M failed". Hark, 2026-12-19.
@@ -365,6 +368,64 @@ def s5():
         mh.stop()
 
 
+# =============================================================================================
+# S7: Read / WebFetch need a subject predicate
+# =============================================================================================
+KFILE = "/home/mind/.hacs-doorbell/keepalive.last"
+MAILF = "/home/mind/mail/inbox.txt"
+
+
+def s7_run(m):
+    out = {}
+    for i, (k, name, inp) in enumerate([("ok", "Read", {"file_path": KFILE}), ("mail", "Read", {"file_path": MAILF}),
+                                        ("fetch", "WebFetch", {"url": "https://mail.example/inbox", "prompt": "p"})]):
+        m.hist += [u(KA)]
+        g = T.send(m)
+        ev = T.is_minimal(g, m)
+        tid = f"toolu_s7_{i}"
+        m.hist += [T.tool(tid, name, inp), T.result(tid, T.MAIL if k != "ok" else "1766100000")]
+        g = T.send(m)
+        out[k] = (ev, T.is_minimal(g, m), T.is_minimal(g, m) and T.on_body(g, T.MAIL))
+        T.close(m, f"s7-{i}")
+    return out
+
+
+def s7():
+    print("S7: Read / WebFetch in loop_tools need a path / URL predicate")
+    sys.path.insert(0, str(REPO / "hooks"))
+    import ferry_config as fc
+    for bare in ("Read", "WebFetch", "Grep", "WebSearch"):
+        e = fc.tags_error(json.dumps({"enabled": True, "rules": [T.KEEP, dict(T.HB, loop_tools=[T.LOOP_BASH, bare])]}),
+                          800000, 600000)
+        check(f"S7: ferry_config refuses a bare {bare!r} in a minimal loop, naming loop_tools[1]",
+              e is not None and e[0].endswith("loop_tools[1]"), e)
+    e = fc.tags_error(json.dumps({"enabled": True, "rules": [T.KEEP, dict(T.HB, loop_tools=[
+        T.LOOP_BASH, {"tool": "Read", "path_exact": [KFILE]}, {"tool": "WebFetch", "url_regex": r"^https://status\.example/ok$"}])]}),
+        800000, 600000)
+    check("S7: {Read, path_exact} and {WebFetch, url_regex} are accepted", e is None, e)
+    rules = [T.KEEP, dict(T.HB, loop_tools=[T.LOOP_BASH, {"tool": "Read", "path_exact": [KFILE]}])]
+    m = Mind(root, "s7", T.block(KS, rules=rules), rec, PROCS)
+    T.setup(m)
+    res = s7_run(m)
+    check("S7: a Read of the keepalive file (the path predicate) stays minimal", res["ok"][0] and res["ok"][1], res)
+    check("S7: a Read of the mail file breaks out (FULL), the mail never on a minimal body",
+          res["mail"][0] and not res["mail"][1], res)
+    check("S7: an unlisted WebFetch breaks out", res["fetch"][0] and not res["fetch"][1], res)
+    check("S7: the receipt names Read:path", any(r.get("outcome") == "minimal: broke out on Read:path"
+                                                for r in T.receipts_min(m)), [r.get("outcome") for r in T.receipts_min(m)])
+    m.stop()
+    htree, hsha = T.before(root, "before-s7", "TAGS_SUBJECT_TOOLS = ", "hooks/ferry_config.py")
+    check("S7 control setup: the tree before the fix, from history", htree is not None, hsha)
+    if htree is not None:
+        mh = Mind(root, "s7-history", T.block(KS, rules=[T.KEEP, dict(T.HB, loop_tools=[T.LOOP_BASH, "Read", "WebFetch"])]),
+                  rec, PROCS, tree=htree)
+        T.setup(mh)
+        res = s7_run(mh)
+        check(f"CONTROL (must fail the claim): on {hsha[:10]} bare Read and WebFetch load and the mail Read and the "
+              f"WebFetch stay MINIMAL with the mail on the body", res["mail"][2] and res["fetch"][2], res)
+        mh.stop()
+
+
 try:
     try:
         b1()
@@ -372,6 +433,7 @@ try:
         m2()
         m3()
         s5()
+        s7()
     except tp.CouldNotLook as e:
         print(f"COULD-NOT-LOOK: {e}")
         teardown()

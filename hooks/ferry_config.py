@@ -107,6 +107,10 @@ TAGS_POLICIES = ("discard", "yeet", "minimal")
 # the loop minimal through `hacs read` and `hacs send`).
 TAGS_NO_COMMAND_TOOLS = ("Read", "Glob", "Grep", "LS", "TodoRead", "TodoWrite", "WebFetch", "WebSearch")
 TAGS_COMMAND_TOOLS = ("Bash", "PowerShell", "Shell")
+# Review S7: a tool that READS a subject is never a bare name in a minimal loop (a bare "Read"
+# would keep the loop minimal through a read of the mail file): it carries a predicate on the
+# subject, `<key>_exact: [...]` and/or `<key>_regex`. tool -> predicate key (ferry_tags.LOOP_SUBJECTS).
+TAGS_SUBJECT_TOOLS = {"Read": "path", "Grep": "path", "WebFetch": "url", "WebSearch": "query"}
 TAGS_REGEX_BUDGET_S = 0.05          # every rule regex runs under 50 ms on a 100k-char string
 # The fixture the ring regex is derived from; `harness_tail` must name its version.
 TAGS_RING_FIXTURE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -385,11 +389,27 @@ def _rule_error(i, r):
                     return (lf, f"{t!r} takes a command: it needs {{tool, command_regex}}, not a bare name")
                 if t not in TAGS_NO_COMMAND_TOOLS:
                     return (lf, f"unknown tool {t!r}; bare names: {', '.join(TAGS_NO_COMMAND_TOOLS)}")
+                if t in TAGS_SUBJECT_TOOLS:
+                    k = TAGS_SUBJECT_TOOLS[t]
+                    return (lf, f"{t!r} reads a {k}: it needs {{tool, {k}_exact or {k}_regex}}, not a bare name "
+                                f"(a bare {t} keeps the loop minimal through a read of anything)")
                 continue
             if not isinstance(t, dict) or not isinstance(t.get("tool"), str):
                 return (lf, "must be a tool name or {tool, command_regex}")
             if t["tool"] not in TAGS_COMMAND_TOOLS + TAGS_NO_COMMAND_TOOLS:
                 return (lf + ".tool", f"unknown tool {t['tool']!r}")
+            if t["tool"] in TAGS_SUBJECT_TOOLS:
+                k = TAGS_SUBJECT_TOOLS[t["tool"]]
+                sx = t.get(f"{k}_exact")
+                if sx is not None and (not isinstance(sx, list) or not sx
+                                       or not all(isinstance(c, str) and c for c in sx)):
+                    return (lf + f".{k}_exact", f"must be a non-empty list of strings, verbatim, not {sx!r}")
+                if t.get(f"{k}_regex") is None and sx is None:
+                    return (lf, f"{t['tool']!r} needs a {k} predicate: {k}_exact or {k}_regex")
+                if t.get(f"{k}_regex") is not None:
+                    e = _regex_error(lf + f".{k}_regex", t.get(f"{k}_regex"))
+                    if e:
+                        return e
             if t["tool"] in TAGS_COMMAND_TOOLS:
                 cx = t.get("command_exact")
                 if cx is not None and (not isinstance(cx, list) or not cx
