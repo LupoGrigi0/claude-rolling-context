@@ -544,6 +544,64 @@ try:
           not prob and og["curated"] and not t34b_claim(og) and og["hits"]["c5"] == 2 and og["hits"]["c1"] == 4
           and all(og["hits"][n] == 2 for n in ("c2", "c3", "c4")), (prob, og["hits"]))
 
+    # =========================================================================================
+    print("T34a resident_key: the kind record names the instance LEFT on the wire (a control in a copy of the tree)")
+    # =========================================================================================
+    # The record section above asserts resident_key == n5's page key inside one compound check.
+    # Its own control: a COPY of proxy/ferry_tags.py (tests/_tags_proxy.plant_tree) where the
+    # record names the last REMOVED instance instead of the resident, loaded in-process under
+    # another module name; the module under test is not edited.
+    import importlib.util as _ilu
+    rk_tree, rk_prob = fx_plant(root, "plant-resident-key", {"proxy/ferry_tags.py": [(
+        'k["resident_key"] = resident[m["kind"]]["key"]',
+        'k["resident_key"] = m["key"]  # PLANTED: names the removed instance, not the resident')]})
+    rk_spec = _ilu.spec_from_file_location("ferry_tags_planted_rk", rk_tree / "proxy" / "ferry_tags.py")
+    ft_rk = _ilu.module_from_spec(rk_spec)
+    rk_spec.loader.exec_module(ft_rk)
+    t_rk, d_rk, _, _ = make("rk-real/mind")
+    turn(t_rk, raw)
+    n5_key = key_of(raw, idx(raw, groups[4][0]))
+    check("resident_key == the page key of n5, the instance LEFT on the wire (not any removed n1..n4)",
+          t_rk.state["kinds"]["doorbell-ring"]["resident_key"] == n5_key
+          and n5_key not in t_rk.state["kinds"]["doorbell-ring"]["left"],
+          t_rk.state["kinds"]["doorbell-ring"].get("resident_key"))
+    t_rkp = ft_rk.Tags(fx.block_for(root), str(root / "rk-plant"), metrics=fx.Rows(), tag_row=fx.mx.tag_row,
+                       raise_alarm=fx.Alarms(), flush_seconds=0)
+    _, w_rkp = turn(t_rkp, raw)
+    check("CONTROL (must FAIL the resident_key clause): through the planted copy the record names n4 (a REMOVED "
+          "instance), not n5, while the wire is the same",
+          not rk_prob and t_rkp.state["kinds"]["doorbell-ring"]["resident_key"] == key_of(raw, idx(raw, groups[3][0]))
+          and t_rkp.state["kinds"]["doorbell-ring"]["resident_key"] != n5_key
+          and w_rkp is not None and len(w_rkp) == len(raw) - 8, (rk_prob, t_rkp.state["kinds"]["doorbell-ring"].get("resident_key")))
+
+    # =========================================================================================
+    print("T34a yeet-policy kind: FINDING -- a valid `policy: yeet` rule is accepted by ferry_config and decides NOTHING")
+    # =========================================================================================
+    # Card T34a: "A yeet-policy kind archives every instance with a slug (stage 2; not in the
+    # suite yet)". Stages 1-3 have shipped; proxy/ferry_tags.py build_rules still ignores every
+    # non-builtin rule ("stage 2+ ... Ignored, not refused"). These checks pin TODAY's behaviour
+    # as the demonstration of the gap, so they FAIL the day a yeet-policy kind is built and the
+    # clause can then be asserted for real. They are not evidence for the claim.
+    yblk = fx.block_for(root, rules=[fx.block_for(root)["rules"][0],
+                                     {"name": "junk-yeet", "policy": "yeet",
+                                      "match": {"text_prefix": ["[synthetic-junk]"]}}])
+    yerr = fc.tags_error(json.dumps(yblk), 800000, 600000)
+    t_y, d_y, rows_y, _ = make("yeet-kind/mind", block=yblk)
+    jg = [[user(f"[synthetic-junk] tick {i}"), assistant(f"tock {i}")] for i in range(1, 4)]
+    raw_y = slab(3) + jg[0] + jg[1] + jg[2] + ring_group("yr1") + ring_group("yr2") + event("go")
+    dy, wy = turn(t_y, raw_y)
+    check("FINDING setup: ferry_config ACCEPTS the block (a non-builtin rule, policy yeet, a text_prefix match)",
+          yerr is None, yerr)
+    check("FINDING setup: the same tagger still acts on the built-in ring rule (yr1 removed): the layer is on",
+          wy is not None and not on_wire(wy, raw_y[idx(raw_y, jg[2][1]) + 1]), wy and len(wy))
+    check("FINDING (card T34a 'a yeet-policy kind archives every instance with a slug' is FALSE today): the module "
+          "builds no `junk-yeet` rule, all three junk groups stay on the wire, nothing of them is archived, no tag row "
+          "names the kind",
+          "junk-yeet" not in t_y.rules and all(on_wire(wy, g[0]) for g in jg)
+          and not any("synthetic-junk" in ln for ln in archive_lines(d_y))
+          and not any("junk-yeet" in (r.get("note") or "") for r in rows_y.rows),
+          (list(t_y.rules), [on_wire(wy, g[0]) for g in jg]))
+
 finally:
     teardown()
 

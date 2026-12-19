@@ -28,6 +28,18 @@ key is the wire's hash chain -- w1 and w2 are missing from it -- so it is not a
 contiguous run of the raw request's hashes: request B is NOT injected (first message
 is the raw one, no `injected` mark) and original_hashes lack the ring hashes.
 
+Added 2026-12-19 (card T4's UNBUILT clauses):
+  * IDENTITY, in-process: resolve() returns a NEW wire and leaves the list it was handed
+    (server.py's `current_messages`, the curation key's source) the same object, same
+    elements, in order. CONTROL: a planted Tags whose resolve writes the wire back into
+    the caller's list (`current_messages[:] = w`) leaves it overlaid.
+  * THE SET CASE, real proxy (tests/_tags_s3.Mind): curation 1 + injection; a set opened,
+    filled from the tail, closed and ka-thunked; curation 2 runs WHILE the set is withheld;
+    the client resends its full raw history (twice): injected with curation 2's prefix,
+    and curation 2's original_hashes contain every withheld member. CONTROL: the same
+    planted server.py (overlay fed to the key): curation 2's key lacks the members and
+    the resend does not carry curation 2's prefix.
+
 Plants are refused unless the needle occurs exactly once. Private temp root, removed at
 exit unless a check failed. Ports: stub on 0, proxies on free ports. Known flake window:
 the archive file is named by the UTC date (a run crossing midnight).
@@ -48,6 +60,9 @@ from _tags_fixtures import ring_group, slab, event, payload, block_for  # noqa: 
 from pagekey import hash_messages  # noqa: E402
 from compressor import SUMMARY_MARKER  # noqa: E402
 import _tags_proxy as px  # noqa: E402
+import ferry_tags as ft  # noqa: E402
+from _tags_fixtures import make, turn  # noqa: E402
+from _tags_s3 import Mind, work, table_group, user, asst, honest, contains, summary_of  # noqa: E402
 
 passed = failed = 0
 
@@ -167,6 +182,146 @@ try:
         check("CONTROL (must fail the claim): the planted key LACKS the removed ring pages (it is the wire's chain)",
               c["orig"] and not any(h in c["orig"] for h in RING_HASHES), (len(c["orig"]), sum(h in c["orig"] for h in RING_HASHES)))
         ctl.stop()
+
+    # =========================================================================================
+    print("T4 identity (in-process): resolve hands back a NEW wire; the un-overlaid list it was given is untouched")
+    # =========================================================================================
+    # server.py binds `current_messages` to the un-overlaid list and hands the SAME object to
+    # resolve(); the curation key is read from it after the forward. The module half of that
+    # identity: resolve must return a different list and leave the given one as it was (same
+    # object, same length, every element the same object, in order). The server half is the
+    # planted-key control above (a rebinding of current_messages to the wire breaks the match).
+    t4i, _, _, _ = make(root, "t4-identity")
+    cur = list(HIST)
+    ids_before = [id(m) for m in cur]
+    hashes = hash_messages(cur)
+    d4 = t4i.classify(cur, hashes, "/v1/messages?beta=true", {"x-claude-code-session-id": "sess-t4i"}, payload(cur))
+    w4 = t4i.resolve(d4, cur, lambda w: w)
+    check(f"in-process: resolve returns a wire of {WIRE_N} that IS NOT the list it was given, and that list is still "
+          f"the un-overlaid {RAW_N}, every element the same object in order (`current_messages is` the raw list)",
+          w4 is not None and w4 is not cur and len(w4) == WIRE_N and len(cur) == RAW_N
+          and [id(m) for m in cur] == ids_before and d4.messages is cur,
+          (w4 is cur, len(w4 or []), len(cur)))
+
+    class InPlaceTags(ft.Tags):          # PLANTED: an overlay written back into the caller's list
+        def resolve(self, d, current_messages, validate):
+            w = super().resolve(d, current_messages, validate)
+            if w is not None:
+                current_messages[:] = w
+            return w
+
+    t4c, _, _, _ = make(root, "t4-identity-ctl", cls=InPlaceTags)
+    curc = list(HIST)
+    idsc = [id(m) for m in curc]
+    dc4 = t4c.classify(curc, hash_messages(curc), "/v1/messages?beta=true", {"x-claude-code-session-id": "sess-t4c"},
+                       payload(curc))
+    t4c.resolve(dc4, curc, lambda w: w)
+    check("CONTROL (must fail the claim): an overlay written back into the given list leaves it at "
+          f"{WIRE_N}, not the un-overlaid {RAW_N}", len(curc) == WIRE_N and [id(m) for m in curc] != idsc, len(curc))
+
+    # =========================================================================================
+    print("T4 (set): curate, ka-thunk a set from the tail, curate it away, resend the raw history: injected")
+    # =========================================================================================
+    # One mind (tests/_tags_s3.Mind): curation 1 and its injection; `set open`, 20 table reads,
+    # `set close`, `ka-thunk` (the set is in the TAIL and withheld from the wire); then the history
+    # grows and curation 2 runs WHILE the set is withheld and sweeps it; then the client resends its
+    # full raw history (twice). The key must be the raw list: curation 2's original_hashes contain
+    # the withheld members, and the resend is injected with curation 2's prefix.
+    TRIG2, TARG2 = 200000, 20000
+    FLAG2 = {"over": False}
+    rec2 = px.Recorder(tokens_for_body=lambda ms: max(TRIG2 + 500, honest(ms)) if FLAG2["over"] else honest(ms))
+    KS2 = root / "fleet2" / "tags-kill-switch"
+    KS2.parent.mkdir(parents=True, exist_ok=True)
+    BLOCK2 = {"enabled": True, "kill_switch": str(KS2), "capacity_margin_tokens": 1000, "set_op_max_per_window": 50}
+    SB = "BEACON-T4-SET-5521"
+
+    def state_hashes(data):
+        p = Path(data) / "proxy-state.json"
+        return [e.get("original_hashes", []) for e in json.loads(p.read_text(encoding="utf-8"))] if p.exists() else []
+
+    def send_seen(m):
+        """send; -> (wire, the request row of THIS request carries `injected`). The row lands
+        after the relay, so wait for the row count to move."""
+        n = len(m.rows("request"))
+        w = m.send()
+        px.wait_until(lambda: len(m.rows("request")) > n, timeout=15)
+        rows = m.rows("request")
+        return w, len(rows) > n and "injected" in px.marks(rows[-1])
+
+    def set_story(name, tree=REPO):
+        m = Mind(root, name, BLOCK2, rec2, PROCS, tree=tree, trigger=TRIG2, target=TARG2)
+        o = {}
+        FLAG2["over"] = False
+        m.hist = work(40, "old") + [user("start")]
+        m.send()
+        m.hist += [asst("a")] + work(160, "c1") + [user("e-c1")]
+        FLAG2["over"] = True
+        m.send()
+        o["cur1"] = px.wait_until(lambda: m.curations() >= 1, timeout=90)
+        FLAG2["over"] = False
+        m.hist += [asst("r1"), user("landed-1")]
+        o["w1"], o["inj1"] = send_seen(m)
+        o["open"], _ = m.queue("set", "open", "t4-set")
+        m.send()
+        start = len(m.hist) + 1
+        m.hist += [asst("the set begins")]
+        for i in range(20):
+            m.hist += table_group(i, beacon=SB if i == 10 else None, chars=200)
+        m.hist += [user("set break")]
+        o["members"] = m.hist[start:len(m.hist) - 1]
+        m.send()
+        o["close"], _ = m.queue("set", "close", "t4-set")
+        m.send()
+        o["kt"], _ = m.queue("ka-thunk", "t4-set")
+        o["wk"] = m.send()
+        o["kt_status"] = m.status(o["kt"])
+        m.hist += [asst("after the set")] + work(200, "c2") + [user("e-c2")]
+        FLAG2["over"] = True
+        m.send()
+        o["cur2"] = px.wait_until(lambda: m.curations() >= 2, timeout=90)
+        FLAG2["over"] = False
+        m.hist += [asst("r2"), user("landed-2")]
+        o["w2"], o["inj2"] = send_seen(m)
+        o["w3"], o["inj3"] = send_seen(m)
+        o["hist"] = list(m.hist)
+        o["keys"] = state_hashes(m.data)
+        m.stop()
+        return o
+
+    def c2_prefix(w):
+        """curation 2's prefix is on the wire: a summary first, and the raw page `c2-0` (the first
+        turn after the set) is behind it -- by page, not by text: the summary's gist lines quote it."""
+        c2_0 = next(m for m in work(1, "c2"))
+        return bool(summary_of(w)) and c2_0 not in w[1:] and contains(w, "landed-2")
+
+    o = set_story("t4-set")
+    member_h = set(hash_messages(o["members"]))
+    check("T4 set setup: curation 1 ran and its prefix was injected on the next raw request (row `injected`)",
+          o["cur1"] and o["inj1"] and bool(summary_of(o["w1"])), (o["cur1"], o["inj1"]))
+    check("T4 set setup: set open/close applied, the ka-thunk applied (status 0) and withheld the set from the TAIL "
+          "(the beacon is off the wire, the injected prefix still on it)",
+          o["kt_status"][0] == 0 and not contains(o["wk"], SB) and bool(summary_of(o["wk"])) and contains(o["wk"], "set break"),
+          (o["kt_status"], contains(o["wk"], SB)))
+    check("T4 set: curation 2 ran while the set was withheld, and its key (proxy-state.json original_hashes) CONTAINS "
+          f"every one of the {len(member_h)} withheld member pages: the key is the raw list",
+          o["cur2"] and any(member_h <= set(k) for k in o["keys"]), (o["cur2"], [len(member_h & set(k)) for k in o["keys"]]))
+    check("T4 set: the client's full raw history resent: `injected`, curation 2's prefix first, the set still off the wire",
+          o["inj2"] and c2_prefix(o["w2"]) and not contains(o["w2"], SB) and len(o["w2"]) < len(o["hist"]),
+          (o["inj2"], c2_prefix(o["w2"]), len(o["w2"])))
+    check("T4 set: the identical raw history once more: injected again, the same wire",
+          o["inj3"] and o["w3"] == o["w2"], (o["inj3"], len(o["w3"])))
+
+    tree2, problems = px.plant_tree(root, "plant-key-set", {"proxy/server.py": [(SITE, PLANT)]})
+    check("T4 set control setup: the overlay site occurs exactly once in server.py (the plant took)", not problems, problems)
+    if not problems:
+        oc = set_story("t4-set-ctl", tree=tree2)
+        check("T4 set CONTROL setup: the planted proxy also curated twice and withheld the set",
+              oc["cur1"] and oc["cur2"] and oc["kt_status"][0] == 0 and not contains(oc["wk"], SB),
+              (oc["cur1"], oc["cur2"], oc["kt_status"]))
+        check("CONTROL (must fail the claim): with the overlay fed to the key, curation 2's key LACKS the withheld "
+              "members and the raw resend does NOT carry curation 2's prefix",
+              not any(member_h <= set(k) for k in oc["keys"]) and not c2_prefix(oc["w2"]),
+              ([len(member_h & set(k)) for k in oc["keys"]], oc["inj2"], c2_prefix(oc["w2"])))
 finally:
     teardown()
 

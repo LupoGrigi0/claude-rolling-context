@@ -37,6 +37,16 @@ only that sha256 differs for different inputs), plus an extra "foo=1" mark in
 _stage0_marks. Both identity checks must FAIL against the plant: the recorder sees
 the bytes it compares and the note check sees a mark that is not one of the two.
 
+THE OTHER TWO OFF FORMS (2026-12-19, card UNBUILT clauses): the same three-regime replay with a
+block `enabled: false`, and with proxy/ferry_tags.py REMOVED from a tree copy (block enabled:true),
+each body-for-body against master's; plus enabled:false with an op queued by the CLI (the wire is
+master's, the spool untouched). No tags.json*, tags.ops.jsonl* or tags.receipts.jsonl* anywhere.
+Controls: tags ON + one CLI op changes a body and tags_files() sees the spool and receipts by their
+real names (ring_session's hand-typed ring text predates the captured api form, so the built-in
+ring rule does not match it: measured); the `enabled is True` gate planted open with the same
+enabled:false block + op changes a body; the guarded import planted to re-raise with the module
+absent leaves no listener.
+
 Hark, 2026-12-13. Card row T1; DESIGN §11 stage 0; Crossing's F3-header method.
 Regenerate the fixtures: python3 tests/test_tags_inert.py --regen
 """
@@ -183,15 +193,21 @@ check(f"every proxy/*.py in the master checkout hashes to its blob at {BASE_COMM
 
 # ---- ONE tree path, two passes --------------------------------------------------------------
 TREE = work / "tree"
-def install(src):
+def install(src, fixtures=False):
+    """fixtures=True: also the repo's tests/fixtures/tags (the tags module builds its ring rule
+    from them; without them it fails to start, and a pass with a block would measure that)."""
     if TREE.exists(): shutil.rmtree(TREE)
     for d in ("proxy", "hooks", "core"):
         shutil.copytree(src / d, TREE / d)
+    if fixtures:
+        shutil.copytree(FIXDIR, TREE / "tests" / "fixtures" / "tags")
 
 def free_port():
     s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
 
-def start(side):
+def start(side, block=None, must=True):
+    """A proxy from TREE. `block` -> FERRY_TAGS_JSON (None: no block at all). must=False:
+    -> None instead of exiting when the process never answers (a control that expects that)."""
     data = work / f"data-{side}"; home = work / f"home-{side}"; data.mkdir(); home.mkdir()
     port = free_port()
     (home / "preferences.json").write_text(json.dumps({"instanceId": "t1", "ferry": {"port": port, "trigger": 800000, "target": 600000}}))
@@ -200,12 +216,18 @@ def start(side):
                ROLLING_CONTEXT_TRIGGER="800000", ROLLING_CONTEXT_TARGET="600000",
                ROLLING_CONTEXT_UPSTREAM=f"http://127.0.0.1:{UP}", ROLLING_CONTEXT_LOG=str(data / "proxy.log"))
     env.pop("FERRY_TAGS_JSON", None)
+    if block is not None:
+        env["FERRY_TAGS_JSON"] = json.dumps(block)
     p = subprocess.Popen([sys.executable, str(TREE / "proxy" / "server.py")], env=env, cwd=str(TREE),
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     PROCS.append(p)
     for _ in range(60):
         try: urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1); return p, port, data
-        except Exception: time.sleep(0.25)
+        except Exception:
+            if p.poll() is not None: break
+            time.sleep(0.25)
+    if not must:
+        return None
     stop_all(); print(f"COULD-NOT-LOOK: proxy {side} never answered /health"); sys.exit(3)
 
 def events(data):
@@ -229,19 +251,21 @@ def send(port, side, payload):
     urllib.request.urlopen(req, timeout=60).read()
 
 TOOLS = [{"name": "Bash", "description": "run", "input_schema": {"type": "object", "properties": {}}}]
-def replay(side, src):
+def replay(side, src, block=None, between=None, only=None):
     """Per fixture, a FRESH proxy from `src` installed at TREE, three requests: the full
     history (curates), full + 2 new turns (the curated prefix injected), a 1-message
     delta. -> (curations seen, {fixture: data dir})."""
     curated, dirs = 0, {}
     for name, hist in FIX.items():
-        install(src)
-        p, port, data = start(f"{side}-{name}"); dirs[name] = data
+        if only and name not in only: continue
+        install(src, fixtures=block is not None)
+        p, port, data = start(f"{side}-{name}", block); dirs[name] = data
         payload = {"model": "claude-opus-5-5", "max_tokens": 16, "stream": True, "tools": TOOLS,
                    "system": [{"type": "text", "text": "sys"}], "messages": hist}
         send(port, side, payload)
         if wait_for(data, "plan", 1):
             curated += 1; time.sleep(0.5)
+        if between: between(data)
         send(port, side, {**payload, "messages": hist + slab(1, 9000)})
         send(port, side, {**payload, "messages": hist[-1:]})
         wait_for(data, "request", 3, timeout=15)     # the row lands AFTER the client has the last byte
@@ -345,6 +369,114 @@ try:
     check("CONTROL: the planted third mark makes the note check FAIL (marks segment not found, or remainder != master's)",
           len(rmc) == len(rpc) == 1 and (not MARKS_RE.search(rpc[0]["note"]) or strip_marks(rpc[0]["note"]) != strip_marks(rmc[0]["note"])),
           (rmc and rmc[0]["note"], rpc and rpc[0]["note"]))
+
+    # ---- T1's other two "off" forms (card T1, 2026-12-19 UNBUILT clauses) ------------------------
+    # (i) a block with `enabled: false` and (ii) proxy/ferry_tags.py ABSENT (a tree copy with the
+    # file removed: server.py's `try: import ferry_tags / except ImportError` path). For (ii) the
+    # block is `enabled: true` with the built-in ring rule: the strongest form, the module's
+    # absence alone must make the wire master's. Both replayed through the same three regimes and
+    # compared body for body with MASTER's bodies from the first pass (`m`).
+    KS = str(work / "fleet" / "tags-kill-switch")             # never exists: not the off path measured
+    OFF_BLOCK = {"enabled": False, "kill_switch": KS}
+    ON_BLOCK = {"enabled": True, "kill_switch": KS}
+    TAGS_FILES = ("tags.json", "tags.ops.jsonl", "tags.receipts.jsonl")
+    def tags_files(d):
+        """Every tags-layer file by its REAL name (ferry_tags.SPOOL_NAME / RECEIPTS_NAME / the sidecar)."""
+        return sorted(str(q.relative_to(d)) for q in d.rglob("*")
+                      if any(q.name == n or q.name.startswith(n + ".") for n in TAGS_FILES))
+    noplant = work / "plant-nomodule"
+    for d in ("proxy", "hooks", "core"):
+        shutil.copytree(REPO / d, noplant / d, ignore=shutil.ignore_patterns("__pycache__"))
+    (noplant / "proxy" / "ferry_tags.py").unlink()
+    check("module-absent setup: the tree copy has no proxy/ferry_tags.py, the repo still has it",
+          not (noplant / "proxy" / "ferry_tags.py").exists() and (REPO / "proxy" / "ferry_tags.py").exists())
+    _, DOFF = replay("off", REPO, block=OFF_BLOCK)
+    _, DABS = replay("absent", noplant, block=ON_BLOCK)
+    bo, ba = BODIES.get("off", []), BODIES.get("absent", [])
+    so = sum(1 for x, y in zip(m, bo) if x[0] == y[0]); sa = sum(1 for x, y in zip(m, ba) if x[0] == y[0])
+    check(f"enabled:false: forwarded bodies byte-identical to master's: {so}/{len(m)} (raw, curated-and-injected, delta)",
+          len(bo) == len(m) == n_each and so == len(m), [i for i, (x, y) in enumerate(zip(m, bo)) if x[0] != y[0]])
+    check(f"proxy/ferry_tags.py absent (block enabled:true): forwarded bodies byte-identical to master's: {sa}/{len(m)}",
+          len(ba) == len(m) == n_each and sa == len(m), [i for i, (x, y) in enumerate(zip(m, ba)) if x[0] != y[0]])
+    for lab, DD in (("enabled:false", DOFF), ("module absent", DABS)):
+        check(f"{lab}: the metrics EVENT sequence is identical to master's per fixture",
+              all(events(DM[n]) == events(DD[n]) for n in FIX),
+              {n: (events(DM[n]), events(DD[n])) for n in FIX if events(DM[n]) != events(DD[n])})
+        newf = {n: sorted(set(files(DD[n])) - set(fm[n])) for n in FIX}
+        newf = {n: [f for f in fs if TAGSY.search(f)] for n, fs in newf.items()}
+        check(f"{lab}: no tags-layer file that master does not write, every fixture", not any(newf.values()), newf)
+    found = {f"{lab}/{n}": tags_files(d) for lab, DD in (("branch", DB), ("off", DOFF), ("absent", DABS)) for n, d in DD.items()}
+    check("no tags.json*, tags.ops.jsonl* or tags.receipts.jsonl* under any FERRY_DATA dir (no block, enabled:false, module absent)",
+          not any(found.values()), {k: v for k, v in found.items() if v})
+
+    # CONTROLS (each must fail the claim it guards)
+    # C1 the same replay with tags ON and the module present changes the wire. (ring_session's ring
+    # text predates the captured api form, so the built-in ring rule does NOT match it -- measured:
+    # the full-history body is master's -- and the change has to come from an op.) An op is issued
+    # through the real CLI between the curating request and the next (`add priority --grep`: a
+    # priority group re-inserted after the ack), so the spool and the receipts exist under their
+    # real names and tags_files() must SEE them, and the injected body changes.
+    seen_spool = []
+    def issue_op(data):
+        r = subprocess.run([sys.executable, str(REPO / "proxy" / "ferry_tag.py"), "--data", str(data),
+                            "add", "priority", "--grep", "turn 3:"], capture_output=True, text=True)
+        seen_spool.append((r.returncode, tags_files(data)))
+    _, DON = replay("on", REPO, block=ON_BLOCK, between=issue_op, only=("ring_session",))
+    bon = BODIES.get("on", []); m_ring = m[3:6]
+    check("control setup: the tags-ON proxy constructed the module (proxy_start note tags=on, no tags-module alarm)",
+          any("tags=on" in (r.get("note") or "") for r in csv.DictReader(open(DON["ring_session"] / "metrics.csv", encoding="utf-8"))
+              if r["event"] == "proxy_start"))
+    check("CONTROL (must fail the claim): enabled:true with the module present and one op: a ring_session body "
+          "reaches the upstream with a different sha256 than master's (the replay comparison sees a live tags layer)",
+          len(bon) == 3 and any(x[0] != y[0] for x, y in zip(bon, m_ring)), (bon, m_ring))
+    check("CONTROL (must fail the claim): the CLI's op makes tags.ops.jsonl appear and tags_files() finds it by name",
+          bool(seen_spool) and seen_spool[0][0] == 0 and "tags.ops.jsonl" in seen_spool[0][1], seen_spool)
+    check("CONTROL (must fail the claim): after the next full request the proxy wrote tags.receipts.jsonl and tags.json, "
+          "and tags_files() finds both",
+          {"tags.json", "tags.receipts.jsonl"} <= set(tags_files(DON["ring_session"])), tags_files(DON["ring_session"]))
+    # enabled:false with an op QUEUED (the CLI wrote the spool between the curating request and the
+    # next): the wire is still master's and the proxy writes nothing (the spool is the CLI's, untouched).
+    spool_before = []
+    def issue_op_keep(data):
+        issue_op(data); spool_before.append((data / "tags.ops.jsonl").read_bytes())
+    _, DOFFOP = replay("offop", REPO, block=OFF_BLOCK, between=issue_op_keep, only=("ring_session",))
+    bop = BODIES.get("offop", [])
+    check("enabled:false with an op queued: all 3 ring_session bodies byte-identical to master's",
+          len(bop) == 3 and all(x[0] == y[0] for x, y in zip(bop, m_ring)), (bop, m_ring))
+    dop = DOFFOP["ring_session"]
+    check("enabled:false with an op queued: the proxy wrote no tags.json / tags.receipts.jsonl; the spool is "
+          "byte-for-byte the CLI's (never consumed)",
+          tags_files(dop) == ["tags.ops.jsonl"] and spool_before and (dop / "tags.ops.jsonl").read_bytes() == spool_before[0],
+          tags_files(dop))
+    # C2 enabled:false is a GATE: a tree copy whose server.py ignores `enabled` (the gate planted
+    # open) with the SAME enabled:false block changes ring_session's wire.
+    gate = '        and _tags.get("enabled") is True):\n'
+    gplant = work / "plant-gate"
+    for d in ("proxy", "hooks", "core"):
+        shutil.copytree(REPO / d, gplant / d, ignore=shutil.ignore_patterns("__pycache__"))
+    gs = (gplant / "proxy" / "server.py").read_text(encoding="utf-8")
+    check("control setup: the `enabled is True` construction gate occurs exactly once in server.py", gs.count(gate) == 1, gs.count(gate))
+    (gplant / "proxy" / "server.py").write_text(gs.replace(gate, "        ):  # PLANTED: the enabled gate ignored\n"), encoding="utf-8")
+    _, DG = replay("gate", gplant, block=OFF_BLOCK, between=issue_op, only=("ring_session",))
+    bg = BODIES.get("gate", [])
+    check("CONTROL (must fail the claim): with the enabled gate planted open, the enabled:false block plus the same op "
+          "changes a ring_session body (the enabled:false identity rests on the gate)",
+          len(bg) == 3 and any(x[0] != y[0] for x, y in zip(bg, m_ring)), (bg, m_ring))
+    # C3 the module-absent identity rests on the guarded import: a tree copy WITHOUT ferry_tags.py whose
+    # `except ImportError` re-raises never answers /health (a dead port, never a forwarded body).
+    iplant = work / "plant-import"
+    shutil.copytree(noplant, iplant)
+    isrc = (iplant / "proxy" / "server.py").read_text(encoding="utf-8")
+    guard = "    import ferry_tags\nexcept ImportError:\n    ferry_tags = None\n"
+    check("control setup: the guarded `import ferry_tags` occurs exactly once in server.py", isrc.count(guard) == 1, isrc.count(guard))
+    (iplant / "proxy" / "server.py").write_text(
+        isrc.replace(guard, "    import ferry_tags\nexcept ImportError:\n    raise  # PLANTED: unguarded import\n"), encoding="utf-8")
+    install(iplant, fixtures=True)
+    dead = start("import-control", ON_BLOCK, must=False)
+    if dead is not None:
+        dead[0].terminate(); dead[0].wait(timeout=10)
+    check("CONTROL (must fail the claim): module absent + the import guard planted away -> the proxy never answers /health",
+          dead is None)
 finally:
     teardown()
 check("teardown: every proxy this suite started has exited", all(p.poll() is not None for p in PROCS), [p.poll() for p in PROCS])
