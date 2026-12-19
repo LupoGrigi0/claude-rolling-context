@@ -106,7 +106,13 @@ def NI(e):
 BLK = lambda *rules, **kw: dict({"enabled": True, "rules": list(rules)}, **kw)  # noqa: E731
 EVIL = r"^(a+)+b"            # exponential on 'a' * 100000 with no b: never finishes
 FINE = r"^\[synthetic junk\] "
-GOOD_LOOP = [{"tool": "Bash", "command_regex": r"^stat -c %Y \S+$"}, "Read"]
+# STAGE 4's rule (its adversarial review): a minimal loop's accepted neighbours are a command_exact, or a
+# command_regex that admits NO probe (no newline, redirect, ; & | $( ) backtick), and Read/Grep carry a
+# path predicate. The pre-stage-4 neighbour r"^stat -c %Y \S+$" is REFUSED now: \S+ admits
+# `stat -c %Y >/tmp/x`, so `hacs read` could stay minimal through such a regex; a bare Read admits any file.
+SAFE_RX = r"^stat -c %Y [A-Za-z0-9_./-]+$"
+LEAKY_RX = r"^stat -c %Y \S+$"
+GOOD_LOOP = [{"tool": "Bash", "command_regex": SAFE_RX}, {"tool": "Read", "path_exact": ["/tmp/ferry-mtime"]}]
 
 try:
     # =========================================================================================
@@ -169,19 +175,58 @@ try:
           field(BLK(hb_rule())) == "tags.rules[hb].loop_tools", err(BLK(hb_rule())))
     check("a minimal rule with an EMPTY loop_tools list is refused, naming tags.rules[hb].loop_tools",
           field(BLK(hb_rule([]))) == "tags.rules[hb].loop_tools")
+    RD = {"tool": "Read", "path_exact": ["/tmp/ferry-mtime"]}
     CASES = [
         (["PowerShell"], "tags.rules[hb].loop_tools[0]"),
-        (["Read", "Shell"], "tags.rules[hb].loop_tools[1]"),
-        ([{"tool": "Bash"}], "tags.rules[hb].loop_tools[0].command_regex"),
+        ([RD, "Shell"], "tags.rules[hb].loop_tools[1]"),
+        ([{"tool": "Bash"}], "tags.rules[hb].loop_tools[0]"),
         ([{"tool": "PowerShell", "command_regex": ""}], "tags.rules[hb].loop_tools[0].command_regex"),
-        ([{"tool": "Read"}, {"tool": "Shell"}], "tags.rules[hb].loop_tools[1].command_regex"),
+        ([RD, {"tool": "Shell"}], "tags.rules[hb].loop_tools[1]"),
     ]
     got = [(lt, field(BLK(hb_rule(lt)))) for lt, _ in CASES]
-    check("five command-taking tools without a regex (bare PowerShell, bare Shell, {Bash}, {PowerShell, ''}, "
-          "{Shell}) each refused naming the exact entry",
+    check("five command-taking tools without a command predicate (bare PowerShell, bare Shell, {Bash}, "
+          "{PowerShell, ''}, {Shell}) each refused naming the exact entry (stage 4: a missing predicate "
+          "names the entry itself, an empty regex names .command_regex)",
           all(g == f for (_, g), (_, f) in zip(got, CASES)), got)
-    check("neighbours accepted: bare no-command tools (Read, Grep) and {Bash, command_regex}",
-          err(BLK(hb_rule(["Read", "Grep"]))) is None and err(BLK(hb_rule(GOOD_LOOP))) is None)
+    msgs = [(err(BLK(hb_rule(lt))) or ("", ""))[1] for lt, _ in CASES]
+    check("...and each reason names the tool and the missing predicate (takes a command / needs a command "
+          "predicate / non-empty regex)",
+          "'PowerShell' takes a command" in msgs[0] and "'Shell' takes a command" in msgs[1]
+          and "'Bash' needs a command predicate" in msgs[2] and "non-empty regex" in msgs[3]
+          and "'Shell' needs a command predicate" in msgs[4], msgs)
+    check("neighbours accepted (stage 4's rule): Read/Grep with path_exact / path_regex, {Bash, command_exact} "
+          "and a command_regex that admits no probe",
+          err(BLK(hb_rule([RD, {"tool": "Grep", "path_regex": r"^/tmp/[a-z]+$"}]))) is None
+          and err(BLK(hb_rule([{"tool": "Bash", "command_exact": ["stat -c %Y /tmp/ferry-mtime"]}]))) is None
+          and err(BLK(hb_rule(GOOD_LOOP))) is None,
+          (err(BLK(hb_rule(GOOD_LOOP))),))
+    e_rx = err(BLK(hb_rule([{"tool": "Bash", "command_regex": LEAKY_RX}])))
+    e_rd = err(BLK(hb_rule(["Read", "Grep"])))
+    check("neighbours REFUSED (stage 4 review): an anchored command_regex that admits a redirect "
+          "(`stat -c %Y >/tmp/x`) names .command_regex and the probe; a bare Read / Grep names the entry "
+          "and says it needs a path predicate",
+          e_rx is not None and e_rx[0] == "tags.rules[hb].loop_tools[0].command_regex"
+          and "admits a second command or a redirection" in e_rx[1]
+          and e_rd is not None and e_rd[0] == "tags.rules[hb].loop_tools[0]" and "path_exact or path_regex" in e_rd[1],
+          (e_rx, e_rd))
+    # CONTROL from HISTORY: the parent of the commit that brought the probe refusal in
+    # (git log -S command_regex_probe -- hooks/ferry_config.py) ACCEPTS the leaky regex and a bare Read.
+    htree, hsha, hintro = px.history_tree(root, "hist-pre-probe", "command_regex_probe", "hooks/ferry_config.py")
+    check(f"control M setup: pre-stage-4 ferry_config from history = {hsha[:7]} (parent of {hintro[:7] or '?'}, "
+          f"the commit `git log -S command_regex_probe -- hooks/ferry_config.py` names)",
+          htree is not None and (htree / "hooks" / "ferry_config.py").exists()
+          and "command_regex_probe" not in (htree / "hooks" / "ferry_config.py").read_text(encoding="utf-8"),
+          (hsha, hintro))
+    if htree is not None:
+        spec = importlib.util.spec_from_file_location("fc_hist_pre_probe", htree / "hooks" / "ferry_config.py")
+        hmod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hmod)
+        check("CONTROL (must FAIL M): the pre-stage-4 ferry_config ACCEPTS the regex that admits "
+              "`stat ... >/tmp/x` and a bare Read, which this suite now refuses",
+              err(BLK(hb_rule([{"tool": "Bash", "command_regex": LEAKY_RX}])), hmod) is None
+              and err(BLK(hb_rule(["Read", "Grep"])), hmod) is None,
+              (err(BLK(hb_rule([{"tool": "Bash", "command_regex": LEAKY_RX}])), hmod),
+               err(BLK(hb_rule(["Read", "Grep"])), hmod)))
     m, probs = planted("plant-no-minimal", '    if policy == "minimal":\n',
                        '    if False:  # PLANTED: the minimal-rule checks skipped\n')
     check("control setup: the minimal-rule needle occurs exactly once", m is not None, probs)
