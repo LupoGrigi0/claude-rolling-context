@@ -199,6 +199,11 @@ def _now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+# _read_last_batch result for a ledger that exists but cannot be read/parsed
+# (distinct from None, which means absent).
+UNREADABLE = object()
+
+
 class FerryCurationProducer:
     """Turns-in -> curated-payload-text-out. Deterministic."""
 
@@ -274,7 +279,10 @@ class FerryCurationProducer:
         return h.hexdigest()
 
     def _read_last_batch(self, ledger):
-        """Trailing entry of the batch ledger, or None."""
+        """Trailing entry of the batch ledger; None when the ledger is ABSENT
+        (or empty); UNREADABLE when it exists but cannot be read or parsed
+        (bad JSON, permission error). The two are not the same fact: an absent
+        ledger asserts nothing, an unreadable one means we cannot verify it."""
         if not ledger.exists():
             return None
         last = None
@@ -289,7 +297,7 @@ class FerryCurationProducer:
             # idempotence for this cycle, not the turns.
             log.warning("[FERRY] batch ledger unreadable; archiving without "
                         "duplicate check")
-            return None
+            return UNREADABLE
 
     def _archive_turns(self, turns, private=None):
         """Append evicted turns verbatim (media externalized). Returns
@@ -297,7 +305,8 @@ class FerryCurationProducer:
         inclusive; batch_chars is what we actually wrote for this batch
         (the metrics collector's chars/4 token estimate, measured rather
         than re-derived: media is already externalized here, so a 4 MB
-        screenshot doesn't masquerade as a million evicted tokens).
+        screenshot doesn't masquerade as a million evicted tokens). None
+        when a torn tail could not be healed safely (alarmed, nothing written).
 
         IDEMPOTENT (the Phase D defect, 2026-08-23). There is a window where
         curation has already written turns to the archive but the pointer
@@ -335,7 +344,10 @@ class FerryCurationProducer:
         digest = self._batch_digest(records)
 
         prior = self._read_last_batch(ledger)
-        if prior and prior.get("sha256") == digest:
+        # Dedupe: an unreadable ledger is treated as no prior batch, exactly as
+        # before (we lose idempotence for this cycle, not the turns). Only the
+        # torn-tail heal below distinguishes it.
+        if prior is not UNREADABLE and prior and prior.get("sha256") == digest:
             log.info(
                 f"[FERRY] archive: batch {digest[:12]} already durable at "
                 f"{fname}#L{prior['first']}-L{prior['last']} — NOT rewriting. "
@@ -343,6 +355,16 @@ class FerryCurationProducer:
                 f"points at the original lines.")
             return (fname, int(prior["first"]), int(prior["last"]),
                     int(prior.get("batch_chars", 0)))
+
+        # TORN TAIL (reviewer's finding; Crossing's spec, 2026-12-19). A SIGKILL
+        # mid-append leaves a partial last line with no "\n". Counting it as a
+        # line glues this batch's first record onto the fragment and shifts
+        # every pointer by one. Truncate back to the last newline -- safe ONLY
+        # because the ledger is written after fsync, so no ledger entry can
+        # name a torn batch. That is asserted, not assumed: if the ledger's
+        # last entry reaches past the truncated line count, refuse and alarm.
+        if not self._heal_torn_tail(path, prior, fname):
+            return None
 
         first = 1
         if path.exists():
@@ -381,6 +403,63 @@ class FerryCurationProducer:
             log.warning(f"[FERRY] batch ledger not written ({e}); a restart "
                         f"inside the pending window may duplicate this batch")
         return fname, first, last, batch_chars
+
+    def _heal_torn_tail(self, path, prior, fname):
+        """True when path ends in "\n" (or is empty / absent), truncating a
+        torn final fragment if one is there. False -- nothing truncated, an
+        alarm raised -- when the ledger names a line inside the fragment."""
+        if not path.exists():
+            return True
+        with open(path, "rb+") as f:
+            size = f.seek(0, os.SEEK_END)
+            if size == 0:
+                return True
+            f.seek(size - 1)
+            if f.read(1) == b"\n":
+                return True
+            f.seek(0)
+            data = f.read()
+            keep = data.rfind(b"\n") + 1          # 0 when no newline at all
+            lines = data.count(b"\n")
+            if prior is UNREADABLE:
+                # Truncation is safe only because no ledger entry can name a
+                # torn batch; with the ledger unreadable that is unverifiable.
+                self._raise_alarm(
+                    "archive torn tail and the batch ledger is unreadable -- "
+                    "cannot verify the ledger names nothing in the fragment; "
+                    "NOT truncating, archive write skipped",
+                    kind="archive-torn-tail", file=fname,
+                    reason="ledger-unreadable", complete_lines=lines,
+                    fragment_bytes=size - keep)
+                return False
+            ledger_last = int(prior["last"]) if prior and "last" in prior else 0
+            if ledger_last > lines:
+                self._raise_alarm(
+                    "archive torn tail named by the batch ledger -- "
+                    "NOT truncating, archive write skipped",
+                    kind="archive-torn-tail", file=fname,
+                    ledger_last=ledger_last, complete_lines=lines,
+                    fragment_bytes=size - keep)
+                return False
+            f.truncate(keep)
+            f.flush()
+            os.fsync(f.fileno())
+        log.warning(f"[FERRY] archive: torn tail in {fname} ({size - keep} "
+                    f"bytes after line {lines}, no newline) truncated before "
+                    f"append; the ledger names nothing past L{ledger_last}")
+        return True
+
+    def _raise_alarm(self, why, **detail):
+        """Same shape as server._raise_alarm's log line and alarm row (the
+        producer cannot import the server). Never raises."""
+        log.error(f"[FERRY] ALARM: {why} {detail}")
+        try:
+            writer = _metrics_writer(self.data_dir)
+            if writer is not None:
+                writer.row("alarm", note=f"{why}; " + "; ".join(
+                    f"{k}={v}" for k, v in detail.items()))
+        except Exception as e:
+            log.warning(f"[FERRY] metrics: alarm row not written ({e})")
 
     # ── slugs (deterministic scaffolding + verbatim gist) ──────────────
     @staticmethod
@@ -526,8 +605,13 @@ class FerryCurationProducer:
                       for i in range(len(evicted))]
             pptrs = dict(private.get("ptrs") or {})
 
-        fname, first, last, batch_chars = (self._archive_turns(evicted, private=pflags)
-                                           if pflags else self._archive_turns(evicted))
+        archived = (self._archive_turns(evicted, private=pflags)
+                    if pflags else self._archive_turns(evicted))
+        if archived is None:
+            # Refused (torn tail the ledger names): no pointers we could
+            # trust, so no curation this cycle. The alarm is already raised.
+            return ""
+        fname, first, last, batch_chars = archived
         new_slugs = (self._slugs(evicted, fname, first, private=pflags)
                      if pflags else self._slugs(evicted, fname, first))
         # The batch this call wrote (review F3/F4): messages[start:start+n] are archived at
