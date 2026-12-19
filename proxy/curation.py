@@ -524,6 +524,9 @@ class FerryCurationProducer:
         independently testable messages-in/text-out function, and a caller
         that does not know the number passes nothing, which records blank
         (never 0, and never an estimate dressed up as a measurement)."""
+        # Reset FIRST (review F7): a produce() that evicts nothing must not leave the
+        # previous cycle's dedupe (its pending slugs, its discards) for after_curation.
+        self.last_dedupe = None
         evicted = messages[start_idx:keep_from_idx]
         if not evicted:
             return existing_payload or ""
@@ -531,7 +534,6 @@ class FerryCurationProducer:
         # Tags (design §3.9): `pointer_of` dedupes by page (existing pointers reused,
         # discard kinds skipped) and `pending_slugs` (the set lines ka-thunk / yeet
         # left) enter the index here. Neither given -> exactly the old path.
-        self.last_dedupe = None
         if pointer_of is None and not pending_slugs:
             fname, first, last, batch_chars = self._archive_turns(evicted)
             new_slugs = self._slugs(evicted, fname, first)
