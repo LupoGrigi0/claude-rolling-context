@@ -2200,20 +2200,18 @@ class Tags:
         if why:
             r["outcome"] = f"failed:{why}"
             return r
-        r["fp"] = self._fingerprint(d, groups)
-        if len(groups) > FP_MAX:
-            r["fp_more"] = len(groups) - FP_MAX
         if verb == "yeet":
-            return self._op_yeet(d, r, groups, op, payload)
-        if verb in ("add", "rm") and tag not in RESERVED_TAGS:
-            return self._op_set_member(d, r, groups, tag, verb, payload)
-        if verb in ("add", "rm") and tag == "priority":
-            return self._op_priority(d, r, groups, verb)
-        handler = getattr(self, f"_op_{verb}", None)
-        if handler is None:
-            r["outcome"] = f"failed:unknown-op ({verb!r})"
-            return r
-        r = handler(d, r, groups, tag)
+            r = self._op_yeet(d, r, groups, op, payload)
+        elif verb in ("add", "rm") and tag not in RESERVED_TAGS:
+            r = self._op_set_member(d, r, groups, tag, verb, payload)
+        elif verb in ("add", "rm") and tag == "priority":
+            r = self._op_priority(d, r, groups, verb)
+        else:
+            handler = getattr(self, f"_op_{verb}", None)
+            if handler is None:
+                r["outcome"] = f"failed:unknown-op ({verb!r})"
+                return r
+            r = handler(d, r, groups, tag)
         # The fingerprint AFTER the op: a page private now (or before) is named by its size
         # only, never by its page key (a hash of its text: §6.6, card T20).
         r["fp"] = self._fingerprint(d, groups)
