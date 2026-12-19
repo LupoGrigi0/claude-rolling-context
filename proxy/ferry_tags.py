@@ -303,11 +303,11 @@ def _archive_lock():
         return None
 
 
-def is_private(group):
-    """Stage 2b (private, built in parallel on tags-stage2b) owns this answer. Stage 3
-    consults it in ONE place -- a ka-thunk / yeet receipt's `private_n` -- and it
-    returns False here, so nothing in this stage depends on privacy yet."""
-    return False
+def is_private(group, private_keys):
+    """A set group holds a private page: any of its page keys is bound `private` (stage
+    2b, Tags._private_keys()). Stage 3 counts it in a ka-thunk / yeet receipt's
+    `private_n`; the archive flags and the curation slugs read the same keys."""
+    return bool(private_keys) and any(k in private_keys for k in (group.get("keys") or []))
 
 
 def parse_budget(v):
@@ -1349,6 +1349,11 @@ class Tags:
             # pin that predates the private tag): a private page is never re-inserted verbatim.
             pins = {g: dict(p) for g, p in (self.state.get("pins") or {}).items()
                     if not (set(p.get("keys") or []) & private_keys)}
+            # DECISION (Hark, 2026-12-19): a private page INSIDE a set may be mapped back in
+            # by re-thunk, and a private page may be retained by priority. That is the mind's
+            # own content returning, verbatim, to the same upstream that already saw it;
+            # privacy (§6.6) governs gists and future routing, not this. A private PIN is
+            # still dropped above (2b: private refuses pinned).
             extras = self._extra_groups(d)                # stage 3: priority kept + mapped-in
         if (not pins and not extras) or not d.keys:
             return None
@@ -3379,7 +3384,19 @@ class Tags:
             return None
         todo = sorted(todo, key=lambda t: t[0])
         pages = [d.messages[i] for (s, e, _g) in todo for i in range(s, e)]
-        fname, first, last, _chars = self._producer_()._archive_turns(pages)
+        # Stage 2b (§6.6): a private page's record carries "private": true, exactly as a
+        # curation would write it. Caller holds the lock (the bindings are this moment's).
+        priv = self._private_keys()
+        keys = d.keys or []
+        flags = [bool(priv) and i < len(keys) and keys[i] in priv
+                 for (s, e, _g) in todo for i in range(s, e)]
+        prod = self._producer_()
+        archived = (prod._archive_turns(pages, private=flags) if any(flags)
+                    else prod._archive_turns(pages))
+        if archived is None:
+            # The archive refused the write (a torn tail the ledger names, PR #17; alarmed).
+            raise RuntimeError("archive refused the write (torn tail named by the batch ledger)")
+        fname, first, last, _chars = archived
         if os.environ.get("FERRY_TEST_HOOKS") == "1" and os.environ.get("FERRY_TEST_CRASH_AFTER") == "archive":
             import signal                                 # card T16's kill test: archive written, sidecar not
             os.kill(os.getpid(), getattr(signal, "SIGKILL", signal.SIGTERM))
@@ -3452,6 +3469,7 @@ class Tags:
             slugs.append(f"- [set:{name}] {n_rec} turn{'s' if n_rec != 1 else ''} → {batch}")
             del slugs[:-PENDING_SLUGS_MAX]
         withheld, left_pinned, private_n = 0, 0, 0
+        priv = self._private_keys()
         for gid, g in groups.items():
             g["mapped_in"] = False
             g["hidden"] = True
@@ -3459,7 +3477,7 @@ class Tags:
                 left_pinned += 1
             else:
                 withheld += int(g.get("chars") or 0) // 4
-            private_n += 1 if is_private(g) else 0
+            private_n += 1 if is_private(g, priv) else 0
         st["state"] = "thunked"
         st["open_from"] = None
         st["last_ka_thunk"] = d.ts
