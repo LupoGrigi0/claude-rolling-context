@@ -161,6 +161,34 @@ try:
     wd()                                      # 7th: no repeat
     check("...not repeated on the 7th run", not alerts.exists())
     Stub.slow = 0
+
+    # --- DISK (Forge, 2026-12-17): log free space every run; alert a human ONCE
+    # per hour when low; never restart over it.
+    alerts.unlink(missing_ok=True)
+    pid_before = holder()
+    fake = root / "fake-df.sh"
+    fake.write_text("#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted'\n"
+                    "echo 'fake 100000000 99000000 500000 99% /'\n")
+    fake.chmod(0o755)
+    env["FERRY_DISK_TEST_DF"] = str(fake)
+    (home / "ferry-data" / "disk-alerted").unlink(missing_ok=True)
+    code, out = wd()
+    a = alerts.read_text() if alerts.exists() else ""
+    check("low disk: the run logs free space", "disk free=500000KB used=99%" in out, out[-300:])
+    check("...ONE alert to a human, naming DISK LOW", "DISK LOW" in a, a[:200])
+    check("...and it restarts nothing (same pid)", holder() == pid_before)
+    alerts.unlink(missing_ok=True)
+    wd()
+    check("...not repeated within the hour", not alerts.exists())
+    fake.write_text("#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted'\n"
+                    "echo 'fake 100000000 40000000 60000000 40% /'\n")
+    code, out = wd()
+    check("healthy disk: logged, no alert, the rate-limit stamp cleared",
+          "used=40%" in out and not alerts.exists()
+          and not (home / "ferry-data" / "disk-alerted").exists(), out[-200:])
+    env.pop("FERRY_DISK_TEST_DF")
+    code, out = wd()
+    check("real df: the run logs a free-space line (the history exists)", "disk free=" in out, out[-200:])
     stub.shutdown(); stub.server_close()
     _c = subprocess.run([sys.executable, str(REPO / "tools" / "ferry-canary")], env=env,
                         capture_output=True, text=True, timeout=120)

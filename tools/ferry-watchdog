@@ -47,6 +47,32 @@ else
     rm -f "$DATA/detached-alerted"
 fi
 
+# DISK (Forge, 2026-12-17: Den's root disk reached 1.1 MB free silently, and a
+# Ferry hang that hour could not be ruled out without df history). Every run
+# logs the free space of FERRY_DATA's filesystem, so a post-mortem HAS a
+# history; under ~1 GB free or over 95% used it alerts a human ONCE per hour.
+# Never a restart: a restart cannot free disk. FERRY_DISK_TEST_DF overrides
+# the df line for the test suite.
+disk=$(${FERRY_DISK_TEST_DF:-df -Pk "$DATA"} 2>/dev/null | awk 'NR==2 {print $4, $5}')
+if [ -n "$disk" ]; then
+    set -- $disk; free_kb=$1; used_pct=${2%\%}
+    echo "[ferry-watchdog] $(date -u +%FT%TZ): disk free=${free_kb}KB used=${used_pct}% ($DATA)"
+    if [ "$free_kb" -lt 1048576 ] || [ "$used_pct" -gt 95 ]; then
+        last=$(cat "$DATA/disk-alerted" 2>/dev/null || echo 0); now=$(date +%s)
+        if [ $(( now - last )) -ge 3600 ]; then
+            echo "$now" > "$DATA/disk-alerted"
+            dmsg="[ferry-watchdog] DISK LOW on the filesystem holding $DATA: ${free_kb} KB free, ${used_pct}% used. Ferry cannot curate or archive on a full disk. A human must free space; the watchdog will not restart anything over this."
+            echo "$dmsg"
+            for to in $("$HACS" whoami 2>/dev/null) ${FERRY_ALERT_TO:-}; do
+                printf '%s\n' "$dmsg" | "$HACS" send "$to" "[ferry-watchdog] DISK LOW: ${used_pct}% used" - >/dev/null 2>&1 \
+                    || echo "ferry-watchdog: disk alert to $to FAILED" >&2
+            done
+        fi
+    else
+        rm -f "$DATA/disk-alerted"
+    fi
+fi
+
 canary_out=$(python3 "$HERE/tools/ferry-canary" 9>&- 2>&1); canary_rc=$?
 if [ $canary_rc -eq 4 ]; then
     # Proxy healthy, UPSTREAM down. Restarting Ferry cannot fix that, and the
