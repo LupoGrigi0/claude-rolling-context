@@ -48,6 +48,9 @@ before its fix (FERRY_PRIVATE_ONLY=<section> runs one section against any tree):
        and the receipts say so. control (planted): the reconcile removed -> gisted. The
        fail-open and kill-switch controls above plant the reconcile out too (it is a second
        line of defence that would otherwise hide what they measure).
+  media F5: late private (default and --now) on a page carrying an inline image (with
+       cache_control): both pages located (receipt gist_lines 2), 0 beacon lines after the
+       stated point, the receipt's gist_lines_removed 2.
 
 A REAL proxy (python3 server.py) for every claim, against a recording stub upstream (port
 0); the wire evidence is what the stub received. Synthetic text only. Private temp dirs,
@@ -943,6 +946,57 @@ try:
         check("CONTROL (must FAIL F3/F4): with the end-of-curation reconcile planted out, the in-flight "
               "curation's gist of the page is on the wire after it lands",
               not prob and r["landed"] and r["after_landing"][0] >= 1, (prob, r["after_landing"]))
+
+    def late_run(name, hist, now):
+        """Late private: curate (the page is gisted), `add private` [--now], then (default)
+        one more curation. -> what the wire, proxy-state.json and the receipts say."""
+        px = start(name)
+        S = f"sess-{name}"
+        tp.send(px.port, payload(hist), session=S)
+        out = {"c1": curate(px, hist, S)}
+        h = nxt(hist, "1")
+        tp.send(px.port, payload(h), session=S)
+        out["before"] = sum(BEACON in ln for ln in summary_of(rec.last["messages"]).splitlines())
+        _rc, oid = queue(REPO, px.data, "add", "private", "--grep", "PRIVSEL", *(["--now"] if now else []))
+        h = nxt(h, "2")
+        tp.send(px.port, payload(h), session=S)
+        out["r1"] = ([x for x in receipts(px.data) if x.get("op_id") == oid] or [{}])[0]
+        if not now:
+            h = h + [{"role": "assistant", "content": [{"type": "text", "text": "ok"}]}] + plain(20, "c") \
+                + [{"role": "user", "content": "event c"}]
+            out["c2"] = curate(px, h, S)
+        h = nxt(h, "3")
+        tp.send(px.port, payload(h), session=S)
+        out.update(after=sum(BEACON in ln for ln in summary_of(rec.last["messages"]).splitlines()),
+                   state=state_text(px.data).count(BEACON),
+                   receipts=[x for x in receipts(px.data) if x.get("op_id") == oid])
+        px.stop()
+        return out
+
+    if want("media"):
+        # =========================================================================================
+        print("F5 late private finds the gist of a page carrying inline media (archived as a ferry_blob)")
+        # =========================================================================================
+        import base64
+        IMG = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"synthetic image bytes " * 4).decode()
+        PRIV_M = [{"role": "user", "content": [
+                      {"type": "text", "text": f"{BEACON} the map for tonight PRIVSEL " + "q" * 200},
+                      {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": IMG},
+                       "cache_control": {"type": "ephemeral"}}]},
+                  {"role": "assistant", "content": [{"type": "text", "text": f"{BEACON} seen the map"}]}]
+        HIST_M = plain(2, "a") + PRIV_M + PUB + plain(16, "b") + [{"role": "user", "content": "event"}]
+        for now in (False, True):
+            lab = "--now" if now else "default"
+            r = late_run(f"media-{'now' if now else 'def'}", HIST_M, now)
+            check(f"[{lab}] setup: the media page and its reply were gisted first (2 beacon lines)",
+                  r["c1"] and r["before"] == 2, r["before"])
+            check(f"[{lab}] both pages are located in the archive: the op's receipt says gist_lines 2",
+                  r["r1"].get("gist_lines") == 2, r["r1"])
+            check(f"[{lab}] after the stated point: 0 beacon lines on the wire, none in proxy-state.json",
+                  (now or r.get("c2")) and r["after"] == 0 and r["state"] == 0, (r["after"], r["state"]))
+            last = r["receipts"][-1] if r["receipts"] else {}
+            check(f"[{lab}] the receipt counts what was rewritten: gist_lines_removed 2, prefix_changes 1",
+                  last.get("gist_lines_removed") == 2 and last.get("prefix_changes") == 1, r["receipts"])
 finally:
     teardown()
 

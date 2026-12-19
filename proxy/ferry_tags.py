@@ -50,6 +50,7 @@ constructs it only when the block exists and `enabled` is true, and guards every
 call site. With no block, `enabled: false`, the flag file present or the sidecar
 unusable this module decides NOTHING and the wire is master's (T1, T28, T30).
 """
+import base64
 import hashlib
 import json
 import os
@@ -399,6 +400,35 @@ def pairs_adjacent(messages):
 
 def alternates(messages):
     return all(messages[i].get("role") != messages[i - 1].get("role") for i in range(1, len(messages)))
+
+
+def archived_content(content):
+    """A page's content as curation ARCHIVES it, for matching a live page to its archive record
+    (review F5): every inline base64 image -> {type: ferry_blob, media_type, sha256 of the
+    decoded bytes} (curation._externalize_media's record, computed here WITHOUT writing a blob),
+    and no `cache_control` on any block (Claude Code moves it between requests). Applied to
+    both sides of a comparison, so a record and the page it came from compare equal."""
+    if not isinstance(content, list):
+        return content
+    out = []
+    for b in content:
+        if isinstance(b, dict):
+            src = b.get("source")
+            if b.get("type") == "image" and isinstance(src, dict) and src.get("type") == "base64":
+                try:
+                    digest = hashlib.sha256(base64.b64decode(src.get("data", ""))).hexdigest()
+                except Exception:
+                    digest = None
+                b = {"type": "ferry_blob", "media_type": src.get("media_type", ""), "sha256": digest}
+            elif "cache_control" in b:
+                b = {k: v for k, v in b.items() if k != "cache_control"}
+        out.append(b)
+    return out
+
+
+def match_key(role, content):
+    """The comparison key of a page or an archive record: role + archived_content."""
+    return json.dumps({"role": role, "content": archived_content(content)}, sort_keys=True, ensure_ascii=False)
 
 
 def page_chars(msg):
@@ -1318,8 +1348,7 @@ class Tags:
                 cands.extend((m.group("file"), n) for n in range(first, last + 1))
         if not cands or not pages:
             return None
-        want = [json.dumps({"role": p.get("role"), "content": p.get("content")}, sort_keys=True,
-                           ensure_ascii=False) for p in pages]
+        want = [match_key(p.get("role"), p.get("content")) for p in pages]
         cache = {}
 
         def rec(fname, n):
@@ -1334,8 +1363,7 @@ class Tags:
                 return None
             try:
                 r = json.loads(lines[n - 1])
-                return json.dumps({"role": r.get("role"), "content": r.get("content")}, sort_keys=True,
-                                  ensure_ascii=False)
+                return match_key(r.get("role"), r.get("content"))
             except ValueError:
                 return None
 
@@ -2239,9 +2267,9 @@ class Tags:
 
     def _archive_matches(self, cands, page, cache):
         """-> every 'archive_X.jsonl#Ln' among `cands` whose record {role, content} equals
-        `page`. Read-only over the archive."""
-        want = json.dumps({"role": page.get("role"), "content": page.get("content")}, sort_keys=True,
-                          ensure_ascii=False)
+        `page`, both sides normalised as archived (inline media, cache_control: review F5).
+        Read-only over the archive."""
+        want = match_key(page.get("role"), page.get("content"))
         out = []
         for (fname, n) in cands:
             if fname not in cache:
@@ -2257,8 +2285,7 @@ class Tags:
                 rec = json.loads(lines[n - 1])
             except ValueError:
                 continue
-            if json.dumps({"role": rec.get("role"), "content": rec.get("content")}, sort_keys=True,
-                          ensure_ascii=False) == want:
+            if match_key(rec.get("role"), rec.get("content")) == want:
                 out.append(f"{fname}#L{n}")
         return out
 
