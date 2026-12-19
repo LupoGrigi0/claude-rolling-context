@@ -124,6 +124,9 @@ try:
               after[1] == before[1] == 0, (before, after))
         check(f"{name}: after the broken 200 no minimal receipt claims `applied: answered on minimal context` "
               f"(the receipt is written at decision time, before the relay)", after[2] == before[2], (before[2], after[2]))
+        outs = [r.get("outcome") or "" for r in T.receipts_min(m)]
+        check(f"{name}: the receipts say `not completed` for the broken relay",
+              any(o.startswith("not completed") for o in outs), outs)
         check(f"{name}: the retried event is minimal again (it stayed new)", g2 is not None and T.is_minimal(g2, m),
               g2 and g2["n"])
         check(f"{name}: the next complete 200 marks normally: the minimal stretch opens (marked seen)",
@@ -143,6 +146,27 @@ try:
             m, stub, code, before, g1, after, g2, done = scenario("ctl-" + name, name, tree=tree_c)
             check(f"CONTROL (must fail the claim): on the pre-fix tree {what} IS marked seen "
                   f"(minimal stretch opened)", g1 is not None and after[1] > 0, (before, after))
+            m.px.stop()
+            stub.server.shutdown()
+
+    print("CONTROL 2 from history: the parent of the commit that added `_minimal_outcome` (the receipt fix)")
+    r = subprocess.run(["git", "-C", str(REPO), "log", "-S", "_minimal_outcome", "--reverse", "--format=%H",
+                        "--", "proxy/ferry_tags.py"], capture_output=True, text=True).stdout.split()
+    rtree = None
+    if r:
+        rsha = subprocess.run(["git", "-C", str(REPO), "rev-parse", r[0] + "^1"], capture_output=True, text=True).stdout.strip()
+        ar = subprocess.run(["git", "-C", str(REPO), "archive", rsha, *tp.TREE_DIRS], capture_output=True)
+        rtree = root / "hist-pre-receipt-fix"
+        rtree.mkdir(parents=True, exist_ok=True)
+        if not (ar.returncode == 0 and subprocess.run(["tar", "-x", "-C", str(rtree)], input=ar.stdout).returncode == 0):
+            rtree = None
+    check("control 2 setup: the parent of the `_minimal_outcome` commit (git log -S) is extracted and lacks it",
+          rtree is not None and "_minimal_outcome" not in (rtree / "proxy" / "ferry_tags.py").read_text(encoding="utf-8"), r)
+    if rtree is not None:
+        for name, what in BROKEN:
+            m, stub, code, before, g1, after, g2, done = scenario("rcpt-" + name, name, tree=rtree)
+            check(f"CONTROL (must fail the claim): before the fix {what} still gets an `applied: answered on "
+                  f"minimal context` receipt", g1 is not None and after[2] > before[2], (before, after))
             m.px.stop()
             stub.server.shutdown()
 finally:

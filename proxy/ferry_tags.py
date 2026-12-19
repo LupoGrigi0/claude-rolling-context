@@ -2197,7 +2197,7 @@ class Tags:
         self._min_row(d, rule.name, out)
         if not cont:
             self._min_receipt(op="minimal", owner=d.owner, rule=rule.name, key=self._key_out(d.keys[gs]),
-                          outcome="applied: answered on minimal context", ws_groups=len(ws), ws_est=ws_est,
+                          outcome="attempted: minimal context", ws_groups=len(ws), ws_est=ws_est,
                           body_n=len(wire), private_excluded=n_priv, applied_ts=d.ts)
             self._dirty = True
             self.persist(force=True)
@@ -2337,10 +2337,14 @@ class Tags:
         last_full_n re-adopted, kind fires / counted kinds / kept rows each ONCE per
         page key, the history-reset / -rewrite rows. Probes and SHORT requests mark
         nothing."""
+        if d.live and status == "incomplete" and d.shape == "FULL" and d.minimal and not d.minimal.get("continuation"):
+            self._minimal_outcome(d, "not completed: relay incomplete (no message_stop, or an event: error)")
         if not d.live or status != 200 or d.shape != "FULL":
             return False
         try:
             with self.lock:
+                if d.minimal and not d.minimal.get("continuation"):
+                    self._minimal_outcome(d, "applied: answered on minimal context", locked=True)
                 changed = self._mark(d)
                 self.persist(force=changed)
             return True
@@ -2348,6 +2352,25 @@ class Tags:
             self._log("error", f"[TAGS] mark_seen failed: {type(e).__name__}: {e}")
             self._row("error", f"tags: mark_seen failed: {type(e).__name__}", session=d.session)
             return False
+
+    def _minimal_outcome(self, d, outcome, locked=False):
+        """The truth about a minimal event request's receipt, written once the relay is known
+        (the decision-time receipt only says `attempted: minimal context`). Never raises."""
+        try:
+            m = d.minimal
+            def go():
+                self._min_receipt(op="minimal", owner=d.owner, rule=m["rule"], key=self._key_out(m["event_key"]),
+                                  outcome=outcome, ws_groups=m["ws_groups"], ws_est=m["ws_est"],
+                                  body_n=m["body_n"], private_excluded=m["private_excluded"], applied_ts=d.ts)
+                self._dirty = True
+            if locked:
+                go()
+            else:
+                with self.lock:
+                    go()
+                    self.persist(force=True)
+        except Exception as e:
+            self._log("error", f"[TAGS] minimal receipt failed: {type(e).__name__}: {e}")
 
     def _mark(self, d):
         """-> True when something other than the ledger changed (persist now)."""
