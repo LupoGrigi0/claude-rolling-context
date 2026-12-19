@@ -7,9 +7,10 @@ recording stub upstream):
      The card's list is DESIGN §10's; the keys the product does NOT carry are printed
      as `FINDING` lines, never asserted as present (they are the card's finding, not
      this suite's pass).
-  R. docs/RUNBOOK.md §6 (Tags) names the operator step for the tags alarm strings it
-     carries: `tags config invalid: <field>` and the raw-size alarm. The design §8
-     strings it does not carry are printed as `FINDING` lines.
+  R. docs/RUNBOOK.md §6 (Tags) names the operator step for ALL 16 tags alarm strings:
+     `tags config invalid: <field>` and the raw-size alarm (a paragraph each), and the
+     14 of DESIGN §8 / the code (one row each of §6's alarm table, a meaning and a
+     non-empty operator step). Was: the 14 printed as `FINDING` lines.
 
   C. tools/ferry-canary reads /health.tags (card T29/T30): exit 1 with the reason on
      tags.state config-error (a refused block), module-error (the module raised at
@@ -25,7 +26,9 @@ it exits 0 on every broken layer and prints nothing under the kill switch.
 CONTROL K (must FAIL): a copy of the tree (tests/_tags_proxy.plant_tree) whose
 ferry_tags.health() drops `priority_est` and returns `pinned_est` as a string: the same
 key/type check run on that proxy's /health fails. CONTROL R (must FAIL): the same grep on
-a copy of RUNBOOK §6 with the `tags config invalid` paragraph removed finds nothing.
+a copy of RUNBOOK §6 with the `tags config invalid` paragraph removed finds nothing; and,
+from HISTORY, the RUNBOOK of the parent of the commit that `git log -S "The other tags
+alarm strings" -- docs/RUNBOOK.md` names carries none of the 14 rows.
 The module under test is never edited. Hark, 2026-12-19.
 """
 import json
@@ -135,7 +138,7 @@ try:
         ctl.stop()
 
     # =========================================================================================
-    print("R. docs/RUNBOOK.md §6 names the operator step for the tags alarm strings it carries")
+    print("R. docs/RUNBOOK.md §6 names the operator step for all 16 tags alarm strings")
     # =========================================================================================
     rb = (REPO / "docs" / "RUNBOOK.md").read_text(encoding="utf-8")
     m = re.search(r"^## 6\. Tags.*?(?=^## |\Z)", rb, re.S | re.M)
@@ -158,9 +161,35 @@ try:
                "set_thrash", "tags: overlay dropped on retry", "ring-tail-unrecognised", "spool-untrusted",
                "refused:capacity", "off:kill-switch", "tags: sidecar unusable", "tags: pin refused: budget",
                "tags: receipts not written", "tags module failed to start"]
-    for s in DESIGN8:
-        if s not in rb:
-            print(f"  FINDING (not a check): docs/RUNBOOK.md does not name the alarm string `{s}`")
+    def table_rows(sec):
+        """{alarm string: (meaning, step)} for every row of §6's alarm table (3 cells)."""
+        out = {}
+        for ln in sec.splitlines():
+            cells = [c.strip() for c in ln.strip().strip("|").split("|")] if ln.lstrip().startswith("|") else []
+            if len(cells) == 3 and not set(cells[0]) <= set("-: "):
+                out[cells[0]] = (cells[1], cells[2])
+        return out
+
+    def rows_naming(sec):
+        rows = table_rows(sec)
+        return {a: any(a in k and m and st_ for k, (m, st_) in rows.items()) for a in DESIGN8}
+
+    have = rows_naming(sec6)
+    check(f"§6's alarm table has one row per DESIGN §8 string, each with a meaning and an operator step "
+          f"({len(DESIGN8)} strings)", all(have.values()), [a for a, ok in have.items() if not ok])
+    check(f"all {len(CARRIED) + len(DESIGN8)} tags alarm strings are named in §6 with their step "
+          f"(2 paragraphs + {len(DESIGN8)} rows)",
+          len(CARRIED) + len(DESIGN8) == 16 and all(names_step(sec6, a, w) for a, w in CARRIED) and all(have.values()))
+    htree, hsha, hintro = px.history_tree(root, "hist-pre-runbook", "The other tags alarm strings", "docs/RUNBOOK.md",
+                                          dirs=("docs",))
+    old_rb = (htree / "docs" / "RUNBOOK.md").read_text(encoding="utf-8") if htree is not None else ""
+    om = re.search(r"^## 6\. Tags.*?(?=^## |\Z)", old_rb, re.S | re.M)
+    old_have = rows_naming(om.group(0) if om else "")
+    check(f"control R2 setup: pre-fix RUNBOOK from history = {hsha[:7]} (parent of {hintro[:7] or '?'}, the commit "
+          f"`git log -S 'The other tags alarm strings' -- docs/RUNBOOK.md` names) has a §6",
+          htree is not None and om is not None, (hsha, hintro))
+    check("CONTROL R2 (must FAIL R): the pre-fix §6 has a row for none of the 14", om is not None and not any(old_have.values()),
+          [a for a, ok in old_have.items() if ok])
     cut = re.sub(r"\*\*`tags config invalid: <field>`\*\*.*?(?=\n\s*\n|\Z)", "", sec6, flags=re.S)
     check("CONTROL (must FAIL R): with the `tags config invalid` paragraph cut from a copy of §6 the grep finds no step",
           cut != sec6 and not names_step(cut, "tags config invalid", CARRIED[0][1]))
