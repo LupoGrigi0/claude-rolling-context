@@ -171,7 +171,9 @@ try:
                     "echo 'fake 100000000 99000000 500000 99% /'\n")
     fake.chmod(0o755)
     env["FERRY_DISK_TEST_DF"] = str(fake)
-    (home / "ferry-data" / "disk-alerted").unlink(missing_ok=True)
+    stamp = root / "disk-stamp"          # tmpfs in production; private here
+    env["FERRY_DISK_STAMP"] = str(stamp)
+    stamp.unlink(missing_ok=True)
     code, out = wd()
     a = alerts.read_text() if alerts.exists() else ""
     check("low disk: the run logs free space", "disk free=500000KB used=99%" in out, out[-300:])
@@ -185,7 +187,24 @@ try:
     code, out = wd()
     check("healthy disk: logged, no alert, the rate-limit stamp cleared",
           "used=40%" in out and not alerts.exists()
-          and not (home / "ferry-data" / "disk-alerted").exists(), out[-200:])
+          and not stamp.exists(), out[-200:])
+    # Forge: a FULL disk cannot hold the stamp; with it on tmpfs, a data dir that
+    # refuses new files still gets exactly ONE alert across two runs.
+    fake.write_text("#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted'\n"
+                    "echo 'fake 100000000 99999000 1000 100% /'\n")
+    alerts.unlink(missing_ok=True)
+    dd = home / "ferry-data"
+    dd.chmod(0o500)
+    try:
+        wd(); wd()
+    finally:
+        dd.chmod(0o700)
+    a = alerts.read_text() if alerts.exists() else ""
+    check("data dir unwritable (full disk): exactly ONE alert across two runs",
+          a.count("SUBJ=[ferry-watchdog] DISK LOW") == 1, a.count("SUBJ=[ferry-watchdog] DISK LOW"))
+    check("...and it says the data dir is NOT writable", "NOT writable" in a, a[:300])
+    stamp.unlink(missing_ok=True)
+    alerts.unlink(missing_ok=True)       # later sections assert "no alert"
     env.pop("FERRY_DISK_TEST_DF")
     code, out = wd()
     check("real df: the run logs a free-space line (the history exists)", "disk free=" in out, out[-200:])

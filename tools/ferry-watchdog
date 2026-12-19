@@ -58,10 +58,17 @@ if [ -n "$disk" ]; then
     set -- $disk; free_kb=$1; used_pct=${2%\%}
     echo "[ferry-watchdog] $(date -u +%FT%TZ): disk free=${free_kb}KB used=${used_pct}% ($DATA)"
     if [ "$free_kb" -lt 1048576 ] || [ "$used_pct" -gt 95 ]; then
-        last=$(cat "$DATA/disk-alerted" 2>/dev/null || echo 0); now=$(date +%s)
+        # The rate-limit stamp lives on tmpfs, NOT the full disk: on ENOSPC a stamp
+        # in $DATA could not be written and the alert would repeat every 5 min
+        # (Forge). Cleared on reboot, which is fine.
+        stamp="${FERRY_DISK_STAMP:-${XDG_RUNTIME_DIR:-/dev/shm}/ferry-disk-alerted.$(id -u).${ROLLING_CONTEXT_PORT:-0}}"
+        last=$(cat "$stamp" 2>/dev/null || echo 0); now=$(date +%s)
         if [ $(( now - last )) -ge 3600 ]; then
-            echo "$now" > "$DATA/disk-alerted"
-            dmsg="[ferry-watchdog] DISK LOW on the filesystem holding $DATA: ${free_kb} KB free, ${used_pct}% used. Ferry cannot curate or archive on a full disk. A human must free space; the watchdog will not restart anything over this."
+            ( umask 077; echo "$now" > "$stamp" ) 2>/dev/null
+            logok="the watchdog log is still being written"
+            ( : > "$DATA/.disk-probe" ) 2>/dev/null && rm -f "$DATA/.disk-probe" \
+                || logok="NOTE: $DATA is NOT writable, so the watchdog log (and Ferry's own writes) are failing"
+            dmsg="[ferry-watchdog] DISK LOW on the filesystem holding $DATA: ${free_kb} KB free, ${used_pct}% used; $logok. Ferry cannot curate or archive on a full disk. A human must free space; the watchdog will not restart anything over this."
             echo "$dmsg"
             for to in $("$HACS" whoami 2>/dev/null) ${FERRY_ALERT_TO:-}; do
                 printf '%s\n' "$dmsg" | "$HACS" send "$to" "[ferry-watchdog] DISK LOW: ${used_pct}% used" - >/dev/null 2>&1 \
@@ -69,7 +76,7 @@ if [ -n "$disk" ]; then
             done
         fi
     else
-        rm -f "$DATA/disk-alerted"
+        rm -f "${FERRY_DISK_STAMP:-${XDG_RUNTIME_DIR:-/dev/shm}/ferry-disk-alerted.$(id -u).${ROLLING_CONTEXT_PORT:-0}}"
     fi
 fi
 
