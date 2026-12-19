@@ -881,16 +881,21 @@ try:
         # =========================================================================================
         print("F3/F4 a page made private WHILE a curation runs: its line is rewritten before the prefix is used")
         # =========================================================================================
-        # A planted 4 s delay inside produce() (only while $FERRY_DATA/SLOW exists) holds a
-        # curation in flight; the op is consumed by a request inside that window. The
+        # A planted hold inside produce() (it announces itself with $FERRY_DATA/IN_PRODUCE and
+        # waits while $FERRY_DATA/SLOW exists, 60 s at most) keeps a curation in flight until
+        # the test releases it, so the window never depends on the box's speed; the op is
+        # consumed by a request inside that window. The
         # curation's decision was taken before the op, so it writes the page's gist: the
         # end-of-curation reconcile must rewrite it before its prefix can be promoted.
         SLOW = {"proxy/curation.py": [(
             "        evicted = messages[start_idx:keep_from_idx]\n        if not evicted:\n",
             "        evicted = messages[start_idx:keep_from_idx]\n"
             "        import time as _t\n"
-            "        if (self.data_dir / 'SLOW').exists():\n"
-            "            _t.sleep(4)  # PLANTED: a slow curation\n"
+            "        if (self.data_dir / 'SLOW').exists():  # PLANTED: a curation held in flight\n"
+            "            (self.data_dir / 'IN_PRODUCE').write_text('1')\n"
+            "            _w = _t.monotonic()\n"
+            "            while (self.data_dir / 'SLOW').exists() and _t.monotonic() - _w < 60:\n"
+            "                _t.sleep(0.05)\n"
             "        if not evicted:\n")]}
         tree_slow, prob_slow = tp.plant_tree(root, "plant-slow", SLOW)
 
@@ -925,16 +930,19 @@ try:
                 tp.send(px.port, payload(h), session=S)        # the curation starts; sleeps in produce()
             finally:
                 FLAG["over"] = False
-            time.sleep(1)
+            out["held"] = tp.wait_until(lambda: (data / "IN_PRODUCE").exists(), timeout=30)
             args = ["add", "private", "--grep", "PRIVSEL"] + (["--now"] if now else [])
             _rc, oid = queue(tree, data, *args)
             h = nxt(h, "1")
             tp.send(px.port, payload(h), session=S)            # consumes the op inside the window
-            out["in_window"] = n_curations(data) == n0
+            out["in_window"] = out["held"] and n_curations(data) == n0
             out["r1"] = (op_receipts(data, oid) or [{}])[0]
+            (data / "SLOW").unlink()                           # release the curation
             out["landed"] = tp.wait_until(lambda: n_curations(data) > n0, timeout=30)
-            time.sleep(1)
-            (data / "SLOW").unlink()
+            # its landing receipt (the reconcile's), else (a control) a moment for the landing
+            tp.wait_until(lambda: any(str(x.get("gist_removed_at", "")).startswith("next-curation (done ")
+                                      for x in op_receipts(data, oid)), timeout=10)
+            time.sleep(0.5)
             wires = []
             for i in range(2, 5):
                 h = nxt(h, str(i))
@@ -1266,13 +1274,16 @@ try:
         # =========================================================================================
         # (1) The guard only matters for a request that classified BEFORE the store went bad and
         # persists AFTER a concurrent request saw it bad (every other write sits behind a null
-        # decision). A planted hold (3 s, while $FERRY_DATA/HOLD exists) between H1 and the
+        # decision). A planted hold (while $FERRY_DATA/HOLD exists, announced by HELD) between H1 and the
         # spool consume opens that window in both runs; the control also plants the guard out.
         import threading
         HOLD = ("        if _tdec is not None and _tdec.live:\n            _tagger.consume(_tdec, payload)\n",
                 "        if _tdec is not None and _tdec.live:\n"
-                "            if os.path.exists(os.path.join(_ferry_data, 'HOLD')):\n"
-                "                time.sleep(3)  # PLANTED: hold between classify and consume\n"
+                "            if os.path.exists(os.path.join(_ferry_data, 'HOLD')):  # PLANTED: hold\n"
+                "                open(os.path.join(_ferry_data, 'HELD'), 'w').close()\n"
+                "                _w = time.monotonic()\n"
+                "                while os.path.exists(os.path.join(_ferry_data, 'HOLD')) and time.monotonic() - _w < 60:\n"
+                "                    time.sleep(0.05)\n"
                 "            _tagger.consume(_tdec, payload)\n")
         NO_GUARD = ("        if self.store_bad:\n            return False\n        if not self._dirty and not force:",
                     "        if False:  # PLANTED: no store_bad guard\n            return False\n"
@@ -1286,14 +1297,15 @@ try:
             (data / "HOLD").write_text("1", encoding="utf-8")
             ta = threading.Thread(target=lambda: tp.send(px.port, payload(nxt(HIST, "a")), session=S))
             ta.start()                                         # A: classified with the store good, held
-            time.sleep(0.8)
+            held = tp.wait_until(lambda: (data / "HELD").exists(), timeout=30)
             f = data / "tags.json"
             f.write_text("{bad store", encoding="utf-8")       # the store goes bad
             bad = sha(f)
-            (data / "HOLD").unlink()
+            (data / "HELD").unlink()
             rc, oid = queue(tree, data, "pin", "--grep", "PUBSEL")   # an op queued in the bad window
             tp.send(px.port, payload(nxt(HIST, "b")), session=S)    # B: sees it bad (store_bad set)
-            hb = tp.health(px.port)["tags"].get("state")
+            hb = tp.health(px.port)["tags"].get("state") if held and not (data / "HELD").exists() else None
+            (data / "HOLD").unlink()                           # release A
             ta.join(timeout=30)                                # A consumes the op and tries to persist
             px.stop()                                          # stopped BEFORE anything is restored
             return {"rc": rc, "hb": hb, "same": sha(f) == bad, "now": f.read_text(encoding="utf-8")[:60]}
