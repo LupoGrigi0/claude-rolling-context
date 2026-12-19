@@ -659,6 +659,7 @@ class CompressionStore:
 
     def __init__(self, persist_path=None):
         self._lock = threading.Lock()
+        self._persist_lock = threading.Lock()   # persist(): snapshot + write, one at a time (F7)
         self._compressions = []  # list of compression entries
         # Ferry: restart-safety. Without this, a proxy restart forgets the
         # match table, so the next request ships the client's FULL history
@@ -692,20 +693,27 @@ class CompressionStore:
         """Atomically write resolved entries. Call after any prefix change."""
         if not self._persist_path:
             return
-        with self._lock:
-            snapshot = [{"original_hashes": e["original_hashes"], "prefix": e["prefix"]}
-                        for e in self._compressions if e.get("prefix")]
-        tmp = f"{self._persist_path}.tmp.{os.getpid()}"
-        try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(snapshot, f, ensure_ascii=False)
-            os.replace(tmp, self._persist_path)
-        except OSError as err:
-            log.warning(f"[FERRY] persist failed: {err}")
+        # ONE WRITER AT A TIME, snapshot through replace (ferry-tags 2b review F7, the fix
+        # Crossing specified): two persists used to snapshot and write unordered, so an OLDER
+        # snapshot could land last -- stale state on disk, and since late private rewrites
+        # prefixes, a pre-scrub gist back in proxy-state.json. `_persist_lock`, not `_lock`,
+        # so find_match and promotion never wait on disk I/O; always acquired before `_lock`.
+        # The tmp name is per call (pid + thread id) as a belt.
+        with self._persist_lock:
+            with self._lock:
+                snapshot = [{"original_hashes": e["original_hashes"], "prefix": e["prefix"]}
+                            for e in self._compressions if e.get("prefix")]
+            tmp = f"{self._persist_path}.tmp.{os.getpid()}.{threading.get_ident()}"
             try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(snapshot, f, ensure_ascii=False)
+                os.replace(tmp, self._persist_path)
+            except OSError as err:
+                log.warning(f"[FERRY] persist failed: {err}")
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
 
     def find_match(self, msg_hashes: list, messages: list = None):
         """Find a compression whose hash chain appears in msg_hashes.
@@ -1133,6 +1141,45 @@ try:
 except ImportError:
     ferry_tags = None
 _tagger = None
+
+
+def _stored_prefix_text():
+    """Every stored prefix's text (resolved and pending), for the tags module's late
+    private (it finds the gisted lines of a page; read-only)."""
+    out = []
+    with store._lock:
+        for e in store._compressions:
+            for key in ("prefix", "pending"):
+                pre = e.get(key)
+                if pre and isinstance(pre[0], dict) and isinstance(pre[0].get("content"), str):
+                    out.append(pre[0]["content"])
+    return "\n".join(out)
+
+
+def _scrub_private_prefixes(ptrs):
+    """The curation-side write for late private (ferry-tags §6.6, U4): every stored prefix
+    (the current one and every older one, resolved or pending) loses each gisted index line
+    whose pointer is private -> `[private, N tokens] → ptr`; then proxy-state.json is
+    persisted through CompressionStore.persist. A rewritten prefix is a NEW list (requests
+    in flight keep the one they hold). -> (lines rewritten, prefixes rewritten)."""
+    from curation import scrub_private_slugs
+    lines = entries = 0
+    with store._lock:
+        for e in store._compressions:
+            for key in ("prefix", "pending"):
+                pre = e.get(key)
+                if not (pre and isinstance(pre[0], dict) and isinstance(pre[0].get("content"), str)):
+                    continue
+                new, n = scrub_private_slugs(pre[0]["content"], ptrs)
+                if n:
+                    e[key] = [dict(pre[0], content=new)] + list(pre[1:])
+                    lines += n
+                    entries += 1
+    if lines:
+        store.persist()
+        log.info(f"[TAGS] private: {lines} gist line(s) rewritten in {entries} stored prefix(es); "
+                 f"proxy-state.json persisted")
+    return lines, entries
 if (ferry_tags is not None and _ferry_curation and _tags_err is None
         and _tags.get("enabled") is True):
     try:
@@ -1141,7 +1188,12 @@ if (ferry_tags is not None and _ferry_curation and _tags_err is None
                                   raise_alarm=_raise_alarm, is_turn_path=_is_turn_path,
                                   trigger=TRIGGER_TOKENS, target=TARGET_TOKENS,
                                   clear_alarm=_clear_alarm,
-                                  alarm_kind=lambda: (_alarm or {}).get("kind"))
+                                  alarm_kind=lambda: (_alarm or {}).get("kind"),
+                                  prefix_text=_stored_prefix_text,
+                                  scrub_prefixes=_scrub_private_prefixes,
+                                  curation_in_flight=lambda: any(
+                                      e.get("prefix") is None and e.get("pending") is None
+                                      for e in list(store.compressions)))
         _tags["state"] = "on"
         _tags["sidecar"] = _tagger.path
     except Exception as _e:
@@ -1152,6 +1204,46 @@ if (ferry_tags is not None and _ferry_curation and _tags_err is None
                          step="fix the ferry block or the fixtures under tests/fixtures/tags, then restart")
         except Exception as _e2:
             log.error(f"[FERRY] tags module failed ({_e!r}) and the alarm failed too: {_e2!r}")
+
+
+def _note_private_readonly():
+    """/health.tags.private_readonly with tags OFF in ferry mode: how many private bindings
+    the read-only path honours (or "unreadable"/"missing": it fails closed). Not reported
+    when there is no tag store and no evidence of one (master's /health)."""
+    if _tagger is not None or ferry_tags is None or not _ferry_curation:
+        return
+    try:
+        n = ferry_tags.readonly_private_count(_ferry_data)
+    except Exception as e:
+        n = f"unreadable: {type(e).__name__}"
+    if n is None:
+        _tags.pop("private_readonly", None)
+    else:
+        _tags["private_readonly"] = n
+
+
+def _curation_private(raw, hashes, current):
+    """The privacy decision for one curation (ferry-tags §6.6). Tags on: the module's
+    (fails closed inside). Tags OFF in ferry mode (no block, enabled false, a config error,
+    the module failing to start): the tag store READ ONLY (ferry_tags.readonly_private,
+    review F1/F2), so a private page never gets a gist because tags were switched off. No
+    tag store and no evidence of one -> None: master's curation, byte-identical."""
+    if _tagger is not None:
+        return _tagger.curation_private(raw, hashes, current)
+    if ferry_tags is None or not _ferry_curation:
+        return None
+    dec = ferry_tags.readonly_private(_ferry_data, raw, hashes, current)
+    if dec is not None:
+        _note_private_readonly()
+        if dec.get("all"):
+            log.warning(f"[TAGS] tags off, privacy FAILS CLOSED (no gists this cycle): {dec.get('why')}")
+        else:
+            log.info(f"[TAGS] tags off: {len(dec.get('idx') or [])} private page(s) honoured read-only, "
+                     f"{len(dec.get('ptrs') or {})} pointer(s) to rewrite")
+    return dec
+
+
+_note_private_readonly()
 
 
 # F3: the largest tool set seen per session. The main loop carries the full set;
@@ -1393,14 +1485,19 @@ _last_injection_ts = 0.0
 
 def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
                                real_token_count: int = None, payload: dict = None,
-                               pinned: dict = None):
+                               pinned: dict = None, private: dict = None, page_keys: list = None):
     """Compress messages. Key = hashes of messages that were summarized (not kept verbatim).
     `pinned` (ferry-tags §3.9): the pinned pages curation must count as unevictable;
-    None when tags are off -> compress() is called exactly as before."""
+    `private` (ferry-tags §6.6): the privacy decision (no gist for those pages);
+    `page_keys` (tags on): the page key of each of `messages`, for the end-of-curation
+    reconcile (review F3/F4). None when tags are off -> compress() is called exactly as
+    before and the entry lands exactly as before."""
     global _compression_failed_at
     log.info(f"[BG] Starting compression of {len(messages)} messages...")
     try:
         _ckw = {"pinned": pinned} if pinned else {}
+        if private:
+            _ckw["private"] = private
         compressed = compressor.compress(messages, auth_headers,
                                          real_token_count=real_token_count,
                                          observed_floor=_observed["floor"],
@@ -1433,9 +1530,44 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
             if SUMMARY_MARKER in summarized[0]["content"]:
                 start = 2
         key_hashes = _hash_messages(summarized[start:])
-        entry["pending"] = prefix
-        entry["pending_hashes"] = key_hashes
-        entry["_debug_messages"] = summarized[start:]  # for mismatch debugging
+
+        def _land(ptrs):
+            """Set the entry's pending prefix (it can be promoted from here on), first
+            rewriting every gisted line whose pointer is in `ptrs`: in this prefix and in
+            every OLDER stored one (proxy-state.json persisted). -> (lines, prefixes)."""
+            nonlocal prefix
+            lines = entries = 0
+            if ptrs:
+                from curation import scrub_private_slugs
+                new, n = scrub_private_slugs(prefix[0].get("content"), ptrs)
+                if n:
+                    prefix = [dict(prefix[0], content=new)] + list(prefix[1:])
+                sl, se = _scrub_private_prefixes(ptrs)
+                lines, entries = n + sl, (1 if n else 0) + se
+            entry["pending"] = prefix
+            entry["pending_hashes"] = key_hashes
+            entry["_debug_messages"] = summarized[start:]  # for mismatch debugging
+            return lines, entries
+
+        # LATE PRIVATE (ferry-tags §6.6, U4) and the END-OF-CURATION RECONCILE (review F3/F4):
+        # under the sidecar lock the bindings are re-read, every evicted page that is private
+        # NOW (an op may have applied while this ran) gets its pointer, this prefix and every
+        # older stored one are rewritten with the fresh pointers BEFORE the pending prefix can
+        # be promoted, and only then are the pending ops receipted. Tags off (the read-only
+        # decision, review F1/F2): the decision's pointers, no receipt. No decision and no
+        # tagger: exactly the old landing.
+        if _tagger is not None and page_keys is not None:
+            _batch = getattr(compressor, "last_batch", None)
+            _btoks = []
+            if _batch:
+                from curation import _page_tokens
+                _b0 = int(_batch["start"])
+                _btoks = [_page_tokens(m.get("content", "")) for m in messages[_b0:_b0 + int(_batch["n"])]]
+            _decided = ("all" if private and private.get("all")
+                        else set((private or {}).get("idx") or ()))
+            _tagger.reconcile_curation(_batch, page_keys, _btoks, _decided, _land)
+        else:
+            _land(private.get("ptrs") if private else None)
         log.info(
             f"[BG] Compression ready: "
             f"{compressor._count_chars(prefix):,} chars "
@@ -1987,8 +2119,12 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     entry = store.add() if retry is None else None
                     if entry is None:
                         raise StopIteration
+                    _f13_priv = _curation_private(messages, msg_hashes, messages)
+                    _f13_kw = ({"page_keys": _tagger.keys_for(messages, msg_hashes, messages)}
+                               if _tagger is not None else {})
                     _do_background_compression(entry, messages, auth_headers,
-                                               real_token_count=est, payload=payload)
+                                               real_token_count=est, payload=payload,
+                                               private=_f13_priv, **_f13_kw)
                     if entry.get("pending") is not None:
                         entry["prefix"], entry["original_hashes"] = entry["pending"], entry["pending_hashes"]
                         entry["pending"] = entry["pending_hashes"] = None
@@ -2346,14 +2482,20 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         _pinned_arg = _tagger.curation_pins(_tdec, current_messages,
                                                             payload.get("messages"),
                                                             compressor._count_chars)
+                    # The privacy decision (ferry-tags §6.6): fails closed inside. Not
+                    # gated on a live decision: the kill switch never makes a gist appear.
+                    _private_arg = _curation_private(messages, msg_hashes, current_messages)
+                    _bg_kw = {"real_token_count": total_input, "payload": payload,
+                              "pinned": _pinned_arg, "private": _private_arg}
+                    if _tagger is not None:
+                        _bg_kw["page_keys"] = _tagger.keys_for(messages, msg_hashes, current_messages)
                     entry = store.add()
                     _convergence["awaiting"] = True
                     _hysteresis_note_cycle(total_input, _now)
                     t = threading.Thread(
                         target=_do_background_compression,
                         args=(entry, current_messages, auth_headers),
-                        kwargs={"real_token_count": total_input, "payload": payload,
-                                "pinned": _pinned_arg},
+                        kwargs=_bg_kw,
                         daemon=True,
                     )
                     t.start()

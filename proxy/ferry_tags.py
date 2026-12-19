@@ -38,11 +38,19 @@ What lives here and nowhere else:
     an unwrapped canary body is counted, alarmed after three, and NEVER
     removed (FULL on anything unrecognised).
 
+Stage 2b adds `private` (design §6.6; card T20, U4): no gist on any copy (the curation
+producer writes `[private, N tokens] → ptr` and `"private": true` on the record from
+`curation_private`'s decision), size-only receipts and tag rows, private refuses pinned and
+wins over an earlier pin, late private by a stated point (next curation, or --now), and
+the FAIL-CLOSED store check (`check_store`): unreadable, wrong schema or missing after it
+existed -> tags off, nothing persisted over the evidence, no gist for any page that cycle.
+
 stdlib only. server.py imports it the way it imports metrics (try/except),
 constructs it only when the block exists and `enabled` is true, and guards every
 call site. With no block, `enabled: false`, the flag file present or the sidecar
 unusable this module decides NOTHING and the wire is master's (T1, T28, T30).
 """
+import base64
 import hashlib
 import json
 import os
@@ -108,6 +116,24 @@ TAG_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._@+-]{0,127}$")
 # A curated prefix's slug pointer (curation._SLUG_PTR, the same pattern): one per archived
 # record, ranges after compaction. Used to find where curation archived a pinned group.
 SLUG_PTR_RE = re.compile(r"→\s*(?P<file>archive_[0-9]{8}\.jsonl)#L(?P<first>[0-9]+)(?:-L?(?P<last>[0-9]+))?\s*$")
+
+# ---- stage 2b: `private` (design §6.6, §3.9, §8; card T20, U4) ---------------------------
+# A private page has NO GIST anywhere: its index line is `[private, N tokens] → ptr`, its
+# archive record carries `"private": true`, receipts and tag rows carry its size only (never
+# its page key, which is a hash of its text). FAIL CLOSED: an unreadable or wrong-schema tag
+# store, one missing after it demonstrably existed, or any error while deciding privacy ->
+# every page of that curation cycle is treated private (no gist written for any of them).
+TAG_STORE_UNREADABLE = "tag-store-unreadable"   # design §6.6 / §8: the alarm names
+TAG_STORE_MISSING = "tag-store-missing"
+STORE_ALARM_KIND = "tags-store"
+PRIVATE_SLUG_LEAD = "- [private, "              # curation.PRIVATE_SLUG's lead (the same text)
+GIST_NEXT_CURATION = "next-curation; gist still visible in the current prefix until then"
+GIST_IN_FLIGHT = ("next-curation: a curation is in flight and may write a gist of these pages; its line "
+                  "is rewritten when it lands, before its prefix is used")
+GIST_FILES = ("$FERRY_DATA/proxy-state.json: every stored prefix (the current one and every older "
+              "one) is rewritten and persisted; the wire prefix: the first request after the rewrite")
+TRANSCRIPT_NOTE = ("the page is still in Claude Code's local history (its transcript); Ferry never edits "
+                   "the transcript")
 
 try:
     import fcntl as _fcntl                 # POSIX: the spool is flocked by the CLI and by the consumer
@@ -376,6 +402,35 @@ def alternates(messages):
     return all(messages[i].get("role") != messages[i - 1].get("role") for i in range(1, len(messages)))
 
 
+def archived_content(content):
+    """A page's content as curation ARCHIVES it, for matching a live page to its archive record
+    (review F5): every inline base64 image -> {type: ferry_blob, media_type, sha256 of the
+    decoded bytes} (curation._externalize_media's record, computed here WITHOUT writing a blob),
+    and no `cache_control` on any block (Claude Code moves it between requests). Applied to
+    both sides of a comparison, so a record and the page it came from compare equal."""
+    if not isinstance(content, list):
+        return content
+    out = []
+    for b in content:
+        if isinstance(b, dict):
+            src = b.get("source")
+            if b.get("type") == "image" and isinstance(src, dict) and src.get("type") == "base64":
+                try:
+                    digest = hashlib.sha256(base64.b64decode(src.get("data", ""))).hexdigest()
+                except Exception:
+                    digest = None
+                b = {"type": "ferry_blob", "media_type": src.get("media_type", ""), "sha256": digest}
+            elif "cache_control" in b:
+                b = {k: v for k, v in b.items() if k != "cache_control"}
+        out.append(b)
+    return out
+
+
+def match_key(role, content):
+    """The comparison key of a page or an archive record: role + archived_content."""
+    return json.dumps({"role": role, "content": archived_content(content)}, sort_keys=True, ensure_ascii=False)
+
+
 def page_chars(msg):
     try:
         return len(json.dumps(msg.get("content", ""), ensure_ascii=False))
@@ -610,7 +665,8 @@ class _NoMetrics:
 class Tags:
     def __init__(self, block, data_dir, *, log=None, metrics=None, tag_row=None, raise_alarm=None,
                  is_turn_path=None, api_form=None, chassis=None, flush_seconds=None,
-                 trigger=None, target=None, clear_alarm=None, alarm_kind=None):
+                 trigger=None, target=None, clear_alarm=None, alarm_kind=None,
+                 prefix_text=None, scrub_prefixes=None, curation_in_flight=None):
         self.block = dict(block or {})
         self.data_dir = data_dir
         self.path = os.path.join(data_dir, "tags.json")
@@ -655,6 +711,20 @@ class Tags:
         self._starve_detail = {}
         self._receipts_alarm_at = 0.0
         self._untrusted_at = 0.0
+        # Stage 2b (§6.6). `prefix_text()` -> every stored prefix's text (server.py's
+        # CompressionStore, read-only); `scrub_prefixes(ptrs)` -> (lines, entries): the
+        # curation-side write that replaces each gisted slug line pointing at a private
+        # record with `[private, N tokens] → ptr`, through CompressionStore.persist under
+        # the store's lock. ferry_tags never opens proxy-state.json itself (DEC L6).
+        self._prefix_text = prefix_text or (lambda: "")
+        self._scrub = scrub_prefixes
+        # `curation_in_flight()` -> True while a curation is running (it has not landed its
+        # prefix): a late-private op applied then cannot see the gist that curation is about
+        # to write; reconcile_curation rewrites it when it lands (review F3/F4).
+        self._in_flight = curation_in_flight or (lambda: False)
+        self.store_bad = None                             # None | ("unreadable"|"missing", reason)
+        self._sig = None                                  # stat signature of the tags.json we hold
+        self._store_alarm_at = 0.0
         self.state = self._load()
 
     # -- logging / rows --------------------------------------------------------
@@ -697,13 +767,19 @@ class Tags:
 
     def _load(self):
         if not os.path.exists(self.path):
+            ev = self._existed_evidence()
+            if ev:
+                # Missing while it demonstrably existed (§6.6, §8 row 2): `rm tags.json`
+                # must not silently lose every late-private binding. Fail closed.
+                self.store_bad = ("missing", f"tags.json is absent but {ev} exists beside it")
+                self._store_alarm(self.store_bad)
             return self.fresh_state(self.config_hash)
         try:
             with open(self.path, encoding="utf-8") as f:
                 st = json.load(f)
-            if not isinstance(st, dict) or st.get("schema") != SCHEMA or not isinstance(st.get("ledger"), dict):
-                raise ValueError(f"schema {st.get('schema') if isinstance(st, dict) else type(st).__name__!r}")
+            self._check_schema(st)
             st["config_hash"] = self.config_hash
+            self._sig = self._stat_sig()
             return st
         except Exception as e:
             aside = f"{self.path}.corrupt.{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
@@ -716,10 +792,92 @@ class Tags:
                         set_aside=aside, step="inspect the file, remove it, restart: tags are OFF until then")
             return self.fresh_state(self.config_hash)
 
+    @staticmethod
+    def _check_schema(st):
+        if not isinstance(st, dict) or st.get("schema") != SCHEMA or not isinstance(st.get("ledger"), dict):
+            raise ValueError(f"schema {st.get('schema') if isinstance(st, dict) else type(st).__name__!r}")
+
+    def _existed_evidence(self):
+        """-> the name of a file proving a tag store existed here, or None: the module
+        function `store_evidence` (shared with the read-only path, tags off)."""
+        return store_evidence(self.data_dir)
+
+    def _stat_sig(self):
+        st = os.stat(self.path)
+        return (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_mode)
+
+    # -- the store check (fail closed, §6.6 / §8) ---------------------------------
+    def check_store(self):
+        """Every request (H0, before the kill switch): is the tag store we hold still the
+        one on disk? Only the proxy writes tags.json, so a changed stat signature means
+        someone else touched it: re-read and re-validate. Valid -> adopted (an operator
+        restored it). Unreadable / wrong schema / missing after it existed -> FAIL CLOSED:
+        `store_bad` is set (the decision is null, no overlay, nothing persisted over the
+        evidence, every page of a curation in this state gets no gist) and the alarm is
+        raised, re-raised at the next request after a 200 cleared it, and at most once per
+        alarm_rearm_seconds while it is still showing. Never raises; -> store_bad."""
+        try:
+            with self.lock:
+                prev = self.store_bad
+                bad = self._check_store_locked()
+                self.store_bad = bad
+        except Exception as e:
+            prev, bad = None, ("unreadable", f"store check failed: {type(e).__name__}: {e}")
+            self.store_bad = bad
+        if bad:
+            self._store_alarm(bad)
+        elif prev:
+            self._log("info", f"[TAGS] tag store readable again ({prev[0]} cleared): {self.path}")
+        return bad
+
+    def _check_store_locked(self):
+        if self.off:
+            return ("unreadable", f"{self.off}: set aside at start (tags.json.corrupt.<ts>)")
+        try:
+            sig = self._stat_sig()
+        except FileNotFoundError:
+            ev = "the tags.json this proxy wrote" if self._sig is not None else self._existed_evidence()
+            if ev:
+                return ("missing", f"tags.json is absent but {ev} existed")
+            return None                                   # a fresh mind: nothing written yet
+        if sig == self._sig:
+            return None
+        with open(self.path, encoding="utf-8") as f:      # PermissionError / ValueError -> caller
+            try:
+                st = json.load(f)
+            except ValueError as e:
+                return ("unreadable", f"not JSON: {e}")
+        try:
+            self._check_schema(st)
+        except ValueError as e:
+            return ("unreadable", str(e))
+        st["config_hash"] = self.config_hash
+        self.state = st                                   # restored by an operator: authoritative
+        self._sig = sig
+        self._terminal = None
+        return None
+
+    def _store_alarm(self, bad):
+        try:
+            why = TAG_STORE_MISSING if bad[0] == "missing" else TAG_STORE_UNREADABLE
+            held = self._alarm_kind() == STORE_ALARM_KIND
+            if not held or not self._store_alarm_at or time.monotonic() - self._store_alarm_at >= self.alarm_rearm:
+                self._alarm(why, kind=STORE_ALARM_KIND, reason=bad[1], sidecar=self.path,
+                            step=("tags are OFF and no gist is written while this holds: restore the newest "
+                                  "parseable tags.json.corrupt.<ts> (or a backup) as tags.json, or fix its mode; "
+                                  "to declare a fresh start instead (every binding, private ones included, is "
+                                  "forgotten): ferry_tag.py reset --confirm"))
+                self._store_alarm_at = time.monotonic()
+        except Exception as e:
+            self._log("error", f"[TAGS] store alarm failed: {type(e).__name__}: {e}")
+
     def persist(self, force=False):
         """Atomic replace of tags.json (tmp.<pid>, 0600). Caller holds the lock.
         Ledger-only updates are batched for `flush_seconds`; any state change or
-        `force` writes now."""
+        `force` writes now. Never while the store is bad (§6.6): the file on disk is the
+        evidence an operator restores from, and it is never overwritten from memory."""
+        if self.store_bad:
+            return False
         if not self._dirty and not force:
             return False
         if not force and self.flush_seconds and time.monotonic() - self._last_flush < self.flush_seconds:
@@ -733,6 +891,10 @@ class Tags:
             os.replace(tmp, self.path)
             self._dirty = False
             self._last_flush = time.monotonic()
+            try:
+                self._sig = self._stat_sig()
+            except OSError:
+                self._sig = None
             return True
         except OSError as e:
             self._log("error", f"[TAGS] persist failed: {e}")
@@ -807,13 +969,17 @@ class Tags:
             return True                                   # on any doubt: off
 
     def health(self):
+        bad = self.store_bad
         if self.off:
             st = f"off:{self.off}"
+        elif bad:
+            st = "unreadable"                             # design §6.6: /health.tags.state
         elif self.kill_switch_on():
             st = "off:kill-switch"
         else:
             st = "on"
         with self.lock:
+            n_private = sum(1 for b in (self.state.get("bindings") or {}).values() if b.get("private"))
             owners = len(self.state.get("ledger", {}))
             kinds = {k: v.get("count", 0) for k, v in self.state.get("kinds", {}).items()}
             pinned = self._pinned_est()
@@ -825,7 +991,9 @@ class Tags:
                 "rules": list(self.rules), "rule_detail": detail, "owners": owners, "kinds": kinds,
                 "pinned_est": pinned, "pin_budget": self.pin_budget, "target": self.target,
                 "set_by": self.pin_set_by, "pins": n_pins, "spool": self.spool_path,
-                "spool_trust": self.spool_trust()}
+                "spool_trust": self.spool_trust(), "private": n_private,
+                "store": bad[0] if bad else ("unreadable" if self.off else "ok"),
+                "reason": bad[1] if bad else None}
 
     @staticmethod
     def spool_trust():
@@ -872,11 +1040,15 @@ class Tags:
         caller and is handed back unchanged on every path."""
         d = Decision(hashes)
         try:
+            bad = self.check_store()                      # fail closed (§6.6); reads only
             if self.kill_switch_on():
                 d.reason = "off:kill-switch"
                 return d
             if self.off:
                 d.reason = f"off:{self.off}"
+                return d
+            if bad:
+                d.reason = f"off:tag-store-{bad[0]}"
                 return d
             return self._classify(d, messages, hashes, path, headers, payload)
         except Exception as e:
@@ -1057,7 +1229,11 @@ class Tags:
         composed, copied or rewritten (never synthesise). `current_messages` (the
         curation key) is never touched; `base` is not mutated."""
         with self.lock:
-            pins = {g: dict(p) for g, p in (self.state.get("pins") or {}).items()}
+            private_keys = self._private_keys()
+            # Private wins over pinned (§6.6 "private refuses pinned"; a stated decision for a
+            # pin that predates the private tag): a private page is never re-inserted verbatim.
+            pins = {g: dict(p) for g, p in (self.state.get("pins") or {}).items()
+                    if not (set(p.get("keys") or []) & private_keys)}
         if not pins or not d.keys:
             return None
         raw, n_raw, n_cur = d.messages, len(d.messages), len(current_messages)
@@ -1165,7 +1341,7 @@ class Tags:
         prefix's slugs point at whose {role, content} equal the pages, consecutively.
         Read-only over the archive; bounded by the lines the prefix names."""
         cands = []
-        for line in (summary or "").splitlines():
+        for line in (summary or "").split("\n"):
             m = SLUG_PTR_RE.search(line)
             if m:
                 first = int(m.group("first"))
@@ -1173,15 +1349,14 @@ class Tags:
                 cands.extend((m.group("file"), n) for n in range(first, last + 1))
         if not cands or not pages:
             return None
-        want = [json.dumps({"role": p.get("role"), "content": p.get("content")}, sort_keys=True,
-                           ensure_ascii=False) for p in pages]
+        want = [match_key(p.get("role"), p.get("content")) for p in pages]
         cache = {}
 
         def rec(fname, n):
             if fname not in cache:
                 try:
                     with open(os.path.join(self.archive_dir, fname), encoding="utf-8") as f:
-                        cache[fname] = f.read().splitlines()
+                        cache[fname] = f.read().split("\n")  # never splitlines(): U+2028 (F6)
                 except OSError:
                     cache[fname] = []
             lines = cache[fname]
@@ -1189,8 +1364,7 @@ class Tags:
                 return None
             try:
                 r = json.loads(lines[n - 1])
-                return json.dumps({"role": r.get("role"), "content": r.get("content")}, sort_keys=True,
-                                  ensure_ascii=False)
+                return match_key(r.get("role"), r.get("content"))
             except ValueError:
                 return None
 
@@ -1220,6 +1394,12 @@ class Tags:
         if pinned_keys:
             removed = [m for m in removed
                        if not any(k in pinned_keys for k in (d.keys or [])[m["start"]:m["end"]])]
+        # `private` beats everything (§3.5): a private group is never removed, so it is
+        # never a kind's verbatim example either (§6.6).
+        private_keys = self._private_keys()
+        if private_keys:
+            removed = [m for m in removed
+                       if not any(k in private_keys for k in (d.keys or [])[m["start"]:m["end"]])]
         if not removed:
             return None
         # Map raw indices onto the wire list by IDENTITY from the end: after an
@@ -1381,7 +1561,7 @@ class Tags:
             del k["fired"][:-FIRED_MAX]
             changed = True
             self.tag(d.session, op="kept", owner=d.owner, applied_ts=d.ts,
-                     outcome=f"kept: {counter} key={key} (not recognised, FULL)", provenance="rule")
+                     outcome=f"kept: {counter} key={self._key_out(key)} (not recognised, FULL)", provenance="rule")
             if counter in (UNRECOGNISED_TAIL, CHASSIS_UNRECOGNISED):
                 self._unrec_ts = [t for t in self._unrec_ts if time.monotonic() - t < self.alarm_rearm]
                 self._unrec_ts.append(time.monotonic())
@@ -1404,7 +1584,7 @@ class Tags:
             del kept[:-FIRED_MAX]
             changed = True
             self.tag(d.session, op="kept", owner=d.owner, applied_ts=d.ts,
-                     outcome=f"kept: {kind} found something ({why}) key={key}", provenance=f"rule:{kind}")
+                     outcome=f"kept: {kind} found something ({why}) key={self._key_out(key)}", provenance=f"rule:{kind}")
         return changed
 
     # -- H1b: the spool (design §3.7, §4; card T22) ---------------------------------
@@ -1664,7 +1844,8 @@ class Tags:
     @staticmethod
     def _outcome_note(r):
         bits = [r["outcome"]]
-        for k in ("tag", "target", "groups", "n", "tokens_est", "pinned_est", "pin_budget", "by", "agreed", "via", "why"):
+        for k in ("tag", "target", "groups", "n", "tokens_est", "pinned_est", "pin_budget", "by", "agreed", "via", "why",
+                  "private_n", "unpinned", "prefix_changes", "gist_removed_at"):
             v = r.get(k)
             if v is not None and v != []:
                 bits.append(f"{k}={v}")
@@ -1794,9 +1975,12 @@ class Tags:
                 return r
             if tag == "pinned":                            # a pin is a tag + a cap: one code path
                 verb = "pin" if verb == "add" else "unpin"
-            elif tag == "private":
-                r["outcome"] = "failed:private-not-in-this-stage (stage 2b)"
-                return r
+            elif tag == "private":                         # stage 2b: its own code path (§6.6)
+                verb = "private" if verb == "add" else "unprivate"
+                r["now"] = op.get("now") is True
+        if op.get("now") is True and verb != "private":
+            r["outcome"] = "failed:--now applies to `add private` only"
+            return r
         why = self._history_changed(d, op)
         if why:
             r["outcome"] = f"failed:history-changed ({why})"
@@ -1809,14 +1993,17 @@ class Tags:
         if why:
             r["outcome"] = f"failed:{why}"
             return r
-        r["fp"] = self._fingerprint(d, groups)
-        if len(groups) > FP_MAX:
-            r["fp_more"] = len(groups) - FP_MAX
         handler = getattr(self, f"_op_{verb}", None)
         if handler is None:
             r["outcome"] = f"failed:unknown-op ({verb!r})"
             return r
-        return handler(d, r, groups, tag)
+        r = handler(d, r, groups, tag)
+        # The fingerprint AFTER the op: a page private now (or before) is named by its size
+        # only, never by its page key (a hash of its text: §6.6, card T20).
+        r["fp"] = self._fingerprint(d, groups)
+        if len(groups) > FP_MAX:
+            r["fp_more"] = len(groups) - FP_MAX
+        return r
 
     @staticmethod
     def _history_changed(d, op):
@@ -1847,14 +2034,21 @@ class Tags:
             return f"ord {b} is page {keys[b - 1]}, the op was counted on {ex['end_key']}"
         return None
 
-    @staticmethod
-    def _fingerprint(d, groups):
+    def _fingerprint(self, d, groups):
         """Per-group fingerprint for the receipt (review M4): the page key at the group's
         start, its first role, page count and chars. No content: enough for the mind (or
-        a reviewer) to see WHICH pages an op landed on."""
+        a reviewer) to see WHICH pages an op landed on. A group holding a private page is
+        SIZE ONLY (pages, chars, `private: true`): no key, no role (§6.6). Caller holds the lock."""
         raw = d.messages
-        return [{"key": d.keys[s], "role": raw[s].get("role"), "pages": e - s,
-                 "chars": sum(page_chars(raw[i]) for i in range(s, e))} for (s, e) in groups[:FP_MAX]]
+        priv = self._private_keys()
+        out = []
+        for (s, e) in groups[:FP_MAX]:
+            chars = sum(page_chars(raw[i]) for i in range(s, e))
+            if priv & set(d.keys[s:e]):
+                out.append({"private": True, "pages": e - s, "chars": chars})
+            else:
+                out.append({"key": d.keys[s], "role": raw[s].get("role"), "pages": e - s, "chars": chars})
+        return out
 
     def _binding(self, key):
         return self.state.setdefault("bindings", {}).setdefault(
@@ -1892,6 +2086,14 @@ class Tags:
         and the tag row say refused:budget, and an alarm row is written."""
         pins = self.state.setdefault("pins", {})
         raw = d.messages
+        # `private` refuses `pinned` (§6.6; card T12): refused before any write.
+        priv = self._private_keys()
+        n_priv = sum(1 for (s, e) in groups if priv & set(d.keys[s:e]))
+        if n_priv:
+            r["outcome"] = "refused:private"
+            r["why"] = (f"{n_priv} of {len(groups)} group(s) private: private refuses pinned (a private page "
+                        f"is never re-inserted verbatim by a pin)")
+            return r
         new = [(s, e) for (s, e) in groups if d.keys[s] not in pins]
         est = {(s, e): sum(page_chars(raw[i]) for i in range(s, e)) // 4 for (s, e) in new}
         new_est = sum(est.values())
@@ -1947,6 +2149,308 @@ class Tags:
         r.update(outcome="applied", groups=gone, pinned_est=self._pinned_est(), pin_budget=self.pin_budget,
                  applied_ts=d.ts, applied_at_ord=d.n)
         return r
+
+    # -- private (design §6.6; card T20, U4) --------------------------------------------
+    def _op_private(self, d, r, groups, tag=None):
+        """Tag `private` on whole closed groups. Every page's binding gets `private: true`
+        and its size; the archive line of every page whose GIST is in a stored prefix is
+        found (by content, read-only) and kept as `pointers`, so the gist can be rewritten
+        to `[private, N tokens] → ptr` at the stated point:
+
+          default  the next curation (the curation thread rewrites every stored prefix and
+                   persists proxy-state.json; the first request after it carries no gist);
+          --now    this very request, before find_match: the stored prefixes are rewritten
+                   and persisted now, the wire prefix changes once (prefix_changes 1, one
+                   uncached request).
+
+        A pin on any of these pages is RELEASED (private wins: a stated decision, the
+        design says only that private refuses pinned). The archive is never rewritten
+        (append-only, pointers stable): an archived record's privacy is authoritative in
+        the binding. Caller holds the lock."""
+        raw, now = d.messages, r.pop("now", False)
+        keys = {k for (s, e) in groups for k in d.keys[s:e]}
+        pins = self.state.setdefault("pins", {})
+        bindings = self.state.setdefault("bindings", {})
+        released = [gid for gid, p in pins.items() if set(p.get("keys") or []) & keys]
+        for gid in released:
+            for k in pins.pop(gid).get("keys", []):
+                b = bindings.get(k)
+                if b:
+                    if "pinned" in b.get("tags", []):
+                        b["tags"].remove("pinned")
+                    b.pop("pin", None)
+        try:
+            cands = self._gist_slugs(self._prefix_text())
+        except Exception as e:                            # never a reason to apply less privacy
+            self._log("error", f"[TAGS] stored prefixes unreadable for late private: {type(e).__name__}: {e}")
+            cands = []
+        n_new, gisted, cache = 0, [], {}
+        for (s, e) in groups:
+            for i in range(s, e):
+                b = self._binding(d.keys[i])
+                if not b.get("private"):
+                    n_new += 1
+                    b["private_op"] = r["op_id"]          # whose receipt a later rewrite completes
+                b["private"] = True
+                if "private" not in b["tags"]:
+                    b["tags"].append("private")
+                b["tokens_est"] = page_chars(raw[i]) // 4
+                ptrs = self._archive_matches(cands, raw[i], cache)
+                b["pointers"] = sorted(set(b.get("pointers") or []) | set(ptrs))
+                gisted.extend(ptrs)
+        r.update(outcome="applied", groups=len(groups), n=sum(e - s for (s, e) in groups), private_n=n_new,
+                 applied_ts=d.ts, applied_at_ord=d.n, gist_lines=len(gisted), unpinned=len(released),
+                 transcript_note=TRANSCRIPT_NOTE, files=GIST_FILES)
+        if released:
+            r["pinned_est"] = self._pinned_est()
+        try:
+            in_flight = bool(self._in_flight())
+        except Exception:
+            in_flight = True                              # on doubt: the landing completes the receipt
+        pend = self.state.setdefault("private_pending", [])
+        if not gisted and not in_flight:
+            r["gist_removed_at"] = ("none: no gist of these pages is in any stored prefix (not curated yet: "
+                                    "their curation writes `[private, N tokens] → ptr`)")
+            r["prefix_changes"] = 0
+            return r
+        if gisted and now and self._scrub is not None:
+            try:
+                lines, entries = self._scrub(self._private_ptrs_locked())
+                r.update(gist_removed_at=f"now ({d.ts})", prefix_changes=1 if lines else 0,
+                         gist_lines_removed=lines, prefixes_rewritten=entries)
+                if in_flight:
+                    # The stored prefixes are rewritten; the curation in flight is not stored yet.
+                    r["gist_removed_at"] += f" in every stored prefix; then {GIST_IN_FLIGHT}"
+                    if r["op_id"] not in pend:
+                        pend.append(r["op_id"])
+                return r
+            except Exception as e:                        # fall back to the default point, said so
+                self._log("error", f"[TAGS] --now prefix rewrite failed: {type(e).__name__}: {e}")
+                r["now_failed"] = f"{type(e).__name__}: the rewrite falls back to the next curation"
+        r["gist_removed_at"] = GIST_NEXT_CURATION if gisted else GIST_IN_FLIGHT
+        if r["op_id"] not in pend:
+            pend.append(r["op_id"])
+        return r
+
+    def _op_unprivate(self, d, r, groups, tag=None):
+        """`rm private`: future curations gist these pages again. Lines already rewritten
+        stay `[private, N tokens]` (nothing is restored)."""
+        r.pop("now", None)
+        bindings = self.state.setdefault("bindings", {})
+        n = 0
+        for (s, e) in groups:
+            for k in d.keys[s:e]:
+                b = bindings.get(k)
+                if b and b.get("private"):
+                    n += 1
+                    b["private"] = False
+                    b.pop("pointers", None)
+                    if "private" in b.get("tags", []):
+                        b["tags"].remove("private")
+                    if not b["tags"] and not b.get("pin"):
+                        del bindings[k]
+        r.update(outcome="applied", groups=len(groups), n=n, applied_ts=d.ts, applied_at_ord=d.n,
+                 note="lines already rewritten stay [private, N tokens]; no gist is restored")
+        return r
+
+    @staticmethod
+    def _gist_slugs(text):
+        """-> [(file, line)] for every per-turn slug line that CARRIES A GIST in `text`
+        (one pointer, not `[private, ...]`, not an `[archived] N turns` range)."""
+        out = []
+        for ln in (text or "").split("\n"):
+            if not ln.startswith("- [") or ln.startswith(PRIVATE_SLUG_LEAD) or ln.startswith("- [archived]"):
+                continue
+            m = SLUG_PTR_RE.search(ln)
+            if m and not m.group("last"):
+                out.append((m.group("file"), int(m.group("first"))))
+        return out
+
+    def _archive_matches(self, cands, page, cache):
+        """-> every 'archive_X.jsonl#Ln' among `cands` whose record {role, content} equals
+        `page`, both sides normalised as archived (inline media, cache_control: review F5).
+        Read-only over the archive."""
+        want = match_key(page.get("role"), page.get("content"))
+        out = []
+        for (fname, n) in cands:
+            if fname not in cache:
+                try:
+                    with open(os.path.join(self.archive_dir, fname), encoding="utf-8") as f:
+                        cache[fname] = f.read().split("\n")  # never splitlines(): U+2028 (F6)
+                except OSError:
+                    cache[fname] = []
+            lines = cache[fname]
+            if not 1 <= n <= len(lines):
+                continue
+            try:
+                rec = json.loads(lines[n - 1])
+            except ValueError:
+                continue
+            if match_key(rec.get("role"), rec.get("content")) == want:
+                out.append(f"{fname}#L{n}")
+        return out
+
+    def _key_out(self, key):
+        """A page key for a tag row: "private" for a private page (size-only, §6.6)."""
+        b = (self.state.get("bindings") or {}).get(key)
+        return "private" if b and b.get("private") else key
+
+    def _private_keys(self):
+        return {k for k, b in (self.state.get("bindings") or {}).items() if b.get("private")}
+
+    def _private_ptrs_locked(self):
+        out = {}
+        for b in (self.state.get("bindings") or {}).values():
+            if b.get("private"):
+                for p in b.get("pointers") or []:
+                    out[p] = int(b.get("tokens_est") or 0)
+        return out
+
+    def private_pointers(self):
+        """{'archive_X.jsonl#Ln': tokens_est} for every private page whose gist was found in
+        a stored prefix: what the stated-point rewrite replaces. Never raises."""
+        try:
+            with self.lock:
+                return self._private_ptrs_locked()
+        except Exception as e:
+            self._log("error", f"[TAGS] private pointers unreadable: {type(e).__name__}: {e}")
+            return {}
+
+    def curation_private(self, raw, hashes, current_messages):
+        """THE PRIVACY DECISION for one curation (§3.9, §6.6). -> None (no private page:
+        curation runs exactly as before) or {"all": bool, "idx": [...], "ptrs": {...}}:
+        `idx` = indices into `current_messages` (what curation cuts) of private pages, by
+        identity with the raw request; `ptrs` = archive lines whose gist must go (late
+        private). FAILS CLOSED: a bad tag store or ANY exception here -> {"all": True}: no
+        page of this cycle gets a gist. Not gated on the decision being live: the kill
+        switch stops overlays and ops, never makes a private gist appear (stated decision)."""
+        try:
+            return self._curation_private(raw, hashes, current_messages)
+        except Exception as e:
+            self._log("error", f"[TAGS] privacy decision failed, FAIL CLOSED (no gists this cycle): "
+                               f"{type(e).__name__}: {e}")
+            self._row("error", f"tags: privacy decision failed: {type(e).__name__}; no gists this cycle")
+            return {"all": True, "idx": [], "ptrs": {}, "why": f"privacy decision failed: {type(e).__name__}"}
+
+    def _curation_private(self, raw, hashes, current_messages):
+        with self.lock:
+            bad = self.store_bad or (("unreadable", self.off) if self.off else None)
+            if bad:
+                return {"all": True, "idx": [], "ptrs": {}, "why": f"tag store {bad[0]}: {bad[1]}"}
+            bindings = {k: dict(b) for k, b in (self.state.get("bindings") or {}).items() if b.get("private")}
+        return private_decision(bindings, raw, hashes, current_messages)
+
+    def keys_for(self, raw, hashes, current_messages):
+        """Page key of every message of `current_messages` (what curation cuts), by identity
+        with the raw request; None for one that is not a raw page (the injected prefix).
+        Never raises (-> [] on any doubt: reconcile_curation then fails closed)."""
+        try:
+            keys = self.page_keys_of(hashes)
+            if len(keys) != len(raw):
+                return []
+            by_id = {id(m): k for m, k in zip(raw, keys)}
+            return [by_id.get(id(m)) for m in current_messages]
+        except Exception:
+            return []
+
+    @staticmethod
+    def _batch_ptrs(batch, batch_tokens):
+        """Every archive line of `batch` -> tokens: the fail-closed rewrite of one curation."""
+        if not batch:
+            return {}
+        f, first, n = batch["file"], int(batch["first"]), int(batch["n"])
+        toks = list(batch_tokens or [])
+        return {f"{f}#L{first + k}": int(toks[k]) if k < len(toks) else 0 for k in range(n)}
+
+    def _covered(self, op_id, ptrs):
+        """Every page `op_id` made private has its pointers inside `ptrs` (the rewrite that
+        just ran covered them). An op with no binding left (rm private) is covered."""
+        for b in (self.state.get("bindings") or {}).values():
+            if (b.get("private") and b.get("private_op") == op_id
+                    and not set(b.get("pointers") or []) <= set(ptrs)):
+                return False
+        return True
+
+    def reconcile_curation(self, batch, page_keys, batch_tokens, decided, land):
+        """THE END OF ONE CURATION (review F3/F4; §6.6, U4), before its prefix can be promoted.
+        Under the sidecar lock (no op applies meanwhile) the bindings are re-read: every
+        evicted page of `batch` ({file, first, start, n}: messages[start+k] archived at
+        file#L(first+k)) that is private NOW but was not in the curation's own decision
+        (`decided`: the indices it wrote `[private]` for, or "all" for a fail-closed cycle)
+        gets that pointer recorded; then `land(ptrs)` rewrites the new prefix and every
+        stored prefix with the FRESH pointers, sets the entry's pending prefix and persists
+        proxy-state.json; only then are receipts written: one line per pending op the rewrite
+        covered (`_covered`). A bad store -> every line of this batch rewritten, no receipt,
+        nothing written over the evidence. `land` is called exactly once, even on an
+        exception (then fail closed for the batch). -> receipts written. Never raises."""
+        landed = []
+
+        def _land(ptrs):
+            landed.append(1)
+            return land(ptrs)
+
+        try:
+            return self._reconcile(batch, page_keys or [], batch_tokens, decided, _land)
+        except Exception as e:
+            self._log("error", f"[TAGS] end-of-curation reconcile failed, FAIL CLOSED for this batch: "
+                               f"{type(e).__name__}: {e}")
+            if not landed:
+                ptrs = self._batch_ptrs(batch, batch_tokens)
+                ptrs.update(self.private_pointers())
+                land(ptrs)
+            return 0
+
+    def _reconcile(self, batch, page_keys, batch_tokens, decided, land):
+        with self.lock:
+            bad = self.store_bad or (("unreadable", self.off) if self.off else None)
+            if bad or (batch and not page_keys):
+                land({**self._batch_ptrs(batch, batch_tokens), **({} if bad else self._private_ptrs_locked())})
+                return 0
+            ops, newly = [], 0
+            if batch and decided != "all":
+                bindings = self.state.get("bindings") or {}
+                f, first, start, n = batch["file"], int(batch["first"]), int(batch["start"]), int(batch["n"])
+                for k in range(n):
+                    i = start + k
+                    if i in decided:
+                        continue                          # written `[private]` by this very curation
+                    key = page_keys[i] if 0 <= i < len(page_keys) else None
+                    b = bindings.get(key) if key else None
+                    if b and b.get("private"):
+                        p = f"{f}#L{first + k}"
+                        if p not in (b.get("pointers") or []):
+                            b["pointers"] = sorted(set(b.get("pointers") or []) | {p})
+                            newly += 1
+                            if b.get("private_op") and b["private_op"] not in ops:
+                                ops.append(b["private_op"])
+            ptrs = self._private_ptrs_locked()
+            lines, entries = land(ptrs)
+            pend = list(self.state.get("private_pending") or [])
+            pend += [o for o in ops if o not in pend]
+            covered = [o for o in pend if self._covered(o, ptrs)]
+            results = []
+            if covered:
+                ts = _now()
+                results = [{"ts": ts, "op_id": oid, "op": "add", "tag": "private", "outcome": "applied",
+                            "provenance": "auto", "by": "ferry", "gist_removed_at": f"next-curation (done {ts})",
+                            "gist_lines_removed": lines, "prefixes_rewritten": entries,
+                            "prefix_changes": 1 if lines else 0, "files": GIST_FILES} for oid in covered]
+                if self._append_receipts(results):
+                    pend = [o for o in pend if o not in covered]
+                else:
+                    results = []                          # kept pending: written at the next one
+            if newly or pend != list(self.state.get("private_pending") or []):
+                self.state["private_pending"] = pend
+                self._dirty = True
+            if self._dirty:
+                self.persist(force=True)
+        for r in results:
+            self.tag(None, op="private-gist-removed", op_id=r["op_id"], applied_ts=r["ts"], provenance="auto",
+                     outcome=f"applied gist_removed_at=next-curation lines={lines} prefixes={entries}")
+        if newly:
+            self._log("info", f"[TAGS] private: {newly} page(s) made private during the curation; "
+                              f"their lines rewritten before the prefix was used")
+        return len(results)
 
     def suspend_alarms(self, d):
         """Under the kill switch (review S1). The decision is null, so no pin rides the
@@ -2044,3 +2548,152 @@ class Tags:
     def _quota(self):
         q = self.state.setdefault("quota", {})
         q.update(pin_budget_tokens=self.pin_budget, pinned_est=self._pinned_est(), set_by=self.pin_set_by)
+
+
+# ---- stage 2b, tags OFF: privacy survives the toggle (review F1/F2) --------------------------
+PRIVATE_RECORD_MARKS = (b'"private": true', b'"private": "unknown"')   # an archive record's key (json.dumps)
+_EVIDENCE_SCAN = {}        # archive path -> (bytes scanned, found): the scan reads only what was appended
+
+
+def _archive_has_private(adir):
+    """-> the name of an archive file holding a private record, or None. Incremental: each
+    file is read from where the last scan stopped (an archive only grows), so this costs
+    the appended bytes, not the archive. Read-only."""
+    try:
+        names = sorted(f for f in os.listdir(adir) if f.startswith("archive_") and f.endswith(".jsonl"))
+    except OSError:
+        return None
+    keep = max(len(m) for m in PRIVATE_RECORD_MARKS)
+    for fn in names:
+        path = os.path.join(adir, fn)
+        try:
+            size = os.path.getsize(path)
+            done, found = _EVIDENCE_SCAN.get(path, (0, False))
+            if found:
+                return fn
+            if size < done:                                  # replaced: scan again from the start
+                done = 0
+            if size > done:
+                with open(path, "rb") as f:
+                    f.seek(max(0, done - keep))           # a mark split at the old end is still seen
+                    tail = b""
+                    while True:
+                        chunk = f.read(1 << 20)
+                        if not chunk:
+                            break
+                        buf = tail + chunk
+                        if any(m in buf for m in PRIVATE_RECORD_MARKS):
+                            found = True
+                            break
+                        tail = buf[-keep:]
+                _EVIDENCE_SCAN[path] = (size, found)
+            if found:
+                return fn
+        except OSError:
+            continue
+    return None
+
+
+def store_evidence(data_dir):
+    """-> the name of a file proving a tag store existed in `data_dir`, or None (a fresh
+    mind has none of them: §8 row 1). Any of:
+      tags.receipts.jsonl            written only by the proxy, after its first store;
+      tags.json.corrupt.<ts>         set aside by an earlier start;
+      tags.json.tmp.<pid>            a persist the proxy began (review F8);
+      `- [private, ` in proxy-state.json   a private index line a curation wrote (review F8);
+      a `"private": true` (or "unknown") archive record   the same, in the archive (review F8).
+    NOT the spool (a deviation from §6.6's text, stated): the CLI creates tags.ops.jsonl,
+    so a fresh mind that queues an op before its first full-history request has a spool
+    and no store; counting it locked every such mind out of tags. Read-only; never raises."""
+    if os.path.lexists(os.path.join(data_dir, RECEIPTS_NAME)):
+        return RECEIPTS_NAME
+    try:
+        for f in os.listdir(data_dir):
+            if f.startswith(("tags.json.corrupt.", "tags.json.tmp.")):
+                return f
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(data_dir, "proxy-state.json"), "rb") as f:
+            if PRIVATE_SLUG_LEAD.encode("utf-8") in f.read():
+                return "proxy-state.json (a `[private, N tokens]` index line)"
+    except OSError:
+        pass
+    fn = _archive_has_private(os.path.join(data_dir, "archive"))
+    if fn:
+        return f"archive/{fn} (a private record)"
+    return None
+
+
+def private_decision(bindings, raw, hashes, current_messages):
+    """THE privacy decision from a set of bindings (Tags._curation_private and the read-only
+    path share it, so tags on and tags off decide alike). `bindings`: {page key: binding};
+    only those with `private` count. -> None (no private page in this request and no
+    pointer to rewrite) or {"all": False, "idx": [...], "ptrs": {...}}. Raises on a hash
+    count that does not match the request (the caller fails closed)."""
+    priv = {k for k, b in bindings.items() if isinstance(b, dict) and b.get("private")}
+    if not priv:
+        return None
+    ptrs = {}
+    for k in priv:
+        b = bindings[k]
+        for p in b.get("pointers") or []:
+            ptrs[p] = int(b.get("tokens_est") or 0)
+    keys = Tags.page_keys_of(hashes)
+    if len(keys) != len(raw):
+        raise ValueError(f"{len(keys)} hashes for {len(raw)} pages")
+    ids = {id(raw[i]) for i, k in enumerate(keys) if k in priv}
+    idx = [i for i, m in enumerate(current_messages) if id(m) in ids]
+    if not idx and not ptrs:
+        return None
+    return {"all": False, "idx": idx, "ptrs": ptrs}
+
+
+def _read_store_readonly(data_dir):
+    """-> ("absent", None) | ("missing", why) | ("ok", state) | ("unreadable", why). Reads only."""
+    p = os.path.join(data_dir, "tags.json")
+    if not os.path.lexists(p):
+        ev = store_evidence(data_dir)
+        return ("missing", f"tags.json is absent but {ev} exists beside it") if ev else ("absent", None)
+    try:
+        with open(p, encoding="utf-8") as f:
+            st = json.load(f)
+        Tags._check_schema(st)
+        return ("ok", st)
+    except Exception as e:
+        return ("unreadable", f"{type(e).__name__}: {e}")
+
+
+def readonly_private(data_dir, raw, hashes, current_messages):
+    """The privacy decision when tags are OFF in ferry mode (no block, `enabled: false`, a
+    config error, the module failing to start): a mind's privacy intent outlives the toggle
+    (review F1/F2). The tag store is READ ONLY here (nothing is written, no alarm):
+      no tags.json and no evidence one existed -> None (master's curation, byte-identical);
+      tags.json with no private binding         -> None;
+      private bindings                          -> the decision `_curation_private` makes;
+      unreadable, wrong schema, or missing after it existed -> FAIL CLOSED: {"all": True}.
+    Never raises."""
+    try:
+        how, st = _read_store_readonly(data_dir)
+        if how == "absent":
+            return None
+        if how != "ok":
+            return {"all": True, "idx": [], "ptrs": {}, "why": f"tags off; tag store {how}: {st}"}
+        return private_decision(st.get("bindings") or {}, raw, hashes, current_messages)
+    except Exception as e:
+        return {"all": True, "idx": [], "ptrs": {}, "why": f"tags off; privacy decision failed: {type(e).__name__}"}
+
+
+def readonly_private_count(data_dir):
+    """For /health.tags with tags off: the number of private bindings the read-only path
+    honours (an int), "unreadable"/"missing" (it fails closed), or None (no store, none
+    expected: the key is not reported). Never raises."""
+    try:
+        how, st = _read_store_readonly(data_dir)
+        if how == "absent":
+            return None
+        if how != "ok":
+            return how
+        return sum(1 for b in (st.get("bindings") or {}).values() if isinstance(b, dict) and b.get("private"))
+    except Exception:
+        return "unreadable"

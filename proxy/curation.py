@@ -86,6 +86,55 @@ _SLUG_PTR = re.compile(
     r"(?:-L?(?P<last>[0-9]+))?\s*$")
 
 
+# FERRY TAGS, STAGE 2b: `private` (design §3.9, §5, §6.6; card T20, U4). A private page's
+# index line carries its SIZE and its pointer, never a gist: `[private, N tokens] → ptr`,
+# N = chars/4 of its content (the tags sidecar's tokens_est, the same formula). It ends in
+# the pointer, so _SLUG_PTR matches it and compact_index collapses it like any other line.
+# Only ever produced when the tags module hands curation a `private` decision; without
+# one, every line below is master's.
+PRIVATE_SLUG_LEAD = "- [private, "
+
+
+def private_slug(tokens, ptr):
+    return f"{PRIVATE_SLUG_LEAD}{int(tokens)} tokens] → {ptr}"
+
+
+def _page_tokens(content):
+    try:
+        return len(json.dumps(content, ensure_ascii=False)) // 4
+    except (TypeError, ValueError):
+        return 0
+
+
+def scrub_slug_line(line, ptrs):
+    """One index line -> (line, changed). A per-turn slug line (one pointer) whose
+    pointer is in `ptrs` ({'archive_X.jsonl#Ln': tokens}) loses its gist: it becomes
+    `[private, N tokens] → ptr`. Everything else is returned untouched."""
+    if not ptrs or not line.startswith(SLUG_PREFIX) or line.startswith(PRIVATE_SLUG_LEAD):
+        return line, False
+    parsed = _parse_slug(line)
+    if parsed is None or parsed[1] != parsed[2]:
+        return line, False
+    ptr = f"{parsed[0]}#L{parsed[1]}"
+    if ptr not in ptrs:
+        return line, False
+    return private_slug(ptrs[ptr], ptr), True
+
+
+def scrub_private_slugs(text, ptrs):
+    """A stored prefix's text -> (text, n): every gisted line of its INDEX section that
+    points at a private record rewritten (late private, U4). The CARRY section above the
+    index is never touched (it is the mind's own identity text)."""
+    if not ptrs or not isinstance(text, str) or INDEX_HEADER not in text:
+        return text, 0
+    head, sep, tail = text.partition(INDEX_HEADER)
+    lines, n = tail.split("\n"), 0
+    for i, ln in enumerate(lines):
+        lines[i], changed = scrub_slug_line(ln, ptrs)
+        n += changed
+    return (head + sep + "\n".join(lines), n) if n else (text, 0)
+
+
 def _parse_slug(line):
     """('archive_YYYYMMDD.jsonl', first, last) or None. Never guesses."""
     m = _SLUG_PTR.search(line)
@@ -242,7 +291,7 @@ class FerryCurationProducer:
                         "duplicate check")
             return None
 
-    def _archive_turns(self, turns):
+    def _archive_turns(self, turns, private=None):
         """Append evicted turns verbatim (media externalized). Returns
         (filename, first_line, last_line, batch_chars) — lines 1-based,
         inclusive; batch_chars is what we actually wrote for this batch
@@ -313,9 +362,15 @@ class FerryCurationProducer:
 
         batch_chars = 0
         with open(path, "a", encoding="utf-8") as f:
-            for r in records:
-                line = json.dumps({**r, "archived_ts": _now()},
-                                  ensure_ascii=False) + "\n"
+            for k, r in enumerate(records):
+                rec = {**r, "archived_ts": _now()}
+                if private and private[k]:
+                    # The ONE additive key (design §5): role+content only feed the
+                    # batch digest, so the ledger and every reader are undisturbed.
+                    # true, or "unknown" (a fail-closed cycle: privacy was not known;
+                    # every reader treats "unknown" as private, review F11).
+                    rec["private"] = private[k]
+                line = json.dumps(rec, ensure_ascii=False) + "\n"
                 batch_chars += len(line)
                 f.write(line)
             f.flush()
@@ -427,9 +482,14 @@ class FerryCurationProducer:
         gist = " ".join(text.split())  # collapse newlines for a one-line slug
         return gist[:GIST_CHARS]
 
-    def _slugs(self, turns, fname, first_line):
+    def _slugs(self, turns, fname, first_line, private=None):
         lines = []
         for i, t in enumerate(turns):
+            if private and private[i]:
+                # No gist: nothing derived from the page's text (§6.6, T20).
+                lines.append(private_slug(_page_tokens(t.get("content", "")),
+                                          f"{fname}#L{first_line + i}"))
+                continue
             gist = self._gist(t.get("content", ""))
             lines.append(
                 f"{SLUG_PREFIX}{t.get('role', '?')}] {gist} "
@@ -490,7 +550,7 @@ class FerryCurationProducer:
 
     # ── the producer ───────────────────────────────────────────────────
     def produce(self, messages, start_idx, keep_from_idx, existing_payload="",
-                real_tokens=None):
+                real_tokens=None, private=None):
         """Evict messages[start_idx:keep_from_idx]; return the curated
         payload TEXT (caller wraps it in the marker envelope). Prior
         pointer-index lines from existing_payload are carried forward
@@ -503,21 +563,44 @@ class FerryCurationProducer:
         the messages alone. Optional on purpose: the producer stays a pure,
         independently testable messages-in/text-out function, and a caller
         that does not know the number passes nothing, which records blank
-        (never 0, and never an estimate dressed up as a measurement)."""
+        (never 0, and never an estimate dressed up as a measurement).
+
+        private (ferry-tags stage 2b, §6.6): None, or {"all": bool, "idx": [indices
+        into `messages`], "ptrs": {pointer: tokens}} from the tags module. A private
+        evicted turn is archived with `"private": true` and indexed as `[private, N
+        tokens] → ptr`; "all" (the fail-closed decision) treats every evicted turn so,
+        its record marked `"private": "unknown"` unless the page is in "idx" (it is not
+        KNOWN private, only not known public: review F11; readers treat both as private);
+        a PRIOR line whose pointer is in "ptrs" (late private, U4) loses its gist."""
+        self.last_batch = None
         evicted = messages[start_idx:keep_from_idx]
         if not evicted:
             return existing_payload or ""
+        pflags, pptrs = None, {}
+        if private:
+            _all, _idx = bool(private.get("all")), set(private.get("idx") or ())
+            pflags = [True if (start_idx + i) in _idx else ("unknown" if _all else False)
+                      for i in range(len(evicted))]
+            pptrs = dict(private.get("ptrs") or {})
 
-        archived = self._archive_turns(evicted)
+        archived = (self._archive_turns(evicted, private=pflags)
+                    if pflags else self._archive_turns(evicted))
         if archived is None:
             # Refused (torn tail the ledger names): no pointers we could
             # trust, so no curation this cycle. The alarm is already raised.
             return ""
         fname, first, last, batch_chars = archived
-        new_slugs = self._slugs(evicted, fname, first)
+        new_slugs = (self._slugs(evicted, fname, first, private=pflags)
+                     if pflags else self._slugs(evicted, fname, first))
+        # The batch this call wrote (review F3/F4): messages[start:start+n] are archived at
+        # file#L<first>.. in order. The tags module reconciles it at the end of curation
+        # (a page tagged private WHILE this ran gets its line rewritten before it is used).
+        self.last_batch = {"file": fname, "first": first, "start": start_idx, "n": len(evicted)}
 
         prior_slugs = [ln for ln in (existing_payload or "").splitlines()
                        if ln.startswith(SLUG_PREFIX)]
+        if pptrs:
+            prior_slugs = [scrub_slug_line(ln, pptrs)[0] for ln in prior_slugs]
         # Bound the ratchet (§22). Compaction happens on the PRIOR index only,
         # so this cycle's own slugs always land with full per-turn gists -- the
         # detail is freshest exactly where a mind is most likely to look.
