@@ -848,6 +848,12 @@ class CompressionStore:
     def compressions(self):
         return self._compressions
 
+    def any_in_flight(self):
+        """True while any entry has neither a promoted prefix nor a pending result yet
+        (2b's promotion gate), read UNDER the store's lock like any_alive (stage-3 merge)."""
+        with self._lock:
+            return any(e.get("prefix") is None and e.get("pending") is None for e in self._compressions)
+
     def any_alive(self):
         """True while any entry's curation thread is alive, read UNDER the store's lock
         (review F7: H8's curation_busy iterated the list bare while curation and the
@@ -1232,9 +1238,7 @@ if (ferry_tags is not None and _ferry_curation and _tags_err is None
                                   curation_busy=lambda: store.any_alive(),
                                   prefix_text=_stored_prefix_text,
                                   scrub_prefixes=_scrub_private_prefixes,
-                                  curation_in_flight=lambda: any(
-                                      e.get("prefix") is None and e.get("pending") is None
-                                      for e in list(store.compressions)))
+                                  curation_in_flight=lambda: store.any_in_flight())
         _tags["state"] = "on"
         _tags["sidecar"] = _tagger.path
     except Exception as _e:
