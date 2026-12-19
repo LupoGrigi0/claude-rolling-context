@@ -947,7 +947,10 @@ _alarm = None
 # success does not clear it; ferry_tags.check_starvation clears it when it no longer holds.
 # "pin-starvation-suspended" (review S1): the same alarm re-labelled while the tags kill
 # switch is on; it outlives a 200 too, and check_starvation restores or clears it.
-_PERSISTENT_ALARMS = ("thrash", "raw-size", "pin-starvation", "pin-starvation-suspended")
+# "private-discard-starvation" (private-ack-scrub): 3 consecutive pending curations discarded
+# by the promotion gate; a 200 is no evidence curation works again, a promotion clears it.
+_PERSISTENT_ALARMS = ("thrash", "raw-size", "pin-starvation", "pin-starvation-suspended",
+                      "private-discard-starvation")
 _last_session = None   # the main session last seen (not subagents)
 # An alarm written while this proxy was NOT running (ferry_config's DEAF, a
 # previous process's F13) is adopted at start, so the next successful turn
@@ -1225,6 +1228,53 @@ def _scrub_private_prefixes(ptrs):
         log.info(f"[TAGS] private: {lines} gist line(s) rewritten in {entries} stored prefix(es); "
                  f"proxy-state.json persisted")
     return lines, entries
+
+
+def _ack_tool_ids(prefix):
+    """The tool_use ids a prefix's ack (prefix[1]) carries verbatim (boundary repair)."""
+    ack = prefix[1] if prefix and len(prefix) > 1 and isinstance(prefix[1], dict) else {}
+    c = ack.get("content")
+    return [b.get("id") for b in c if isinstance(b, dict) and b.get("type") == "tool_use"
+            and isinstance(b.get("id"), str)] if isinstance(c, list) else []
+
+
+def _promote_pending(entry):
+    """Promote one entry's pending curation result (pending -> its stored prefix). Tags on: the
+    PROMOTION GATE first (ferry_tags.promotion_gate, private-ack-scrub): a result that carries a
+    page made private while it ran (a tool_use in its ack, a gisted index line) is DISCARDED:
+    the entry is removed, so it is never stored and never sent, and the next cycle curates
+    again. Tags off / no tagger: exactly the old promotion. -> True when promoted."""
+    pre = entry.get("pending")
+    if pre is None:
+        return False
+    if _tagger is not None:
+        with store._lock:
+            others = []
+            for e in store._compressions:
+                if e is entry:
+                    continue
+                for key in ("prefix", "pending"):
+                    p = e.get(key)
+                    if p and isinstance(p[0], dict) and isinstance(p[0].get("content"), str):
+                        others.append(p[0]["content"])
+        why = _tagger.promotion_gate(pre, "\n".join(others))
+        if why:
+            log.warning(f"[TAGS] {why}: the pending prefix is discarded (never stored, never sent)")
+            store.remove(entry)
+            # It will never land: the landing check must not hold the next cycle for it
+            # (nor the thrash detector measure a landing that did not happen).
+            _convergence["awaiting"] = False
+            return False
+    with store._lock:
+        if entry.get("pending") is not pre:
+            return False
+        entry["prefix"] = entry["pending"]
+        entry["original_hashes"] = entry["pending_hashes"]
+        entry["pending"] = None
+        entry["pending_hashes"] = None
+    return True
+
+
 if (ferry_tags is not None and _ferry_curation and _tags_err is None
         and _tags.get("enabled") is True):
     try:
@@ -1625,7 +1675,8 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
                 _btoks = [_page_tokens(m.get("content", "")) for m in messages[_b0:_b0 + int(_batch["n"])]]
             _decided = ("all" if private and private.get("all")
                         else set((private or {}).get("idx") or ()))
-            _tagger.reconcile_curation(_batch, page_keys, _btoks, _decided, _land)
+            _tagger.reconcile_curation(_batch, page_keys, _btoks, _decided, _land,
+                                       ack_ids=_ack_tool_ids(prefix))
         else:
             _land(private.get("ptrs") if private else None)
         log.info(
@@ -2025,12 +2076,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
         # Promote any pending compressions
         promoted = False
-        for entry in store.compressions:
-            if entry["pending"] is not None:
-                entry["prefix"] = entry["pending"]
-                entry["original_hashes"] = entry["pending_hashes"]
-                entry["pending"] = None
-                entry["pending_hashes"] = None
+        for entry in list(store.compressions):
+            if entry["pending"] is not None and _promote_pending(entry):
                 promoted = True
                 log.info(
                     f"[MSG] Compression promoted: {len(entry['prefix'])} prefix messages "
@@ -2166,10 +2213,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 retry = None
                 # An in-flight curation that has now finished: promote and try it first.
                 _promoted = False
-                for _e in store.compressions:
-                    if _e.get("pending") is not None:
-                        _e["prefix"], _e["original_hashes"] = _e["pending"], _e["pending_hashes"]
-                        _e["pending"] = _e["pending_hashes"] = None
+                for _e in list(store.compressions):
+                    if _e.get("pending") is not None and _promote_pending(_e):
                         _promoted = True
                 if _promoted:
                     # Durable NOW (Forge): a promote that is not on disk is lost
@@ -2193,9 +2238,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     _do_background_compression(entry, messages, auth_headers,
                                                real_token_count=est, payload=payload,
                                                private=_f13_priv, **_f13_kw)
-                    if entry.get("pending") is not None:
-                        entry["prefix"], entry["original_hashes"] = entry["pending"], entry["pending_hashes"]
-                        entry["pending"] = entry["pending_hashes"] = None
+                    if entry.get("pending") is not None and _promote_pending(entry):
                         store.persist()
                         _convergence["awaiting"] = True
                         _hysteresis_note_cycle(est, time.monotonic())

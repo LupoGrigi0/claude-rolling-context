@@ -69,6 +69,19 @@ before its fix (FERRY_PRIVATE_ONLY=<section> runs one section against any tree):
        private page says key=private. control (planted): it returns the key -> the hash is there.
   unknown F11: a fail-closed cycle archives its records "private": "unknown" (not true); the
        store-evidence reader and the leak scanner treat "unknown" as private.
+  ack  the gap PR #15 stated: a page made private while a curation is in flight, its tool_use
+       carried VERBATIM into that curation's ack (the cut is decided when the curation starts;
+       the index reconcile rewrites lines only). Closed at PROMOTION (Forge's review): the
+       pending result is checked against the CURRENT private set and, carrying such a page,
+       DISCARDED (never stored, never sent; the next cycle curates again). The receipt says
+       "applied; the in-flight curation was discarded", a gate row says "pending curation
+       discarded: carries a page made private while it ran"; the beacon is in no injected
+       prefix and not in proxy-state.json at any point, on no wire body after the next
+       curation, and every wire body's tool pairs are valid. control (planted): promotion
+       without the gate stores the leak (and the same checks fail on the pre-fix tree, master
+       11865e9). STARVATION (Crossing): 3 consecutive discards raise `private-discard-starvation`
+       (a 200 does not clear it), the next promoted curation clears it. control (planted): no
+       counter -> no alarm.
   ongrep the reviewer's on_grep.py (tags on: it found no leak): every file the proxy writes is
        grepped -- FERRY_DATA, debug.log, proxy.log, home; the private keys' hashes only in
        tags.json and proxy-state.json. control (planted): the decision ignored -> found.
@@ -298,7 +311,8 @@ def nxt(hist, tag):
 # pointers only). A control of the DECISION plants this too, or the reconcile -- a second line
 # of defence that re-reads the bindings -- hides what the control measures.
 NO_RECONCILE = {"proxy/server.py": [(
-    "            _tagger.reconcile_curation(_batch, page_keys, _btoks, _decided, _land)\n",
+    "            _tagger.reconcile_curation(_batch, page_keys, _btoks, _decided, _land,\n"
+    "                                       ack_ids=_ack_tool_ids(prefix))\n",
     "            _land(private.get(\"ptrs\") if private else None)  # PLANTED: no reconcile\n")]}
 
 try:
@@ -1409,6 +1423,205 @@ try:
               and "archive/" in str(al.get("reason")), (h["tags"].get("state"), al))
         check("the test's leak scanner (require private) accepts \"unknown\" records: no leak reported",
               not leaks(data, BEACON, True), leaks(data, BEACON, True)[:2])
+
+    if want("ack"):
+        # =========================================================================================
+        print("ACK a page made private while a curation runs, its tool_use carried into that curation's ack")
+        # =========================================================================================
+        # An autonomous tool run: no plain user turn between the task and the event, so the only
+        # cut is a REPAIRED one (compressor carries the last evicted tool_use into the ack). Every
+        # tool_use input holds the beacon; their gists are `[tool_use: Bash]`, so the ack is the
+        # only place the beacon can sit in a curated prefix. The same test-released hold as `race`.
+        SLOW_A = {"proxy/curation.py": [(
+            "        evicted = messages[start_idx:keep_from_idx]\n        if not evicted:\n",
+            "        evicted = messages[start_idx:keep_from_idx]\n"
+            "        import time as _t\n"
+            "        if (self.data_dir / 'SLOW').exists():  # PLANTED: a curation held in flight\n"
+            "            (self.data_dir / 'IN_PRODUCE').write_text('1')\n"
+            "            _w = _t.monotonic()\n"
+            "            while (self.data_dir / 'SLOW').exists() and _t.monotonic() - _w < 60:\n"
+            "                _t.sleep(0.05)\n"
+            "        if not evicted:\n")]}
+        NO_GATE = ("    if _tagger is not None:\n        with store._lock:\n            others = []\n",
+                   "    if False:  # PLANTED: promotion without the re-check\n        with store._lock:\n"
+                   "            others = []\n")
+        DISCARDED = "applied; the in-flight curation was discarded"
+        DNOTE = "pending curation discarded: carries a page made private while it ran"
+        TOOLS = [{"role": "user", "content": "start the long synthetic task"}]
+        for i in range(60):
+            tid = f"toolu_ack_{i:03d}"
+            TOOLS.append({"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": "Bash",
+                          "input": {"command": f"step {i} {BEACON} PRIVSEL"}}]})
+            TOOLS.append({"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid,
+                                                        "content": "o" * 500}]})
+        TOOLS += [{"role": "assistant", "content": [{"type": "text", "text": "the task is done"}]},
+                  {"role": "user", "content": "event"}]
+
+        def pairs_ok(msgs):
+            """Every tool_result answers a tool_use of the message right before it, and every
+            tool_use id appears once (what the API enforces; _validate_tool_pairs drops none)."""
+            seen = []
+            for i, m in enumerate(msgs):
+                c = m.get("content") if isinstance(m.get("content"), list) else []
+                seen += [b.get("id") for b in c if isinstance(b, dict) and b.get("type") == "tool_use"]
+                res = {b.get("tool_use_id") for b in c if isinstance(b, dict) and b.get("type") == "tool_result"}
+                if res:
+                    pc = msgs[i - 1].get("content") if i else None
+                    uses = {b.get("id") for b in pc if isinstance(b, dict) and b.get("type") == "tool_use"} \
+                        if isinstance(pc, list) else set()
+                    if not res <= uses:
+                        return False
+            return len(seen) == len(set(seen))
+
+        def in_prefix(msgs):
+            """The beacon inside the INJECTED prefix [summary, ack] of one wire body (the raw pages
+            after it are the mind's own live history: private never removes those)."""
+            return bool(summary_of(msgs)) and BEACON in json.dumps(msgs[:2])
+
+        def log_count(name, needle):
+            p = root / name / "debug.log"
+            return p.read_text(encoding="utf-8", errors="replace").count(needle) if p.exists() else 0
+
+        def gate_rows(data):
+            return [r for r in tp.rows_of(data) if r["event"] == "gate" and DNOTE in (r.get("note") or "")]
+
+        def ack_run(name, tree):
+            px = start(name, tree)
+            S = f"sess-{name}"
+            data = px.data
+            out = {"state": []}
+            w0 = len(rec.got)
+            tp.send(px.port, payload(TOOLS), session=S)
+            (data / "SLOW").write_text("1", encoding="utf-8")
+            n0, ready0 = n_curations(data), log_count(name, "Compression ready")
+            FLAG["over"] = True
+            try:
+                tp.send(px.port, payload(TOOLS), session=S)    # the curation starts; held in produce()
+            finally:
+                FLAG["over"] = False
+            out["held"] = tp.wait_until(lambda: (data / "IN_PRODUCE").exists(), timeout=30)
+            _rc, oid = queue(tree, data, "add", "private", "--grep", "PRIVSEL")
+            h = nxt(TOOLS, "1")
+            tp.send(px.port, payload(h), session=S)            # consumes the op inside the window
+            out["in_window"] = out["held"] and n_curations(data) == n0
+            out["state"].append(state_text(data).count(BEACON))
+            (data / "SLOW").unlink()                           # release the curation
+            out["landed"] = tp.wait_until(lambda: log_count(name, "Compression ready") > ready0, timeout=30)
+            out["carried"] = log_count(name, "carried 1 tool_use block(s) into the ack")
+            for i in range(2, 5):                              # the first one meets the pending result
+                h = nxt(h, str(i))
+                tp.send(px.port, payload(h), session=S)
+                out["state"].append(state_text(data).count(BEACON))
+            out["after_promotion"] = state_text(data).count(BEACON)
+            out["receipts1"] = [x for x in receipts(data) if x.get("op_id") == oid]
+            out["gates"] = gate_rows(data)
+            out["health"] = tp.health(px.port)
+            h = h + [{"role": "assistant", "content": [{"type": "text", "text": "ok"}]}] + plain(30, "d") \
+                + [{"role": "user", "content": "event d"}]
+            out["c_next"] = curate(px, h, S)
+            time.sleep(0.5)
+            wires_after = []
+            for i in range(5, 8):
+                h = nxt(h, str(i))
+                tp.send(px.port, payload(h), session=S)
+                wires_after.append(BEACON in json.dumps(rec.last["messages"]))
+                out["state"].append(state_text(data).count(BEACON))
+            got = rec.got[w0:]
+            out.update(after_next=wires_after, injected_after=bool(summary_of(rec.last["messages"])),
+                       prefix_hits=sum(in_prefix(g["messages"]) for g in got),
+                       leaks=leaks(data, BEACON, False), receipts=[x for x in receipts(data) if x.get("op_id") == oid],
+                       pairs=[pairs_ok(g["messages"]) for g in got])
+            px.stop()
+            out["drops"] = sum(ln.count("orphaned tool_result") for f in ("debug.log", "proxy.log")
+                               if (root / name / f).exists()
+                               for ln in (root / name / f).read_text(encoding="utf-8", errors="replace").splitlines())
+            return out
+
+        tree_sa, prob_sa = tp.plant_tree(root, "plant-ack-slow", SLOW_A)
+        r = ack_run("ack-fix", tree_sa)
+        check("setup: the plant applied, the op was consumed while the curation was in flight, the curation "
+              "landed a result whose ack carries a tool_use (the case)",
+              not prob_sa and r["in_window"] and r["landed"] and r["carried"] >= 1,
+              (prob_sa, r.get("in_window"), r.get("landed"), r.get("carried")))
+        rc1 = r["receipts1"]
+        check(f"the pending result is DISCARDED at promotion: a gate row says \"{DNOTE}\" (ack_blocks=1), and the "
+              f"op's receipt says \"{DISCARDED}\" (no done receipt claiming more)",
+              len(r["gates"]) == 1 and "ack_blocks=1" in r["gates"][0].get("note", "")
+              and any(x.get("gist_removed_at") == DISCARDED for x in rc1)
+              and not any(str(x.get("gist_removed_at", "")).startswith("next-curation (done ") for x in rc1),
+              (r["gates"], rc1))
+        check("the beacon was in NO injected prefix of any wire body and never in proxy-state.json (sampled after "
+              "every request: in the window, after the discard, after the next curation)",
+              r["prefix_hits"] == 0 and r["state"] and all(n == 0 for n in r["state"]) and r["after_promotion"] == 0,
+              (r["prefix_hits"], r["state"]))
+        check("the next cycle curates again: after it the beacon is on no wire body at all (3 requests, injected), "
+              "in no file but the archive's content; every wire body's tool pairs are valid, nothing dropped",
+              r["c_next"] and r["injected_after"] and r["after_next"] == [False, False, False] and not r["leaks"]
+              and r["pairs"] and all(r["pairs"]) and r["drops"] == 0,
+              (r["c_next"], r["injected_after"], r["after_next"], r["leaks"][:2], r["pairs"], r["drops"]))
+        check("one discard is not starvation: no private-discard-starvation alarm, /health.tags.discards == 1",
+              ((r["health"].get("alarm") or {}).get("kind") != "private-discard-starvation")
+              and (r["health"].get("tags") or {}).get("discards") == 1, (r["health"].get("alarm"),
+                                                                       (r["health"].get("tags") or {}).get("discards")))
+        tree_ng, prob = tp.plant_tree(root, "plant-ack-nogate", {**SLOW_A, "proxy/server.py": [NO_GATE]})
+        rn = ack_run("ack-nogate", tree_ng)
+        check("CONTROL (must FAIL the claim): promotion without the re-check stores the leak (the beacon in an "
+              "injected prefix and in proxy-state.json)",
+              not prob and rn["landed"] and rn["carried"] and rn["after_promotion"] >= 1 and rn["prefix_hits"] >= 1,
+              (prob, rn.get("after_promotion"), rn.get("prefix_hits")))
+
+        # =========================================================================================
+        print("STARVATION three consecutive discards raise private-discard-starvation; a promotion clears it")
+        # =========================================================================================
+        # Discards without a hold: a curation lands (pending), then a request consumes an op making
+        # one of its just-evicted pages private BEFORE promoting it: the gate sees a gisted line of
+        # a now-private page and discards. Three rounds, three pages; a fourth curation promotes.
+        SELS = [f"STARVE{k}SEL{secrets.token_hex(3)}" for k in range(3)]
+        SHIST = []
+        for k, sel in enumerate(SELS):
+            SHIST += [{"role": "user", "content": f"{sel} synthetic note {k} " + "s" * 300},
+                      {"role": "assistant", "content": [{"type": "text", "text": f"noted {k}"}]}]
+        SHIST += plain(20, "sv") + [{"role": "user", "content": "event"}]
+
+        def starve_run(name, tree):
+            px = start(name, tree)
+            S = f"sess-{name}"
+            data = px.data
+            h, out = SHIST, {"rounds": [], "alarms": []}
+            tp.send(px.port, payload(h), session=S)
+            for k in range(4):
+                ready0 = log_count(name, "Compression ready")
+                cu = curate(px, h, S)
+                landed = tp.wait_until(lambda: log_count(name, "Compression ready") > ready0, timeout=30)
+                if k < 3:
+                    queue(tree, data, "add", "private", "--grep", SELS[k])
+                h = nxt(h, f"s{k}")
+                tp.send(px.port, payload(h), session=S)        # consumes the op, then the promotion gate
+                tp.send(px.port, payload(nxt(h, f"t{k}")), session=S)   # a 200 does not clear it
+                hl = tp.health(px.port)
+                out["rounds"].append((cu, landed, len(gate_rows(data)), bool(summary_of(rec.last["messages"]))))
+                out["alarms"].append((hl.get("alarm") or {}).get("kind"))
+                h = nxt(h, f"u{k}")
+            px.stop()
+            return out
+
+        st = starve_run("starve", REPO)
+        rnd = st["rounds"]
+        check("setup: four curations ran and landed; rounds 1-3 each discarded (gate rows 1, 2, 3), round 4 promoted "
+              "(the wire carries a curated prefix)",
+              len(rnd) == 4 and all(x[0] and x[1] for x in rnd) and [x[2] for x in rnd] == [1, 2, 3, 3]
+              and not any(x[3] for x in rnd[:3]) and rnd[3][3], rnd)
+        check("no alarm after 1 and 2 discards; private-discard-starvation after the 3rd (and after a later 200)",
+              st["alarms"][0] != "private-discard-starvation" and st["alarms"][1] != "private-discard-starvation"
+              and st["alarms"][2] == "private-discard-starvation", st["alarms"])
+        check("the next promoted curation clears it", st["alarms"][3] != "private-discard-starvation", st["alarms"])
+        tree_nc, prob = tp.plant_tree(root, "plant-nocounter", {"proxy/ferry_tags.py": [(
+            "            self._discards += 1\n            n = self._discards\n            if self._dirty:",
+            "            n = 0  # PLANTED: no counter\n            if self._dirty:")]})
+        stc = starve_run("starve-nocounter", tree_nc)
+        check("CONTROL (must FAIL the claim): with no counter three discards raise no alarm",
+              not prob and [x[2] for x in stc["rounds"]][:3] == [1, 2, 3]
+              and "private-discard-starvation" not in stc["alarms"], (prob, stc["rounds"], stc["alarms"]))
 
     if want("ongrep"):
         # =========================================================================================
