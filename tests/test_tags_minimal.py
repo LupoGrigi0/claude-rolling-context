@@ -77,11 +77,13 @@ PROCS = []
 KS = root / "fleet" / "tags-kill-switch"
 KA = fx.KEEPALIVE["prompt"]
 KCMD = fx.KEEPALIVE["reply_command"]
-STAT_RE = r"^(stat|date|echo|cat|test)\b[^;&|]*keepalive\.last[^;&|]*$"
+# The in-loop command, verbatim (`command_exact`, stage-4 review M3), plus the same command as an
+# anchored literal `command_regex` so a history tree from before M3 loads the same config.
+STAT_RE = "^" + __import__("re").escape(KCMD) + "$"
 HB = {"name": "heartbeat",
       "match": {"role": "user", "text_prefix": ["[keepalive check]"], "only_content": True, "reply_tools": "any"},
       "policy": "minimal", "context": ["for:heartbeat"],
-      "loop_tools": [{"tool": "Bash", "command_regex": STAT_RE}]}
+      "loop_tools": [{"tool": "Bash", "command_regex": STAT_RE, "command_exact": [KCMD]}]}
 KEEP = {"name": "keepalive-check", "prompt": KA}
 
 

@@ -769,6 +769,10 @@ def build_rules(block_rules, api_form=None, chassis=None):
 # stage 4: minimal rules (design §3.5, §3.8; card T9, T10)
 # ---------------------------------------------------------------------------
 
+# A command a minimal loop's command_regex can never admit (review M3): a second command
+# (newline, ; & |), a substitution ($( ), backticks) or a redirection (< >). Such a command stays
+# minimal only when it is listed verbatim in `command_exact`.
+UNSAFE_COMMAND_RE = re.compile(r"[\n\r`<>;&|]|\$\(")
 MINIMAL_LABEL = "produced-on:minimal:"     # the label a reply produced on minimal context keeps (Crossing F-5)
 DEFAULT_MINIMAL_MAX_TOKENS = 60000
 DEFAULT_MINIMAL_MAX_STEPS = 8
@@ -787,13 +791,14 @@ class MinimalRule:
         self.exact_texts = list(exact_texts or [])
         self.regex = regex
         self.context = list(context or [])
-        self.loop = []
+        self.loop = []                                   # (tool, compiled regex | None, [exact commands])
         for t in loop_tools or []:
             if isinstance(t, str):
-                self.loop.append((t, None))
+                self.loop.append((t, None, []))
             else:
                 cr = t.get("command_regex")
-                self.loop.append((t["tool"], re.compile(cr) if isinstance(cr, str) else None))
+                cx = [c for c in (t.get("command_exact") or []) if isinstance(c, str)]
+                self.loop.append((t["tool"], re.compile(cr) if isinstance(cr, str) else None, cx))
         self.route = route
         self._kind = Rule(name, exact_texts=self.exact_texts) if self.exact_texts else None
 
@@ -832,17 +837,25 @@ class MinimalRule:
         A run_in_background use is never part of the loop (a re-arm is work)."""
         name = block.get("name") if isinstance(block.get("name"), str) else "?"
         inp = block.get("input") if isinstance(block.get("input"), dict) else {}
-        listed = [rx for (tool, rx) in self.loop if tool == name]
+        listed = [(rx, cx) for (tool, rx, cx) in self.loop if tool == name]
         if not listed:
             return False, name
         if inp.get("run_in_background"):
             return False, f"{name}:run_in_background"
-        for rx in listed:
+        cmd = inp.get("command")
+        if isinstance(cmd, str):
+            c = cmd.strip()
+            # Review M3: an exact form is the command verbatim; a regex never admits a second
+            # command, a substitution or a redirection, whatever the pattern says.
+            if any(c == x.strip() for (_rx, cx) in listed for x in cx):
+                return True, None
+            if UNSAFE_COMMAND_RE.search(c):
+                return False, f"{name}:command"
+        for rx, cx in listed:
             if rx is None:
-                if "command" not in inp:
+                if "command" not in inp and not cx:
                     return True, None
                 continue
-            cmd = inp.get("command")
             if isinstance(cmd, str) and rx.fullmatch(cmd.strip()):
                 return True, None
         return False, f"{name}:command"
@@ -866,8 +879,8 @@ def build_minimal_rules(block_rules, rules):
             raise ValueError(f"minimal rule {name!r}: loop_tools is required (§3.8)")
         for t in lt:
             if isinstance(t, dict) and t.get("tool") in ("Bash", "PowerShell", "Shell") \
-                    and not isinstance(t.get("command_regex"), str):
-                raise ValueError(f"minimal rule {name!r}: {t.get('tool')} needs a command_regex")
+                    and not isinstance(t.get("command_regex"), str) and not t.get("command_exact"):
+                raise ValueError(f"minimal rule {name!r}: {t.get('tool')} needs command_exact or a command_regex")
         regex = re.compile(m["text_regex"]) if isinstance(m.get("text_regex"), str) else None
         exact = []
         if regex is None:

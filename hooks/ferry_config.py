@@ -181,6 +181,107 @@ def _regex_error(field, pattern):
 
 
 TAGS_REGEX_PROBE_TIMEOUT_S = 2.0
+
+# --- stage-4 review M3: a minimal loop's command predicate must not admit a second command ---
+# `command_regex: [^;&|]*` admitted a newline, $( ), backticks and redirection, so `hacs read`
+# and `hacs send` stayed minimal. A command_regex is REFUSED when it fullmatches any PROBE: a
+# string it accepts (samples generated from the pattern itself, plus the rule's command_exact
+# forms) with one of these fragments inserted at any position. A command that legitimately needs
+# $( ) or redirection (the keepalive's reply_command) goes in `command_exact`, verbatim.
+TAGS_COMMAND_PROBES = ("\nhacs read 42", "\rhacs read 42", "$(hacs read 42)", "`hacs read 42`",
+                       " > /tmp/ferry-probe", ">/tmp/ferry-probe", " < /tmp/ferry-probe", "<x",
+                       "; hacs read 42", " && hacs read 42", " | hacs send x 1")
+_PROBE_POOL = " a.k/-~0%+Y\"$()_=xZ:\t\n`<>;&|'"
+_PROBE_SAMPLE_CAP = 96
+
+
+def _probe_cat(ch, cat):
+    c = cat.replace("CATEGORY_", "")
+    neg = c.startswith("NOT_")
+    c = c[4:] if neg else c
+    v = {"DIGIT": ch.isdigit(), "SPACE": ch in " \t\n\r\f\v", "WORD": ch.isalnum() or ch == "_",
+         "LINEBREAK": ch == "\n"}.get(c)
+    if v is None:
+        raise ValueError(f"category {cat}")
+    return v != neg
+
+
+def _probe_in(ch, items):
+    neg, hit = False, False
+    for op, av in items:
+        n = str(op)
+        if n == "NEGATE":
+            neg = True
+        elif n == "LITERAL":
+            hit = hit or ord(ch) == av
+        elif n == "RANGE":
+            hit = hit or av[0] <= ord(ch) <= av[1]
+        elif n == "CATEGORY":
+            hit = hit or _probe_cat(ch, str(av))
+        else:
+            raise ValueError(f"set item {n}")
+    return hit != neg
+
+
+def _probe_samples(seq):
+    """Strings a parsed regex can produce (a bounded, deterministic sample: the caller keeps the
+    ones the pattern really fullmatches). Raises ValueError on a construct it cannot sample."""
+    out = [""]
+    for op, av in seq:
+        n = str(op)
+        if n == "LITERAL":
+            opts = [chr(av)]
+        elif n == "NOT_LITERAL":
+            opts = [c for c in _PROBE_POOL if ord(c) != av][:2]
+        elif n == "ANY":
+            opts = [" ", "a"]
+        elif n == "IN":
+            opts = [c for c in _PROBE_POOL if _probe_in(c, av)][:3]
+        elif n == "CATEGORY":
+            opts = [c for c in _PROBE_POOL if _probe_cat(c, str(av))][:2]
+        elif n in ("AT", "ASSERT", "ASSERT_NOT"):
+            opts = [""]
+        elif n == "BRANCH":
+            opts = [x for alt in av[1] for x in _probe_samples(alt)]
+        elif n == "SUBPATTERN":
+            opts = _probe_samples(av[-1])
+        elif n == "ATOMIC_GROUP":
+            opts = _probe_samples(av)
+        elif n in ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT"):
+            lo, hi, sub = av
+            inner = _probe_samples(sub)[:3]
+            opts = [x * k for k in (lo, lo + 1, lo + 2) if k <= hi for x in inner]
+        else:
+            raise ValueError(f"construct {n}")
+        out = list(dict.fromkeys(a + b for a in out for b in opts))[:_PROBE_SAMPLE_CAP]
+    return out
+
+
+def command_regex_probe(pattern, exacts=()):
+    """-> None when `pattern` fullmatches no probe, else the first probe it admits (a string),
+    or the ValueError text when it cannot be sampled (refused too: an unverifiable predicate)."""
+    rx = re.compile(pattern)
+    try:
+        import re._parser as _sre          # 3.11+
+    except ImportError:                     # pragma: no cover (older Pythons)
+        import sre_parse as _sre
+    ex = {e.strip() for e in exacts if isinstance(e, str)}
+    try:
+        gen = _probe_samples(_sre.parse(pattern))
+    except (ValueError, TypeError, RecursionError) as e:
+        return ValueError(f"cannot be sampled ({e})")
+    bases = [x for x in gen if rx.fullmatch(x.strip())][:24] + sorted(ex)
+    if not bases:
+        return ValueError("no string it accepts could be built")
+    for b in bases:
+        for frag in TAGS_COMMAND_PROBES:
+            for i in range(len(b) + 1):
+                pr = b[:i] + frag + b[i:]
+                if pr.strip() in ex:
+                    continue
+                if rx.fullmatch(pr.strip()):
+                    return pr
+    return None
 _REGEX_PROBE = (
     "import re, sys, time\n"
     "rx = re.compile(sys.stdin.read())\n"
@@ -284,9 +385,26 @@ def _rule_error(i, r):
             if t["tool"] not in TAGS_COMMAND_TOOLS + TAGS_NO_COMMAND_TOOLS:
                 return (lf + ".tool", f"unknown tool {t['tool']!r}")
             if t["tool"] in TAGS_COMMAND_TOOLS:
-                e = _regex_error(lf + ".command_regex", t.get("command_regex"))
-                if e:
-                    return e
+                cx = t.get("command_exact")
+                if cx is not None and (not isinstance(cx, list) or not cx
+                                       or not all(isinstance(c, str) and c.strip() for c in cx)):
+                    return (lf + ".command_exact", f"must be a non-empty list of commands, verbatim, not {cx!r}")
+                if t.get("command_regex") is None and cx is None:
+                    return (lf, f"{t['tool']!r} needs a command predicate: command_exact (verbatim) "
+                                f"or command_regex")
+                if t.get("command_regex") is not None:
+                    e = _regex_error(lf + ".command_regex", t.get("command_regex"))
+                    if e:
+                        return e
+                    pr = command_regex_probe(t["command_regex"], cx or ())
+                    if isinstance(pr, ValueError):
+                        return (lf + ".command_regex", f"cannot be checked against second commands: {pr}; "
+                                                       f"use command_exact")
+                    if pr is not None:
+                        return (lf + ".command_regex",
+                                f"admits a second command or a redirection (probe {pr!r}): a minimal loop "
+                                f"would read a human's mail on minimal context; exclude newline, $( ), "
+                                f"backticks, < > ; & | from the pattern, or list the command in command_exact")
         ctx = r.get("context")
         if ctx is not None and (not isinstance(ctx, list)
                                 or not all(isinstance(c, str) and c for c in ctx)):

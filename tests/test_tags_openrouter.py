@@ -26,6 +26,7 @@ Ports: stub on 0, proxies on free ports. Temp root removed unless a check failed
 """
 import hashlib
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -49,7 +50,8 @@ RATIO = 0.10                       # pre-registered (card T24): tokens_in minima
 HB = {"name": "heartbeat",
       "match": {"role": "user", "text_prefix": ["[keepalive check]"], "only_content": True, "reply_tools": "any"},
       "policy": "minimal", "context": ["for:heartbeat"],
-      "loop_tools": [{"tool": "Bash", "command_regex": r"^(stat|date|echo|cat|test)\b[^;&|]*keepalive\.last[^;&|]*$"}]}
+      "loop_tools": [{"tool": "Bash", "command_regex": "^" + re.escape(fx.KEEPALIVE["reply_command"]) + "$",
+                      "command_exact": [fx.KEEPALIVE["reply_command"]]}]}
 BLOCK = {"enabled": True, "kill_switch": str(KS), "capacity_margin_tokens": 1000,
          "rules": [{"name": "keepalive-check", "prompt": KA}, HB]}
 BILLING = {"type": "text", "text": "x-anthropic-billing-header: cc_version=2.1.285; cc_entrypoint=cli"}

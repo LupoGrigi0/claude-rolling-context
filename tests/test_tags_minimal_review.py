@@ -17,6 +17,12 @@ synthetic; Claude Code's injected blocks are their literal tag names, as data.
   M2  an unanswered user page just before the event (a human's message, then the keepalive; or an
       unfinished tool loop) is FULL with a tag row: the page before the event must be the reply
       that closes a closed group.
+  M3  a minimal loop's Bash predicate: `command_exact` (the kind's reply_command verbatim, which
+      legitimately carries $(( $(date) - $(stat ...) ))) stays minimal; ferry_config REFUSES a
+      command_regex that fullmatches a probe (a string it accepts with a newline, $(hacs, a
+      backtick, < > or ; & | inserted), so `[^;&|]*` no longer loads (the proxy runs tags
+      config-error); at run time a command with any of those that is not an exact form breaks
+      out. Probes: P1 a newline-joined `hacs read`, P2 $(hacs read), P3 backtick + redirect.
 
 Ports: the stub on 0, proxies on free ports. Private temp root, removed unless a check failed.
 Prints "N passed, M failed". Hark, 2026-12-19.
@@ -237,11 +243,93 @@ def m2():
         mh.stop()
 
 
+# =============================================================================================
+# M3: the command predicate admits no second command
+# =============================================================================================
+STAT_RE = r"^(stat|date|echo|cat|test)\b[^;&|]*keepalive\.last[^;&|]*$"     # the shipped, permissive form
+P_CASES = [("P1", "echo keepalive.last\nhacs read 42"), ("P2", 'echo "$(hacs read 42)" keepalive.last'),
+           ("P3", "echo `hacs send sam hi` > keepalive.last")]
+
+
+def m3_run(m):
+    out = {}
+    for i, (k, cmd) in enumerate(P_CASES):
+        m.hist += [u(KA)]
+        g = T.send(m)
+        ev_min = T.is_minimal(g, m)
+        tid = f"toolu_m3_{i}"
+        m.hist += [T.use(tid, cmd), T.result(tid, T.MAIL)]
+        g = T.send(m)
+        out[k] = (ev_min, T.is_minimal(g, m), T.on_body(g, T.MAIL) and T.is_minimal(g, m))
+        T.close(m, f"m3-{i}")
+    return out
+
+
+def m3():
+    print("M3: a minimal loop's command predicate admits no second command")
+    sys.path.insert(0, str(REPO / "hooks"))
+    import ferry_config as fc
+    import ferry_tags as ft
+
+    def blk(entry):
+        return json.dumps({"enabled": True, "rules": [T.KEEP, dict(T.HB, loop_tools=[entry])]})
+    bad = [STAT_RE, r"^.*$", r"^echo \S+$", r"^stat [^ ]+$", r"^(stat|date) [^;&|]*$",
+           r"^echo .*keepalive\.last$"]
+    for rx in bad:
+        e = fc.tags_error(blk({"tool": "Bash", "command_regex": rx}), 800000, 600000)
+        check(f"M3: ferry_config REFUSES command_regex {rx!r} naming loop_tools[0].command_regex and a probe",
+              e is not None and e[0].endswith("loop_tools[0].command_regex") and "probe" in e[1], e)
+    good = [T.LOOP_BASH, {"tool": "Bash", "command_exact": [T.KCMD]},
+            {"tool": "Bash", "command_regex": r"^stat -c %Y ~/\.hacs-doorbell/keepalive\.last$"},
+            {"tool": "Bash", "command_regex": r"^(stat|date) [A-Za-z0-9 %./~_-]*keepalive\.last$"}]
+    for entry in good:
+        e = fc.tags_error(blk(entry), 800000, 600000)
+        check(f"M3: ferry_config accepts {json.dumps(entry)[:90]}", e is None, e)
+    e = fc.tags_error(blk({"tool": "Bash"}), 800000, 600000)
+    check("M3: a Bash entry with neither command_exact nor command_regex is refused", e is not None, e)
+    r = ft.MinimalRule("x", exact_texts=[KA], loop_tools=[{"tool": "Bash", "command_regex": r"^.*$",
+                                                          "command_exact": [T.KCMD]}])
+    verdicts = {k: r.loop_ok({"name": "Bash", "input": {"command": c}}) for k, c in P_CASES}
+    check("M3 (run time, a regex ferry_config never saw): P1-P3 are not loop commands even under `^.*$`; "
+          "the exact reply_command is", all(not v[0] for v in verdicts.values())
+          and r.loop_ok({"name": "Bash", "input": {"command": T.KCMD}}) == (True, None), verdicts)
+
+    m, _ = mind("m3")
+    m.hist += [u(KA)]
+    T.send(m)
+    m.hist += [T.use("toolu_m3_ok"), T.result("toolu_m3_ok")]
+    g = T.send(m)
+    check("M3: the reply_command (in command_exact, carrying $(( $(date) ... ))) keeps the loop minimal (5)",
+          g is not None and g["n"] == 5, g and g["n"])
+    T.close(m, "m3-ok")
+    res = m3_run(m)
+    check("M3: P1, P2, P3 each break out (FULL; the mail never on a minimal body)",
+          all(ev and not mini and not leak for (ev, mini, leak) in res.values()), res)
+    m.stop()
+    mp = Mind(root, "m3-permissive", T.block(KS, rules=[T.KEEP, dict(T.HB, loop_tools=[
+        {"tool": "Bash", "command_regex": STAT_RE}])]), rec, PROCS)
+    h = tp.health(mp.px.port).get("tags") or {}
+    check("M3: a proxy configured with the permissive regex runs tags config-error (refused at start-up, naming "
+          "the field)", h.get("state") == "config-error" and "command_regex" in json.dumps(h), h)
+    mp.stop()
+    htree, hsha = T.before(root, "before-m3", "def command_regex_probe(pattern, exacts=()):", "hooks/ferry_config.py")
+    check("M3 control setup: the tree before the fix, from history", htree is not None, hsha)
+    if htree is not None:
+        mh = Mind(root, "m3-history", T.block(KS, rules=[T.KEEP, dict(T.HB, loop_tools=[
+            {"tool": "Bash", "command_regex": STAT_RE}])]), rec, PROCS, tree=htree)
+        T.setup(mh)
+        res = m3_run(mh)
+        check(f"CONTROL (must fail the claim): on {hsha[:10]} the permissive regex loads and P1, P2, P3 stay MINIMAL "
+              f"with the mail on the body", all(ev and mini and leak for (ev, mini, leak) in res.values()), res)
+        mh.stop()
+
+
 try:
     try:
         b1()
         m1()
         m2()
+        m3()
     except tp.CouldNotLook as e:
         print(f"COULD-NOT-LOOK: {e}")
         teardown()
