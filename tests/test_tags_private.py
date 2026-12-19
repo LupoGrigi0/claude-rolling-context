@@ -1,0 +1,714 @@
+#!/usr/bin/env python3
+"""Ferry tags, stage 2b: the `private` tag (design v1 §3.5, §3.9, §5, §6.6, §8, §10).
+
+Card rows (21-SHIP-CARD-ferry-tags-v1.md), each claim with a control that removes or plants
+the feature in a COPY of the tree (tests/_tags_proxy.plant_tree), never by editing the
+module under test:
+
+  T20  a private page has NO GIST ANYWHERE: its index line is `[private, N tokens] → ptr`,
+       its archive record carries `"private": true`, and a beacon string planted in it
+       appears in NO file under $FERRY_DATA and in NO wire body after curation, except
+       inside the archive record's content (the lossless store); its page key appears in
+       no receipt and no metrics row; the pointer resolves via bin/ferry-fetch to the page.
+       control: the untagged page beside it shows its gist (the grep can see a gist);
+       control (planted): curation ignoring the decision writes the beacon into the prefix
+  T20  FAIL CLOSED: (a) an exception injected in the privacy decision -> no gist for ANY
+       page of that cycle; control (planted): the same exception with a fail-OPEN handler
+       gists both pages. (b) tags.json invalid JSON (and separately chmod 000) at runtime:
+       the body is the input, the new prefix has zero gists, alarm tag-store-unreadable,
+       /health.tags.state unreadable, the file is not overwritten; a 200 clears the alarm
+       and the next request re-raises it; restoring the file clears it. control (planted):
+       no store check -> the untagged page is gisted. (c) tags.json deleted while the
+       receipts exist (runtime and at a restart): tag-store-missing, no gists; a fresh dir
+       with only a queued spool is NOT missing. control (planted): the evidence rule
+       removed -> gisted.
+  T12  (the private half) `private` refuses `pinned`: a pin of a private page -> status 3
+       refused:private. control (planted): the check removed -> the pin applies.
+       DECISION (the design is silent on a pin that PREDATES the private tag): private
+       wins, the pin is released. control (planted): the release removed -> still pinned.
+  U4   late private: a page gisted first, then `add private`: the receipt states the point
+       (`gist_removed_at: next-curation; gist still visible in the current prefix until
+       then`), the gist is still on the wire and in proxy-state.json until then, and after
+       the next curation it is in no stored prefix (every one, older ones too), on no wire,
+       the line is `[private, N tokens] → ptr`, a second receipt says when it was done; the
+       archive bytes written before are untouched (append-only). With --now: gone from the
+       very next request's wire and from proxy-state.json, `prefix_changes: 1`, archive
+       sha256 unchanged. control (planted): tag-only (no prefix rewrite) leaves the gist,
+       for both points.
+  KS   DECISION: the kill switch stops overlays and ops, never makes a private gist
+       appear. control (planted): the decision gated on a live classification -> gisted.
+
+A REAL proxy (python3 server.py) for every claim, against a recording stub upstream (port
+0); the wire evidence is what the stub received. Synthetic text only. Private temp dirs,
+removed at exit unless a check failed. Hark, 2026-12-19.
+"""
+import hashlib
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tests"))
+import _tags_proxy as tp  # noqa: E402
+
+passed = failed = 0
+
+
+def check(desc, cond, ctx=None):
+    global passed, failed
+    if cond:
+        passed += 1
+        print(f"  ok   {desc}")
+    else:
+        failed += 1
+        print(f"  FAIL {desc}" + (f"  ({str(ctx)[:600]})" if ctx is not None else ""))
+
+
+root = Path(tempfile.mkdtemp(prefix="ferry-tags-private-"))
+PROCS = []
+
+
+def teardown():
+    tp.stop_all(PROCS)
+    if failed:
+        print(f"(kept {root} for inspection: {failed} failed)")
+    else:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def cli(tree, data, *args):
+    r = subprocess.run([sys.executable, str(Path(tree) / "proxy" / "ferry_tag.py"), "--data", str(data), *args],
+                       capture_output=True, text=True, timeout=30)
+    return r.returncode, r.stdout + r.stderr
+
+
+def queue(tree, data, *args):
+    rc, out = cli(tree, data, *args)
+    oid = out.split()[1].rstrip(":") if rc == 0 and out.startswith("queued ") else None
+    return rc, oid
+
+
+def sha(p):
+    p = Path(p)
+    return hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else None
+
+
+def page_tokens(m):
+    return len(json.dumps(m.get("content", ""), ensure_ascii=False)) // 4
+
+
+def plain(n, tag, chars=560):
+    out = []
+    for i in range(n):
+        out.append({"role": "user", "content": f"{tag}{i} " + ("lorem ipsum " * (chars // 12))})
+        out.append({"role": "assistant", "content": [{"type": "text", "text": f"ok {tag}{i}"}]})
+    return out
+
+
+def payload(msgs):
+    return {"model": "claude-opus-4-1", "max_tokens": 64, "stream": True, "messages": msgs}
+
+
+# ---- the pages -------------------------------------------------------------------------
+BEACON = "BEACON" + secrets.token_hex(8)          # in the PRIVATE group (both pages)
+PUBLIC = "PUBLIC" + secrets.token_hex(8)          # in the untagged control group
+PRIV = [{"role": "user", "content": f"{BEACON} the game master's notes for tonight PRIVSEL " + "q" * 240},
+        {"role": "assistant", "content": [{"type": "text", "text": f"{BEACON} noted, kept to myself"}]}]
+PUB = [{"role": "user", "content": f"{PUBLIC} the shared plan for tonight PUBSEL " + "p" * 240},
+       {"role": "assistant", "content": [{"type": "text", "text": "shared plan noted"}]}]
+HIST = plain(2, "a") + PRIV + PUB + plain(16, "b") + [{"role": "user", "content": "event"}]
+
+TRIG, TARG = 10000, 6000
+FLAG = {"over": False}
+
+
+def toks(msgs):
+    if not FLAG["over"]:
+        return 1000
+    return max(TRIG + 500, len(json.dumps(msgs)) // 4)
+
+
+rec = tp.Recorder(tokens_for_body=toks)
+KS = str(root / "fleet" / "tags-kill-switch")
+BLOCK = {"enabled": True, "kill_switch": KS, "capacity_margin_tokens": 1000, "alarm_rearm_seconds": 300}
+ENV = {"ROLLING_CONTEXT_MIN_INTERVAL": "0", "ROLLING_CONTEXT_MAX_CYCLES": "50", "FERRY_INDEX_DETAIL_LINES": "5000"}
+
+
+def start(name, tree=REPO, block=None, data=None):
+    return tp.start_proxy(root, name, block or BLOCK, rec.port, PROCS, tree=tree, trigger=TRIG, target=TARG,
+                          extra_env=ENV, data=data)
+
+
+def n_curations(data):
+    return len([r for r in tp.rows_of(data) if r["event"] == "archive_write"])
+
+
+def curate(px, hist, session):
+    """One request over the trigger, then wait for its curation's archive_write row."""
+    before = n_curations(px.data)
+    FLAG["over"] = True
+    try:
+        tp.send(px.port, payload(hist), session=session)
+        ok = tp.wait_until(lambda: n_curations(px.data) > before, timeout=60)
+    finally:
+        FLAG["over"] = False
+    return ok
+
+
+def summary_of(msgs):
+    c = msgs[0].get("content") if msgs else None
+    return c if isinstance(c, str) and "→ archive_" in c else ""
+
+
+def slug_lines(s):
+    return [ln for ln in s.splitlines() if ln.startswith("- [") and "→ archive_" in ln]
+
+
+def private_lines(s):
+    return [ln for ln in slug_lines(s) if ln.startswith("- [private, ")]
+
+
+def gist_lines(s):
+    return [ln for ln in slug_lines(s) if not ln.startswith(("- [private, ", "- [archived]"))]
+
+
+def state_text(data):
+    p = Path(data) / "proxy-state.json"
+    return p.read_text(encoding="utf-8") if p.exists() else ""
+
+
+def leaks(data, needle, require_private_flag):
+    """Every file under FERRY_DATA: -> [(file, why)] for each place `needle` is found that
+    is NOT the content of an archive record (and, if asked, one carrying private: true)."""
+    out = []
+    for dp, _dn, fns in os.walk(data):
+        for fn in fns:
+            p = Path(dp) / fn
+            try:
+                b = p.read_bytes()
+            except OSError as e:
+                out.append((str(p), f"unreadable {e}"))
+                continue
+            if needle.encode() not in b:
+                continue
+            if p.parent.name == "archive" and fn.startswith("archive_") and fn.endswith(".jsonl"):
+                for ln in b.decode("utf-8").splitlines():
+                    if needle not in ln:
+                        continue
+                    try:
+                        r = json.loads(ln)
+                    except ValueError:
+                        out.append((str(p), "unparseable line"))
+                        continue
+                    rest = {k: v for k, v in r.items() if k != "content"}
+                    if needle in json.dumps(rest):
+                        out.append((str(p), "outside content"))
+                    elif require_private_flag and r.get("private") is not True:
+                        out.append((str(p), "record without private: true"))
+            else:
+                out.append((str(p.relative_to(data)), "not the archive"))
+    return out
+
+
+def receipts(data):
+    p = Path(data) / "tags.receipts.jsonl"
+    return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+
+
+def side(data):
+    p = Path(data) / "tags.json"
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def private_keys(data):
+    return [k for k, b in (side(data).get("bindings") or {}).items() if b.get("private")]
+
+
+def archive_bytes(data):
+    return {f.name: f.read_bytes() for f in sorted((Path(data) / "archive").glob("archive_*.jsonl"))}
+
+
+def fetch(data, ptr):
+    r = subprocess.run([sys.executable, str(REPO / "bin" / "ferry-fetch"), "--json", ptr],
+                       capture_output=True, text=True, env=dict(os.environ, FERRY_DATA=str(data)))
+    try:
+        return json.loads(r.stdout)[0]
+    except Exception:
+        return None
+
+
+def nxt(hist, tag):
+    return hist + [{"role": "assistant", "content": [{"type": "text", "text": f"r {tag}"}]},
+                   {"role": "user", "content": f"next {tag}"}]
+
+
+try:
+    # =========================================================================================
+    print("T20 a private page has no gist anywhere (tagged before its curation)")
+    # =========================================================================================
+    def t20_run(name, tree, block=None):
+        px = start(name, tree, block)
+        S = f"sess-{name}"
+        tp.send(px.port, payload(HIST), session=S)                   # the view exists
+        rc, oid = queue(tree, px.data, "add", "private", "--grep", "PRIVSEL")
+        tp.send(px.port, payload(HIST), session=S)                   # consumed
+        st = cli(tree, px.data, "status", oid)
+        rcp, opin = queue(tree, px.data, "pin", "--grep", "PRIVSEL")  # private refuses pinned
+        tp.send(px.port, payload(HIST), session=S)
+        st_pin = cli(tree, px.data, "status", opin)
+        curated = curate(px, HIST, S)
+        first_after = len(rec.got)
+        h2 = nxt(HIST, "1")
+        tp.send(px.port, payload(h2), session=S)
+        h3 = nxt(h2, "2")
+        tp.send(px.port, payload(h3), session=S)
+        wires = [g["messages"] for g in rec.got[first_after:]]
+        out = {"rc": rc, "status": st, "pin": st_pin, "curated": curated, "wires": wires,
+               "summary": summary_of(wires[-1]) if wires else "", "data": px.data,
+               "leaks": leaks(px.data, BEACON, True), "pub_in_state": PUBLIC in state_text(px.data),
+               "beacon_in_state": BEACON in state_text(px.data), "keys": private_keys(px.data),
+               "receipts": receipts(px.data), "rows": tp.rows_of(px.data), "health": tp.health(px.port),
+               "logs": [str(p) for p in (root / name).glob("*.log") if BEACON in p.read_text(errors="replace")]}
+        px.stop()
+        return out
+
+    def t20_claim(r):
+        s = r["summary"]
+        return (r["curated"] and BEACON not in json.dumps(r["wires"]) and not r["leaks"]
+                and len(private_lines(s)) == 2 and not r["beacon_in_state"])
+
+    r20 = t20_run("t20", REPO)
+    check("T20 setup: `add private` queued (exit 0), applied at the next request (status 0), a curation ran",
+          r20["rc"] == 0 and r20["status"][0] == 0 and r20["curated"], (r20["rc"], r20["status"], r20["curated"]))
+    s = r20["summary"]
+    pl = private_lines(s)
+    check("T20: the private group's two pages are indexed `[private, N tokens] → ptr`, N = chars/4 of each page",
+          [ln.split(" tokens]")[0] for ln in pl] == [f"- [private, {page_tokens(m)}" for m in PRIV], pl)
+    ptrs = [ln.rsplit("→ ", 1)[1].strip() for ln in pl]
+    got = [fetch(r20["data"], p) for p in ptrs]
+    check("T20: each private pointer resolves via bin/ferry-fetch to the page itself (lossless), the record "
+          "carrying private: true",
+          [({"role": g["role"], "content": g["content"]} if g else None) for g in got] == PRIV
+          and all(g and g.get("private") is True for g in got), got)
+    check("T20: the beacon is on NO wire body after the curation (prefix and tail of every request)",
+          r20["wires"] and BEACON not in json.dumps(r20["wires"]), len(r20["wires"]))
+    check("T20: the beacon is in NO file under FERRY_DATA but the archive records' content (each record "
+          "private: true): not proxy-state.json, tags.json, receipts, metrics.csv, status.json, .batches",
+          not r20["leaks"] and not r20["beacon_in_state"], r20["leaks"])
+    check("CONTROL (the grep can see a gist): the untagged page beside it is gisted, in the prefix and in "
+          "proxy-state.json",
+          any(PUBLIC in ln for ln in gist_lines(s)) and r20["pub_in_state"], gist_lines(s)[:4])
+    keys = r20["keys"]
+    rec_txt = json.dumps(r20["receipts"])
+    met_txt = json.dumps(r20["rows"])
+    check("T20: the private pages' keys (hashes of their text) are in no receipt and no metrics row",
+          len(keys) == 2 and not any(k in rec_txt or k in met_txt or k.split(".")[0] in rec_txt
+                                     or k.split(".")[0] in met_txt for k in keys), keys)
+    prv = [x for x in r20["receipts"] if x.get("tag") == "private" and x.get("op") == "add"]
+    check("T20: the private op's receipt is size-only: fp = {private, pages, chars}, private_n 2, "
+          "gist_removed_at says no gist existed yet, transcript_note present",
+          prv and prv[0].get("fp") == [{"private": True, "pages": 2,
+                                        "chars": sum(len(json.dumps(m["content"], ensure_ascii=False)) for m in PRIV)}]
+          and prv[0].get("private_n") == 2 and str(prv[0].get("gist_removed_at", "")).startswith("none")
+          and "transcript" in str(prv[0].get("transcript_note")), prv)
+    check("T20: /health.tags.private == 2, store ok", r20["health"]["tags"].get("private") == 2
+          and r20["health"]["tags"].get("store") == "ok", r20["health"]["tags"])
+    check("T12 (private half): a pin of the private page is REFUSED: status exits 3, refused:private",
+          r20["pin"][0] == 3 and "refused:private" in r20["pin"][1], r20["pin"])
+    print(f"  info debug/proxy logs carrying the beacon (raw request logging, not an index): {r20['logs']}")
+
+    tree_ig, prob = tp.plant_tree(root, "plant-ignore", {"proxy/curation.py": [(
+        "        if private:\n            _all, _idx", "        if False:  # PLANTED: decision ignored\n            _all, _idx")]})
+    r20p = t20_run("t20-plant", tree_ig)
+    check("CONTROL (must FAIL T20): curation ignoring the privacy decision writes the beacon into the prefix "
+          "and proxy-state.json", not prob and r20p["curated"] and not t20_claim(r20p)
+          and r20p["beacon_in_state"] and BEACON in r20p["summary"], (prob, r20p["leaks"][:3]))
+    check("T20 claim holds on the branch (the same predicate the control fails)", t20_claim(r20))
+
+    tree_np, prob = tp.plant_tree(root, "plant-pinpriv", {"proxy/ferry_tags.py": [(
+        "        if n_priv:\n            r[\"outcome\"] = \"refused:private\"",
+        "        if False:  # PLANTED\n            r[\"outcome\"] = \"refused:private\"")]})
+    r20q = t20_run("t20-plant-pin", tree_np)
+    check("CONTROL (must FAIL T12 private half): with the refusal planted out the pin of a private page applies",
+          not prob and r20q["pin"][0] == 0, (prob, r20q["pin"]))
+
+    # =========================================================================================
+    print("DECISION private wins over an EARLIER pin: the pin is released")
+    # =========================================================================================
+    def pw_run(name, tree):
+        px = start(name, tree)
+        S = f"sess-{name}"
+        tp.send(px.port, payload(HIST), session=S)
+        _rc, o1 = queue(tree, px.data, "pin", "--grep", "PRIVSEL")
+        tp.send(px.port, payload(HIST), session=S)
+        h1 = tp.health(px.port)["tags"]
+        _rc, o2 = queue(tree, px.data, "add", "private", "--grep", "PRIVSEL")
+        tp.send(px.port, payload(HIST), session=S)
+        h2 = tp.health(px.port)["tags"]
+        out = {"s1": cli(tree, px.data, "status", o1), "s2": cli(tree, px.data, "status", o2), "h1": h1, "h2": h2}
+        px.stop()
+        return out
+
+    rpw = pw_run("pw", REPO)
+    check("private after pin: the pin applied first (pins 1), `add private` applied, the pin RELEASED "
+          "(pins 0, pinned_est 0), the receipt says unpinned=1",
+          rpw["s1"][0] == 0 and rpw["h1"].get("pins") == 1 and rpw["s2"][0] == 0 and rpw["h2"].get("pins") == 0
+          and rpw["h2"].get("pinned_est") == 0 and '"unpinned": 1' in rpw["s2"][1], rpw)
+    tree_pw, prob = tp.plant_tree(root, "plant-pw", {"proxy/ferry_tags.py": [(
+        "        released = [gid for gid, p in pins.items() if set(p.get(\"keys\") or []) & keys]",
+        "        released = []  # PLANTED")]})
+    rpwp = pw_run("pw-plant", tree_pw)
+    check("CONTROL (must FAIL the decision): with the release planted out the private page stays pinned",
+          not prob and rpwp["h2"].get("pins") == 1, (prob, rpwp["h2"]))
+
+    # =========================================================================================
+    print("T20 FAIL CLOSED (a): an exception injected in the privacy decision -> no gist for any page")
+    # =========================================================================================
+    def fc_run(name, tree):
+        px = start(name, tree)
+        S = f"sess-{name}"
+        tp.send(px.port, payload(HIST), session=S)
+        queue(tree, px.data, "add", "private", "--grep", "PRIVSEL")
+        tp.send(px.port, payload(HIST), session=S)
+        curated = curate(px, HIST, S)
+        tp.send(px.port, payload(nxt(HIST, "1")), session=S)
+        w = rec.last["messages"]
+        out = {"curated": curated, "summary": summary_of(w), "wire": w, "state": state_text(px.data),
+               "errors": [r["note"] for r in tp.rows_of(px.data) if r["event"] == "error"]}
+        px.stop()
+        return out
+
+    INJECT = ("    def _curation_private(self, raw, hashes, current_messages):\n        with self.lock:",
+              "    def _curation_private(self, raw, hashes, current_messages):\n"
+              "        raise RuntimeError(\"PLANTED: the privacy decision fails\")\n        with self.lock:")
+    tree_fc, prob = tp.plant_tree(root, "plant-fc", {"proxy/ferry_tags.py": [INJECT]})
+    rfc = fc_run("fc", tree_fc)
+    s = rfc["summary"]
+    check("FAIL CLOSED setup: the injection applied once and a curation ran", not prob and rfc["curated"], prob)
+    check("FAIL CLOSED: every new index line is `[private, N tokens]` (zero gists), the untagged page included",
+          rfc["curated"] and private_lines(s) and not gist_lines(s), gist_lines(s)[:3])
+    check("FAIL CLOSED: neither the beacon nor the untagged page's text is on the wire or in proxy-state.json",
+          BEACON not in json.dumps(rfc["wire"]) and PUBLIC not in json.dumps(rfc["wire"])
+          and BEACON not in rfc["state"] and PUBLIC not in rfc["state"])
+    check("FAIL CLOSED: an `error` row says the privacy decision failed",
+          any("privacy decision failed" in n for n in rfc["errors"]), rfc["errors"])
+    tree_fo, prob = tp.plant_tree(root, "plant-fo", {"proxy/ferry_tags.py": [INJECT, (
+        '            return {"all": True, "idx": [], "ptrs": {}, "why": f"privacy decision failed: {type(e).__name__}"}',
+        "            return None  # PLANTED: fail OPEN")]})
+    rfo = fc_run("fc-open", tree_fo)
+    check("CONTROL (must FAIL the fail-closed claim): the same exception with a fail-OPEN handler gists both "
+          "pages (the beacon reaches the prefix)",
+          not prob and rfo["curated"] and gist_lines(rfo["summary"]) and BEACON in rfo["summary"]
+          and PUBLIC in rfo["summary"], (prob, gist_lines(rfo["summary"])[:3]))
+
+    # =========================================================================================
+    print("T20 FAIL CLOSED (b): tags.json unreadable at runtime (invalid JSON; chmod 000)")
+    # =========================================================================================
+    def bad_run(name, tree, how):
+        px = start(name, tree)
+        S = f"sess-{name}"
+        tp.send(px.port, payload(HIST), session=S)
+        queue(tree, px.data, "add", "private", "--grep", "PRIVSEL")
+        tp.send(px.port, payload(HIST), session=S)
+        f = px.data / "tags.json"
+        good = f.read_bytes()
+        if how == "json":
+            f.write_text("{this is not json", encoding="utf-8")
+        else:
+            os.chmod(f, 0)
+        bad_sha = sha(f) if how == "json" else None
+        n0 = len(rec.got)
+        curated = curate(px, HIST, S)                               # request A, over trigger
+        body_a = rec.got[n0]["messages"] if len(rec.got) > n0 else None
+        ha = tp.health(px.port)
+        tp.send(px.port, payload(nxt(HIST, "1")), session=S)        # request B (200)
+        w = rec.last["messages"]
+        hb = tp.health(px.port)
+        tp.send(px.port, payload(nxt(nxt(HIST, "1"), "2")), session=S)   # request C
+        hc = tp.health(px.port)
+        same = (sha(f) == bad_sha) if how == "json" else (os.stat(f).st_mode & 0o777 == 0)
+        if how == "json":
+            f.write_bytes(good)
+        else:
+            os.chmod(f, 0o600)
+        tp.send(px.port, payload(nxt(nxt(HIST, "1"), "3")), session=S)   # request D: readable again
+        hd = tp.health(px.port)
+        out = {"curated": curated, "body_a": body_a, "ha": ha, "hb": hb, "hc": hc, "hd": hd, "summary": summary_of(w),
+               "wire": w, "same": same, "alarm_rows": [r["note"] for r in tp.rows_of(px.data) if r["event"] == "alarm"]}
+        px.stop()
+        return out
+
+    for how in ("json", "chmod"):
+        rb = bad_run(f"bad-{how}", REPO, how)
+        s = rb["summary"]
+        al = rb["ha"].get("alarm") or {}
+        check(f"[{how}] the over-trigger request's body == its input (no overlay ran); a curation ran",
+              rb["curated"] and rb["body_a"] == HIST, rb["curated"])
+        check(f"[{how}] alarm tag-store-unreadable, /health.tags.state unreadable",
+              al.get("alarm") == "tag-store-unreadable" and rb["ha"]["tags"].get("state") == "unreadable",
+              (al, rb["ha"]["tags"].get("state")))
+        check(f"[{how}] the new prefix has ZERO gists (the untagged page included); neither text on the wire",
+              private_lines(s) and not gist_lines(s) and PUBLIC not in json.dumps(rb["wire"])
+              and BEACON not in json.dumps(rb["wire"]), gist_lines(s)[:3])
+        check(f"[{how}] the unreadable file is left as it is (never overwritten from memory)", rb["same"])
+        check(f"[{how}] a 200 turn clears the alarm and the next request re-raises it (the cause persists)",
+              rb["hb"].get("alarm") is None and (rb["hc"].get("alarm") or {}).get("alarm") == "tag-store-unreadable",
+              (rb["hb"].get("alarm"), rb["hc"].get("alarm")))
+        check(f"[{how}] restored -> state on, store ok, the private binding still there (adopted from disk)",
+              rb["hd"]["tags"].get("state") == "on" and rb["hd"]["tags"].get("store") == "ok"
+              and rb["hd"]["tags"].get("private") == 2, rb["hd"]["tags"])
+    tree_nc, prob = tp.plant_tree(root, "plant-nocheck", {"proxy/ferry_tags.py": [(
+        "            bad = self.check_store()                      # fail closed (§6.6); reads only",
+        "            bad = None  # PLANTED: no store check")]})
+    rbp = bad_run("bad-plant", tree_nc, "json")
+    check("CONTROL (must FAIL the claim): with no store check the invalid file goes unnoticed: no alarm, and "
+          "the untagged page is gisted",
+          not prob and rbp["curated"] and (rbp["ha"].get("alarm") or {}).get("alarm") != "tag-store-unreadable"
+          and any(PUBLIC in ln for ln in gist_lines(rbp["summary"])), (prob, rbp["ha"].get("alarm")))
+
+    # =========================================================================================
+    print("T20 FAIL CLOSED (c): tags.json missing while it demonstrably existed")
+    # =========================================================================================
+    def miss_run(name, tree):
+        px = start(name, tree)
+        S = f"sess-{name}"
+        tp.send(px.port, payload(HIST), session=S)
+        queue(tree, px.data, "add", "private", "--grep", "PRIVSEL")
+        tp.send(px.port, payload(HIST), session=S)
+        (px.data / "tags.json").unlink()                         # the receipts stay beside it
+        curated = curate(px, HIST, S)
+        h = tp.health(px.port)
+        tp.send(px.port, payload(nxt(HIST, "1")), session=S)
+        w = rec.last["messages"]
+        recreated = (px.data / "tags.json").exists()
+        px.stop()
+        px2 = start(name + "-restart", tree, data=px.data)       # restart: absent + receipts present
+        h2 = tp.health(px2.port)
+        px2.stop()
+        return {"curated": curated, "h": h, "summary": summary_of(w), "recreated": recreated, "h2": h2}
+
+    rm_ = miss_run("miss", REPO)
+    check("missing at runtime: alarm tag-store-missing, state unreadable, the new prefix has zero gists",
+          rm_["curated"] and (rm_["h"].get("alarm") or {}).get("alarm") == "tag-store-missing"
+          and rm_["h"]["tags"].get("state") == "unreadable" and private_lines(rm_["summary"])
+          and not gist_lines(rm_["summary"]), (rm_["h"].get("alarm"), gist_lines(rm_["summary"])[:3]))
+    check("missing at runtime: tags.json is NOT silently re-created from memory", not rm_["recreated"])
+    check("missing at a restart (receipts present): state unreadable, alarm tag-store-missing",
+          rm_["h2"]["tags"].get("state") == "unreadable"
+          and (rm_["h2"].get("alarm") or {}).get("alarm") == "tag-store-missing", (rm_["h2"]["tags"], rm_["h2"].get("alarm")))
+    # A fresh mind: the CLI queued an op before the proxy ever wrote tags.json (spool, no receipts).
+    fresh = root / "fresh" / "ferry-data"
+    fresh.mkdir(parents=True)
+    queue(REPO, fresh, "add", "private", "--grep", "PRIVSEL")
+    pxf = start("fresh", data=fresh)
+    hf = tp.health(pxf.port)
+    pxf.stop()
+    check("CONTROL (a fresh mind is not 'missing'): only a queued spool, no receipts -> state on, no alarm",
+          hf["tags"].get("state") == "on" and hf.get("alarm") is None, (hf["tags"].get("state"), hf.get("alarm")))
+    tree_ev, prob = tp.plant_tree(root, "plant-ev", {"proxy/ferry_tags.py": [(
+        '            ev = "the tags.json this proxy wrote" if self._sig is not None else self._existed_evidence()',
+        "            ev = None  # PLANTED: no missing-after-existed rule")]})
+    rmp = miss_run("miss-plant", tree_ev)
+    check("CONTROL (must FAIL the claim): with the rule planted out a deleted store is a fresh start: the "
+          "untagged page is gisted, no tag-store-missing",
+          not prob and rmp["curated"] and any(PUBLIC in ln for ln in gist_lines(rmp["summary"]))
+          and (rmp["h"].get("alarm") or {}).get("alarm") != "tag-store-missing", (prob, rmp["h"].get("alarm")))
+
+    # =========================================================================================
+    print("U4 late private: gisted first, then `add private`; the gist leaves every copy by the stated point")
+    # =========================================================================================
+    def u4_run(name, tree, now):
+        px = start(name, tree)
+        S = f"sess-{name}"
+        tp.send(px.port, payload(HIST), session=S)
+        c1 = curate(px, HIST, S)
+        h = nxt(HIST, "1")
+        tp.send(px.port, payload(h), session=S)
+        out = {"c1": c1, "gisted_wire": BEACON in summary_of(rec.last["messages"]),
+               "gisted_state": state_text(px.data).count(BEACON)}
+        arch0 = archive_bytes(px.data)
+        args = ["add", "private", "--grep", "PRIVSEL"] + (["--now"] if now else [])
+        rc, oid = queue(tree, px.data, *args)
+        h = nxt(h, "2")
+        tp.send(px.port, payload(h), session=S)                     # consumes the op
+        out.update(rc=rc, st=cli(tree, px.data, "status", oid), wire_after_op=rec.last["messages"],
+                   state_after_op=state_text(px.data), arch_after_op=archive_bytes(px.data), arch0=arch0)
+        if not now:
+            h = nxt(h, "3")
+            tp.send(px.port, payload(h), session=S)                 # still before the next curation
+            out["wire_before_point"] = rec.last["messages"]
+            h = h + [{"role": "assistant", "content": [{"type": "text", "text": "ok"}]}] + plain(20, "c") \
+                + [{"role": "user", "content": "event c"}]
+            out["c2"] = curate(px, h, S)
+            h = nxt(h, "4")
+            tp.send(px.port, payload(h), session=S)
+            out["wire_after_point"] = rec.last["messages"]
+            out["st2"] = cli(tree, px.data, "status", oid)
+        st = json.loads(state_text(px.data) or "[]")
+        out.update(state=state_text(px.data), n_prefixes=len(st), arch_end=archive_bytes(px.data),
+                   leaks=leaks(px.data, BEACON, False), bind=[b for b in (side(px.data).get("bindings") or {}).values()
+                                                              if b.get("private")],
+                   rows=[r["note"] for r in tp.rows_of(px.data) if r["event"] == "tag"])
+        px.stop()
+        return out
+
+    ru = u4_run("u4", REPO, now=False)
+    check("U4 setup: the private-to-be page was gisted first (beacon in the wire prefix and in proxy-state.json)",
+          ru["c1"] and ru["gisted_wire"] and ru["gisted_state"] >= 1, (ru["c1"], ru["gisted_wire"], ru["gisted_state"]))
+    r0 = json.loads(ru["st"][1].splitlines()[0]) if ru["st"][0] == 0 else {}
+    check("U4: `add private` applied (status 0); the receipt states the point: gist_removed_at = next-curation; "
+          "gist still visible in the current prefix until then; names the files; gist_lines 2",
+          r0.get("gist_removed_at") == "next-curation; gist still visible in the current prefix until then"
+          and "proxy-state.json" in str(r0.get("files")) and r0.get("gist_lines") == 2, ru["st"])
+    check("U4: until the next curation the gist IS still on the wire and in proxy-state.json (as stated)",
+          BEACON in summary_of(ru["wire_after_op"]) and BEACON in summary_of(ru["wire_before_point"])
+          and BEACON in ru["state_after_op"])
+    s = summary_of(ru["wire_after_point"])
+    check("U4: after the next curation: no gist on the wire; the two lines are `[private, N tokens] → ptr`",
+          ru["c2"] and BEACON not in json.dumps(ru["wire_after_point"])
+          and [ln.split(" tokens]")[0] for ln in private_lines(s)] == [f"- [private, {page_tokens(m)}" for m in PRIV],
+          private_lines(s))
+    check(f"U4: ... and in NO stored prefix in proxy-state.json ({ru['n_prefixes']} stored, the older one too), "
+          f"nor any other file but the archive's content",
+          ru["n_prefixes"] >= 2 and BEACON not in ru["state"] and not ru["leaks"], (ru["n_prefixes"], ru["leaks"]))
+    r2 = json.loads(ru["st2"][1].splitlines()[0]) if ru["st2"][0] == 0 else {}
+    check("U4: a second receipt for the same op_id says when: gist_removed_at next-curation (done <ts>), "
+          "prefix_changes 1", str(r2.get("gist_removed_at", "")).startswith("next-curation (done ")
+          and r2.get("prefix_changes") == 1 and r2.get("gist_lines_removed", 0) >= 2, ru["st2"])
+    check("U4: the archive is append-only: every byte written before the op is unchanged (a prefix of the file "
+          "after the next curation; identical right after the op)",
+          ru["arch_after_op"] == ru["arch0"]
+          and all(ru["arch_end"].get(k, b"").startswith(v) for k, v in ru["arch0"].items()))
+    check("U4: the bindings carry private: true and the archive pointers (authoritative for archived records)",
+          len(ru["bind"]) == 2 and all(b.get("pointers") for b in ru["bind"]), ru["bind"])
+
+    run_ = u4_run("u4now", REPO, now=True)
+    rn = json.loads(run_["st"][1].splitlines()[0]) if run_["st"][0] == 0 else {}
+    check("U4 --now setup: gisted first", run_["c1"] and run_["gisted_wire"] and run_["gisted_state"] >= 1)
+    check("U4 --now: the receipt says gist_removed_at now (<request ts>), prefix_changes 1",
+          str(rn.get("gist_removed_at", "")).startswith("now (") and rn.get("prefix_changes") == 1, run_["st"])
+    check("U4 --now: the very next request's wire carries no gist; the lines are `[private, N tokens]`",
+          BEACON not in json.dumps(run_["wire_after_op"]) and len(private_lines(summary_of(run_["wire_after_op"]))) == 2)
+    check("U4 --now: proxy-state.json carries no gist (rewritten and persisted now), nor any file but the archive",
+          BEACON not in run_["state_after_op"] and not run_["leaks"], run_["leaks"])
+    check("U4 --now: the archive sha256 is unchanged by the op", run_["arch_after_op"] == run_["arch0"])
+
+    TAG_ONLY = {"proxy/server.py": [(
+        '                new, n = scrub_private_slugs(pre[0]["content"], ptrs)',
+        '                new, n = pre[0]["content"], 0  # PLANTED: tag only, no prefix rewrite')],
+        "proxy/curation.py": [(
+            "        if pptrs:\n            prior_slugs = [scrub_slug_line",
+            "        if False:  # PLANTED\n            prior_slugs = [scrub_slug_line")]}
+    tree_to, prob = tp.plant_tree(root, "plant-tagonly", TAG_ONLY)
+    rtn = u4_run("u4now-plant", tree_to, now=True)
+    check("CONTROL (must FAIL U4 --now): tag-only (no prefix rewrite) leaves the gist on the next wire and in "
+          "proxy-state.json", not prob and BEACON in summary_of(rtn["wire_after_op"]) and BEACON in rtn["state_after_op"],
+          prob)
+    rtd = u4_run("u4-plant", tree_to, now=False)
+    check("CONTROL (must FAIL U4 default): tag-only leaves the gist after the next curation",
+          not prob and rtd["c2"] and BEACON in summary_of(rtd["wire_after_point"]) and BEACON in rtd["state"], prob)
+
+    # =========================================================================================
+    print("T20 the ack never carries a private turn's tool_use into the stored prefix (repaired cut)")
+    # =========================================================================================
+    # An unbroken tool run has no intact cut: curation repairs one by carrying the last evicted
+    # assistant turn's tool_use blocks VERBATIM into the ack, i.e. into the prefix. The second
+    # half of the run is private (its tool_use inputs carry the beacon): the cut must walk back
+    # to a turn that is not. compress() is driven directly (curation mode ferry), in a subprocess
+    # importing the tree under test.
+    CARRY_SCRIPT = r'''
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import compressor
+msgs = [{"role": "user", "content": "start the long task"}]
+for i in range(60):
+    tid = f"toolu_c_{i:03d}"
+    msgs.append({"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": "Bash",
+                 "input": {"command": f"step {i} " + (sys.argv[2] if i >= 30 else "plain")}}]})
+    msgs.append({"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": "o" * 400}]})
+priv = [k for k, m in enumerate(msgs) if m["role"] == "assistant" and k >= 61]
+c = compressor.RollingCompressor(trigger_tokens=10000, target_tokens=1500)
+tok = c._count_chars(msgs) // 4
+mode = sys.argv[3]
+kw = {"private": {"all": False, "idx": priv, "ptrs": {}}} if mode == "private" else {}
+out = c.compress(msgs, {}, real_token_count=tok, payload={"messages": msgs}, **kw)
+ack = out[1]["content"] if out else None
+print(json.dumps({"curated": out is not None, "prefix": out[:2] if out else None,
+                  "carried": [b for b in ack if isinstance(b, dict) and b.get("type") == "tool_use"]
+                  if isinstance(ack, list) else []}))
+'''
+
+    def carry_run(name, tree, mode):
+        d = root / name
+        (d / "ferry-data").mkdir(parents=True)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("ROLLING_CONTEXT_", "FERRY_"))}
+        env.update(ROLLING_CONTEXT_CURATION="ferry", FERRY_DATA=str(d / "ferry-data"),
+                   ROLLING_CONTEXT_LOG=str(d / "debug.log"), HOME=str(d))
+        r = subprocess.run([sys.executable, "-c", CARRY_SCRIPT, str(Path(tree) / "proxy"), BEACON, mode],
+                           capture_output=True, text=True, timeout=120, env=env, cwd=str(d))
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except Exception:
+            return {"error": (r.stdout[-300:], r.stderr[-600:])}
+
+    rc0 = carry_run("carry-none", REPO, "none")
+    check("carry setup: with no private decision the repaired cut carries a tool_use whose input holds the "
+          "beacon (the cut lands in the private half)",
+          rc0.get("curated") and rc0.get("carried") and BEACON in json.dumps(rc0["carried"]), rc0)
+    rc1 = carry_run("carry-private", REPO, "private")
+    check("T20: with the second half private the cut walks back: a curation still runs, its ack carries a "
+          "tool_use from a non-private turn, and the stored prefix holds no beacon",
+          rc1.get("curated") and rc1.get("carried") and BEACON not in json.dumps(rc1.get("prefix")), rc1)
+    tree_cc, prob = tp.plant_tree(root, "plant-carry", {"proxy/compressor.py": [(
+        '        if private and CURATION_MODE == "ferry" and (private.get("all") or private.get("idx")):',
+        '        if False:  # PLANTED: no private cut')]})
+    rc2 = carry_run("carry-plant", tree_cc, "private")
+    check("CONTROL (must FAIL the claim): without the private cut the ack carries the private tool_use "
+          "(the beacon is in the stored prefix)",
+          not prob and rc2.get("curated") and BEACON in json.dumps(rc2.get("prefix")), (prob, rc2))
+
+    # =========================================================================================
+    print("DECISION the kill switch never makes a private gist appear")
+    # =========================================================================================
+    def ks_run(name, tree):
+        ks = root / name / "fleet" / "tags-kill-switch"
+        ks.parent.mkdir(parents=True)
+        px = start(name, tree, dict(BLOCK, kill_switch=str(ks)))
+        S = f"sess-{name}"
+        tp.send(px.port, payload(HIST), session=S)
+        queue(tree, px.data, "add", "private", "--grep", "PRIVSEL")
+        tp.send(px.port, payload(HIST), session=S)
+        ks.write_text("on\n", encoding="utf-8")
+        curated = curate(px, HIST, S)
+        tp.send(px.port, payload(nxt(HIST, "1")), session=S)
+        out = {"curated": curated, "summary": summary_of(rec.last["messages"]), "state": state_text(px.data),
+               "hstate": tp.health(px.port)["tags"].get("state")}
+        px.stop()
+        return out
+
+    rk = ks_run("ks", REPO)
+    check("KS: under the kill switch (state off:kill-switch) the private pages are still `[private, N tokens]`, "
+          "the untagged page gisted as master would",
+          rk["curated"] and rk["hstate"] == "off:kill-switch" and len(private_lines(rk["summary"])) == 2
+          and BEACON not in rk["state"] and any(PUBLIC in ln for ln in gist_lines(rk["summary"])),
+          (rk["hstate"], private_lines(rk["summary"])))
+    tree_ks, prob = tp.plant_tree(root, "plant-ks", {"proxy/server.py": [(
+        "                                    if _tagger is not None else None)\n                    entry = store.add()",
+        "                                    if _tagger is not None and _tdec is not None and _tdec.live else None)  # PLANTED\n"
+        "                    entry = store.add()")]})
+    rkp = ks_run("ks-plant", tree_ks)
+    check("CONTROL (must FAIL the decision): the privacy decision gated on a live classification gists the "
+          "private page under the kill switch", not prob and rkp["curated"] and BEACON in rkp["summary"], prob)
+finally:
+    teardown()
+
+print(f"\n{passed} passed, {failed} failed")
+sys.exit(1 if failed else 0)
