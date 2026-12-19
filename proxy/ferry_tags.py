@@ -456,6 +456,27 @@ def _raw_blocks(msg):
     return texts, others
 
 
+def _result_carries_more(block):
+    """A tool_result whose content could carry more than the tool's own output (review M1):
+    more than one block, a block that is not text, or any Claude Code injected block
+    (a <system-reminder> riding inside the result can carry a human's words). -> True."""
+    c = block.get("content")
+    if c is None:
+        return False
+    if isinstance(c, str):
+        return VOLATILE_OPEN_RE.search(c) is not None
+    if not isinstance(c, list):
+        return True
+    if len(c) > 1:
+        return True
+    for x in c:
+        if not (isinstance(x, dict) and x.get("type") == "text" and isinstance(x.get("text"), str)):
+            return True
+        if VOLATILE_OPEN_RE.search(x["text"]):
+            return True
+    return False
+
+
 def _reply_text(msg):
     """Assistant reply text; thinking blocks are allowed beside text, tools are not."""
     out = []
@@ -1996,7 +2017,8 @@ class Tags:
                             what = lbl
                             break
             else:
-                if any(b.get("type") != "tool_result" for b in _blocks(m)) or not _blocks(m):
+                if (any(b.get("type") != "tool_result" for b in _blocks(m)) or not _blocks(m)
+                        or any(_result_carries_more(b) for b in _blocks(m))):
                     what = "message-content"
             if what:
                 break

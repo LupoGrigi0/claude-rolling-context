@@ -11,6 +11,9 @@ synthetic; Claude Code's injected blocks are their literal tag names, as data.
       <local-command-caveat> block beside the keepalive prompt (in its text block or as a block of
       its own), or any other non-empty block, is FULL with a tag row naming what (never the text);
       the plain prompt, and two byte-identical copies, stay minimal.
+  M1  human text NESTED inside a tool_result's content breaks out (message-content): two text
+      blocks, an injected block in a string or a single text block, a non-text block; a
+      one-text-block result stays minimal.
 
 Ports: the stub on 0, proxies on free ports. Private temp root, removed unless a check failed.
 Prints "N passed, M failed". Hark, 2026-12-19.
@@ -122,9 +125,76 @@ def b1():
         mh.stop()
 
 
+# =============================================================================================
+# M1: text nested inside the tool_result content
+# =============================================================================================
+def nested(tid, content):
+    return {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": content}]}
+
+
+M1_CASES = [
+    ("C4 two text blocks: the output and a <system-reminder> carrying a human's message",
+     lambda t: nested(t, [{"type": "text", "text": "age_s=14"}, {"type": "text", "text": T.reminder(HUMAN)}])),
+    ("C4b a string result with a <system-reminder> appended",
+     lambda t: nested(t, "age_s=14\n" + T.reminder(HUMAN))),
+    ("C4c one text block carrying a <system-reminder>",
+     lambda t: nested(t, [{"type": "text", "text": "age_s=14 " + T.reminder(HUMAN)}])),
+    ("C4d a non-text block in the result (an image of the inbox)",
+     lambda t: nested(t, [{"type": "text", "text": "age_s=14"},
+                          {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}}])),
+]
+
+
+def m1_run(m):
+    out = {}
+    for i, (label, page) in enumerate(M1_CASES):
+        m.hist += [u(KA)]
+        g = T.send(m)
+        ev_min = T.is_minimal(g, m)
+        tid = f"toolu_m1_{i}"
+        m.hist += [T.use(tid), page(tid)]
+        g = T.send(m)
+        out[label.split(" ")[0]] = (ev_min, T.is_minimal(g, m), T.on_body(g, NEEDLE) or T.on_body(g, "iVBORw0KGgo"),
+                                    g and g["n"], len(m.hist))
+        T.close(m, f"m1-{i}")
+    return out
+
+
+def m1():
+    print("M1: text nested inside a tool_result's content breaks out")
+    m, st = mind("m1")
+    m.hist += [u(KA)]
+    T.send(m)
+    m.hist += [T.use("toolu_m1_ok"), nested("toolu_m1_ok", [{"type": "text", "text": "age_s=14"}])]
+    g = T.send(m)
+    check("M1: a tool_result with ONE plain text block stays minimal (GUIDE + the 3-page open group: 5)",
+          g is not None and g["n"] == 5, g and g["n"])
+    T.close(m, "m1-ok")
+    n0 = len(T.receipts_min(m))
+    res = m1_run(m)
+    for k, (ev_min, mini, leak, n, full) in res.items():
+        check(f"M1 {k}: the event was minimal, the result page breaks out: FULL ({n} of {full}: the history, "
+              f"older keepalive groups removed as their kind), nothing of it on a minimal body",
+              ev_min and not mini and n > 5, res[k])
+    outs = [r.get("outcome") for r in T.receipts_min(m)[n0:]]
+    check("M1: each break-out is receipted `minimal: broke out on message-content` (4)",
+          outs.count("minimal: broke out on message-content") == 4, outs)
+    m.stop()
+    htree, hsha = T.before(root, "before-m1", "def _result_carries_more(block):", "proxy/ferry_tags.py")
+    check("M1 control setup: the tree before the fix, from history", htree is not None, hsha)
+    if htree is not None:
+        mh, _ = mind("m1-history", tree=htree)
+        res = m1_run(mh)
+        stayed = [k for k, (ev_min, mini, leak, _n, _f) in res.items() if ev_min and mini and leak]
+        check(f"CONTROL (must fail the claim): on {hsha[:10]} the nested cases stay MINIMAL with the human's words "
+              f"(or the image) on the body (C4, C4b, C4c, C4d)", set(stayed) == {"C4", "C4b", "C4c", "C4d"}, res)
+        mh.stop()
+
+
 try:
     try:
         b1()
+        m1()
     except tp.CouldNotLook as e:
         print(f"COULD-NOT-LOOK: {e}")
         teardown()

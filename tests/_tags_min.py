@@ -122,7 +122,10 @@ def on_body(g, needle):
 
 
 def is_minimal(g, m):
-    return g is not None and g["n"] < len(m.hist)
+    """The stub's body is a minimal one: it starts with the working set (GUIDE), where a FULL
+    body (overlaid or not) starts with the client's first page."""
+    return (g is not None and bool(g["messages"]) and g["messages"][0] == json.loads(json.dumps(GUIDE[0]))
+            and g["messages"][0] != json.loads(json.dumps(m.hist[0])))
 
 
 def last_req(m):
