@@ -2571,9 +2571,22 @@ class Tags:
         """Every archive line of `batch` -> tokens: the fail-closed rewrite of one curation."""
         if not batch:
             return {}
-        f, first, n = batch["file"], int(batch["first"]), int(batch["n"])
         toks = list(batch_tokens or [])
-        return {f"{f}#L{first + k}": int(toks[k]) if k < len(toks) else 0 for k in range(n)}
+        out = {}
+        for k in range(int(batch["n"])):
+            p = Tags._batch_ptr(batch, k)
+            if p:
+                out[p] = int(toks[k]) if k < len(toks) else 0
+        return out
+
+    @staticmethod
+    def _batch_ptr(batch, k):
+        """Evicted turn k's archive pointer: `ptrs[k]` when curation deduped by page key
+        (stage 3: fresh, reused, or None for a discarded page), else file#L(first + k)."""
+        if batch.get("ptrs") is not None:
+            ptrs = batch["ptrs"]
+            return ptrs[k] if 0 <= k < len(ptrs) else None
+        return f"{batch['file']}#L{int(batch['first']) + k}"
 
     def _covered(self, op_id, ptrs):
         """Every page `op_id` made private has its pointers inside `ptrs` (the rewrite that
@@ -2622,7 +2635,7 @@ class Tags:
             ops, newly = [], 0
             if batch and decided != "all":
                 bindings = self.state.get("bindings") or {}
-                f, first, start, n = batch["file"], int(batch["first"]), int(batch["start"]), int(batch["n"])
+                start, n = int(batch["start"]), int(batch["n"])
                 for k in range(n):
                     i = start + k
                     if i in decided:
@@ -2630,8 +2643,8 @@ class Tags:
                     key = page_keys[i] if 0 <= i < len(page_keys) else None
                     b = bindings.get(key) if key else None
                     if b and b.get("private"):
-                        p = f"{f}#L{first + k}"
-                        if p not in (b.get("pointers") or []):
+                        p = self._batch_ptr(batch, k)
+                        if p and p not in (b.get("pointers") or []):
                             b["pointers"] = sorted(set(b.get("pointers") or []) | {p})
                             newly += 1
                             if b.get("private_op") and b["private_op"] not in ops:

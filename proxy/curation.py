@@ -324,7 +324,7 @@ class FerryCurationProducer:
             finally:
                 ARCHIVE_LOCK_STATS["inside"] -= 1
 
-    def archive_with_dedupe(self, turns, pointer_of):
+    def archive_with_dedupe(self, turns, pointer_of, private=None):
         """Page-key dedupe (ferry-tags design §3.9 item 2; card T18, T34b). For each
         turn `pointer_of(turn)` says what the tags layer already knows about it:
           * a str  -> the page already holds a pointer (a ka-thunked / yeeted set
@@ -338,7 +338,13 @@ class FerryCurationProducer:
         turn i's pointer (None for a discarded page); `discarded` lists the
         pointer_of values of the discarded turns, in order; first/last are None
         when nothing was written. None when the archive refused the write (a torn
-        tail the ledger names, PR #17): nothing written, the alarm already raised."""
+        tail the ledger names, PR #17): nothing written, the alarm already raised.
+
+        `private` (stage 2b, §6.6): None or one flag per turn (True / "unknown" /
+        False), as produce() derives it from the tags module's decision. The flags of
+        the turns actually written go to _archive_turns (the record's "private" key);
+        a turn whose pointer is REUSED is not rewritten, so its flag only reaches its
+        slug (_slugs_at), never a record."""
         decided = []
         for t in turns:
             try:
@@ -347,8 +353,11 @@ class FerryCurationProducer:
                 v = None
             decided.append(v)
         fresh = [t for t, v in zip(turns, decided) if v is None]
+        fflags = ([f for f, v in zip(private, decided) if v is None]
+                  if private else None)
         if fresh:
-            archived = self._archive_turns(fresh)
+            archived = (self._archive_turns(fresh, private=fflags)
+                        if fflags and any(fflags) else self._archive_turns(fresh))
             if archived is None:
                 return None
             fname, first, last, batch_chars = archived
@@ -587,13 +596,18 @@ class FerryCurationProducer:
                 f"→ {fname}#L{first_line + i}")
         return lines
 
-    def _slugs_at(self, turns, ptrs):
+    def _slugs_at(self, turns, ptrs, private=None):
         """One slug per turn that has a pointer (per-record pointers, §3.9): a page
         that already held one emits THAT pointer; a discarded page (None) emits
-        nothing."""
+        nothing. A private turn (`private[i]` True or "unknown", stage 2b §6.6) emits
+        `[private, N tokens] → ptr` whether its pointer is fresh or reused: nothing
+        derived from its text."""
         lines = []
-        for t, ptr in zip(turns, ptrs):
+        for i, (t, ptr) in enumerate(zip(turns, ptrs)):
             if ptr is None:
+                continue
+            if private and private[i]:
+                lines.append(private_slug(_page_tokens(t.get("content", "")), ptr))
                 continue
             gist = self._gist(t.get("content", ""))
             lines.append(f"{SLUG_PREFIX}{t.get('role', '?')}] {gist} → {ptr}")
@@ -707,13 +721,19 @@ class FerryCurationProducer:
             # (a page tagged private WHILE this ran gets its line rewritten before it is used).
             self.last_batch = {"file": fname, "first": first, "start": start_idx, "n": len(evicted)}
         else:
-            deduped = self.archive_with_dedupe(evicted, pointer_of or (lambda _t: None))
+            deduped = self.archive_with_dedupe(evicted, pointer_of or (lambda _t: None),
+                                               private=pflags)
             if deduped is None:
                 # Refused (torn tail the ledger names): as on the plain path.
                 return ""
             fname, first, last, batch_chars, ptrs, discarded = deduped
             written = 0 if first is None else last - first + 1
-            new_slugs = self._slugs_at(evicted, ptrs) + list(pending_slugs or [])
+            new_slugs = self._slugs_at(evicted, ptrs, private=pflags) + list(pending_slugs or [])
+            # The batch for the end-of-curation reconcile (2b F3/F4) with ONE pointer per
+            # evicted turn (`ptrs`: fresh, reused, or None for a discarded page): records
+            # are not contiguous here, so the reconcile reads `ptrs`, never first + k.
+            self.last_batch = {"file": fname, "first": first, "start": start_idx,
+                               "n": len(evicted), "ptrs": list(ptrs)}
             self.last_dedupe = {"written": written,
                                 "reused": sum(1 for p in ptrs if p is not None) - written,
                                 "discarded": discarded,
