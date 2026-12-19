@@ -447,14 +447,23 @@ try:
 
     # ---- not main: an agent-id owner is never minimal ----------------------------------------
     print("T9: a non-main owner (a subagent) is never answered minimal")
-    sub = base()[:8] + GUIDE + [u(KA)]
+    # The subagent carries the main mind's COMPLETE history (GUIDE and TODO both present), so the
+    # only thing standing between it and a minimal body is `if not d.main` (review M6: the earlier
+    # case lacked TODO and fell back on "ws: page unavailable", the wrong reason; its planted
+    # control is in test_tags_minimal_review.py M6).
+    sub = m.hist + [u(KA)]
     nb = len(rec.got)
     n0 = nrows(m)
     tp.send(m.px.port, fx.payload(sub), session="sess-min", extra_headers={"x-claude-code-agent-id": "agent-zz"})
     wait_row(m, n0)
     g = [x for x in rec.got[nb:] if "count_tokens" not in x["path"]]
-    check("T9: the subagent's keepalive goes out whole (minimal is main only)",
-          g and g[-1]["n"] == len(sub), [x["n"] for x in g])
+    check("T9: the subagent's keepalive over the complete working set goes out on FULL context (its history from "
+          "the first page, older keepalive groups removed as their kind; minimal is main only)",
+          g and g[-1]["messages"][0] == json.loads(json.dumps(sub[0])) and g[-1]["n"] > 7
+          and g[-1]["messages"][-1] == json.loads(json.dumps(sub[-1])), ([x["n"] for x in g], len(sub)))
+    check("T9: ... for the right reason: the row says `not minimal: owner is not main`",
+          any("not minimal: owner is not main" in (r.get("note") or "") for r in min_rows(m)[-2:]),
+          [r.get("note") for r in min_rows(m)][-2:])
 
     # ---- ws_oversize ---------------------------------------------------------------------------
     print("T9: a working set over minimal_max_tokens falls back to FULL with a tag row")
