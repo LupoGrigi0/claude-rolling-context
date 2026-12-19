@@ -132,6 +132,17 @@ GIST_IN_FLIGHT = ("next-curation: a curation is in flight and may write a gist o
                   "is rewritten when it lands, before its prefix is used")
 GIST_FILES = ("$FERRY_DATA/proxy-state.json: every stored prefix (the current one and every older "
               "one) is rewritten and persisted; the wire prefix: the first request after the rewrite")
+# THE PROMOTION GATE (private-ack-scrub; Forge's review of PR #15's stated gap). A curation's
+# cut is decided when it starts; a page made private while it runs can sit in its result: a
+# tool_use carried VERBATIM into the ack (its INPUT cannot be gist-scrubbed safely) or an index
+# line not yet `[private, N tokens]`. Just before a pending result is promoted (stored, used on
+# the wire), the CURRENT private set is checked against it; a hit DISCARDS it: never stored,
+# never sent, the next cycle curates again. Consecutive discards are counted: DISCARD_STRIKES
+# in a row raise DISCARD_ALARM_KIND (curation is starving); a promotion clears it.
+PROMOTION_DISCARDED = "applied; the in-flight curation was discarded"
+DISCARD_NOTE = "pending curation discarded: carries a page made private while it ran"
+DISCARD_ALARM_KIND = "private-discard-starvation"
+DISCARD_STRIKES = 3
 TRANSCRIPT_NOTE = ("the page is still in Claude Code's local history (its transcript); Ferry never edits "
                    "the transcript")
 
@@ -310,6 +321,14 @@ def wrapper_regex(form, body_pattern, close, source_prefix):
 # ---------------------------------------------------------------------------
 # message helpers (pure)
 # ---------------------------------------------------------------------------
+
+def _ack_tool_ids(prefix):
+    """The tool_use ids a curated prefix's ack (prefix[1]) carries verbatim (boundary repair)."""
+    ack = prefix[1] if isinstance(prefix, list) and len(prefix) > 1 and isinstance(prefix[1], dict) else {}
+    c = ack.get("content")
+    return [b.get("id") for b in c if isinstance(b, dict) and b.get("type") == "tool_use"
+            and isinstance(b.get("id"), str)] if isinstance(c, list) else []
+
 
 def _blocks(msg):
     c = msg.get("content", "")
@@ -722,6 +741,7 @@ class Tags:
         # prefix): a late-private op applied then cannot see the gist that curation is about
         # to write; reconcile_curation rewrites it when it lands (review F3/F4).
         self._in_flight = curation_in_flight or (lambda: False)
+        self._discards = 0                                # consecutive promotion-gate discards
         self.store_bad = None                             # None | ("unreadable"|"missing", reason)
         self._sig = None                                  # stat signature of the tags.json we hold
         self._store_alarm_at = 0.0
@@ -991,7 +1011,7 @@ class Tags:
                 "rules": list(self.rules), "rule_detail": detail, "owners": owners, "kinds": kinds,
                 "pinned_est": pinned, "pin_budget": self.pin_budget, "target": self.target,
                 "set_by": self.pin_set_by, "pins": n_pins, "spool": self.spool_path,
-                "spool_trust": self.spool_trust(), "private": n_private,
+                "spool_trust": self.spool_trust(), "private": n_private, "discards": self._discards,
                 "store": bad[0] if bad else ("unreadable" if self.off else "ok"),
                 "reason": bad[1] if bad else None}
 
@@ -2195,6 +2215,10 @@ class Tags:
                 if "private" not in b["tags"]:
                     b["tags"].append("private")
                 b["tokens_est"] = page_chars(raw[i]) // 4
+                tids = [x.get("id") for x in _blocks(raw[i])
+                        if x.get("type") == "tool_use" and isinstance(x.get("id"), str) and x.get("id")]
+                if tids:                                  # a curation's ack may carry these verbatim
+                    b["tool_use_ids"] = sorted(set(b.get("tool_use_ids") or []) | set(tids))
                 ptrs = self._archive_matches(cands, raw[i], cache)
                 b["pointers"] = sorted(set(b.get("pointers") or []) | set(ptrs))
                 gisted.extend(ptrs)
@@ -2371,7 +2395,7 @@ class Tags:
                 return False
         return True
 
-    def reconcile_curation(self, batch, page_keys, batch_tokens, decided, land):
+    def reconcile_curation(self, batch, page_keys, batch_tokens, decided, land, ack_ids=None):
         """THE END OF ONE CURATION (review F3/F4; §6.6, U4), before its prefix can be promoted.
         Under the sidecar lock (no op applies meanwhile) the bindings are re-read: every
         evicted page of `batch` ({file, first, start, n}: messages[start+k] archived at
@@ -2382,7 +2406,10 @@ class Tags:
         proxy-state.json; only then are receipts written: one line per pending op the rewrite
         covered (`_covered`). A bad store -> every line of this batch rewritten, no receipt,
         nothing written over the evidence. `land` is called exactly once, even on an
-        exception (then fail closed for the batch). -> receipts written. Never raises."""
+        exception (then fail closed for the batch). -> receipts written. Never raises.
+        `ack_ids`: the tool_use ids the landing prefix's ack carries verbatim; an op whose page
+        is among them gets no done receipt here (the promotion gate discards that result and
+        writes its receipt: PROMOTION_DISCARDED)."""
         landed = []
 
         def _land(ptrs):
@@ -2390,7 +2417,7 @@ class Tags:
             return land(ptrs)
 
         try:
-            return self._reconcile(batch, page_keys or [], batch_tokens, decided, _land)
+            return self._reconcile(batch, page_keys or [], batch_tokens, decided, _land, ack_ids)
         except Exception as e:
             self._log("error", f"[TAGS] end-of-curation reconcile failed, FAIL CLOSED for this batch: "
                                f"{type(e).__name__}: {e}")
@@ -2400,7 +2427,7 @@ class Tags:
                 land(ptrs)
             return 0
 
-    def _reconcile(self, batch, page_keys, batch_tokens, decided, land):
+    def _reconcile(self, batch, page_keys, batch_tokens, decided, land, ack_ids=None):
         with self.lock:
             bad = self.store_bad or (("unreadable", self.off) if self.off else None)
             if bad or (batch and not page_keys):
@@ -2427,7 +2454,8 @@ class Tags:
             lines, entries = land(ptrs)
             pend = list(self.state.get("private_pending") or [])
             pend += [o for o in ops if o not in pend]
-            covered = [o for o in pend if self._covered(o, ptrs)]
+            held = self._ack_ops_locked(ack_ids)          # the promotion gate decides these
+            covered = [o for o in pend if self._covered(o, ptrs) and o not in held]
             results = []
             if covered:
                 ts = _now()
@@ -2451,6 +2479,118 @@ class Tags:
             self._log("info", f"[TAGS] private: {newly} page(s) made private during the curation; "
                               f"their lines rewritten before the prefix was used")
         return len(results)
+
+    def _ack_ops_locked(self, ack_ids):
+        """Op ids of private pages whose tool_use is among `ack_ids`."""
+        want, out = set(ack_ids or ()), []
+        if not want:
+            return out
+        for b in (self.state.get("bindings") or {}).values():
+            o = b.get("private_op")
+            if b.get("private") and o and set(b.get("tool_use_ids") or []) & want and o not in out:
+                out.append(o)
+        return out
+
+    def promotion_gate(self, prefix, others_text=""):
+        """THE PROMOTION GATE. `prefix` = a pending curation result about to be promoted (after
+        this request's ops applied); `others_text` = every OTHER stored prefix's text. -> None:
+        promote it. -> a reason: DISCARD it (never stored, never sent; the next cycle curates
+        again), because it carries a page that is private NOW: a carried tool_use of one in its
+        ack, or a gisted index line pointing at one. Each op behind a hit gets a receipt
+        (PROMOTION_DISCARDED; plus GIST_NEXT_CURATION when an older stored prefix still holds a
+        gist of its pages, which keeps it pending). A gate row and a log line say so; the
+        DISCARD_STRIKES-th consecutive discard raises DISCARD_ALARM_KIND, a promotion clears it.
+        A bad tag store: a result whose ack carries any tool_use is discarded (privacy unknown).
+        An exception: discarded (fail closed). Never raises."""
+        try:
+            return self._promotion_gate(prefix, others_text or "")
+        except Exception as e:
+            self._log("error", f"[TAGS] promotion gate failed, the pending curation is DISCARDED (fail closed): "
+                               f"{type(e).__name__}: {e}")
+            why = f"{DISCARD_NOTE} (the gate failed: {type(e).__name__})"
+            try:
+                with self.lock:
+                    self._discards += 1
+                    n = self._discards
+                self._after_discard(why, n, 0, 0)
+            except Exception:
+                pass
+            return why
+
+    def _promotion_gate(self, prefix, others_text):
+        with self.lock:
+            bad = self.store_bad or (("unreadable", self.off) if self.off else None)
+            ack = _ack_tool_ids(prefix)
+            ops, still, hit_a, hit_p = [], set(), [], []
+            if bad:
+                if not ack:
+                    return self._promoted_locked()
+                hit_a = ack
+                why = f"{DISCARD_NOTE} (tag store {bad[0]}: privacy unknown and its ack carries a tool_use)"
+            else:
+                priv = [b for b in (self.state.get("bindings") or {}).values() if b.get("private")]
+                ptrs = self._private_ptrs_locked()
+                tids = {t for b in priv for t in (b.get("tool_use_ids") or [])}
+                text = prefix[0].get("content") if prefix and isinstance(prefix[0], dict) else ""
+                hit_p = [f"{f}#L{n}" for (f, n) in self._gist_slugs(text if isinstance(text, str) else "")
+                         if f"{f}#L{n}" in ptrs]
+                hit_a = [t for t in ack if t in tids]
+                if not hit_p and not hit_a:
+                    return self._promoted_locked()
+                others = {f"{f}#L{n}" for (f, n) in self._gist_slugs(others_text)}
+                for b in priv:
+                    o = b.get("private_op")
+                    if o and (set(b.get("pointers") or []) & set(hit_p)
+                              or set(b.get("tool_use_ids") or []) & set(hit_a)):
+                        if o not in ops:
+                            ops.append(o)
+                        if set(b.get("pointers") or []) & others:
+                            still.add(o)
+                why = DISCARD_NOTE
+            results = []
+            if ops:
+                ts = _now()
+                results = [{"ts": ts, "op_id": o, "op": "add", "tag": "private", "outcome": "applied",
+                            "provenance": "auto", "by": "ferry",
+                            "gist_removed_at": PROMOTION_DISCARDED + (f"; {GIST_NEXT_CURATION}" if o in still else ""),
+                            "discarded": why, "ack_blocks": len(hit_a), "gist_lines": len(hit_p),
+                            "prefix_changes": 0, "files": GIST_FILES} for o in ops]
+                if self._append_receipts(results):
+                    pend = list(self.state.get("private_pending") or [])
+                    keep = [o for o in pend if o not in ops or o in still]
+                    if keep != pend:
+                        self.state["private_pending"] = keep
+                        self._dirty = True
+                else:
+                    results = []                          # kept pending: the next landing writes it
+            self._discards += 1
+            n = self._discards
+            if self._dirty:
+                self.persist(force=True)
+        for r in results:
+            self.tag(None, op="private-curation-discarded", op_id=r["op_id"], applied_ts=r["ts"], provenance="auto",
+                     outcome=f"applied gist_removed_at=discarded ack_blocks={len(hit_a)} lines={len(hit_p)}")
+        self._after_discard(why, n, len(hit_a), len(hit_p))
+        return why
+
+    def _after_discard(self, why, n, ack_blocks, lines):
+        self._log("warning", f"[TAGS] {why}: never stored, never sent; the next cycle curates again "
+                             f"(ack_blocks={ack_blocks} lines={lines}; consecutive discards {n})")
+        self._row("gate", f"{DISCARD_NOTE}; consecutive={n}; ack_blocks={ack_blocks}; gist_lines={lines}")
+        if n >= DISCARD_STRIKES and self._alarm_kind() != DISCARD_ALARM_KIND:
+            self._alarm(f"tags: {n} consecutive curations discarded (private while in flight): curation is starving",
+                        kind=DISCARD_ALARM_KIND, consecutive=n, strikes=DISCARD_STRIKES,
+                        step="pages are being tagged private while every curation runs; tag them before the "
+                             "trigger, or between curations: the next promoted curation clears this")
+
+    def _promoted_locked(self):
+        """A promotion: the consecutive-discard count ends, its alarm clears. Caller holds the lock."""
+        if self._discards:
+            n, self._discards = self._discards, 0
+            self._log("info", f"[TAGS] a curation was promoted after {n} consecutive discard(s)")
+            if self._alarm_kind() == DISCARD_ALARM_KIND:
+                self._clear_alarm()
+        return None
 
     def suspend_alarms(self, d):
         """Under the kill switch (review S1). The decision is null, so no pin rides the
