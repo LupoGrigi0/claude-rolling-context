@@ -814,20 +814,28 @@ class RollingCompressor:
     @staticmethod
     def _private_standin(msg: dict, line: str) -> dict:
         """A page's stand-in in the summarizer's input: the line, and nothing derived from
-        the page's text. Tool pairing is kept (native mode clones the request, so an orphaned
-        tool_use / tool_result would be a 400): a tool_use keeps its id and tool name with an
-        empty input; a tool_result keeps its tool_use_id with the line as its content."""
+        the page: NO tool_use and NO tool_result block (a tool NAME can itself name a
+        person). Plain text only; the paired block on the other side goes to text too
+        (_mask_private_for_summarizer), so the native request stays valid."""
         role = msg.get("role", "user")
-        c = msg.get("content")
-        if not isinstance(c, list):
+        if not isinstance(msg.get("content"), list):
             return {"role": role, "content": line}
-        results = [{"type": "tool_result", "tool_use_id": b.get("tool_use_id"), "content": line}
-                   for b in c if isinstance(b, dict) and b.get("type") == "tool_result"]
-        if results:
-            return {"role": role, "content": results}
-        uses = [{"type": "tool_use", "id": b.get("id"), "name": b.get("name"), "input": {}}
-                for b in c if isinstance(b, dict) and b.get("type") == "tool_use"]
-        return {"role": role, "content": [{"type": "text", "text": line}] + uses}
+        return {"role": role, "content": [{"type": "text", "text": line}]}
+
+    WITHHELD_PAIR = "[tool call withheld: its pair is a private page]"
+
+    @staticmethod
+    def _tool_ids(msg: dict) -> set:
+        c = msg.get("content")
+        ids = set()
+        if isinstance(c, list):
+            for b in c:
+                if isinstance(b, dict):
+                    if b.get("type") == "tool_use" and b.get("id") is not None:
+                        ids.add(b["id"])
+                    elif b.get("type") == "tool_result" and b.get("tool_use_id") is not None:
+                        ids.add(b["tool_use_id"])
+        return ids
 
     def _mask_private_for_summarizer(self, messages: list, start_idx: int, cut: int,
                                      private: dict):
@@ -856,6 +864,24 @@ class RollingCompressor:
             line = private_slug(_page_tokens(messages[i].get("content", "")), f"{fname}#L{first + k}")
             lines.append(line)
             out[i] = self._private_standin(messages[i], line)
+        # PAIRS: privacy wins. A tool_use or tool_result elsewhere in the sent range whose
+        # partner is on a private page goes to text with it (no orphan either way).
+        ids = set()
+        for i in targets:
+            ids |= self._tool_ids(messages[i])
+        if ids:
+            tset = set(targets)
+            for j in range(min(cut, len(out))):
+                if j in tset or not (self._tool_ids(out[j]) & ids):
+                    continue
+                blocks = []
+                for b in out[j]["content"]:
+                    if isinstance(b, dict) and (
+                            (b.get("type") == "tool_use" and b.get("id") in ids)
+                            or (b.get("type") == "tool_result" and b.get("tool_use_id") in ids)):
+                        b = {"type": "text", "text": self.WITHHELD_PAIR}
+                    blocks.append(b)
+                out[j] = {**out[j], "content": blocks}
         log.warning(f"[PRIVATE] {len(targets)} evicted page(s) withheld from the summarizer "
                     f"({'fail closed: privacy undecided' if every else 'private'}); archived "
                     f"{fname}#L{first}-L{first + len(targets) - 1}")

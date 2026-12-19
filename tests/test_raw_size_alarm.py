@@ -426,6 +426,94 @@ check("control: the same 2.1M with the limit SET -> raw-size raised (the instrum
       (srv._alarm or {}).get("kind") == "raw-size", srv._alarm)
 srv._alarm = None; srv.RAW_SIZE_ALARM_CHARS = _saved
 
+# I. T40 RAW vs WIRE IN ONE REQUEST: a 2.1M-char raw body whose wire is ~500k after a tags
+# OVERLAY (card T40: "a calm-looking wire must never hide it"). A REAL proxy (tests/_tags_proxy)
+# with tags ENABLED and raw_size_alarm_chars 2,000,000; the keepalive rule is configured with a
+# synthetic 100,000-char prompt, and the history carries 17 such keepalive groups: 16 leave the
+# wire as the kind (about 1.6M chars), the newest stays. The alarm must read the RAW size.
+# CONTROL: a COPY of the tree whose server.py checks the size of the WIRE instead (after the
+# overlay): no alarm at ~500k -- the claim fails. The module under test is never edited.
+sys.path.insert(0, str(REPO / "tests"))
+import _tags_proxy as tpx  # noqa: E402
+import _tags_fixtures as tfx  # noqa: E402
+
+BIG_PROMPT = "[keepalive check] synthetic oversized prompt for T40. " + ("z" * 99_946)
+
+
+def big_keepalive():
+    g = tfx.keepalive_group()
+    g[0]["content"][0]["text"] = BIG_PROMPT
+    return g
+
+
+T40_HIST = tfx.slab(3)
+for _ in range(17):
+    T40_HIST += big_keepalive()
+T40_HIST += [m for m in messages_of(390_000, "t40-filler") if m["content"]]
+if T40_HIST[-1]["role"] == "user":
+    T40_HIST.append({"role": "assistant", "content": [{"type": "text", "text": "ok"}]})
+T40_HIST += tfx.event("go")
+T40_RAW = srv.compressor._count_chars(T40_HIST)
+T40_BLOCK = {"enabled": True, "kill_switch": str(root / "t40-fleet" / "kill"), "raw_size_alarm_chars": 2_000_000,
+             "rules": [{"name": "keepalive-check", "prompt": BIG_PROMPT}]}
+T40_PROCS = []
+
+
+def t40_run(name, tree=REPO):
+    rec = tpx.Recorder()
+    p = tpx.start_proxy(root, name, T40_BLOCK, rec.port, T40_PROCS, tree=tree)
+    tpx.send(p.port, tfx.payload(T40_HIST), session="sess-t40")
+    tpx.wait_until(lambda: len(tpx.request_rows(p.data)) >= 1)
+    h = tpx.health(p.port)
+    st = json.load(open(p.data / "status.json")) if (p.data / "status.json").exists() else {}
+    rows = tpx.request_rows(p.data)
+    marks = tpx.marks(rows[-1]) if rows else []
+    out = {"health": h, "status": st, "wire": srv.compressor._count_chars(rec.last["messages"]) if rec.last else None,
+           "wire_n": rec.last["n"] if rec.last else None,
+           "raw_mark": next((m for m in marks if m.startswith("raw_chars=")), None),
+           "alarm_rows": [r for r in tpx.rows_of(p.data) if r["event"] == "alarm" and "raw-size" in (r.get("note") or "")]}
+    p.stop()
+    return out
+
+
+def t40_claim(o):
+    a = o["health"].get("alarm") or {}
+    return (a.get("kind") == "raw-size" and a.get("raw_chars") == T40_RAW and a.get("limit") == 2_000_000
+            and (o["status"] or {}).get("ok") is False and len(o["alarm_rows"]) == 1)
+
+
+try:
+    check(f"T40 raw/wire setup: the raw history is {T40_RAW:,} chars (over the 2,000,000 limit)",
+          2_050_000 <= T40_RAW <= 2_200_000, T40_RAW)
+    o40 = t40_run("t40-real")
+    check("T40 raw/wire setup: tags ON at the proxy, the keepalive rule loaded",
+          (o40["health"].get("tags") or {}).get("state") == "on"
+          and "keepalive-check" in ((o40["health"].get("tags") or {}).get("rules") or []), o40["health"].get("tags"))
+    check(f"T40 raw/wire setup: the overlay removed 16 keepalive groups: the stub received {o40['wire_n']} of "
+          f"{len(T40_HIST)} messages, {o40['wire']:,} chars (about 500k, under the limit)",
+          o40["wire_n"] == len(T40_HIST) - 64 and o40["wire"] is not None and 400_000 <= o40["wire"] <= 600_000,
+          (o40["wire_n"], o40["wire"]))
+    check(f"T40 raw/wire: ONE request, wire ~500k, raw {T40_RAW:,}: /health.alarm is raw-size with raw_chars == the RAW "
+          "count and limit 2,000,000; status.json ok:false; exactly one raw-size alarm row",
+          t40_claim(o40), (o40["health"].get("alarm"), (o40["status"] or {}).get("ok"), len(o40["alarm_rows"])))
+    check("T40 raw/wire: the request row's raw_chars= mark is the RAW count, not the wire",
+          o40["raw_mark"] == f"raw_chars={T40_RAW}", (o40["raw_mark"], o40["wire"]))
+    needle = "                wire_chars = compressor._count_chars(_wire)\n"
+    tree40, prob40 = tpx.plant_tree(root, "plant-t40-wire", {"proxy/server.py": [
+        ("            _check_raw_size(raw_chars)      # an instrument on the RAW size; changes nothing\n",
+         "            pass  # PLANTED: the raw-size check moved to the wire\n"),
+        (needle, needle + "                _check_raw_size(wire_chars)  # PLANTED: reads the WIRE\n")]})
+    oc40 = t40_run("t40-plant", tree40) if not prob40 else None
+    check("CONTROL (must FAIL T40 raw/wire): a tree copy whose proxy checks the WIRE size raises NO alarm for the same "
+          "request (the calm wire hides the 2.1M transcript)",
+          not prob40 and oc40["wire_n"] == len(T40_HIST) - 64 and oc40["health"].get("alarm") is None
+          and not t40_claim(oc40), (prob40, oc40 and oc40["health"].get("alarm")))
+except tpx.CouldNotLook as e:
+    check(f"T40 raw/wire: COULD-NOT-LOOK ({e})", False)
+finally:
+    tpx.stop_all(T40_PROCS)
+
+
 px.shutdown()
 up.shutdown()
 print(f"\n{passed} passed, {failed} failed")

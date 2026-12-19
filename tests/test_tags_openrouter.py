@@ -262,7 +262,7 @@ try:
           {k: (c["F"], c["H"]) for k, c in cells.items()})
 
     # ---- CONTROLS ----
-    htree, hsha = tp.history_tree(root, "before-stage4", "def _minimal(self, d, current_messages, validate):",
+    htree, hsha = tp.history_tree_before(root, "before-stage4", "def _minimal(self, d, current_messages, validate):",
                                   "proxy/ferry_tags.py")
     check("control setup: a before-stage-4 tree from history", htree is not None, hsha)
     if htree is not None:

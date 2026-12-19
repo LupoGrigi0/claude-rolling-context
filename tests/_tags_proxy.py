@@ -157,7 +157,7 @@ def plant_tree(root, name, edits=None):
     return tree, problems
 
 
-def history_tree(root, name, needle, rel):
+def history_tree_before(root, name, needle, rel):
     """A "before the fix" tree taken from HISTORY, never from a branch name (a branch moves:
     taking origin/master as "before" broke master twice): the parent of the commit that
     introduced `needle` into `rel`, found with `git log -S`; while HEAD itself does not carry
@@ -186,6 +186,28 @@ def history_tree(root, name, needle, rel):
     if needle in (tree / rel).read_text(encoding="utf-8"):
         return None, f"the history tree {sha[:10]} already carries the change"
     return tree, sha
+
+
+def history_tree(root, name, symbol, path, dirs=TREE_DIRS):
+    """A tree from HISTORY, never a branch name: the parent of the commit that `git log -S
+    <symbol> -- <path>` names as bringing `symbol` in (its OLDEST such commit), unpacked
+    by git archive (TREE_DIRS) under root/name. -> (tree or None, parent sha, intro sha).
+    The control a fix commit is proven against: the same claim run on the tree just
+    before the fix must FAIL."""
+    def _git(*a, **kw):
+        return subprocess.run(["git", "-C", str(REPO), *a], capture_output=True, **kw)
+    intro = _git("log", "--format=%H", "-S", symbol, "--", path, text=True).stdout.split()
+    if not intro:
+        return None, "", ""
+    parent = _git("rev-parse", intro[-1] + "^", text=True).stdout.strip()
+    if not parent:
+        return None, "", intro[-1]
+    tree = Path(root) / name
+    tree.mkdir(parents=True, exist_ok=True)
+    have = [d for d in dirs if _git("cat-file", "-e", f"{parent}:{d}").returncode == 0]
+    arch = _git("archive", parent, *have)
+    ok = arch.returncode == 0 and subprocess.run(["tar", "-x", "-C", str(tree)], input=arch.stdout).returncode == 0
+    return (tree if ok else None), parent, intro[-1]
 
 
 class Proxy:

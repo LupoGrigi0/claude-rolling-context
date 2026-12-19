@@ -143,4 +143,4 @@ def receipts_min(m):
 
 def before(root, name, needle, rel):
     """The tree before the fix that introduced `needle` into `rel`, from HISTORY."""
-    return tp.history_tree(root, name, needle, rel)
+    return tp.history_tree_before(root, name, needle, rel)

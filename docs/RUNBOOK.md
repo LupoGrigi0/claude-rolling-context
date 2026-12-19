@@ -100,6 +100,8 @@ insert or reorder columns. (Forge, fixture drill, 2026-11-29.)
 | `tools/ferry-canary` | OK | FAIL (Ferry broken) | COULD-NOT-LOOK | -- | UPSTREAM-DOWN (Ferry fine; wait) | -- |
 | `bin/ferry-restart` | serving new code | WITHDRAWN (mind direct, uncurated) | -- | ROLLED BACK (serving old commit) | -- | DEAF (key-file mind: cannot go direct; needs a human) |
 
+A tags problem (pin starvation, a tags state or alarm) is never one of these exits: the canary prints a `TAGS ...` WARNING line and exits 0 (card T43).
+
 ### Automatic repair (tools/ferry-watchdog, run from the mind's own cron)
 `*/5 * * * * <clone>/tools/ferry-watchdog` -- no `>> log`: it writes its own
 `~/ferry-data/watchdog.log`, owner-only (a shell redirect would create it world-readable).
@@ -152,3 +154,33 @@ field in the `"ferry"."tags"` block of `~/preferences.json` (`enabled` true or
 false; `raw_size_alarm_chars` a positive whole number; `kill_switch` an
 absolute path), then `ferry-restart`. The state is read at start, so a 200 turn
 clears the alarm slot but the state stays `config-error` until the restart.
+A rule the module does not act on (a non-builtin `text_prefix` / `text_regex`
+discard rule, any `policy: yeet` kind) is refused the same way, with the
+reason `not implemented in this Ferry: <rule> (would be silently ignored)`:
+remove the rule.
+
+**The other tags alarm strings** (each is `/health.alarm.alarm`, status.json `ok:false`
+and an `alarm` row unless the row says otherwise; `/health.alarm.kind` is in brackets;
+`tools/ferry-canary` prints one `ferry-canary: TAGS <state or kind>: <reason> -- see
+RUNBOOK §6` WARNING line for every `tags-*` kind, for pin starvation and for
+`/health.tags.state` config-error / module-error / unreadable / missing, and exits 0
+(never FAIL: the canary's exit drives restarts, and an alarm reaches a human, never
+restarts the proxy; the alarm itself is in `/health.alarm` and `status.json`). The proxy
+stays UP in every case.
+
+| alarm string | what it means (the condition, from the code) | operator step |
+|---|---|---|
+| `tag-store-missing` [tags-store] | `tags.json` is absent while it demonstrably existed: this proxy wrote it and it is gone, or (at start) a file beside it proves a store (`tags.receipts.jsonl`, a `tags.json.corrupt.<ts>` / `tags.json.tmp.<pid>`, a `[private, ` index line in proxy-state.json, a private archive record). Fail closed: `/health.tags.state = unreadable`, `store = missing`, no overlay, no gist written, nothing persisted over the evidence; re-raised every `alarm_rearm_seconds` while it holds. | Restore the newest parseable `tags.json.corrupt.<ts>` (or a backup) as `tags.json`; it is adopted at the next request. To declare a fresh start instead (every binding, private ones included, is forgotten): `ferry_tag.py reset --confirm`. |
+| `tag-store-unreadable` [tags-store] | `tags.json` changed on disk under the running proxy (its stat signature moved) and no longer reads: not JSON, the wrong schema, or it cannot be opened (a permission error); also raised while the store was set aside at start (`tags: sidecar unusable`). Fail closed as above (`state = unreadable`, `store = unreadable`). | Restore a parseable copy as `tags.json`, or fix its mode (0600, the mind's user); or `ferry_tag.py reset --confirm` for a fresh start. |
+| `tags: sidecar unusable` [tags-sidecar] | At START `tags.json` did not parse or carried the wrong schema. It is set aside as `tags.json.corrupt.<ts>` and tags are OFF (`state = off:sidecar-corrupt`) for the life of the process. | Inspect the set-aside file, remove or repair it, `ferry-restart`: tags are off until then. |
+| `tags module failed to start` [tags-module] | `ferry_tags.Tags(...)` raised at proxy start (a fixture under `tests/fixtures/tags` missing or disagreeing with its own example, a block shape the module rejects). `state = module-error`, tags off; `reason` names the exception. | Fix the ferry block or the fixtures under `tests/fixtures/tags`, then `ferry-restart`. |
+| `tags: overlay refused: <why>` (also `...: pin re-insertion: <why>`, `...: withhold: <why>`) [tags-overlay] | The tag overlay for THIS request would have broken the body (`<why>`: `orphaned tool_result`, `roles would not alternate`, `the final turn would change`, `N messages would remain`, `a tool_use id would appear twice`). The overlay is dropped for this request only: the un-overlaid body ships, never a truncated one. | Nothing breaks; capture the request shape (the debug log line, the session) and file it: the fixture that reproduces it is the fix. |
+| `tags: overlay dropped on retry` | DESIGN §8's name for the F13 case: on an upstream 400/413 the curated retry is built from the RAW history with no tag overlay. This build does the drop but raises NO alarm with this string; what you see is F13's own (`upstream 400 and curation could not shrink...` or `upstream 400 TWICE...`). | As F13 today: read F13's alarm. A second 400 needs a human. |
+| `ring-tail-unrecognised` [tags-ring-tail] | Three or more doorbell / chassis rings within `alarm_rearm_seconds` matched the wrapper but NOT a captured harness tail (`doorbell-ring-unrecognised-tail`, `chassis-kind-unrecognised`): each is KEPT on the wire with a `kept` tag row. Usually a Claude Code update changed the tail. | Re-capture a forwarded ring body (`tools/ring-tee.py`) and bump `harness_tail`. |
+| `spool-untrusted` [tags-spool] | `tags.ops.jsonl` is not the proxy's to read: a symlink or not a regular file, owned by a uid other than this proxy's, or with any group / other permission bit set (not 0600). The spool is ignored whole (no op applied, none forgotten). | `chmod 600` it as the mind's user, or remove it. |
+| `pin_starvation` [pin-starvation] | `pinned_est + frame_est >= target - margin` (at a consume step and at every curation plan): with these pins curation cannot land below target. Held until the condition clears; under the kill switch it is relabelled `pin_starvation (suspended: kill switch)` [pin-starvation-suspended] and restored when the switch lifts. `ferry-canary` prints a `TAGS pin-starvation` WARNING line and exits 0 (no line while suspended); the alarm is in `/health.alarm` and `status.json` for a human. | Unpin (`ferry_tag.py ls`, then `unpin`) or raise `target`. |
+| `tags: pin refused: budget` [tags-pin-budget] | A pin op would take `pinned_est + new_est` over the pin cap (`pin_budget_tokens`, default 25% of trigger). The op's receipt is `refused:budget` (`ferry_tag.py status` exit 3); nothing pinned. | Unpin something (`ferry_tag.py ls`; `ferry_tag.py unpin --ord A-B`) or pin less. |
+| `set_thrash` [tags-set-thrash] | More than `set_op_max_per_window` (default 6) moving set ops (yeet, ka-thunk, re-thunk) in `set_op_window_seconds` (default 600). The op is `refused:set-thrash`; nothing written. | Wait for the window to pass, then re-issue the op. |
+| `refused:capacity` (a receipt, not an alarm) | A ka-thunk whose set could not come back whole: `est(set) + frame + pinned + synopsis > target - margin`. Refused BEFORE any archive write or hide; the receipt names the four numbers; `ferry_tag.py status <op>` exits 3. | Unpin something, shrink the set, or raise `target`; then re-issue. |
+| `tags: receipts not written` [tags-receipts] | Appending to `tags.receipts.jsonl` failed (an OSError: disk full, mode, a read-only mount). The decided ops stay queued and are decided again at each request. | Make `tags.receipts.jsonl` (and the data dir) writable by the mind's user; the ops then complete on their own. |
+| `off:kill-switch` (a `/health.tags.state`, not an alarm) | The kill-switch file (`/health.tags.switch_path`) exists: master behaviour at the next request, no overlay, the spool unread (ops stay `queued`, `status` exit 1), the sidecar untouched. Deliberate: `ferry-canary` exits 0 and prints `tags off: kill switch (<path>)`. | Remove the flag file to turn tags back on; every overlay and queued op resumes at the next request. |

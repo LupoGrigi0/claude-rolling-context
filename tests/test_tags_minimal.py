@@ -209,7 +209,7 @@ def keys_of(msgs):
 
 
 def history_tree(name):
-    return tp.history_tree(root, name, "def _minimal(self, d, current_messages, validate):", "proxy/ferry_tags.py")
+    return tp.history_tree_before(root, name, "def _minimal(self, d, current_messages, validate):", "proxy/ferry_tags.py")
 
 
 def setup_mind(m, session="sess-min"):
