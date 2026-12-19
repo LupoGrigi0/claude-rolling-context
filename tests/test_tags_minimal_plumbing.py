@@ -18,6 +18,8 @@ introduced; HEAD while uncommitted), which must FAIL the claim.
       receipts` shows them.
   S3  the produced-on:minimal label store is bounded: the last `minimal_label_max` per owner
       (default 200; 3 here), the oldest GC'd from its binding.
+  N1  T11(a)'s second 400 (overlaid, then raw) alarms "once on the overlaid body, once raw", not
+      "once raw, once curated" (nothing was curated).
 
 Ports: the stub on 0, proxies on free ports. Private temp root, removed unless a check failed.
 Prints "N passed, M failed". Hark, 2026-12-19.
@@ -285,6 +287,39 @@ def s3():
               len(hg) == 8 and set(hg) == set(hp), (len(hg), len(hp)))
 
 
+# =============================================================================================
+# N1: the T11(a) second-400 alarm says which two bodies
+# =============================================================================================
+def n1_run(name, tree=REPO):
+    m = Mind(root, name, T.block(KS), rec, PROCS, tree=tree)
+    m.hist = work(3, "q", 600) + fx.ring_group("q1") + fx.ring_group("q2") + work(1, "q2", 600) + [u("go")]
+    rec.statuses[:] = [(400, PLAIN_400), (400, PLAIN_400)]
+    b = len(rec.got)
+    T.send(m)
+    ns = [g["n"] for g in rec.got[b:] if "count_tokens" not in g["path"]]
+    rec.statuses.clear()
+    tp.wait_until(lambda: any("TWICE" in (r.get("note") or "") for r in m.rows("alarm")), timeout=5)
+    notes = [r.get("note") or "" for r in m.rows("alarm") if "TWICE" in (r.get("note") or "")]
+    m.stop()
+    return ns, notes, len(m.hist)
+
+
+def n1():
+    print("N1: the T11(a) second-400 alarm names the overlaid body and the raw one")
+    ns, notes, n = n1_run("n1")
+    check("N1 setup: the overlaid body (ring removed) then the raw fallback, both answered 400",
+          ns == [n - 2, n], ns)
+    check("N1: the alarm says `once on the overlaid body, once raw (the overlay was dropped; nothing curated)`",
+          any("once on the overlaid body, once raw" in x for x in notes) and not any("once curated" in x for x in notes),
+          notes)
+    htree, hsha = T.before(root, "before-n1", "once on the overlaid body, once raw", "proxy/server.py")
+    check("N1 control setup: the tree before the fix, from history", htree is not None, hsha)
+    if htree is not None:
+        _hn, hnotes, _ = n1_run("n1-history", htree)
+        check(f"CONTROL (must fail the claim): on {hsha[:10]} the alarm says `once raw, once curated`",
+              any("once raw, once curated" in x for x in hnotes), hnotes)
+
+
 try:
     try:
         s1()
@@ -292,6 +327,7 @@ try:
         s6()
         s4()
         s3()
+        n1()
     except tp.CouldNotLook as e:
         print(f"COULD-NOT-LOOK: {e}")
         teardown()

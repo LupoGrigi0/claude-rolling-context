@@ -2367,7 +2367,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 _upstream_status = resp.status
                 log.info(f"[MSG] Upstream response (curated retry): {resp.status} {resp.reason}")
                 if resp.status in (400, 413):
-                    _raise_alarm(f"upstream {resp.status} TWICE: once raw, once curated -- needs a human",
+                    # Review nit: after T11(a)'s raw fallback the two bodies were the OVERLAID one and
+                    # the raw one -- nothing was curated; the alarm says which pair it was.
+                    _raise_alarm(f"upstream {resp.status} TWICE: once on the overlaid body, once raw (the overlay "
+                                 f"was dropped; nothing curated) -- needs a human" if _raw_fallback else
+                                 f"upstream {resp.status} TWICE: once raw, once curated -- needs a human",
                                  messages=len(messages), retried_messages=len(retry),
                                  chars=msg_chars, tokens=est)
                 elif (resp.status == 200 and _alarm is not None and _alarm is _alarm_at_entry
