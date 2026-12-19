@@ -111,6 +111,10 @@ def _clean_headers(headers: dict) -> dict:
     return {k: v for k, v in headers.items() if k.lower() not in drop}
 
 
+# The private index line's lead, as curation.py writes it (`- [private, N tokens] → ptr`).
+# Duplicated rather than imported: compressor does not import curation at load time.
+PRIVATE_SLUG_LEAD = "- [private, "
+
 SUMMARY_MARKER = "[ROLLING_CONTEXT_SUMMARY]"
 SUMMARY_END_MARKER = "[/ROLLING_CONTEXT_SUMMARY]"
 
@@ -790,6 +794,100 @@ class RollingCompressor:
         return data["content"][0]["text"]
 
     # ------------------------------------------------------------------
+    # PRIVATE pages never reach a summarizer (Lupo decided, 2026-12-19;
+    # Crossing's and Forge's recommendation). Every non-ferry mode -- native,
+    # native-falling-back-to-flattened, flattened anthropic, flattened openai --
+    # sends evicted page text to a model. A page the tags module records as
+    # private, and (fail closed) every evicted page when privacy could not be
+    # decided ({"all": True}: an unreadable or missing store, an exception), is
+    # replaced in the summarizer's input by `[private, N tokens] → ptr`, the
+    # line ferry mode writes, and the page itself goes to the verbatim archive
+    # (record "private": true / "unknown") so the pointer resolves with
+    # ferry-fetch. The decision is stage 2b's (server._curation_private ->
+    # ferry_tags.readonly_private / Tags.curation_private); nothing here decides
+    # privacy. No decision -> this is never called: master's bytes.
+    # ------------------------------------------------------------------
+
+    PRIVATE_SECTION = ("PRIVATE PAGES (never summarized; their text is in the archive, "
+                       "reachable by pointer with ferry-fetch):")
+
+    @staticmethod
+    def _private_standin(msg: dict, line: str) -> dict:
+        """A page's stand-in in the summarizer's input: the line, and nothing derived from
+        the page: NO tool_use and NO tool_result block (a tool NAME can itself name a
+        person). Plain text only; the paired block on the other side goes to text too
+        (_mask_private_for_summarizer), so the native request stays valid."""
+        role = msg.get("role", "user")
+        if not isinstance(msg.get("content"), list):
+            return {"role": role, "content": line}
+        return {"role": role, "content": [{"type": "text", "text": line}]}
+
+    WITHHELD_PAIR = "[tool call withheld: its pair is a private page]"
+
+    @staticmethod
+    def _tool_ids(msg: dict) -> set:
+        c = msg.get("content")
+        ids = set()
+        if isinstance(c, list):
+            for b in c:
+                if isinstance(b, dict):
+                    if b.get("type") == "tool_use" and b.get("id") is not None:
+                        ids.add(b["id"])
+                    elif b.get("type") == "tool_result" and b.get("tool_use_id") is not None:
+                        ids.add(b["tool_use_id"])
+        return ids
+
+    def _mask_private_for_summarizer(self, messages: list, start_idx: int, cut: int,
+                                     private: dict):
+        """-> (messages for the summarizer, the private lines). Every evicted page
+        (messages[start_idx:cut]) that is private -- or, with private["all"], every evicted
+        page -- is archived verbatim and replaced by its stand-in. Raises when the archive
+        refuses the write: no pointer we could trust, so no summarizer call this cycle (the
+        caller's failure path; the page is never sent instead)."""
+        every = bool(private.get("all"))
+        idx = set(private.get("idx") or ())
+        targets = [i for i in range(start_idx, cut) if every or i in idx]
+        if not targets:
+            return messages, []
+        from curation import FerryCurationProducer, private_slug, _page_tokens
+        if not hasattr(self, "_private_archiver"):
+            self._private_archiver = FerryCurationProducer()
+        flags = [True if i in idx else "unknown" for i in targets]
+        archived = self._private_archiver._archive_turns([messages[i] for i in targets],
+                                                         private=flags)
+        if archived is None:
+            raise RuntimeError("private: the archive refused the write; no summarizer call "
+                               "this cycle (a private page is never sent instead)")
+        fname, first = archived[0], archived[1]
+        out, lines = list(messages), []
+        for k, i in enumerate(targets):
+            line = private_slug(_page_tokens(messages[i].get("content", "")), f"{fname}#L{first + k}")
+            lines.append(line)
+            out[i] = self._private_standin(messages[i], line)
+        # PAIRS: privacy wins. A tool_use or tool_result elsewhere in the sent range whose
+        # partner is on a private page goes to text with it (no orphan either way).
+        ids = set()
+        for i in targets:
+            ids |= self._tool_ids(messages[i])
+        if ids:
+            tset = set(targets)
+            for j in range(min(cut, len(out))):
+                if j in tset or not (self._tool_ids(out[j]) & ids):
+                    continue
+                blocks = []
+                for b in out[j]["content"]:
+                    if isinstance(b, dict) and (
+                            (b.get("type") == "tool_use" and b.get("id") in ids)
+                            or (b.get("type") == "tool_result" and b.get("tool_use_id") in ids)):
+                        b = {"type": "text", "text": self.WITHHELD_PAIR}
+                    blocks.append(b)
+                out[j] = {**out[j], "content": blocks}
+        log.warning(f"[PRIVATE] {len(targets)} evicted page(s) withheld from the summarizer "
+                    f"({'fail closed: privacy undecided' if every else 'private'}); archived "
+                    f"{fname}#L{first}-L{first + len(targets) - 1}")
+        return out, lines
+
+    # ------------------------------------------------------------------
 
     def compress(self, messages: list, auth_headers: dict, real_token_count: int = None,
                  observed_floor: int = None,
@@ -1071,11 +1169,21 @@ class RollingCompressor:
                 f"{self._count_chars(compressed):,} chars (deterministic)")
             return compressed
 
+        # PRIVATE (see _mask_private_for_summarizer): what the summarizer sees. No
+        # decision -> `to_summarizer` IS `messages` and nothing below changes.
+        to_summarizer, private_lines = messages, []
+        if private and (private.get("all") or private.get("idx")):
+            to_summarizer, private_lines = self._mask_private_for_summarizer(
+                messages, start_idx, keep_from_idx, private)
+        prior_private = ([ln for ln in self._extract_summary(messages).splitlines()
+                          if ln.startswith(PRIVATE_SLUG_LEAD)]
+                         if has_existing_summary else [])
+
         use_native = NATIVE_MODE and payload is not None
         if use_native:
             try:
                 new_summary = self._summarize_native(
-                    payload, messages, keep_from_idx, auth_headers)
+                    payload, to_summarizer, keep_from_idx, auth_headers)
             except Exception as e:
                 if not NATIVE_FALLBACK:
                     raise
@@ -1089,7 +1197,7 @@ class RollingCompressor:
                 use_native = False
         if not use_native:
             existing_summary = self._extract_summary(messages) if has_existing_summary else ""
-            to_compress = messages[start_idx:keep_from_idx]
+            to_compress = to_summarizer[start_idx:keep_from_idx]
             if not to_compress:
                 log.info("Nothing to compress")
                 return None
@@ -1115,6 +1223,15 @@ class RollingCompressor:
                 prompt, auth_headers, model_override=session_model)
 
         log.info(f"Summary generated: {len(new_summary):,} chars")
+        if private_lines or prior_private:
+            # The private pages' place in the prefix, deterministic (never left to the
+            # model to copy): this cycle's lines and every earlier cycle's, carried forward.
+            _seen, _keep = set(), []
+            for ln in prior_private + private_lines:
+                if ln not in _seen:
+                    _seen.add(ln)
+                    _keep.append(ln)
+            new_summary = (f"{new_summary}\n\n{self.PRIVATE_SECTION}\n" + "\n".join(_keep))
 
         summary_message = {
             "role": "user",
