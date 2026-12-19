@@ -13,6 +13,10 @@ only writer of both.
 
     ferry_tag.py pin <selector> | unpin <selector>      a pin is a tag + a cap (§6.4)
     ferry_tag.py add TAG <selector> | rm TAG <selector>
+    ferry_tag.py add private <selector> [--now]          no gist anywhere; late private: the gist
+                                                         leaves at the next curation, or (--now) at
+                                                         the next request (§6.6). Refuses nothing;
+                                                         a pin on those pages is released
     ferry_tag.py status <op_id> | receipts [N] | quota | ls | health
       selector   := --ord A[-B] | --grep TEXT | --line N | --set NAME | --from-find R-ID
       provenance := [--proposed-by NAME] [--agreed-with NAME] [--via cli|chat|hacs:<id>]
@@ -35,7 +39,8 @@ rather than apply it to a history that no longer carries those pages there (a
 /compact rewrite, say). Every applied receipt lists the groups it landed on
 (`fp`: page key, role, pages, chars). --grep is resolved by content and needs no stamp.
 
-Stage 2a ships pin / unpin / add / rm. --line, --set and --from-find are queued and
+Stage 2a ships pin / unpin / add / rm; stage 2b `add private` / `rm private` (a pin of a
+private page is refused: status 3). --line, --set and --from-find are queued and
 then failed by the proxy (`failed:unsupported-selector`) until the stages that
 supply them (the Observatory's line map, named sets, find). stdlib only.
 """
@@ -102,6 +107,12 @@ def parse_op(verb, args):
                 die(EXIT_MALFORMED, f"{a} needs a value")
             v = args.pop(0)
             sel[SELECTORS[a]] = v
+        elif a == "--now":
+            # Late private (design §6.6, §10): the gist leaves the stored prefix at the next
+            # request instead of the next curation. Only `add private` takes it.
+            if verb != "add" or op.get("tag") != "private":
+                die(EXIT_MALFORMED, "--now applies to `add private <selector>` only")
+            op["now"] = True
         elif a in PROVENANCE:
             if not args:
                 die(EXIT_MALFORMED, f"{a} needs a value")
@@ -323,6 +334,8 @@ def health(ddir):
             die(ST_UNREADABLE, f"COULD-NOT-LOOK: spool unreadable ({e})")
     print(json.dumps({"store": "absent" if not st else "readable", "schema": st.get("schema"),
                       "written": st.get("written"), "pins": len(st.get("pins") or {}),
+                      "private": sum(1 for b in (st.get("bindings") or {}).values()
+                                     if isinstance(b, dict) and b.get("private")),
                       "queued": queued, "applied_ops": len(st.get("applied_ops") or [])}))
     sys.exit(0)
 
