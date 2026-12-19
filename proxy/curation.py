@@ -199,6 +199,11 @@ def _now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+# _read_last_batch result for a ledger that exists but cannot be read/parsed
+# (distinct from None, which means absent).
+UNREADABLE = object()
+
+
 class FerryCurationProducer:
     """Turns-in -> curated-payload-text-out. Deterministic."""
 
@@ -274,7 +279,10 @@ class FerryCurationProducer:
         return h.hexdigest()
 
     def _read_last_batch(self, ledger):
-        """Trailing entry of the batch ledger, or None."""
+        """Trailing entry of the batch ledger; None when the ledger is ABSENT
+        (or empty); UNREADABLE when it exists but cannot be read or parsed
+        (bad JSON, permission error). The two are not the same fact: an absent
+        ledger asserts nothing, an unreadable one means we cannot verify it."""
         if not ledger.exists():
             return None
         last = None
@@ -289,7 +297,7 @@ class FerryCurationProducer:
             # idempotence for this cycle, not the turns.
             log.warning("[FERRY] batch ledger unreadable; archiving without "
                         "duplicate check")
-            return None
+            return UNREADABLE
 
     def _archive_turns(self, turns, private=None):
         """Append evicted turns verbatim (media externalized). Returns
@@ -336,7 +344,10 @@ class FerryCurationProducer:
         digest = self._batch_digest(records)
 
         prior = self._read_last_batch(ledger)
-        if prior and prior.get("sha256") == digest:
+        # Dedupe: an unreadable ledger is treated as no prior batch, exactly as
+        # before (we lose idempotence for this cycle, not the turns). Only the
+        # torn-tail heal below distinguishes it.
+        if prior is not UNREADABLE and prior and prior.get("sha256") == digest:
             log.info(
                 f"[FERRY] archive: batch {digest[:12]} already durable at "
                 f"{fname}#L{prior['first']}-L{prior['last']} — NOT rewriting. "
@@ -410,6 +421,17 @@ class FerryCurationProducer:
             data = f.read()
             keep = data.rfind(b"\n") + 1          # 0 when no newline at all
             lines = data.count(b"\n")
+            if prior is UNREADABLE:
+                # Truncation is safe only because no ledger entry can name a
+                # torn batch; with the ledger unreadable that is unverifiable.
+                self._raise_alarm(
+                    "archive torn tail and the batch ledger is unreadable -- "
+                    "cannot verify the ledger names nothing in the fragment; "
+                    "NOT truncating, archive write skipped",
+                    kind="archive-torn-tail", file=fname,
+                    reason="ledger-unreadable", complete_lines=lines,
+                    fragment_bytes=size - keep)
+                return False
             ledger_last = int(prior["last"]) if prior and "last" in prior else 0
             if ledger_last > lines:
                 self._raise_alarm(
