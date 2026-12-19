@@ -681,6 +681,65 @@ try:
           and [c for c, _ in dco.counted] == [UNSOURCED] * 3 and "doorbell-ring" not in tco.state["kinds"],
           (len(dco.matches), wco and len(wco), dco.counted))
 
+    # =========================================================================================
+    print("human bodies in a ringer wrapper never match (ntfy bridge, touchagrams)")
+    # =========================================================================================
+    # A human's words (Lupo) arrive wrapped exactly like a ring: same preface, open tag,
+    # from-name hacs-ringer-xx, close tag, harness tail. Only the BODY differs. Whatever
+    # pattern is ever loosened, these must stay on the wire. Synthetic text after the prefix.
+    HUMAN_BODIES = {
+        "ntfy bridge": "[ntfy from Lupo's phone] test note",
+        "touch, auto": "[touch, auto] hello",
+        "record, touch": "[record, touch] hi",
+        "mouse": "[mouse] x",
+    }
+    KINDS_TO_TRY = ("doorbell-ring", "chassis-canary", "chassis-launch", "keepalive-check")
+
+    def human_group(label, body, n):
+        return [user(ring_text(body=f"{body} {n}")), assistant(f"Noted ({label} {n}).")]
+
+    th_, _, rows_h, _ = make("human-bodies")
+    for label, body in HUMAN_BODIES.items():
+        txt = ring_text(body=body)
+        verdicts = {k: th_.rules[k].match_prompt(txt) for k in KINDS_TO_TRY if k in th_.rules}
+        check(f"[{label}] no rule matches the wrapped human body ({', '.join(verdicts)})",
+              len(verdicts) == len(KINDS_TO_TRY) and all(v[0] != "ok" and v[1] == 0 for v in verdicts.values()),
+              verdicts)
+    for label, body in HUMAN_BODIES.items():
+        for ch in ("hacs", "email", "telegram"):
+            check(f"[{label}] is not a {ch} ring body",
+                  not re.match(FORM["body_pattern"], body + "\n") and f"[doorbell] {ch}:" not in body)
+    ga = {l: human_group(l, b, 1) for l, b in HUMAN_BODIES.items()}
+    gb = {l: human_group(l, b, 2) for l, b in HUMAN_BODIES.items()}
+    rawh = slab(2)
+    for l in HUMAN_BODIES:
+        rawh += ga[l] + gb[l]
+    rawh += event("go")
+    dh, wh = turn(th_, rawh, validate=VALIDATE)
+    check("eight human groups (two of each body, each a text-only reply): no match, no removal, "
+          "no discard row, wire None (the raw request goes through untouched)",
+          not dh.matches and not dh.removed and wh is None and not rows_h.tags("discard"),
+          (len(dh.matches), len(dh.removed), wh and len(wh), len(rows_h.tags("discard"))))
+    check("the honest bucket: all eight wrapped human bodies counted under doorbell-ring-unsourced, "
+          "one per page key, nothing kept or counted elsewhere",
+          sorted(kinds_counted(dh, UNSOURCED)) == sorted(key_of(rawh, idx(rawh, g[0]))
+                                                          for l in HUMAN_BODIES for g in (ga[l], gb[l]))
+          and len(dh.counted) == 8 and not dh.kept, (dh.counted, dh.kept))
+    check("the sidecar agrees: doorbell-ring-unsourced count == 8; no ring or chassis kind record exists",
+          th_.state["kinds"].get(UNSOURCED, {}).get("count") == 8
+          and not any(k in th_.state["kinds"] for k in KINDS_TO_TRY), list(th_.state["kinds"]))
+
+    # CONTROL: the ring body pattern loosened to any bracketed prefix, planted in-process on a
+    # separate tagger (the module is never edited). Must FAIL the claim: human groups are removed.
+    LOOSE_BODY = r"\[[^\]]+\][^\n]*\n"
+    tcl, _, rows_cl, _ = make("human-bodies-loose")
+    tcl.rules["doorbell-ring"].prefix_re = ft.wrapper_regex(FORM, LOOSE_BODY, close_re, "hacs-ringer-")   # PLANTED
+    dcl, wcl = turn(tcl, rawh, validate=VALIDATE)
+    check("CONTROL (must fail the claim): with the body pattern loosened to any bracketed prefix the human "
+          "bodies match the ring rule and human groups are REMOVED from the wire",
+          len(dcl.matches) == 8 and wcl is not None and len(wcl) < len(rawh)
+          and len(rows_cl.tags("discard")) >= 1, (len(dcl.matches), wcl and len(wcl), len(rows_cl.tags("discard"))))
+
 finally:
     teardown()
 
