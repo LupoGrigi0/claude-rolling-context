@@ -69,6 +69,9 @@ before its fix (FERRY_PRIVATE_ONLY=<section> runs one section against any tree):
        private page says key=private. control (planted): it returns the key -> the hash is there.
   unknown F11: a fail-closed cycle archives its records "private": "unknown" (not true); the
        store-evidence reader and the leak scanner treat "unknown" as private.
+  ongrep the reviewer's on_grep.py (tags on: it found no leak): every file the proxy writes is
+       grepped -- FERRY_DATA, debug.log, proxy.log, home; the private keys' hashes only in
+       tags.json and proxy-state.json. control (planted): the decision ignored -> found.
 
 A REAL proxy (python3 server.py) for every claim, against a recording stub upstream (port
 0); the wire evidence is what the stub received. Synthetic text only. Private temp dirs,
@@ -1394,6 +1397,45 @@ try:
               and "archive/" in str(al.get("reason")), (h["tags"].get("state"), al))
         check("the test's leak scanner (require private) accepts \"unknown\" records: no leak reported",
               not leaks(data, BEACON, True), leaks(data, BEACON, True)[:2])
+
+    if want("ongrep"):
+        # =========================================================================================
+        print("on_grep: tags ON, tagged then curated: grep EVERY file the proxy writes (data, logs, home)")
+        # =========================================================================================
+        def grep_run(name, tree):
+            px = start(name, tree)
+            S = f"sess-{name}"
+            tp.send(px.port, payload(HIST), session=S)
+            queue(tree, px.data, "add", "private", "--grep", "PRIVSEL")
+            tp.send(px.port, payload(HIST), session=S)
+            cu = curate(px, HIST, S)
+            h = nxt(HIST, "1")
+            tp.send(px.port, payload(h), session=S)
+            tp.send(px.port, payload(nxt(h, "2")), session=S)
+            px.stop()
+            keys = private_keys(px.data)
+            outside = []                                       # the proxy's own dir: logs, home, rch
+            for p in (root / name).rglob("*"):
+                if p.is_file() and px.data not in p.parents and BEACON.encode() in p.read_bytes():
+                    outside.append(str(p.relative_to(root / name)))
+            where_keys = sorted({str(p.relative_to(px.data)) for p in px.data.rglob("*") if p.is_file()
+                                 for k in keys if k.split(".")[0].encode() in p.read_bytes()})
+            return {"curated": cu, "leaks": leaks(px.data, BEACON, True), "outside": outside, "keys": keys,
+                    "where_keys": where_keys}
+
+        rg = grep_run("ongrep", REPO)
+        check("the beacon is in no file under FERRY_DATA but the private archive records, and in no file under "
+              "the proxy's own dir (debug.log, proxy.log, home)",
+              rg["curated"] and not rg["leaks"] and not rg["outside"], (rg["leaks"][:2], rg["outside"]))
+        check("the private pages' key hashes are only in tags.json and proxy-state.json (the binding and the "
+              "match table's original_hashes: hashes, never text)",
+              len(rg["keys"]) == 2 and set(rg["where_keys"]) <= {"tags.json", "proxy-state.json"}, rg["where_keys"])
+        tree_ig2, prob = tp.plant_tree(root, "plant-ongrep", {"proxy/curation.py": [(
+            "        if private:\n            _all, _idx", "        if False:  # PLANTED: decision ignored\n            _all, _idx")],
+            **NO_RECONCILE})
+        rgp = grep_run("ongrep-plant", tree_ig2)
+        check("CONTROL (the grep can see a leak): curation ignoring the decision (and no reconcile) -> the beacon "
+              "is found outside the archive records", not prob and rgp["curated"] and rgp["leaks"], (prob, rgp["leaks"][:2]))
 finally:
     teardown()
 
