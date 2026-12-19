@@ -502,7 +502,17 @@ try:
             px.stop()
             return out
 
-        for how in ("json", "chmod"):
+        # chmod 000 makes the file unreadable only for a non-root POSIX user (review F10): on
+        # Windows os.chmod(0) sets read-only, which a read ignores; root reads mode 000 anyway.
+        # Either way the sub-case would measure nothing, so it is SKIPPED, said so; run_all
+        # grants the skip on Windows only (ENV_BOUND_PARTIAL_WINDOWS), so root on Linux FAILS.
+        HOWS = ["json"]
+        if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+            print(f"  SKIP(env): the chmod 000 sub-case of T20 FAIL CLOSED (b) (os.name {os.name}, "
+                  f"euid {os.geteuid() if hasattr(os, 'geteuid') else 'n/a'}): a mode-000 file is readable here")
+        else:
+            HOWS.append("chmod")
+        for how in HOWS:
             rb = bad_run(f"bad-{how}", REPO, how)
             s = rb["summary"]
             al = rb["ha"].get("alarm") or {}
