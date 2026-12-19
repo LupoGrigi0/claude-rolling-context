@@ -1281,42 +1281,94 @@ class Tags:
                 self._dirty = True
                 self.persist(force=True)
 
-    def _find_pointers(self, summary, pages):
-        """-> ['archive_X.jsonl#Ln', ...] one per page, or None: the archive lines the
-        prefix's slugs point at whose {role, content} equal the pages, consecutively.
-        Read-only over the archive; bounded by the lines the prefix names."""
-        cands = []
+    @staticmethod
+    def _canon(rec):
+        return json.dumps({"role": rec.get("role"), "content": rec.get("content")}, sort_keys=True,
+                          ensure_ascii=False)
+
+    def _pointer_index(self, summary):
+        """ONE index per prefix (review F3): the archive lines the prefix's slugs name,
+        each named file read once, line by line, only the named lines parsed.
+        -> {"by": {canon(role, content): [(file, n), ...] in slug order},
+            "at": {(file, n): canon}}. Cached by the prefix text itself (identity
+        first, then equality: no hash per lookup); the archive is append-only, so a
+        line a prefix names never changes under it."""
+        cached = getattr(self, "_ptr_index", None)
+        if cached is not None and (cached[0] is summary or cached[0] == summary):
+            return cached[1]
+        key = summary
+        named, order = {}, []
         for line in (summary or "").splitlines():
             m = SLUG_PTR_RE.search(line)
-            if m:
-                first = int(m.group("first"))
-                last = int(m.group("last") or first)
-                cands.extend((m.group("file"), n) for n in range(first, last + 1))
-        if not cands or not pages:
-            return None
-        want = [json.dumps({"role": p.get("role"), "content": p.get("content")}, sort_keys=True,
-                           ensure_ascii=False) for p in pages]
-        cache = {}
-
-        def rec(fname, n):
-            if fname not in cache:
-                try:
-                    with open(os.path.join(self.archive_dir, fname), encoding="utf-8") as f:
-                        cache[fname] = f.read().splitlines()
-                except OSError:
-                    cache[fname] = []
-            lines = cache[fname]
-            if not 1 <= n <= len(lines):
-                return None
+            if not m:
+                continue
+            fname = m.group("file")
+            first = int(m.group("first"))
+            last = int(m.group("last") or first)
+            seen = named.setdefault(fname, set())
+            for n in range(first, last + 1):
+                if n not in seen:
+                    seen.add(n)
+                    order.append((fname, n))
+        at = {}
+        for fname, ns in named.items():
+            lo, top = min(ns), max(ns)
             try:
-                r = json.loads(lines[n - 1])
-                return json.dumps({"role": r.get("role"), "content": r.get("content")}, sort_keys=True,
-                                  ensure_ascii=False)
-            except ValueError:
-                return None
+                with open(os.path.join(self.archive_dir, fname), "rb") as f:
+                    # Line n = the n-th b"\n"-terminated record (json.dumps escapes every
+                    # control character, so this is the writer's own line count). The lines
+                    # before the first named one are COUNTED in bulk, never split or decoded:
+                    # the old day's 20 MB costs a memchr, not a parse.
+                    n, buf, done = 1, b"", False
+                    while not done:
+                        chunk = f.read(1 << 20)
+                        if not chunk:
+                            done = True
+                        else:
+                            buf += chunk
+                            if n < lo:
+                                c = buf.count(b"\n")
+                                if n + c < lo:
+                                    n += c
+                                    buf = buf[buf.rfind(b"\n") + 1:] if c else buf
+                                    continue
+                        lines = buf.split(b"\n")
+                        buf = b"" if done else lines.pop()
+                        for ln in lines:
+                            if n in ns and ln:
+                                try:
+                                    at[(fname, n)] = self._canon(json.loads(ln.decode("utf-8")))
+                                except (ValueError, AttributeError, UnicodeDecodeError):
+                                    pass
+                            n += 1
+                            if n > top:
+                                done = True
+                                break
+            except OSError:
+                pass
+        by = {}
+        for fn in order:
+            c = at.get(fn)
+            if c is not None:
+                by.setdefault(c, []).append(fn)
+        idx = {"by": by, "at": at}
+        self._ptr_index = (key, idx)
+        return idx
 
-        for (fname, n) in cands:
-            if rec(fname, n) == want[0] and all(rec(fname, n + j) == want[j] for j in range(1, len(want))):
+    def _find_pointers(self, summary, pages):
+        """-> ['archive_X.jsonl#Ln', ...] one per page, or None: the archive lines the
+        prefix's slugs point at whose {role, content} equal the pages, consecutively
+        (the first such run in slug order). Read-only over the archive; O(pages) per
+        call against the prefix's one index (_pointer_index)."""
+        if not summary or not pages:
+            return None
+        idx = self._pointer_index(summary)
+        if not idx["at"]:
+            return None
+        want = [self._canon(p) for p in pages]
+        at = idx["at"]
+        for (fname, n) in idx["by"].get(want[0], ()):
+            if all(at.get((fname, n + j)) == want[j] for j in range(1, len(want))):
                 return [f"{fname}#L{n + j}" for j in range(len(want))]
         return None
 
