@@ -740,6 +740,229 @@ try:
           len(dcl.matches) == 8 and wcl is not None and len(wcl) < len(rawh)
           and len(rows_cl.tags("discard")) >= 1, (len(dcl.matches), wcl and len(wcl), len(rows_cl.tags("discard"))))
 
+    # =========================================================================================
+    print("T3p/T3s/T3m: a PRIVATE ring is never removed; a SET MEMBER is never removed; a ring is never a member")
+    # =========================================================================================
+    # Card T3: "a pinned, private or open-set group ... never removed". The pinned half is
+    # test_tags_pin.py S5b. Here the private and set halves, through the op path a mind uses
+    # (proxy/ferry_tag.py appends to the spool; the module consumes it in the request's locked
+    # step), in the handler's order: classify -> consume -> resolve -> mark_seen.
+    import subprocess as _sp
+
+    def cli_q(data, *args):
+        r = _sp.run([sys.executable, str(REPO / "proxy" / "ferry_tag.py"), "--data", str(data), *args],
+                    capture_output=True, text=True, timeout=30)
+        out = r.stdout + r.stderr
+        return r.returncode, (out.split()[1].rstrip(":") if r.returncode == 0 and out.startswith("queued ") else None)
+
+    def rcpt(data, oid):
+        pth = Path(data) / "tags.receipts.jsonl"
+        rs = [json.loads(x) for x in pth.read_text(encoding="utf-8").splitlines() if x.strip()] if pth.exists() else []
+        return [r for r in rs if r.get("op_id") == oid]
+
+    def cturn(t, messages, session="sess-t3p"):
+        hashes = fx.hash_messages(messages)
+        hd = {"x-claude-code-session-id": session}
+        pl = fx.payload(messages)
+        d = t.classify(messages, hashes, "/v1/messages?beta=true", hd, pl)
+        t.consume(d, pl)
+        w = t.resolve(d, messages, VALIDATE) if d.live else None
+        t.mark_seen(d, 200)
+        return d, w
+
+    def archive_text(data):
+        ad = Path(data) / "archive"
+        return "\n".join(f.read_text(encoding="utf-8") for f in sorted(ad.glob("archive_*.jsonl"))) if ad.is_dir() else ""
+
+    # -- private ------------------------------------------------------------------------------
+    gp = [ring_group(f"pv{i}") for i in (1, 2, 3)]
+    rawp = slab(3) + gp[0] + gp[1] + gp[2] + slab(1, "z") + event("go")
+    tp_, dp, _, _ = make("t3-private")
+    rc, oid = cli_q(dp, "add", "private", "--grep", "(ids: pv1)")
+    check("T3p setup: `ferry_tag.py add private --grep '(ids: pv1)'` queued (exit 0)", rc == 0 and oid, rc)
+    d3p, w3p = cturn(tp_, rawp)
+    check("T3p setup: the private op is APPLIED at this request (receipt outcome applied)",
+          any(r.get("outcome") == "applied" for r in rcpt(dp, oid)), rcpt(dp, oid))
+    check("T3p: the PRIVATE ring pv1 is still a kind match but STAYS on the wire; pv2 (not private) leaves; pv3 resident; "
+          "wire = raw - 2; every wire element IS a raw element",
+          any(m["start"] == idx(rawp, gp[0][0]) for m in d3p.matches) and w3p is not None
+          and on_wire(w3p, gp[0][0]) and on_wire(w3p, gp[0][1]) and not on_wire(w3p, gp[1][0])
+          and on_wire(w3p, gp[2][0]) and len(w3p) == len(rawp) - 2 and identity_ok(w3p, rawp),
+          (w3p and len(w3p), [m["start"] for m in d3p.removed]))
+    check("T3p: pv1 is never discarded: removed[] holds only pv2, and pv1's text is nowhere in the archive "
+          "(the kind's example is pv2, not the private ring)",
+          [m["start"] for m in d3p.removed] == [idx(rawp, gp[1][0])]
+          and "(ids: pv1)" not in archive_text(dp) and "(ids: pv2)" in archive_text(dp),
+          [m["start"] for m in d3p.removed])
+    # CONTROL: the same op, the same request, on a tagger whose private precedence is planted away
+    # (an in-process object; the module is not edited). Must FAIL T3p: pv1 leaves the wire.
+    tpc, dpc, _, _ = make("t3-private-control")
+    rcc, oidc = cli_q(dpc, "add", "private", "--grep", "(ids: pv1)")
+    tpc._private_keys = lambda: set()                                                   # PLANTED
+    dpcd, wpc = cturn(tpc, rawp)
+    check("CONTROL (must FAIL T3p): with private's precedence planted away the private ring pv1 is REMOVED "
+          "(and pv2), although the op applied",
+          rcc == 0 and any(r.get("outcome") == "applied" for r in rcpt(dpc, oidc)) and wpc is not None
+          and not on_wire(wpc, gp[0][0]) and len(wpc) == len(rawp) - 4, (wpc and len(wpc)))
+
+    # -- sets: a ring is never a member (DESIGN §3.5 "kinds and sets never meet") -------------
+    ts_, ds_, _, _ = make("t3-set-ring")
+    base = slab(3) + event("start")
+    cturn(ts_, base)
+    rc, oid_open = cli_q(ds_, "set", "open", "play")
+    opened = base[:-1] + [user("start"), assistant("opening play")]
+    cturn(ts_, opened + event("go"))
+    gr = [ring_group(f"sr{i}") for i in (1, 2)]
+    play = [user(f"play {i}: the party walks " + "on " * 30) for i in range(2)]
+    raws = opened + event("go") + [assistant("going"), play[0], assistant("they walk")] + gr[0] + [play[1], assistant("they rest")] + gr[1] + event("next")
+    d3s, w3s = cturn(ts_, raws)
+    st_play = (ts_.state.get("sets") or {}).get("play") or {}
+    member_keys = {k for g in (st_play.get("groups") or {}).values() for k in g.get("keys", [])}
+    check("T3s setup: `set open play` applied; the set is open and auto-tagged the play groups that arrived after it",
+          st_play.get("state") == "open" and key_of(raws, idx(raws, play[0])) in member_keys
+          and key_of(raws, idx(raws, play[1])) in member_keys, (rc, rcpt(ds_, oid_open), st_play.get("state"), len(member_keys)))
+    check("T3s: a ring that arrives while a set is open is NOT a member (kinds and sets never meet, DESIGN §3.5) "
+          "and the older one LEAVES the wire (sr1 removed, sr2 resident): an open set does not shield rings",
+          key_of(raws, idx(raws, gr[0][0])) not in member_keys and key_of(raws, idx(raws, gr[1][0])) not in member_keys
+          and w3s is not None and not on_wire(w3s, gr[0][0]) and on_wire(w3s, gr[1][0])
+          and on_wire(w3s, play[0]) and on_wire(w3s, play[1]), (w3s and len(w3s)))
+    # CONTROL for T3s: autotag planted to take kind groups too (in-process): sr1 becomes a member
+    # and is then shielded -- the "open set shields every ring" behaviour the design forbids.
+    tsc, dsc, _, _ = make("t3-set-ring-control")
+    tsc._kind_starts = lambda d: set()                                                  # PLANTED
+    cturn(tsc, base)
+    cli_q(dsc, "set", "open", "play")
+    cturn(tsc, opened + event("go"))
+    _, wsc = cturn(tsc, raws)
+    check("CONTROL (must FAIL T3s): with autotag planted to take kind groups the open set swallows sr1 and shields it "
+          "(sr1 stays on the wire)", wsc is None or on_wire(wsc, gr[0][0]), (wsc and len(wsc)))
+
+    # -- sets: a MEMBER is never removed by a removal rule (the precedence line itself) -------
+    # The only way a kind-shaped group is a member: it joined while no rule recognised it (the
+    # keepalive rule is per-mind config). Tagger A runs with NO keepalive rule, opens a set and
+    # auto-tags three keepalive groups; tagger B (the keepalive rule configured) on the SAME
+    # data dir then classifies them as the kind and must leave them on the wire.
+    def member_run(name, plant=False):
+        ta, da, _, _ = make(name, block=fx.block_for(root / name, rules=[]))
+        b0 = slab(3) + event("start")
+        cturn(ta, b0)
+        cli_q(da, "set", "open", "chores")
+        b1 = b0[:-1] + [user("start"), assistant("ok")]
+        cturn(ta, b1 + event("go"))
+        kas = [keepalive_group(), keepalive_group(), keepalive_group()]
+        raw_m = b1 + event("go") + [assistant("going")] + kas[0] + kas[1] + kas[2] + event("next")
+        cturn(ta, raw_m)
+        mk = {k for st in (ta.state.get("sets") or {}).values() for g in (st.get("groups") or {}).values()
+              for k in g.get("keys", [])}
+        tb = ft.Tags(fx.block_for(root / name), str(da), metrics=fx.Rows(), tag_row=fx.mx.tag_row,
+                     raise_alarm=fx.Alarms(), flush_seconds=0)
+        if plant:
+            tb._member_keys = lambda: set()                                             # PLANTED
+        db_, wb_ = cturn(tb, raw_m)
+        return kas, raw_m, mk, db_, wb_
+
+    ka, raw_m, mk, db, wb = member_run("t3-member")
+    check("T3m setup: under tagger A (no keepalive rule) the open set auto-tagged all three keepalive groups as members",
+          all(key_of(raw_m, idx(raw_m, g[0])) in mk for g in ka), len(mk))
+    check("T3m setup: under tagger B (keepalive rule configured) the three keepalives ARE kind matches",
+          sum(1 for m in db.matches if m["kind"] == "keepalive-check") == 3, [m["kind"] for m in db.matches])
+    check("T3m: a set MEMBER is never removed by a removal rule: all three member keepalives stay on the wire",
+          not db.removed and (wb is None or all(on_wire(wb, g[0]) for g in ka)), (wb and len(wb), len(db.removed)))
+    ka_c, raw_c, mk_c, db_c, wb_c = member_run("t3-member-control", plant=True)
+    check("CONTROL (must FAIL T3m): with the member precedence planted away (an in-process object) tagger B removes "
+          "the two older member keepalives (8 pages)",
+          all(key_of(raw_c, idx(raw_c, g[0])) in mk_c for g in ka_c) and wb_c is not None
+          and not on_wire(wb_c, ka_c[0][0]) and not on_wire(wb_c, ka_c[1][0]) and on_wire(wb_c, ka_c[2][0])
+          and len(wb_c) == len(raw_c) - 8, (wb_c and len(wb_c)))
+
+    # =========================================================================================
+    print("T32c: after a FORCED CURATION every found-something group is archived like any turn and addressed by the index")
+    # =========================================================================================
+    # Card T32: a found-something group "is archived with a slug at curation like any turn, the
+    # kind count is unchanged". A REAL proxy (tests/_tags_proxy), tags on, a recording stub that
+    # reports input_tokens over the trigger for the full history, so the proxy curates in its
+    # background thread. The found groups sit near the FRONT (curation sweeps the oldest third).
+    # Then the next request: its first message is the stored prefix the mind reads; every
+    # archive line holding a found group's page must fall inside a pointer of that index.
+    import _tags_proxy as tpx
+    T32_TRIGGER, T32_TARGET, T32_OVER = 100000, 60000, 150000
+    T32_PROCS = []
+    ka_p1, ka_p2 = keepalive_group(), keepalive_group()
+    f_mail = keepalive_found_mail_group()                                  # "dinner at eight"
+    f_ment = keepalive_group(reply="Pat's mail arrived (fx-ment), reading it")
+    f_long = keepalive_group(reply="Keepalive fresh (fx-long). " + "Nothing else happened at all today. " * 9)
+    f_read = ring_read_group("fx-read")                                    # the ring whose reply used a tool
+    f_ring = ring_group("fx-ring", reply="You have 1 new message from Pat (fx-ring); reading it now.")
+    FOUND = {"found-mail": (f_mail, "dinner at eight"), "mentions-mail": (f_ment, "(fx-ment)"),
+             "long-reply": (f_long, "(fx-long)"), "ring+read": (f_read, "fx-read"), "ring-found": (f_ring, "fx-ring")}
+    hist32 = (slab(3) + ka_p1 + f_mail + f_ment + f_long + f_read + f_ring + ka_p2
+              + ring_group("fx-r1") + ring_group("fx-r2") + slab(200, "late", 100) + event("go"))
+    PTR_RE = re.compile(r"→ (archive_\d{8}\.jsonl)#L(\d+)(?:-L(\d+))?")
+
+    def t32_run(name, tree=REPO):
+        rec = tpx.Recorder(tokens_for=lambda n: T32_OVER if n >= 100 else 1000)
+        p = tpx.start_proxy(root, name, fx.block_for(root / name), rec.port, T32_PROCS, tree=tree,
+                            trigger=T32_TRIGGER, target=T32_TARGET,
+                            extra_env={"ROLLING_CONTEXT_MIN_INTERVAL": "0"})
+        tpx.send(p.port, fx.payload(hist32), session="sess-t32c")
+        curated = tpx.wait_until(lambda: any(r["event"] == "archive_write" for r in tpx.rows_of(p.data)), timeout=60)
+        tpx.wait_until(lambda: any("swept=curation" in (r.get("note") or "") for r in tpx.rows_of(p.data)
+                                   if r["event"] == "tag"), timeout=10)
+        tpx.send(p.port, fx.payload(hist32 + [assistant("going"), user("again")]), session="sess-t32c")
+        first = rec.last["messages"][0] if rec.last else {}
+        index = first.get("content") if isinstance(first.get("content"), str) else ""
+        ptrs = [(m.group(1), int(m.group(2)), int(m.group(3) or m.group(2))) for m in PTR_RE.finditer(index)]
+        files = sorted((p.data / "archive").glob("archive_*.jsonl")) if (p.data / "archive").is_dir() else []
+        lines = {f.name: f.read_text(encoding="utf-8").splitlines() for f in files}
+        side = json.loads((p.data / "tags.json").read_text(encoding="utf-8")) if (p.data / "tags.json").exists() else {}
+        out = {"curated": curated, "index": index, "ptrs": ptrs, "lines": lines, "side": side,
+               "swept": [r["note"] for r in tpx.rows_of(p.data) if r["event"] == "tag" and "swept=curation" in r["note"]],
+               "health": tpx.health(p.port).get("tags", {})}
+        p.stop()
+        return out
+
+    def found_lines(o, text):
+        return [(fn, i + 1) for fn, ls in o["lines"].items() for i, ln in enumerate(ls) if text in ln]
+
+    def addressed(o, loc):
+        return any(fn == loc[0] and a <= loc[1] <= b for fn, a, b in o["ptrs"])
+
+    def t32c_claim(o):
+        return (o["curated"] and all(found_lines(o, txt) and all(addressed(o, loc) for loc in found_lines(o, txt))
+                                     for _, txt in FOUND.values()))
+
+    try:
+        o32 = t32_run("t32c")
+        check("T32c setup: a real proxy, tags on; the full-history request tripped curation (an archive_write row) "
+              "and the next request carries an index with pointers",
+              o32["health"].get("state") == "on" and o32["curated"] and o32["ptrs"], (o32["curated"], len(o32["ptrs"])))
+        for label, (g, txt) in FOUND.items():
+            locs = found_lines(o32, txt)
+            check(f"T32c [{label}]: archived like any turn (its text in {len(locs)} archive record(s)) and every one "
+                  "of those records is addressed by a pointer in the index the mind reads",
+                  locs and all(addressed(o32, loc) for loc in locs), (locs[:4], o32["ptrs"][:6]))
+        k32 = o32["side"].get("kinds", {})
+        check("T32c: the kind counts are unchanged by curation: keepalive-check 2 (the two plain ones), doorbell-ring 2 "
+              "(fx-r1, fx-r2); a found group is never counted",
+              k32.get("keepalive-check", {}).get("count") == 2 and k32.get("doorbell-ring", {}).get("count") == 2,
+              {k: v.get("count") for k, v in k32.items()})
+        check("T32c: no curation discard row names a found group (only kind residents are swept as discards)",
+              not any(txt in n for n in o32["swept"] for _, txt in FOUND.values()) and len(o32["swept"]) <= 2, o32["swept"])
+        check("T32c: the whole claim holds together", t32c_claim(o32))
+        # CONTROL: a COPY of the tree whose matcher ignores the reply (found groups become the kind).
+        tree32, prob32 = tpx.plant_tree(root, "plant-t32c", {"proxy/ferry_tags.py": [(
+            "                    ok, why = rule.reply_ok(messages, s, e)\n",
+            "                    ok, why = True, None  # PLANTED: the reply is ignored\n")]})
+        oc32 = t32_run("t32c-plant", tree32) if not prob32 else None
+        check("CONTROL (must FAIL T32c): through the planted copy the found groups are matched as the kind and their "
+              "bytes discarded -- 'dinner at eight' is in the archive 0 times and the claim fails",
+              not prob32 and oc32["curated"] and not found_lines(oc32, "dinner at eight") and not t32c_claim(oc32),
+              (prob32, oc32 and {lb: len(found_lines(oc32, t)) for lb, (_, t) in FOUND.items()}))
+    except tpx.CouldNotLook as e:
+        check(f"T32c: COULD-NOT-LOOK ({e})", False)
+    finally:
+        tpx.stop_all(T32_PROCS)
+
 finally:
     teardown()
 
