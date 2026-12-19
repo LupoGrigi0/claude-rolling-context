@@ -1325,10 +1325,13 @@ def _curation_private(raw, hashes, current):
     (fails closed inside). Tags OFF in ferry mode (no block, enabled false, a config error,
     the module failing to start): the tag store READ ONLY (ferry_tags.readonly_private,
     review F1/F2), so a private page never gets a gist because tags were switched off. No
-    tag store and no evidence of one -> None: master's curation, byte-identical."""
+    tag store and no evidence of one -> None: master's curation, byte-identical.
+    EVERY curation mode, not only ferry (Lupo, 2026-12-19): the summarizing modes read the
+    same store read only, so a private page is never sent to a summarizer model
+    (compressor._mask_private_for_summarizer)."""
     if _tagger is not None:
         return _tagger.curation_private(raw, hashes, current)
-    if ferry_tags is None or not _ferry_curation:
+    if ferry_tags is None:
         return None
     dec = ferry_tags.readonly_private(_ferry_data, raw, hashes, current)
     if dec is not None:
