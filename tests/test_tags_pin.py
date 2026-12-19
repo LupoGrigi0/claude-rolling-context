@@ -17,13 +17,16 @@ rewriting the module under test:
        control: ferry_config with the cap check removed (planted) accepts it
   T13  starvation fires on purpose: target 50,000, a 45,000-est frame, pin 6,000 est
        -> status.json ok:false, /health.alarm kind pin-starvation, an alarm row, and
-       tools/ferry-canary exits 1; it survives the next 200 and clears on unpin.
-       control (below the line): a 250-est frame raises nothing, canary exits 0;
+       tools/ferry-canary prints "TAGS pin-starvation" and exits 0 (a tags problem never
+       fails the canary: its exit drives restarts, card T43); it survives the next 200 and
+       clears on unpin. SAFETY: bin/ferry-restart's predicate (rc 0 or 4) reads the starved
+       proxy as UP; CONTROL from history: the canary before this fix exits 1 (DOWN).
+       control (below the line): a 250-est frame raises nothing, canary exits 0, no TAGS line;
        control (planted): the starvation comparison removed raises nothing -> FAILS
   S1   (review S1) under the kill switch the starvation alarm is re-labelled
        pin-starvation-suspended ("suspended: kill switch"; the canary exits 0: the
        remedy cannot run) and restored when the switch lifts with the pins still there.
-       control: the suspension removed (planted) -> canary exits 1 under the switch
+       control: the suspension removed (planted) -> a TAGS pin-starvation line under the switch
   S5   (review S5) (a) the curation plan checks starvation itself (a subagent request
        over trigger: no consume step, the plan raises it, where=curation plan); (b) pinned
        beats discard: a pinned older doorbell ring stays on the wire while an unpinned
@@ -333,7 +336,8 @@ try:
     def starved(r):
         return (r["status_json"].get("ok") is False and r["status_json"].get("alarm") == "pin_starvation"
                 and (r["alarm"] or {}).get("kind") == "pin-starvation"
-                and any(n.startswith("pin_starvation") for n in r["rows"]) and r["canary"][0] == 1)
+                and any(n.startswith("pin_starvation") for n in r["rows"]) and r["canary"][0] == 0
+                and "ferry-canary: TAGS pin-starvation:" in r["canary"][1])
 
     r13 = t13_run("t13", REPO, BIG_FRAME)
     check(f"T13 setup: the 6,000-est pin is applied ({est(PIN6)} est, under the 20,000 default cap)",
@@ -346,16 +350,42 @@ try:
           and r13["alarm"].get("target") == 50000 and r13["alarm"].get("pinned_est") == est(PIN6), r13["alarm"])
     check("T13: an alarm row `pin_starvation` in metrics.csv", any(n.startswith("pin_starvation") for n in r13["rows"]),
           r13["rows"])
-    check("T13: tools/ferry-canary exits 1 and names the pin starvation",
-          r13["canary"][0] == 1 and "pin starvation" in r13["canary"][1], r13["canary"])
+    check("T13: tools/ferry-canary exits 0 (never FAIL) and prints `ferry-canary: TAGS pin-starvation: <numbers> -- see RUNBOOK §6`",
+          r13["canary"][0] == 0 and "ferry-canary: TAGS pin-starvation: pinned ~" in r13["canary"][1]
+          and "see RUNBOOK §6" in r13["canary"][1] and "FAIL" not in r13["canary"][1], r13["canary"])
+    check("T13 SAFETY: bin/ferry-restart's bring-up predicate (rc 0 or 4) reads the starved proxy as UP",
+          "[ $rc -eq 0 ] || [ $rc -eq 4 ]" in (REPO / "bin" / "ferry-restart").read_text(encoding="utf-8")
+          and (r13["canary"][0] == 0 or r13["canary"][0] == 4), r13["canary"])
     check("T13: the alarm survives the next 200 (the pins are still there)",
           (r13["after_200"] or {}).get("kind") == "pin-starvation", r13["after_200"])
     check("T13: unpin -> the next request clears it", r13["unpinned"] is None, r13["unpinned"])
 
+    # CONTROL from history (must FAIL the SAFETY claim): the canary of the parent of the commit that
+    # `git log -S 'def warn(' -- tools/ferry-canary` names exits 1 on the same starved proxy -> the
+    # restart predicate reads DOWN.
+    htree, hsha, hintro = tp.history_tree(root, "hist-pre-warn", "def warn(", "tools/ferry-canary",
+                                          dirs=("tools", "hooks"))
+    check(f"T13 SAFETY control setup: pre-fix canary from history = {hsha[:7]} (parent of {hintro[:7] or '?'}); no warn()",
+          htree is not None and "def warn(" not in (htree / "tools" / "ferry-canary").read_text(encoding="utf-8"), (hsha, hintro))
+    if htree is not None:
+        pxo = tp.start_proxy(root, "t13-old", BLOCK13, UP, PROCS, trigger=80000, target=50000)
+        queue(REPO, pxo.data, "pin", "--grep", "PINSIX")
+        tp.send(pxo.port, payload(HIST13, system=BIG_FRAME))
+        oc = subprocess.run([sys.executable, str(htree / "tools" / "ferry-canary"), "--port", str(pxo.port),
+                             "--data", os.path.realpath(pxo.data)], capture_output=True, text=True, timeout=60)
+        ncur = subprocess.run([sys.executable, str(REPO / "tools" / "ferry-canary"), "--port", str(pxo.port),
+                               "--data", os.path.realpath(pxo.data)], capture_output=True, text=True, timeout=60)
+        check("CONTROL (must FAIL T13 SAFETY): on the same starved proxy the old canary exits 1 (restart predicate reads "
+              "DOWN) and the fixed canary exits 0 (UP)",
+              (tp.health(pxo.port).get("alarm") or {}).get("kind") == "pin-starvation"
+              and oc.returncode == 1 and not (oc.returncode in (0, 4)) and ncur.returncode == 0,
+              (oc.returncode, oc.stderr[-200:], ncur.returncode))
+        pxo.stop()
+
     r13c = t13_run("t13-below", REPO, SMALL_FRAME)
-    check("CONTROL (below the line): a 250-est frame + the same pin raises nothing; canary exits 0",
+    check("CONTROL (below the line): a 250-est frame + the same pin raises nothing; canary exits 0, no TAGS line",
           not starved(r13c) and r13c["alarm"] is None and r13c["status_json"].get("ok") is not False
-          and r13c["canary"][0] == 0, (r13c["alarm"], r13c["canary"], r13c["status_json"]))
+          and r13c["canary"][0] == 0 and "TAGS" not in r13c["canary"][1], (r13c["alarm"], r13c["canary"], r13c["status_json"]))
     tree_ns, prob = tp.plant_tree(root, "plant-nostarve", {"proxy/ferry_tags.py": [(
         "            if pinned + floor >= line:", "            if False:  # PLANTED: no starvation check")]})
     r13p = t13_run("t13-plant", tree_ns, BIG_FRAME)
@@ -395,21 +425,22 @@ try:
         return out
 
     rks = ks_run("t13-ks", REPO)
-    check("S1 setup: pin + a 45,000-est frame -> pin-starvation, canary exits 1", rks["before"] == ("pin-starvation", 1),
+    check("S1 setup: pin + a 45,000-est frame -> pin-starvation (canary exits 0 with a TAGS line)", rks["before"] == ("pin-starvation", 0),
           rks["before"])
     check("S1: kill switch on -> the alarm is re-labelled pin-starvation-suspended (\"suspended: kill switch\", "
           "the numbers kept) and survives a second 200",
           rks["on"][0] == rks["on"][1] == "pin-starvation-suspended" and rks["on"][3] == "kill switch"
           and rks["on"][4] == est(PIN6), rks["on"])
-    check("S1: ... and tools/ferry-canary exits 0 under the switch (the remedy cannot run; nothing to fail on)",
-          rks["on"][2][0] == 0, rks["on"][2])
-    check("S1: switch lifted, the pins still there -> pin-starvation restored at the next request, canary exits 1",
-          rks["off"] == ("pin-starvation", 1), rks["off"])
+    check("S1: ... and tools/ferry-canary exits 0 under the switch with NO TAGS pin-starvation line (the remedy cannot run)",
+          rks["on"][2][0] == 0 and "TAGS pin-starvation" not in rks["on"][2][1], rks["on"][2])
+    check("S1: switch lifted, the pins still there -> pin-starvation restored at the next request (canary exit 0)",
+          rks["off"] == ("pin-starvation", 0), rks["off"])
     tree_ks, prob = tp.plant_tree(root, "plant-ks", {"proxy/server.py": [(
         "                _tagger.suspend_alarms(_tdec)\n", "                pass  # PLANTED: no suspension\n")]})
     rksp = ks_run("t13-ks-plant", tree_ks)
-    check("CONTROL (must FAIL S1): without the suspension the alarm stays pin-starvation and the canary exits 1 "
-          "under the switch", not prob and rksp["on"][0] == "pin-starvation" and rksp["on"][2][0] == 1,
+    check("CONTROL (must FAIL S1): without the suspension the alarm stays pin-starvation and the canary prints the "
+          "TAGS pin-starvation line under the switch", not prob and rksp["on"][0] == "pin-starvation"
+          and "TAGS pin-starvation" in rksp["on"][2][1],
           (prob, rksp["on"]))
 
     # =========================================================================================

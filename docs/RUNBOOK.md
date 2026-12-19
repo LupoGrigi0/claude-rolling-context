@@ -100,6 +100,8 @@ insert or reorder columns. (Forge, fixture drill, 2026-11-29.)
 | `tools/ferry-canary` | OK | FAIL (Ferry broken) | COULD-NOT-LOOK | -- | UPSTREAM-DOWN (Ferry fine; wait) | -- |
 | `bin/ferry-restart` | serving new code | WITHDRAWN (mind direct, uncurated) | -- | ROLLED BACK (serving old commit) | -- | DEAF (key-file mind: cannot go direct; needs a human) |
 
+A tags problem (pin starvation, a tags state or alarm) is never one of these exits: the canary prints a `TAGS ...` WARNING line and exits 0 (card T43).
+
 ### Automatic repair (tools/ferry-watchdog, run from the mind's own cron)
 `*/5 * * * * <clone>/tools/ferry-watchdog` -- no `>> log`: it writes its own
 `~/ferry-data/watchdog.log`, owner-only (a shell redirect would create it world-readable).
@@ -159,8 +161,12 @@ remove the rule.
 
 **The other tags alarm strings** (each is `/health.alarm.alarm`, status.json `ok:false`
 and an `alarm` row unless the row says otherwise; `/health.alarm.kind` is in brackets;
-`tools/ferry-canary` exits 1 on every `tags-*` kind and on `/health.tags.state`
-config-error / module-error / unreadable). The proxy stays UP in every case.
+`tools/ferry-canary` prints one `ferry-canary: TAGS <state or kind>: <reason> -- see
+RUNBOOK §6` WARNING line for every `tags-*` kind, for pin starvation and for
+`/health.tags.state` config-error / module-error / unreadable / missing, and exits 0
+(never FAIL: the canary's exit drives restarts, and an alarm reaches a human, never
+restarts the proxy; the alarm itself is in `/health.alarm` and `status.json`). The proxy
+stays UP in every case.
 
 | alarm string | what it means (the condition, from the code) | operator step |
 |---|---|---|
@@ -172,7 +178,7 @@ config-error / module-error / unreadable). The proxy stays UP in every case.
 | `tags: overlay dropped on retry` | DESIGN §8's name for the F13 case: on an upstream 400/413 the curated retry is built from the RAW history with no tag overlay. This build does the drop but raises NO alarm with this string; what you see is F13's own (`upstream 400 and curation could not shrink...` or `upstream 400 TWICE...`). | As F13 today: read F13's alarm. A second 400 needs a human. |
 | `ring-tail-unrecognised` [tags-ring-tail] | Three or more doorbell / chassis rings within `alarm_rearm_seconds` matched the wrapper but NOT a captured harness tail (`doorbell-ring-unrecognised-tail`, `chassis-kind-unrecognised`): each is KEPT on the wire with a `kept` tag row. Usually a Claude Code update changed the tail. | Re-capture a forwarded ring body (`tools/ring-tee.py`) and bump `harness_tail`. |
 | `spool-untrusted` [tags-spool] | `tags.ops.jsonl` is not the proxy's to read: a symlink or not a regular file, owned by a uid other than this proxy's, or with any group / other permission bit set (not 0600). The spool is ignored whole (no op applied, none forgotten). | `chmod 600` it as the mind's user, or remove it. |
-| `pin_starvation` [pin-starvation] | `pinned_est + frame_est >= target - margin` (at a consume step and at every curation plan): with these pins curation cannot land below target. Held until the condition clears; under the kill switch it is relabelled `pin_starvation (suspended: kill switch)` [pin-starvation-suspended] and restored when the switch lifts. `ferry-canary` exits 1 (0 while suspended). | Unpin (`ferry_tag.py ls`, then `unpin`) or raise `target`. |
+| `pin_starvation` [pin-starvation] | `pinned_est + frame_est >= target - margin` (at a consume step and at every curation plan): with these pins curation cannot land below target. Held until the condition clears; under the kill switch it is relabelled `pin_starvation (suspended: kill switch)` [pin-starvation-suspended] and restored when the switch lifts. `ferry-canary` prints a `TAGS pin-starvation` WARNING line and exits 0 (no line while suspended); the alarm is in `/health.alarm` and `status.json` for a human. | Unpin (`ferry_tag.py ls`, then `unpin`) or raise `target`. |
 | `tags: pin refused: budget` [tags-pin-budget] | A pin op would take `pinned_est + new_est` over the pin cap (`pin_budget_tokens`, default 25% of trigger). The op's receipt is `refused:budget` (`ferry_tag.py status` exit 3); nothing pinned. | Unpin something (`ferry_tag.py ls`; `ferry_tag.py unpin --ord A-B`) or pin less. |
 | `set_thrash` [tags-set-thrash] | More than `set_op_max_per_window` (default 6) moving set ops (yeet, ka-thunk, re-thunk) in `set_op_window_seconds` (default 600). The op is `refused:set-thrash`; nothing written. | Wait for the window to pass, then re-issue the op. |
 | `refused:capacity` (a receipt, not an alarm) | A ka-thunk whose set could not come back whole: `est(set) + frame + pinned + synopsis > target - margin`. Refused BEFORE any archive write or hide; the receipt names the four numbers; `ferry_tag.py status <op>` exits 3. | Unpin something, shrink the set, or raise `target`; then re-issue. |

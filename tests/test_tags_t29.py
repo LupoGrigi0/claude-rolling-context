@@ -12,13 +12,18 @@ recording stub upstream):
      14 of DESIGN §8 / the code (one row each of §6's alarm table, a meaning and a
      non-empty operator step). Was: the 14 printed as `FINDING` lines.
 
-  C. tools/ferry-canary reads /health.tags (card T29/T30): exit 1 with the reason on
+  C. tools/ferry-canary reads /health.tags (card T29/T30): a TAGS line with the reason, exit 0 (never FAIL), on
      tags.state config-error (a refused block), module-error (the module raised at
      start), unreadable (tags.json missing while tags.receipts.jsonl proves a store
      existed), and on a tags-* alarm with no failing state (a corrupt tags.json:
      off:sidecar-corrupt + tags-sidecar); exit 0 on a healthy layer; under the kill
      switch (off:kill-switch) exit 0 and print "tags off: kill switch (<path>)".
-     Pin starvation's exit 1 is test_tags_pin.py's (T13), unchanged.
+     Pin starvation's TAGS line (exit 0) is test_tags_pin.py's (T13).
+     SAFETY (card T43, Crossing): the exit code drives restarts, so a tags problem must never
+     be non-zero: bin/ferry-restart's bring-up predicate (rc 0 or 4) reads the config-error
+     proxy as UP, and tools/ferry-watchdog run against it leaves its pid alone. CONTROL: the
+     parent of the commit that `git log -S "def warn(" -- tools/ferry-canary` names exits 1
+     there, its predicate reads DOWN, and its watchdog restarts the proxy (the pid changes).
 
 CONTROL C (must FAIL), from HISTORY: the canary of the parent of the commit that
 `git log -S TAGS_FAIL_STATES -- tools/ferry-canary` names, run against the same proxies:
@@ -44,6 +49,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tests"))
 import _tags_proxy as px  # noqa: E402
 from _tags_fixtures import block_for  # noqa: E402
+from _isolate import home_env  # noqa: E402
 
 passed = failed = 0
 
@@ -195,7 +201,7 @@ try:
           cut != sec6 and not names_step(cut, "tags config invalid", CARRIED[0][1]))
 
     # =========================================================================================
-    print("C. tools/ferry-canary reads /health.tags: broken layer -> exit 1 with the reason; kill switch -> exit 0 + said")
+    print("C. tools/ferry-canary reads /health.tags: broken layer -> TAGS line, exit 0; kill switch -> exit 0 + said")
     # =========================================================================================
     def canary(p, tool=REPO / "tools" / "ferry-canary"):
         c = subprocess.run([sys.executable, str(tool), "--port", str(p.port), "--data", os.path.realpath(p.data)],
@@ -239,8 +245,9 @@ try:
           and got["healthy"][1].startswith("ferry-canary: OK") and "tags off" not in got["healthy"][1], got["healthy"])
     for k, want in (("config-error", "pin_budget_tokens"), ("module-error", "SCENARIO: the module cannot build its rules"),
                     ("unreadable", "store missing"), ("tags-alarm", "tags-sidecar")):
-        check(f"{k}: canary exit 1, FAIL, the reason in the line (`{want}`)", 
-              got[k][0] == 1 and "ferry-canary: FAIL: tags" in got[k][1] and want in got[k][1], got[k])
+        check(f"{k}: canary exit 0, a `ferry-canary: TAGS ...` line with the reason (`{want}`) and RUNBOOK 6, no FAIL",
+              got[k][0] == 0 and "ferry-canary: TAGS " in got[k][1] and want in got[k][1]
+              and "see RUNBOOK §6" in got[k][1] and "FAIL" not in got[k][1], got[k])
     check(f"kill switch: canary exit 0 and prints `tags off: kill switch ({ks})`",
           got["kill-switch"][0] == 0 and f"tags off: kill switch ({ks})" in got["kill-switch"][1]
           and "ferry-canary: OK" in got["kill-switch"][1], got["kill-switch"])
@@ -255,6 +262,67 @@ try:
         check("CONTROL (must FAIL C): the pre-fix canary exits 0 on all four broken layers and prints no kill-switch "
               "line", all(old[k][0] == 0 for k in ("config-error", "module-error", "unreadable", "tags-alarm"))
               and "kill switch" not in old["kill-switch"][1], old)
+    # ---- SAFETY: a tags problem never restarts the proxy (card T43) ------------------------
+    UP_PRED = lambda rc: rc == 0 or rc == 4        # bin/ferry-restart bring_up's predicate
+    check("SAFETY: bin/ferry-restart still carries the predicate this test applies",
+          "[ $rc -eq 0 ] || [ $rc -eq 4 ]" in (REPO / "bin" / "ferry-restart").read_text(encoding="utf-8"))
+    check("SAFETY: config-error -> the restart predicate reads the proxy as UP (rc 0)",
+          UP_PRED(got["config-error"][0]), got["config-error"])
+
+    def hold(tree, p, env):
+        return subprocess.run([sys.executable, str(tree / "hooks" / "ferry_config.py"), "who-holds", str(p.port)],
+                              env=env, capture_output=True, text=True).stdout.strip()
+
+    def wd_env(p):
+        e = {k: v for k, v in os.environ.items()
+             if not k.startswith(("ROLLING_CONTEXT_", "FERRY_", "ANTHROPIC_")) and k != "CLAUDE_CONFIG_DIR"}
+        pj = Path(p.home) / "preferences.json"
+        prefs = json.loads(pj.read_text(encoding="utf-8"))
+        prefs["ferry"].update(data_dir=str(p.data), upstream=f"http://127.0.0.1:{rec.port}")
+        pj.write_text(json.dumps(prefs), encoding="utf-8")
+        fake = Path(p.home).parent / "hacs"
+        fake.write_text("#!/bin/sh\n[ \"$1\" = whoami ] && echo Test-0000 && exit 0\ncat >/dev/null\n")
+        fake.chmod(0o755)
+        e.update(home_env(p.home), CLAUDE_CONFIG_DIR=str(Path(p.home) / ".claude"), FERRY_DATA=str(p.data),
+                 FERRY_HACS=str(fake))
+        return e
+
+    def watchdog(tree, p):
+        e = wd_env(p)
+        before = hold(tree, p, e)
+        r = subprocess.run(["bash", str(tree / "tools" / "ferry-watchdog")], env=e, capture_output=True, text=True,
+                           timeout=240)
+        log = Path(p.data) / "watchdog.log"
+        return before, hold(tree, p, e), r.returncode, r.stdout + r.stderr + (log.read_text() if log.exists() else "")
+
+    cp = CASES["config-error"]
+    b, a2, wrc, wout = watchdog(REPO, cp)
+    check("SAFETY: tools/ferry-watchdog against the config-error proxy: exit 0, the SAME pid still holds the port, "
+          "nothing restarted", b == str(cp.proc.pid) and a2 == b and wrc == 0 and "restarting" not in wout,
+          (b, a2, wrc, wout[-300:]))
+    htree2, hsha2, hintro2 = px.history_tree(root, "hist-pre-warn", "def warn(", "tools/ferry-canary",
+                                             dirs=("tools", "hooks", "bin", "proxy", "core", "tests/fixtures/tags"))
+    check(f"SAFETY control setup: the canary from history = {hsha2[:7]} (parent of {hintro2[:7] or '?'}, the commit "
+          f"`git log -S 'def warn(' -- tools/ferry-canary` names) has no warn()",
+          htree2 is not None and "def warn(" not in (htree2 / "tools" / "ferry-canary").read_text(encoding="utf-8"),
+          (hsha2, hintro2))
+    if htree2 is not None:
+        oc = canary(cp, htree2 / "tools" / "ferry-canary")
+        check("CONTROL (must FAIL SAFETY): the old canary exits 1 on config-error, and the restart predicate reads DOWN",
+              oc[0] == 1 and not UP_PRED(oc[0]), oc)
+        ob, oa, orc, oout = watchdog(htree2, cp)
+        if oa and oa != b and oa.isdigit():
+            class _Kill:
+                def __init__(self, pid): self.pid = pid
+                def poll(self): return None
+                def terminate(self):
+                    try: os.kill(self.pid, 15)
+                    except OSError: pass
+                def wait(self, timeout=None): pass
+                def kill(self): pass
+            PROCS.append(_Kill(int(oa)))
+        check("CONTROL (must FAIL SAFETY): the old watchdog restarts that proxy (the pid holding the port changes)",
+              ob == b and oa != b and "restarting because the canary said (exit 1)" in oout, (ob, oa, oout[-300:]))
     for p in CASES.values():
         p.stop()
 finally:
