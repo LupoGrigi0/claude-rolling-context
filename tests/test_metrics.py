@@ -850,5 +850,33 @@ _grown = sum(f.stat().st_size for f in (_rd / "archive").glob("archive_*.jsonl")
 check("a genuinely new batch still grows the archive", _grown > _after,
       (_after, _grown))
 
+# ---- T38: core/fetch.py untouched by the tags work ---------------------------------------------
+# "Untouched" made testable: the core/fetch.py this checkout runs hashes (git blob sha) to the
+# SAME blob core/fetch.py had in the parent of the commit that first added proxy/ferry_tags.py
+# (found from HISTORY: `git log --diff-filter=A -- proxy/ferry_tags.py`, never a branch name).
+# CONTROL: a copy of the file with one byte appended hashes to a different blob.
+def _git(*args):
+    return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True, timeout=30)
+
+
+_first = _git("log", "--diff-filter=A", "--format=%H", "--", "proxy/ferry_tags.py")
+_shas = _first.stdout.split() if _first.returncode == 0 else []
+if not _shas:
+    check("T38: COULD-NOT-LOOK: no git history for proxy/ferry_tags.py (not a git checkout?)", False,
+          _first.stderr[:200])
+else:
+    _add = _shas[-1]
+    _before = _git("rev-parse", f"{_add}^:core/fetch.py").stdout.strip()
+    _now = _git("hash-object", str(REPO / "core" / "fetch.py")).stdout.strip()
+    check(f"T38: core/fetch.py hashes to its blob in the parent of {_add[:9]} (the commit that added "
+          f"proxy/ferry_tags.py): untouched by the tags work",
+          bool(_before) and _now == _before, (_before, _now))
+    with tempfile.TemporaryDirectory() as _td:
+        _planted = Path(_td) / "fetch.py"
+        _planted.write_bytes((REPO / "core" / "fetch.py").read_bytes() + b"\n# PLANTED\n")
+        _pl = _git("hash-object", str(_planted)).stdout.strip()
+    check("CONTROL (must fail the claim): a copy of core/fetch.py with one line appended hashes to a "
+          "different blob", bool(_pl) and _pl != _before, (_pl, _before))
+
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

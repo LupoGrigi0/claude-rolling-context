@@ -51,6 +51,20 @@ tree (tests/_tags_proxy.plant_tree), never by rewriting the module under test:
       the spool fails at consume (failed:bad-provenance), nothing applied; a plain op by
       the mind reads by=declared:mind.
                                      control: both checks planted out -> a `verified:` forgery
+  S15 (card T22) the consume step and a concurrent curation's end-of-curation reconcile
+      never sit in the sidecar-locked section together: an in-section counter (instance
+      wrappers, the class untouched) peaks at 1.
+                                     control: consume's `with self.lock` planted out -> 2
+  S16 (card T22) a 0600 spool owned by ANOTHER uid is ignored whole + spool-untrusted (the
+      module copy runs as a planted uid: the test uid cannot chown).
+                                     control: the owner check planted out applies it
+  S17 (card T22) the CLI opens the spool O_APPEND and fsyncs after the write, before the
+      close; on disk the first line is the unchanged prefix after a second op.
+                                     control: O_APPEND and fsync planted out of ferry_tag.py
+  S18 (card T22) `--set NAME` resolves the set's members (pin --set applies to exactly
+      them; an unknown set is failed:unknown-set). FINDING: `--line` and `--from-find` are
+      queued and then failed:unsupported-selector (status 2) -- not working selectors yet.
+                                     control: --set resolution planted out -> not applied
   S9  (real proxy) the kill switch leaves ops QUEUED: status exits 1, sha256(tags.json)
       and the spool unchanged, /health.tags.state off:kill-switch; flag removed -> the
       next request applies it (status 0, a tag row, a receipt) and the forwarded body is
@@ -822,6 +836,239 @@ try:
     check("CONTROL (must FAIL S14): with both checks planted out the CLI queues the forgery and the receipt carries "
           "`agreed=verified:human:lupo` inside `by`",
           not p14 and r14p["cli"]["proposed"] == 0 and "verified:" in json.dumps(r14p["forged"]), (p14, r14p["forged"]))
+
+    # =========================================================================================
+    print("S15: the consume step and a concurrent curation's reconcile never hold the critical section together")
+    # =========================================================================================
+    # Card T22: "consume ... in a locked write step"; the curation side (reconcile_curation, the
+    # end of a curation thread) takes the same sidecar lock. Instrumented IN-PROCESS on the
+    # instance only (the module is not edited): the consume step's decide (_consume_fd) and the
+    # curation's `land` callback each bump one shared in-section counter, sleep, and drop it;
+    # the maximum the counter ever reached is the claim (never > 1).
+    import threading as _th
+    import time as _time
+
+    def s15_run(mod, name, rounds=40):
+        d = new_dir(name)
+        t, _a, _r = tags(mod, d)
+        inside, peak, calls, guard = [0], [0], {"consume": 0, "land": 0}, _th.Lock()
+
+        def enter(who):
+            with guard:
+                inside[0] += 1
+                peak[0] = max(peak[0], inside[0])
+                calls[who] += 1
+
+        def leave():
+            with guard:
+                inside[0] -= 1
+
+        real_fd = t._consume_fd
+
+        def counted_fd(*a, **k):
+            enter("consume")
+            try:
+                _time.sleep(0.004)
+                return real_fd(*a, **k)
+            finally:
+                leave()
+        t._consume_fd = counted_fd                       # an instance attribute: the class is untouched
+
+        def land(ptrs):
+            enter("land")
+            try:
+                _time.sleep(0.004)
+                return 0, 0
+            finally:
+                leave()
+
+        stop = [False]
+
+        def curation():
+            while not stop[0]:
+                t.reconcile_curation(None, [], 0, [], land)
+
+        th = _th.Thread(target=curation, daemon=True)
+        th.start()
+        try:
+            for i in range(rounds):
+                queue(REPO, d, "add", f"c{i % 3}", "--grep", "G1 a turn")
+                request(t)
+        finally:
+            stop[0] = True
+            th.join(timeout=10)
+        return {"peak": peak[0], "calls": dict(calls), "receipts": len(receipts(d))}
+
+    r15 = s15_run(ft, "s15")
+    check("S15: consume and a concurrent curation reconcile both ran many times, and the in-section counter "
+          "never exceeded 1 (the sidecar lock serialises them)",
+          r15["peak"] == 1 and r15["calls"]["consume"] >= 30 and r15["calls"]["land"] >= 30
+          and r15["receipts"] == 40, r15)
+    tree_nl, p15 = tp.plant_tree(root, "plant-consume-nolock", {"proxy/ferry_tags.py": [(
+        "        with self.lock:\n            if os.path.lexists(consuming):",
+        "        if True:  # PLANTED: consume without the sidecar lock\n            if os.path.lexists(consuming):")]})
+    r15p = s15_run(load_ft(tree_nl), "s15-plant")
+    check("CONTROL (must FAIL S15): with the consume step's `with self.lock` planted out, the counter reaches 2 "
+          "(consume and the curation's reconcile inside together)",
+          not p15 and r15p["peak"] >= 2, (p15, r15p))
+
+    # =========================================================================================
+    print("S16: a spool owned by ANOTHER uid is ignored whole, with spool-untrusted")
+    # =========================================================================================
+    # This box's test uid cannot chown a file to another uid, so the foreign owner is made the
+    # other way round: the module copy runs as a planted uid (its `os` is a wrapper whose
+    # getuid() is this uid + 1), the spool stays owned by the real uid, mode 0600. To the
+    # module that is exactly "owner uid X is not this proxy's uid Y".
+    class _OtherUidOs:
+        def __init__(self, real):
+            self._real = real
+
+        def getuid(self):
+            return self._real.getuid() + 1
+
+        def __getattr__(self, k):
+            return getattr(self._real, k)
+
+    def s16_run(tree, name):
+        mod = load_ft(tree)
+        mod.os = _OtherUidOs(os)
+        d = new_dir(name)
+        t, alarms, _r = tags(mod, d)
+        queue(REPO, d, "add", "x", "--grep", "G1 a turn")
+        os.chmod(d / "tags.ops.jsonl", 0o600)
+        before = spool_bytes(d)
+        request(t)
+        return {"same": spool_bytes(d) == before, "receipts": receipts(d),
+                "alarms": [(w, k.get("reason")) for w, k in alarms]}
+
+    if os.name == "nt" or not hasattr(os, "getuid"):
+        print("  SKIP(env): S16 is the POSIX owner-uid half of the spool trust check -- UNMEASURED on Windows")
+    else:
+        r16 = s16_run(REPO, "s16")
+        check("S16: a 0600 spool whose owner uid is not the proxy's uid: not read (bytes unchanged, no receipt), "
+              "spool-untrusted alarmed naming the owner uid",
+              r16["same"] and r16["receipts"] == []
+              and any(w == "spool-untrusted" and "owner uid" in str(r) for w, r in r16["alarms"]), r16)
+        tree_uid, p16 = tp.plant_tree(root, "plant-nouid", {"proxy/ferry_tags.py": [(
+            "        if getuid is not None and st.st_uid != getuid():\n",
+            "        if False:  # PLANTED: no owner check\n")]})
+        r16p = s16_run(tree_uid, "s16-plant")
+        check("CONTROL (must FAIL S16): with the owner check planted out the foreign-owned spool is read and applied",
+              not p16 and not r16p["same"] and [x["outcome"] for x in r16p["receipts"]] == ["applied"], (p16, r16p))
+
+    # =========================================================================================
+    print("S17: the CLI appends with O_APPEND and fsyncs the line before it closes the spool")
+    # =========================================================================================
+    class _SyscallLog:
+        """An `os` wrapper for the CLI module copy: records open flags per path, writes and
+        fsyncs per fd, in order. Delegates everything (the syscalls really happen)."""
+
+        def __init__(self, real):
+            self._real, self.log, self.fds = real, [], {}
+
+        def open(self, path, flags, *a):
+            fd = self._real.open(path, flags, *a)
+            self.fds[fd] = str(path)
+            self.log.append(("open", str(path), flags, fd))
+            return fd
+
+        def write(self, fd, b):
+            self.log.append(("write", self.fds.get(fd), len(b), fd))
+            return self._real.write(fd, b)
+
+        def fsync(self, fd):
+            self.log.append(("fsync", self.fds.get(fd), None, fd))
+            return self._real.fsync(fd)
+
+        def close(self, fd):
+            self.log.append(("close", self.fds.get(fd), None, fd))
+            return self._real.close(fd)
+
+        def __getattr__(self, k):
+            return getattr(self._real, k)
+
+    def s17_run(tree, name):
+        spec = importlib.util.spec_from_file_location(f"ferry_tag_cli_{name.replace('-', '_')}",
+                                                      str(Path(tree) / "proxy" / "ferry_tag.py"))
+        cmod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cmod)
+        d = new_dir(name)
+        first = cmod.queue(str(d), cmod.parse_op("add", ["x", "--grep", "G1 a turn"]))
+        b1 = spool_bytes(d)
+        sl = _SyscallLog(os)
+        cmod.os = sl
+        second = cmod.queue(str(d), cmod.parse_op("add", ["y", "--grep", "G2 a turn"]))
+        b2 = spool_bytes(d)
+        sp = str(d / "tags.ops.jsonl")
+        ev = [(e, f) for (e, p, f, _fd) in sl.log if p == sp]
+        opens = [f for e, f in ev if e == "open"]
+        seq = [e for e, _ in ev]
+        last_close = len(seq) - 1 - seq[::-1].index("close") if "close" in seq else -1
+        return {"append": bool(opens) and all(f & os.O_APPEND for f in opens),
+                "fsync_after_write": "write" in seq and "fsync" in seq
+                and seq.index("write") < seq.index("fsync") < last_close,
+                "prefix_kept": b2 is not None and b1 is not None and b2.startswith(b1) and len(b2.splitlines()) == 2,
+                "ids": (first, second), "seq": seq}
+
+    r17 = s17_run(REPO, "s17")
+    check("S17: the spool is opened O_APPEND and the line is fsynced after the write and before the close",
+          r17["append"] and r17["fsync_after_write"], r17)
+    check("S17: append-only on disk: the first op's line is the unchanged prefix after the second queue",
+          r17["prefix_kept"], r17)
+    tree_af, p17 = tp.plant_tree(root, "plant-noappend-nofsync", {"proxy/ferry_tag.py": [
+        ('os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)',
+         'os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)  # PLANTED: no O_APPEND'),
+        ('        os.fsync(fd)\n    except OSError as e:\n        die(EXIT_UNWRITABLE, f"spool unwritable: {e}")',
+         '        pass  # PLANTED: no fsync\n    except OSError as e:\n        die(EXIT_UNWRITABLE, f"spool unwritable: {e}")')]})
+    r17p = s17_run(tree_af, "s17-plant")
+    check("CONTROL (must FAIL S17): without O_APPEND and fsync the same log shows neither, and the second "
+          "line OVERWRITES the first (the prefix is lost)",
+          not p17 and not r17p["append"] and not r17p["fsync_after_write"] and not r17p["prefix_kept"], (p17, r17p))
+
+    # =========================================================================================
+    print("S18: the --set NAME selector; --line and --from-find fail closed (unsupported)")
+    # =========================================================================================
+    def s18_run(tree, mod, name):
+        d = new_dir(name)
+        t, _a, _r = tags(mod, d)
+        request(t)
+        _, o_add = queue(tree, d, "add", "lore", "--grep", "G1 a turn")
+        request(t)
+        _, o_pin = queue(tree, d, "pin", "--set", "lore")
+        _, o_unk = queue(tree, d, "pin", "--set", "no-such-set")
+        _, o_line = queue(tree, d, "pin", "--line", "3")
+        _, o_find = queue(tree, d, "pin", "--from-find", "r-1")
+        request(t)
+        rc = {x["op_id"]: x for x in receipts(d)}
+        side = json.loads((d / "tags.json").read_text(encoding="utf-8"))
+        g1 = set(ft.Tags.page_keys_of(hash_messages(HIST))[2:4])
+        pins = set()
+        for p in (side.get("pins") or {}).values():
+            pins.update(p.get("keys") or [])
+        return {"add": (rc.get(o_add) or {}).get("outcome"), "pin": rc.get(o_pin) or {},
+                "unk": (rc.get(o_unk) or {}).get("outcome"), "line": (rc.get(o_line) or {}).get("outcome"),
+                "find": (rc.get(o_find) or {}).get("outcome"), "pins": pins, "g1": g1,
+                "st": {k: cli(tree, d, "status", o)[0] for k, o in
+                       (("pin", o_pin), ("unk", o_unk), ("line", o_line), ("find", o_find))},
+                "n_pins": len(side.get("pins") or {}), "raw_pins": side.get("pins")}
+
+    r18 = s18_run(REPO, ft, "s18")
+    check("S18: `pin --set lore` (lore = the G1 group, added by --grep) applies and pins exactly G1's two pages; "
+          "status exits 0",
+          r18["add"] == "applied" and r18["pin"].get("outcome") == "applied" and r18["pins"] == r18["g1"]
+          and r18["st"]["pin"] == 0, r18)
+    check("S18: `pin --set no-such-set` is failed:unknown-set by the proxy (status 2)",
+          str(r18["unk"]).startswith("failed:unknown-set") and r18["st"]["unk"] == 2, r18)
+    check("S18 (FINDING, card T22 lists them as selectors): --line N and --from-find R-ID are queued by the CLI and "
+          "FAILED by the proxy (failed:unsupported-selector, status 2): they select nothing in this build",
+          r18["line"] == "failed:unsupported-selector:line" and r18["find"] == "failed:unsupported-selector:from_find"
+          and r18["st"]["line"] == 2 and r18["st"]["find"] == 2, r18)
+    tree_sel, p18 = tp.plant_tree(root, "plant-noset", {"proxy/ferry_tags.py": [(
+        '        if "set" in sel:\n            return self._select_set(d, sel["set"])\n',
+        '        if "set" in sel:\n            return None, "unsupported-selector:set"  # PLANTED\n')]})
+    r18p = s18_run(REPO, load_ft(tree_sel), "s18-plant")
+    check("CONTROL (must FAIL S18): with --set resolution planted out `pin --set lore` fails and nothing is pinned",
+          not p18 and r18p["pin"].get("outcome") != "applied" and not r18p["pins"], (p18, r18p))
 
     # The CLI's schema string and file names are the module's (one spelling).
     import importlib

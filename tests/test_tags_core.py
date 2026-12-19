@@ -821,6 +821,60 @@ try:
         ft.Tags._owner_rec = _orig_owner_rec
 
     # =========================================================================================
+    print("T21, real proxy: the data dir is 0700 (new and pre-existing), tags.json 0600 inside it")
+    # =========================================================================================
+    # Card T21: "0600 in a 0700 dir (umask 0o077, server.py:23)". Two ways a data dir comes
+    # to exist: the proxy makes it (FERRY_DATA names a path that does not exist yet: the
+    # umask decides its mode) or it is already there with loose bits (the start-up tighten
+    # walk decides). CONTROL: a COPY of the tree with BOTH the umask and the tighten walk's
+    # chmod planted out; the module under test is never edited.
+    import _tags_proxy as _px21
+    if os.name == "nt":
+        print("  SKIP(env): T21 dir mode is POSIX mode bits -- UNMEASURED on Windows")
+    else:
+        _rec21 = _px21.Recorder()
+        _hist21 = slab(3) + ring_group("d1") + ring_group("d2") + ring_group("d3") + event("go")
+
+        def t21_dir_run(tree, name):
+            base = root / name
+            fresh = base / "made-by-proxy" / "ferry-data"         # does not exist: the proxy creates it
+            loose = base / "loose-ferry-data"
+            loose.mkdir(parents=True)
+            os.chmod(loose, 0o755)
+            out = {}
+            for label, data, env in (("fresh", fresh, {"FERRY_DATA": str(fresh)}), ("loose", loose, None)):
+                try:
+                    p = _px21.start_proxy(base, f"{label}", BLOCK, _rec21.port, PROCS, tree=tree,
+                                          data=(None if env else data), extra_env=env)
+                except _px21.CouldNotLook as e:
+                    return {"could_not_look": str(e)}
+                _px21.send(p.port, payload(_hist21), session=f"sess-t21-{label}")
+                _px21.wait_until(lambda: (data / "tags.json").exists())
+                time.sleep(0.3)
+                sj = data / "tags.json"
+                out[label] = {"dir": oct(os.stat(data).st_mode & 0o777),
+                              "tags_json": oct(os.stat(sj).st_mode & 0o777) if sj.exists() else None}
+                p.stop()
+            return out
+
+        r21d = t21_dir_run(REPO, "t21-dir")
+        if "could_not_look" in r21d:
+            print(f"COULD-NOT-LOOK: {r21d['could_not_look']}"); teardown(); sys.exit(3)
+        check("T21: a data dir the proxy CREATES is mode 0700, and tags.json in it is 0600",
+              r21d["fresh"] == {"dir": "0o700", "tags_json": "0o600"}, r21d)
+        check("T21: a pre-existing 0755 data dir is tightened to 0700 at start; tags.json in it is 0600",
+              r21d["loose"] == {"dir": "0o700", "tags_json": "0o600"}, r21d)
+        _tree21, _p21 = _px21.plant_tree(root, "plant-t21-umask", {"proxy/server.py": [
+            ("os.umask(0o077)\n", "os.umask(0o022)  # PLANTED: no owner-only umask\n"),
+            ("                    os.chmod(_name, _mode)\n", "                    pass  # PLANTED: no tighten\n")]})
+        r21p = t21_dir_run(_tree21, "t21-dir-plant") if not _p21 else {}
+        check("CONTROL (must fail the claim): with the umask and the tighten walk planted out of a tree copy, the "
+              "created dir is 0755 and the pre-existing dir stays 0755",
+              not _p21 and (r21p.get("fresh") or {}).get("dir") == "0o755"
+              and (r21p.get("loose") or {}).get("dir") == "0o755", (_p21, r21p))
+        _rec21.server.shutdown()
+
+    # =========================================================================================
     print("T31: ferry_config validates the whole block; install refuses; the proxy stays up")
     # =========================================================================================
     home = root / "t31-home"
