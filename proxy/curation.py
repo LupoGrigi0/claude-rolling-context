@@ -97,6 +97,55 @@ _SLUG_PTR = re.compile(
     r"(?:-L?(?P<last>[0-9]+))?\s*$")
 
 
+# FERRY TAGS, STAGE 2b: `private` (design §3.9, §5, §6.6; card T20, U4). A private page's
+# index line carries its SIZE and its pointer, never a gist: `[private, N tokens] → ptr`,
+# N = chars/4 of its content (the tags sidecar's tokens_est, the same formula). It ends in
+# the pointer, so _SLUG_PTR matches it and compact_index collapses it like any other line.
+# Only ever produced when the tags module hands curation a `private` decision; without
+# one, every line below is master's.
+PRIVATE_SLUG_LEAD = "- [private, "
+
+
+def private_slug(tokens, ptr):
+    return f"{PRIVATE_SLUG_LEAD}{int(tokens)} tokens] → {ptr}"
+
+
+def _page_tokens(content):
+    try:
+        return len(json.dumps(content, ensure_ascii=False)) // 4
+    except (TypeError, ValueError):
+        return 0
+
+
+def scrub_slug_line(line, ptrs):
+    """One index line -> (line, changed). A per-turn slug line (one pointer) whose
+    pointer is in `ptrs` ({'archive_X.jsonl#Ln': tokens}) loses its gist: it becomes
+    `[private, N tokens] → ptr`. Everything else is returned untouched."""
+    if not ptrs or not line.startswith(SLUG_PREFIX) or line.startswith(PRIVATE_SLUG_LEAD):
+        return line, False
+    parsed = _parse_slug(line)
+    if parsed is None or parsed[1] != parsed[2]:
+        return line, False
+    ptr = f"{parsed[0]}#L{parsed[1]}"
+    if ptr not in ptrs:
+        return line, False
+    return private_slug(ptrs[ptr], ptr), True
+
+
+def scrub_private_slugs(text, ptrs):
+    """A stored prefix's text -> (text, n): every gisted line of its INDEX section that
+    points at a private record rewritten (late private, U4). The CARRY section above the
+    index is never touched (it is the mind's own identity text)."""
+    if not ptrs or not isinstance(text, str) or INDEX_HEADER not in text:
+        return text, 0
+    head, sep, tail = text.partition(INDEX_HEADER)
+    lines, n = tail.split("\n"), 0
+    for i, ln in enumerate(lines):
+        lines[i], changed = scrub_slug_line(ln, ptrs)
+        n += changed
+    return (head + sep + "\n".join(lines), n) if n else (text, 0)
+
+
 def _parse_slug(line):
     """('archive_YYYYMMDD.jsonl', first, last) or None. Never guesses."""
     m = _SLUG_PTR.search(line)
@@ -159,6 +208,11 @@ def _ferry_core_on_path():
 
 def _now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+# _read_last_batch result for a ledger that exists but cannot be read/parsed
+# (distinct from None, which means absent).
+UNREADABLE = object()
 
 
 class FerryCurationProducer:
@@ -236,7 +290,10 @@ class FerryCurationProducer:
         return h.hexdigest()
 
     def _read_last_batch(self, ledger):
-        """Trailing entry of the batch ledger, or None."""
+        """Trailing entry of the batch ledger; None when the ledger is ABSENT
+        (or empty); UNREADABLE when it exists but cannot be read or parsed
+        (bad JSON, permission error). The two are not the same fact: an absent
+        ledger asserts nothing, an unreadable one means we cannot verify it."""
         if not ledger.exists():
             return None
         last = None
@@ -251,9 +308,9 @@ class FerryCurationProducer:
             # idempotence for this cycle, not the turns.
             log.warning("[FERRY] batch ledger unreadable; archiving without "
                         "duplicate check")
-            return None
+            return UNREADABLE
 
-    def _archive_turns(self, turns):
+    def _archive_turns(self, turns, private=None):
         """Append evicted turns verbatim (media externalized), under ARCHIVE_LOCK.
         See `_archive_turns_locked`."""
         with ARCHIVE_LOCK:
@@ -263,7 +320,7 @@ class FerryCurationProducer:
             try:
                 if os.environ.get("FERRY_TEST_HOOKS") == "1" and os.environ.get("FERRY_TEST_SLOW_ARCHIVE"):
                     time.sleep(float(os.environ["FERRY_TEST_SLOW_ARCHIVE"]))   # card T18: hold the lock
-                return self._archive_turns_locked(turns)
+                return self._archive_turns_locked(turns, private=private)
             finally:
                 ARCHIVE_LOCK_STATS["inside"] -= 1
 
@@ -280,7 +337,8 @@ class FerryCurationProducer:
         entry). -> (fname, first, last, batch_chars, ptrs, discarded): ptrs[i] is
         turn i's pointer (None for a discarded page); `discarded` lists the
         pointer_of values of the discarded turns, in order; first/last are None
-        when nothing was written."""
+        when nothing was written. None when the archive refused the write (a torn
+        tail the ledger names, PR #17): nothing written, the alarm already raised."""
         decided = []
         for t in turns:
             try:
@@ -290,7 +348,10 @@ class FerryCurationProducer:
             decided.append(v)
         fresh = [t for t, v in zip(turns, decided) if v is None]
         if fresh:
-            fname, first, last, batch_chars = self._archive_turns(fresh)
+            archived = self._archive_turns(fresh)
+            if archived is None:
+                return None
+            fname, first, last, batch_chars = archived
         else:
             fname = f"archive_{time.strftime('%Y%m%d', time.gmtime())}.jsonl"
             first = last = None
@@ -307,13 +368,14 @@ class FerryCurationProducer:
                 discarded.append(v)
         return fname, first, last, batch_chars, ptrs, discarded
 
-    def _archive_turns_locked(self, turns):
+    def _archive_turns_locked(self, turns, private=None):
         """Append evicted turns verbatim (media externalized). Returns
         (filename, first_line, last_line, batch_chars) — lines 1-based,
         inclusive; batch_chars is what we actually wrote for this batch
         (the metrics collector's chars/4 token estimate, measured rather
         than re-derived: media is already externalized here, so a 4 MB
-        screenshot doesn't masquerade as a million evicted tokens).
+        screenshot doesn't masquerade as a million evicted tokens). None
+        when a torn tail could not be healed safely (alarmed, nothing written).
 
         IDEMPOTENT (the Phase D defect, 2026-08-23). There is a window where
         curation has already written turns to the archive but the pointer
@@ -351,7 +413,10 @@ class FerryCurationProducer:
         digest = self._batch_digest(records)
 
         prior = self._read_last_batch(ledger)
-        if prior and prior.get("sha256") == digest:
+        # Dedupe: an unreadable ledger is treated as no prior batch, exactly as
+        # before (we lose idempotence for this cycle, not the turns). Only the
+        # torn-tail heal below distinguishes it.
+        if prior is not UNREADABLE and prior and prior.get("sha256") == digest:
             log.info(
                 f"[FERRY] archive: batch {digest[:12]} already durable at "
                 f"{fname}#L{prior['first']}-L{prior['last']} — NOT rewriting. "
@@ -360,6 +425,16 @@ class FerryCurationProducer:
             return (fname, int(prior["first"]), int(prior["last"]),
                     int(prior.get("batch_chars", 0)))
 
+        # TORN TAIL (reviewer's finding; Crossing's spec, 2026-12-19). A SIGKILL
+        # mid-append leaves a partial last line with no "\n". Counting it as a
+        # line glues this batch's first record onto the fragment and shifts
+        # every pointer by one. Truncate back to the last newline -- safe ONLY
+        # because the ledger is written after fsync, so no ledger entry can
+        # name a torn batch. That is asserted, not assumed: if the ledger's
+        # last entry reaches past the truncated line count, refuse and alarm.
+        if not self._heal_torn_tail(path, prior, fname):
+            return None
+
         first = 1
         if path.exists():
             with open(path, encoding="utf-8") as f:
@@ -367,9 +442,15 @@ class FerryCurationProducer:
 
         batch_chars = 0
         with open(path, "a", encoding="utf-8") as f:
-            for r in records:
-                line = json.dumps({**r, "archived_ts": _now()},
-                                  ensure_ascii=False) + "\n"
+            for k, r in enumerate(records):
+                rec = {**r, "archived_ts": _now()}
+                if private and private[k]:
+                    # The ONE additive key (design §5): role+content only feed the
+                    # batch digest, so the ledger and every reader are undisturbed.
+                    # true, or "unknown" (a fail-closed cycle: privacy was not known;
+                    # every reader treats "unknown" as private, review F11).
+                    rec["private"] = private[k]
+                line = json.dumps(rec, ensure_ascii=False) + "\n"
                 batch_chars += len(line)
                 f.write(line)
             f.flush()
@@ -391,6 +472,63 @@ class FerryCurationProducer:
             log.warning(f"[FERRY] batch ledger not written ({e}); a restart "
                         f"inside the pending window may duplicate this batch")
         return fname, first, last, batch_chars
+
+    def _heal_torn_tail(self, path, prior, fname):
+        """True when path ends in "\n" (or is empty / absent), truncating a
+        torn final fragment if one is there. False -- nothing truncated, an
+        alarm raised -- when the ledger names a line inside the fragment."""
+        if not path.exists():
+            return True
+        with open(path, "rb+") as f:
+            size = f.seek(0, os.SEEK_END)
+            if size == 0:
+                return True
+            f.seek(size - 1)
+            if f.read(1) == b"\n":
+                return True
+            f.seek(0)
+            data = f.read()
+            keep = data.rfind(b"\n") + 1          # 0 when no newline at all
+            lines = data.count(b"\n")
+            if prior is UNREADABLE:
+                # Truncation is safe only because no ledger entry can name a
+                # torn batch; with the ledger unreadable that is unverifiable.
+                self._raise_alarm(
+                    "archive torn tail and the batch ledger is unreadable -- "
+                    "cannot verify the ledger names nothing in the fragment; "
+                    "NOT truncating, archive write skipped",
+                    kind="archive-torn-tail", file=fname,
+                    reason="ledger-unreadable", complete_lines=lines,
+                    fragment_bytes=size - keep)
+                return False
+            ledger_last = int(prior["last"]) if prior and "last" in prior else 0
+            if ledger_last > lines:
+                self._raise_alarm(
+                    "archive torn tail named by the batch ledger -- "
+                    "NOT truncating, archive write skipped",
+                    kind="archive-torn-tail", file=fname,
+                    ledger_last=ledger_last, complete_lines=lines,
+                    fragment_bytes=size - keep)
+                return False
+            f.truncate(keep)
+            f.flush()
+            os.fsync(f.fileno())
+        log.warning(f"[FERRY] archive: torn tail in {fname} ({size - keep} "
+                    f"bytes after line {lines}, no newline) truncated before "
+                    f"append; the ledger names nothing past L{ledger_last}")
+        return True
+
+    def _raise_alarm(self, why, **detail):
+        """Same shape as server._raise_alarm's log line and alarm row (the
+        producer cannot import the server). Never raises."""
+        log.error(f"[FERRY] ALARM: {why} {detail}")
+        try:
+            writer = _metrics_writer(self.data_dir)
+            if writer is not None:
+                writer.row("alarm", note=f"{why}; " + "; ".join(
+                    f"{k}={v}" for k, v in detail.items()))
+        except Exception as e:
+            log.warning(f"[FERRY] metrics: alarm row not written ({e})")
 
     # ── slugs (deterministic scaffolding + verbatim gist) ──────────────
     @staticmethod
@@ -435,9 +573,14 @@ class FerryCurationProducer:
         gist = " ".join(text.split())  # collapse newlines for a one-line slug
         return gist[:GIST_CHARS]
 
-    def _slugs(self, turns, fname, first_line):
+    def _slugs(self, turns, fname, first_line, private=None):
         lines = []
         for i, t in enumerate(turns):
+            if private and private[i]:
+                # No gist: nothing derived from the page's text (§6.6, T20).
+                lines.append(private_slug(_page_tokens(t.get("content", "")),
+                                          f"{fname}#L{first_line + i}"))
+                continue
             gist = self._gist(t.get("content", ""))
             lines.append(
                 f"{SLUG_PREFIX}{t.get('role', '?')}] {gist} "
@@ -510,7 +653,7 @@ class FerryCurationProducer:
 
     # ── the producer ───────────────────────────────────────────────────
     def produce(self, messages, start_idx, keep_from_idx, existing_payload="",
-                real_tokens=None, pointer_of=None, pending_slugs=None):
+                real_tokens=None, pointer_of=None, pending_slugs=None, private=None):
         """Evict messages[start_idx:keep_from_idx]; return the curated
         payload TEXT (caller wraps it in the marker envelope). Prior
         pointer-index lines from existing_payload are carried forward
@@ -523,23 +666,52 @@ class FerryCurationProducer:
         the messages alone. Optional on purpose: the producer stays a pure,
         independently testable messages-in/text-out function, and a caller
         that does not know the number passes nothing, which records blank
-        (never 0, and never an estimate dressed up as a measurement)."""
+        (never 0, and never an estimate dressed up as a measurement).
+
+        private (ferry-tags stage 2b, §6.6): None, or {"all": bool, "idx": [indices
+        into `messages`], "ptrs": {pointer: tokens}} from the tags module. A private
+        evicted turn is archived with `"private": true` and indexed as `[private, N
+        tokens] → ptr`; "all" (the fail-closed decision) treats every evicted turn so,
+        its record marked `"private": "unknown"` unless the page is in "idx" (it is not
+        KNOWN private, only not known public: review F11; readers treat both as private);
+        a PRIOR line whose pointer is in "ptrs" (late private, U4) loses its gist."""
         # Reset FIRST (review F7): a produce() that evicts nothing must not leave the
         # previous cycle's dedupe (its pending slugs, its discards) for after_curation.
         self.last_dedupe = None
+        self.last_batch = None
         evicted = messages[start_idx:keep_from_idx]
         if not evicted:
             return existing_payload or ""
+        pflags, pptrs = None, {}
+        if private:
+            _all, _idx = bool(private.get("all")), set(private.get("idx") or ())
+            pflags = [True if (start_idx + i) in _idx else ("unknown" if _all else False)
+                      for i in range(len(evicted))]
+            pptrs = dict(private.get("ptrs") or {})
 
         # Tags (design §3.9): `pointer_of` dedupes by page (existing pointers reused,
         # discard kinds skipped) and `pending_slugs` (the set lines ka-thunk / yeet
         # left) enter the index here. Neither given -> exactly the old path.
         if pointer_of is None and not pending_slugs:
-            fname, first, last, batch_chars = self._archive_turns(evicted)
-            new_slugs = self._slugs(evicted, fname, first)
+            archived = (self._archive_turns(evicted, private=pflags)
+                        if pflags else self._archive_turns(evicted))
+            if archived is None:
+                # Refused (torn tail the ledger names): no pointers we could
+                # trust, so no curation this cycle. The alarm is already raised.
+                return ""
+            fname, first, last, batch_chars = archived
+            new_slugs = (self._slugs(evicted, fname, first, private=pflags)
+                         if pflags else self._slugs(evicted, fname, first))
+            # The batch this call wrote (review F3/F4): messages[start:start+n] are archived at
+            # file#L<first>.. in order. The tags module reconciles it at the end of curation
+            # (a page tagged private WHILE this ran gets its line rewritten before it is used).
+            self.last_batch = {"file": fname, "first": first, "start": start_idx, "n": len(evicted)}
         else:
-            fname, first, last, batch_chars, ptrs, discarded = (
-                self.archive_with_dedupe(evicted, pointer_of or (lambda _t: None)))
+            deduped = self.archive_with_dedupe(evicted, pointer_of or (lambda _t: None))
+            if deduped is None:
+                # Refused (torn tail the ledger names): as on the plain path.
+                return ""
+            fname, first, last, batch_chars, ptrs, discarded = deduped
             written = 0 if first is None else last - first + 1
             new_slugs = self._slugs_at(evicted, ptrs) + list(pending_slugs or [])
             self.last_dedupe = {"written": written,
@@ -549,6 +721,8 @@ class FerryCurationProducer:
 
         prior_slugs = [ln for ln in (existing_payload or "").splitlines()
                        if ln.startswith(SLUG_PREFIX)]
+        if pptrs:
+            prior_slugs = [scrub_slug_line(ln, pptrs)[0] for ln in prior_slugs]
         # Bound the ratchet (§22). Compaction happens on the PRIOR index only,
         # so this cycle's own slugs always land with full per-turn gists -- the
         # detail is freshest exactly where a mind is most likely to look.

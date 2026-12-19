@@ -80,6 +80,12 @@ ENV_BOUND_PARTIAL_WINDOWS = {
     "test_tags_spool.py":
         "spool checks run; S4 (uid/mode trust), S11's POSIX flock half and S12's symlink half: "
         "rest UNMEASURED on Windows",
+    # Hark, 2026-12-19 (ferry-tags 2b review F10): os.chmod(path, 0) on Windows only sets the
+    # read-only attribute, which a read ignores, so the "tags.json unreadable by mode" sub-case
+    # cannot be produced there; the invalid-JSON sub-case of the same claim still runs.
+    "test_tags_private.py":
+        "private checks run; the chmod 000 sub-case of T20 FAIL CLOSED (b) is UNMEASURED on Windows "
+        "(no POSIX mode bits: the invalid-JSON sub-case runs)",
 }
 ENV_BOUND_PARTIAL = {}
 if os.name == "nt":
