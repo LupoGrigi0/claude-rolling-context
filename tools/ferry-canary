@@ -16,7 +16,11 @@ Exit 0 ONLY on proof. Anything else is non-zero with one line saying why:
                      data dir, is not in thrash lockout, and forwarded a real
                      request that upstream answered
     1  FAIL          we looked and it is wrong (nothing listening, not Ferry,
-                     another mind's proxy, curation disabled, upstream unreachable)
+                     another mind's proxy, curation disabled, upstream unreachable,
+                     pin starvation, /health.tags.state config-error | module-error
+                     | unreadable | missing, or a tags-* alarm). Under the tags kill
+                     switch it prints "tags off: kill switch (<path>)" and does not
+                     fail on tags.
     2  COULD-NOT-LOOK  config unreadable, or an answer we cannot interpret
 
 The real request is GET /v1/models through the proxy's forwarding path. It
@@ -50,6 +54,9 @@ _ENV = {}            # the resolved Ferry config, filled by config()
 # this, never restart, roll back or withdraw (Forge, 2026-11-26 -- otherwise one
 # ISP blip withdraws every mind at once). Bastion asked for this split on 11-03.
 UPSTREAM_DOWN = 4
+# /health.tags.state values that fail the canary (card T29/T30): the tags layer is broken,
+# not switched off. "unreadable" covers a missing store too (tags.store says which).
+TAGS_FAIL_STATES = ("config-error", "module-error", "unreadable", "missing")
 
 
 def done(code, msg):
@@ -150,6 +157,23 @@ def main():
         done(FAIL, f"pin starvation on port {port}: pinned ~{_al.get('pinned_est')} + frame "
                    f"~{_al.get('floor_est')} >= target {_al.get('target')} - margin {_al.get('margin')} "
                    f"(est) -- unpin (ferry_tag.py ls / unpin) or raise the target")
+    # Ferry tags (card T29/T30): the layer's own state. A block the proxy refused, a module
+    # that did not start, a tag store it cannot read, or any tags-* alarm is a human's to
+    # fix: FAIL with the reason. The kill switch is an operator's deliberate off: say so,
+    # never fail on it (the tags alarms of a layer switched off wait for the switch).
+    _tg = health.get("tags") if isinstance(health.get("tags"), dict) else {}
+    _tst = _tg.get("state")
+    if _tst in TAGS_FAIL_STATES:
+        _store = _tg.get("store")
+        _why = "; ".join(x for x in ((f"store {_store}" if _store not in (None, "ok") else ""),
+                                     str(_tg.get("reason") or (_al or {}).get("reason") or "")) if x)
+        done(FAIL, f"tags {_tst} on port {port}: {_why or 'no reason given'} -- see docs/RUNBOOK.md §6")
+    if _tst == "off:kill-switch":
+        print(f"ferry-canary: tags off: kill switch ({_tg.get('switch_path') or 'path not reported'})")
+    elif isinstance(_al, dict) and str(_al.get("kind") or "").startswith("tags-"):
+        done(FAIL, f"tags alarm on port {port}: {_al.get('alarm') or _al.get('kind')} "
+                   f"({_al.get('kind')}{'; ' + str(_al['reason']) if _al.get('reason') else ''}) "
+                   f"-- see docs/RUNBOOK.md §6")
     # Up and forwarding is not enough: a proxy NOT in ferry mode SUMMARISES the
     # mind's oldest turns -- a paraphrase. First production install, 2026-11-16:
     # nothing could tell which mode a live proxy was in.

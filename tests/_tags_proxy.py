@@ -146,7 +146,7 @@ def plant_tree(root, name, edits=None):
     return tree, problems
 
 
-def history_tree(root, name, symbol, path):
+def history_tree(root, name, symbol, path, dirs=TREE_DIRS):
     """A tree from HISTORY, never a branch name: the parent of the commit that `git log -S
     <symbol> -- <path>` names as bringing `symbol` in (its OLDEST such commit), unpacked
     by git archive (TREE_DIRS) under root/name. -> (tree or None, parent sha, intro sha).
@@ -162,7 +162,7 @@ def history_tree(root, name, symbol, path):
         return None, "", intro[-1]
     tree = Path(root) / name
     tree.mkdir(parents=True, exist_ok=True)
-    have = [d for d in TREE_DIRS if _git("cat-file", "-e", f"{parent}:{d}").returncode == 0]
+    have = [d for d in dirs if _git("cat-file", "-e", f"{parent}:{d}").returncode == 0]
     arch = _git("archive", parent, *have)
     ok = arch.returncode == 0 and subprocess.run(["tar", "-x", "-C", str(tree)], input=arch.stdout).returncode == 0
     return (tree if ok else None), parent, intro[-1]

@@ -11,14 +11,28 @@ recording stub upstream):
      carries: `tags config invalid: <field>` and the raw-size alarm. The design §8
      strings it does not carry are printed as `FINDING` lines.
 
+  C. tools/ferry-canary reads /health.tags (card T29/T30): exit 1 with the reason on
+     tags.state config-error (a refused block), module-error (the module raised at
+     start), unreadable (tags.json missing while tags.receipts.jsonl proves a store
+     existed), and on a tags-* alarm with no failing state (a corrupt tags.json:
+     off:sidecar-corrupt + tags-sidecar); exit 0 on a healthy layer; under the kill
+     switch (off:kill-switch) exit 0 and print "tags off: kill switch (<path>)".
+     Pin starvation's exit 1 is test_tags_pin.py's (T13), unchanged.
+
+CONTROL C (must FAIL), from HISTORY: the canary of the parent of the commit that
+`git log -S TAGS_FAIL_STATES -- tools/ferry-canary` names, run against the same proxies:
+it exits 0 on every broken layer and prints nothing under the kill switch.
 CONTROL K (must FAIL): a copy of the tree (tests/_tags_proxy.plant_tree) whose
 ferry_tags.health() drops `priority_est` and returns `pinned_est` as a string: the same
 key/type check run on that proxy's /health fails. CONTROL R (must FAIL): the same grep on
 a copy of RUNBOOK §6 with the `tags config invalid` paragraph removed finds nothing.
 The module under test is never edited. Hark, 2026-12-19.
 """
+import json
+import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -150,6 +164,70 @@ try:
     cut = re.sub(r"\*\*`tags config invalid: <field>`\*\*.*?(?=\n\s*\n|\Z)", "", sec6, flags=re.S)
     check("CONTROL (must FAIL R): with the `tags config invalid` paragraph cut from a copy of §6 the grep finds no step",
           cut != sec6 and not names_step(cut, "tags config invalid", CARRIED[0][1]))
+
+    # =========================================================================================
+    print("C. tools/ferry-canary reads /health.tags: broken layer -> exit 1 with the reason; kill switch -> exit 0 + said")
+    # =========================================================================================
+    def canary(p, tool=REPO / "tools" / "ferry-canary"):
+        c = subprocess.run([sys.executable, str(tool), "--port", str(p.port), "--data", os.path.realpath(p.data)],
+                           capture_output=True, text=True, timeout=90)
+        return c.returncode, (c.stdout + c.stderr).strip()
+
+    CASES = {}
+    try:
+        CASES["healthy"] = px.start_proxy(root, "c-healthy", BLOCK, rec.port, PROCS)
+        CASES["config-error"] = px.start_proxy(root, "c-config", dict(BLOCK, pin_budget_tokens=300000), rec.port, PROCS)
+        mtree, mprob = px.plant_tree(root, "c-module-tree", {"proxy/ferry_tags.py": [
+            ("def build_rules(block_rules, api_form=None, chassis=None):\n",
+             "def build_rules(block_rules, api_form=None, chassis=None):\n"
+             "    raise RuntimeError('SCENARIO: the module cannot build its rules')\n")]})
+        check("C setup: the module-error scenario's tree took (build_rules raises at start)", not mprob, mprob)
+        CASES["module-error"] = px.start_proxy(root, "c-module", BLOCK, rec.port, PROCS, tree=mtree)
+        dmiss = root / "c-missing" / "ferry-data"
+        dmiss.mkdir(parents=True)
+        (dmiss / "tags.receipts.jsonl").write_text("")
+        CASES["unreadable"] = px.start_proxy(root, "c-missing", BLOCK, rec.port, PROCS, data=dmiss)
+        dcorr = root / "c-corrupt" / "ferry-data"
+        dcorr.mkdir(parents=True)
+        (dcorr / "tags.json").write_text("{not json")
+        CASES["tags-alarm"] = px.start_proxy(root, "c-corrupt", BLOCK, rec.port, PROCS, data=dcorr)
+        ks = root / "c-ks" / "fleet" / "tags-kill-switch"
+        ks.parent.mkdir(parents=True)
+        ks.write_text("steward: tags off\n")
+        CASES["kill-switch"] = px.start_proxy(root, "c-ks", dict(BLOCK, kill_switch=str(ks)), rec.port, PROCS)
+    except px.CouldNotLook as e:
+        print(f"COULD-NOT-LOOK: {e}"); teardown(); sys.exit(3)
+    hs = {k: px.health(p.port) for k, p in CASES.items()}
+    st = {k: (h.get("tags") or {}).get("state") for k, h in hs.items()}
+    check("C setup: each scenario's /health reads as intended (on, config-error, module-error, unreadable with "
+          "store missing, off:sidecar-corrupt with a tags-sidecar alarm, off:kill-switch)",
+          st == {"healthy": "on", "config-error": "config-error", "module-error": "module-error",
+                 "unreadable": "unreadable", "tags-alarm": "off:sidecar-corrupt", "kill-switch": "off:kill-switch"}
+          and (hs["unreadable"]["tags"].get("store") == "missing")
+          and (hs["tags-alarm"].get("alarm") or {}).get("kind") == "tags-sidecar", (st, hs["tags-alarm"].get("alarm")))
+    got = {k: canary(p) for k, p in CASES.items()}
+    check("the healthy layer: canary exit 0, OK, no tags line", got["healthy"][0] == 0
+          and got["healthy"][1].startswith("ferry-canary: OK") and "tags off" not in got["healthy"][1], got["healthy"])
+    for k, want in (("config-error", "pin_budget_tokens"), ("module-error", "SCENARIO: the module cannot build its rules"),
+                    ("unreadable", "store missing"), ("tags-alarm", "tags-sidecar")):
+        check(f"{k}: canary exit 1, FAIL, the reason in the line (`{want}`)", 
+              got[k][0] == 1 and "ferry-canary: FAIL: tags" in got[k][1] and want in got[k][1], got[k])
+    check(f"kill switch: canary exit 0 and prints `tags off: kill switch ({ks})`",
+          got["kill-switch"][0] == 0 and f"tags off: kill switch ({ks})" in got["kill-switch"][1]
+          and "ferry-canary: OK" in got["kill-switch"][1], got["kill-switch"])
+    htree, hsha, hintro = px.history_tree(root, "hist-pre-canary", "TAGS_FAIL_STATES", "tools/ferry-canary",
+                                          dirs=("tools", "hooks"))
+    check(f"control C setup: pre-fix canary from history = {hsha[:7]} (parent of {hintro[:7] or '?'}, the commit "
+          f"`git log -S TAGS_FAIL_STATES -- tools/ferry-canary` names); it has no tags check",
+          htree is not None and "TAGS_FAIL_STATES" not in (htree / "tools" / "ferry-canary").read_text(encoding="utf-8"),
+          (hsha, hintro))
+    if htree is not None:
+        old = {k: canary(p, htree / "tools" / "ferry-canary") for k, p in CASES.items()}
+        check("CONTROL (must FAIL C): the pre-fix canary exits 0 on all four broken layers and prints no kill-switch "
+              "line", all(old[k][0] == 0 for k in ("config-error", "module-error", "unreadable", "tags-alarm"))
+              and "kill switch" not in old["kill-switch"][1], old)
+    for p in CASES.values():
+        p.stop()
 finally:
     teardown()
 
