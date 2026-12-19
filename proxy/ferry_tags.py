@@ -2938,7 +2938,12 @@ class Tags:
         Members behind the prefix: MAPPED IN after the ack, newest first until the budget
         is spent, as their RAW groups (§6.5, T17). The budget always exists: --budget
         clamped to, else equal to, the restore headroom recomputed now:
-        target - margin - frame - pinned - resident (the last wire's est)."""
+        trigger - margin - frame - pinned - resident (the last wire's est): the room
+        before the NEXT curation, not the room under target (review F5a: against target
+        it is ~0 all session long, curation lands the wire there). Safe because the plan
+        releases mapped-in groups first when it cannot reach target (§3.9; lossless,
+        they are archived). Groups this history does not carry (a previous Claude Code
+        conversation) are reported unplaced with their pointers, never skipped silently."""
         groups = st.get("groups") or {}
         if not groups:
             r["outcome"] = "refused:empty-set"
@@ -2956,7 +2961,8 @@ class Tags:
         pinned_est = self._pinned_est()
         mine = sum(int(g.get("chars") or 0) // 4 for g in groups.values() if g.get("mapped_in"))
         resident = max(0, int(ov.get("wire_est") or 0) - mine)
-        headroom = max(0, (self.target - self.margin - frame - pinned_est - resident) if self.target else 0)
+        room = self.trigger or self.target
+        headroom = max(0, (room - self.margin - frame - pinned_est - resident) if room else 0)
         note = None
         if want is None:
             budget = headroom
@@ -2965,19 +2971,21 @@ class Tags:
         else:
             budget = want
         pos = self._pos(d)
-        in_place, behind = 0, []
+        in_place, behind, unplaced, unplaced_ptrs = 0, [], 0, []
         for gid, g in groups.items():
             loc = self._locate(pos, g.get("keys"))
             g["hidden"] = False
             g["mapped_in"] = False
             if loc is None:
+                unplaced += 1                             # not in this history: its pointers, reported
+                unplaced_ptrs.extend(p for p in (g.get("pointers") or []) if p)
                 continue
             if loc[0] >= evicted:
                 in_place += 1
             else:
                 behind.append((loc[0], gid, g))
         behind.sort(reverse=True)                         # newest first
-        spent, mapped, rest, full = 0, 0, [], False
+        spent, mapped, rest, full, next_est, rest_est = 0, 0, [], False, None, 0
         for (_s, gid, g) in behind:
             est = int(g.get("chars") or 0) // 4
             if not full and spent + est <= budget:
@@ -2985,7 +2993,10 @@ class Tags:
                 spent += est
                 mapped += 1
             else:
+                if not full:
+                    next_est = est                        # the group that did not fit
                 full = True                               # newest first UNTIL the budget is spent: one block
+                rest_est += est
                 rest.extend(p for p in (g.get("pointers") or []) if p)
         st["state"] = "closed"
         st["last_re_thunk"] = d.ts
@@ -2993,7 +3004,13 @@ class Tags:
         landed = "+".join(x for x, n in (("in-place", in_place), ("after-ack", mapped)) if n) or "nothing"
         r.update(outcome="applied", groups=len(groups), in_place=in_place, mapped_in=mapped,
                  mapped_in_est=spent or None, remainder=len(behind) - mapped, remainder_pointers=rest[:FP_MAX],
-                 budget=budget, restore_headroom_est=headroom, landed=landed, note=note,
+                 remainder_est=rest_est or None, next_group_est=next_est,
+                 shortfall_est=(next_est - (budget - spent)) if next_est is not None else None,
+                 unplaced=unplaced or None, unplaced_pointers=unplaced_ptrs[:FP_MAX] or None,
+                 budget=budget, restore_headroom_est=headroom, headroom_against="trigger", landed=landed,
+                 note=(note or "") + ("; " if note and unplaced else "")
+                      + (f"{unplaced} group(s) not in this history (a previous conversation?): "
+                         "pointers only" if unplaced else "") or None,
                  applied_ts=d.ts, applied_at_ord=d.n,
                  transcript_note="wire-only; nothing is fetched into the transcript")
         return r
