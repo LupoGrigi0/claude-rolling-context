@@ -1,0 +1,372 @@
+#!/usr/bin/env python3
+"""Ferry tags, stage 3: YEET NOW, the --last selector, archive-first under a kill, queued set
+ops, a retroactive set mapped in under a budget (card T16 yeet half, T17, T18; design §6.1).
+
+  Y1  `yeet --ord A-B` = an anonymous set ka-thunked at once: status 0, the groups gone from
+      the wire (nothing inserted), each pointer resolving via bin/ferry-fetch to the pages
+      verbatim, the receipt naming the set and the groups (fp); `re-thunk <that set>` with
+      no turn between -> the upstream body is BYTE-IDENTICAL (sha256) to the pre-yeet body.
+  L1  `pin --last 1` pins the last closed group of the history the CLI saw -- the mind's
+      own turn: a group that ran ferry_tag.py is not counted; the receipt's fp names the
+      group's page key. On a history moved under the op (a /compact rewrite) the op FAILS
+      CLOSED (failed:history-changed, status 2, nothing pinned).
+      control: the stamp check planted out -> the op lands on the moved history
+  K1  archive-first under a kill (T16): SIGKILL between the archive append and the sidecar
+      write (FERRY_TEST_HOOKS=1 FERRY_TEST_CRASH_AFTER=archive), restart: the replayed yeet
+      writes NO duplicate archive line and every withheld page's pointer resolves to it.
+      control: hide-before-archive (planted) leaves a withheld group whose pointer does not
+      resolve to its pages after the same kill
+  Q1  a set op issued while a curation thread is alive (FERRY_TEST_SLOW_CURATION) is
+      `queued` (status 1, one receipt line + one tag row) and applied after the thread ends
+      (status 0, a second line + row); the other order (op first, then the curation that
+      sweeps the yeeted group) writes no duplicate archive line.
+      control: the busy check planted out -> applied while the curation is in flight
+  R1  a set added RETROACTIVELY over pages curation already archived (`add diagram --grep`)
+      finds their pointers in the prefix (no archive write at its ka-thunk); `re-thunk
+      diagram --budget 2k` maps in the NEWEST members after the ack within the budget,
+      chronological, tool pairs intact; the manifest reads mapped-in + archived.
+      control: the budget ignored (planted) maps past it
+
+A real proxy for every claim, a recording stub upstream (port 0), private temp dirs removed
+at exit unless a check failed. Hark, 2026-12-19.
+"""
+import hashlib
+import json
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tests"))
+import _tags_proxy as tp  # noqa: E402
+from _tags_s3 import (Mind, Checker, work, table_group, user, asst, honest, pairs_ok, find_run,  # noqa: E402
+                      contains, summary_of, payload)
+import ferry_tags as ft  # noqa: E402
+from pagekey import hash_messages  # noqa: E402
+
+check = Checker()
+root = Path(tempfile.mkdtemp(prefix="ferry-tags-yeet-"))
+PROCS = []
+TRIG, TARG = 200000, 60000
+FLAG = {"over": False}
+
+
+def toks(msgs):
+    h = honest(msgs)
+    return max(TRIG + 500, h) if FLAG["over"] else h
+
+
+rec = tp.Recorder(tokens_for_body=toks)
+KS = str(root / "fleet" / "tags-kill-switch")
+BLOCK = {"enabled": True, "kill_switch": KS, "capacity_margin_tokens": 1000, "set_op_max_per_window": 50}
+
+
+def keys_of(hist):
+    return ft.Tags.page_keys_of(hash_messages(hist))
+
+
+def yeet_group(i, nonce):
+    g = table_group(i, chars=200)
+    g[2]["content"][0]["content"] += f" {nonce}"
+    return g
+
+
+try:
+    # =====================================================================================
+    print("Y1 yeet --ord: archive-first, withheld, fetchable; re-thunk restores the body byte for byte")
+    # =====================================================================================
+    m = Mind(root, "y1", BLOCK, rec, PROCS, trigger=TRIG, target=TARG)
+    YG = [yeet_group(i, f"YEETNONCE{i}") for i in range(3)]
+    m.hist = work(5, "a")
+    a = len(m.hist) + 1
+    for g in YG:
+        m.hist += g
+    b = len(m.hist)
+    m.hist += work(5, "b") + [user("go on")]
+    m.send()
+    sha_before = rec.last["sha"]
+    w_before = rec.last["messages"]
+    oid, cli = m.queue("yeet", "--ord", f"{a}-{b}")
+    w = m.send()
+    st = m.status(oid)
+    r = st[1]
+    yset = r.get("set")
+    check("Y1: the op command exits 0 (queued); status exits 0 (applied); the receipt names an anonymous set "
+          "yeet-<id> and fingerprints the 3 groups (fp: page key, role, pages, chars)",
+          cli[0] == 0 and st[0] == 0 and str(yset).startswith("yeet-") and len(r.get("fp") or []) == 3, r)
+    check("Y1: the 12 yeeted pages are gone from the wire; nothing else changed and nothing was inserted",
+          w == m.hist[:a - 1] + m.hist[b:] and not any(contains(w, f"YEETNONCE{i}") for i in range(3)),
+          (len(w), len(m.hist)))
+    side = m.side()
+    grp = list(side["sets"][yset]["groups"].values())
+    check("Y1: archive-first: every yeeted page's pointer resolves via bin/ferry-fetch to the page verbatim",
+          len(grp) == 3 and all(m.fetch(p) == [pg] for g, yg in zip(grp, YG) for p, pg in zip(g["pointers"], yg)),
+          [g.get("pointers") for g in grp][:1])
+    check("Y1: each yeeted page is in the archive exactly once", all(m.archive_hits(f"YEETNONCE{i}") == 1 for i in range(3)))
+    oid2, _ = m.queue("re-thunk", yset)
+    m.send()
+    st2 = m.status(oid2)
+    check("Y1: `re-thunk <the yeet set>` applied, landed in-place; with no turn between, the upstream body is "
+          "BYTE-IDENTICAL to the pre-yeet body (sha256)",
+          st2[0] == 0 and st2[1].get("landed") == "in-place" and rec.last["sha"] == sha_before
+          and rec.last["messages"] == w_before, (st2[1].get("landed"), rec.last["sha"][:12], sha_before[:12]))
+    m.stop()
+
+    # =====================================================================================
+    print("L1 --last N: the mind's last turn, stamped with the view; a moved history fails closed")
+    # =====================================================================================
+    GUIDE = [user("read the pilots guide"),
+             {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_guide", "name": "Read",
+                                                "input": {"file_path": "/srv/PILOTS-GUIDE.md"}}]},
+             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_guide",
+                                           "content": "GUIDE-NONCE the pilots guide " + "g" * 400}]},
+             asst("read the guide")]
+    TAGRUN = [user("pin that turn"),
+              {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_ft", "name": "Bash",
+                                                 "input": {"command": "python3 proxy/ferry_tag.py pin --last 1"}}]},
+              {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_ft",
+                                            "content": "queued op-x: applies at your next full-history request"}]},
+              asst("queued")]
+
+    def l1_run(name, tree=REPO):
+        m = Mind(root, name, BLOCK, rec, PROCS, tree=tree, trigger=TRIG, target=TARG)
+        m.hist = work(4, "c") + GUIDE + TAGRUN + [user("carry on")]
+        m.send()
+        oid, cli = m.queue("pin", "--last", "1")
+        m.send()
+        good = m.status(oid)
+        guide_key = keys_of(m.hist)[8]
+        # the moved history: queue against this view, then the client /compacts (messages[0] rewritten)
+        oid_m, _ = m.queue("pin", "--last", "2")
+        m.hist = [user("This session is being continued from a previous conversation (compacted).")] + m.hist[1:]
+        m.send()
+        moved = m.status(oid_m)
+        pins = m.side().get("pins") or {}
+        m.stop()
+        return {"cli": cli, "good": good, "guide_key": guide_key, "moved": moved, "pins": pins}
+
+    o = l1_run("l1")
+    check("L1: `pin --last 1` applied (status 0); its fp names exactly ONE group, the guide read (the group that "
+          "ran ferry_tag.py is not counted)",
+          o["cli"][0] == 0 and o["good"][0] == 0 and [f.get("key") for f in o["good"][1].get("fp") or []] == [o["guide_key"]]
+          and o["good"][1]["fp"][0].get("pages") == 4, o["good"][1].get("fp"))
+    check("L1: on a history moved under the op (messages[0] rewritten by a /compact) the op FAILS CLOSED: "
+          "failed:history-changed, status 2, nothing new pinned",
+          o["moved"][0] == 2 and str(o["moved"][1].get("outcome", "")).startswith("failed:history-changed")
+          and len(o["pins"]) == 1, (o["moved"], len(o["pins"])))
+    tree, prob = tp.plant_tree(root, "plant-last", {"proxy/ferry_tags.py": [(
+        "            return Tags._last_changed(d, op)", "            return None  # PLANTED: no stamp check")]})
+    oc = l1_run("l1-plant", tree)
+    check("CONTROL (must FAIL L1): with the stamp check planted out the op lands on the MOVED history (status 0)",
+          not prob and oc["moved"][0] == 0 and len(oc["pins"]) > 1, (prob, oc["moved"][0]))
+
+    # =====================================================================================
+    print("K1 archive-first under a kill between the archive append and the sidecar write")
+    # =====================================================================================
+    def k1_run(name, tree=REPO):
+        m = Mind(root, name, BLOCK, rec, PROCS, tree=tree, trigger=TRIG, target=TARG)
+        KG = [yeet_group(i, f"KILLNONCE{i}") for i in range(2)]
+        m.hist = work(4, "k")
+        a = len(m.hist) + 1
+        for g in KG:
+            m.hist += g
+        b = len(m.hist)
+        m.hist += work(3, "k2") + [user("go")]
+        m.send()
+        oid, _ = m.queue("yeet", "--ord", f"{a}-{b}")
+        m.restart(env={"FERRY_TEST_HOOKS": "1", "FERRY_TEST_CRASH_AFTER": "archive"})
+        died = False
+        try:
+            m.send()
+        except Exception:
+            died = True
+        died = died and tp.wait_until(lambda: m.px.proc.poll() is not None, timeout=10)
+        lines_at_kill = (sum(m.archive_hits(f"KILLNONCE{i}") for i in range(2)), len(m.archive_lines()))
+        m.restart()
+        w = m.send()
+        st = m.status(oid)
+        side = m.side()
+        # every withheld group of every set: its pointers resolve to its own pages
+        hist = m.hist
+        keys = keys_of(hist)
+        pos = {k: i for i, k in enumerate(keys)}
+        bad, withheld = [], 0
+        for sname, sv in (side.get("sets") or {}).items():
+            for gid, g in sv["groups"].items():
+                if not g.get("hidden"):
+                    continue
+                s0 = pos.get(gid)
+                withheld += 1
+                if s0 is None:
+                    bad.append(gid)
+                    continue
+                pages = hist[s0:s0 + len(g["keys"])]
+                got = [m.fetch(p) for p in (g.get("pointers") or [])]
+                if got != [[pg] for pg in pages]:
+                    bad.append(gid)
+        out = {"died": died, "lines_at_kill": lines_at_kill, "status": st, "wire": w, "a": a, "b": b,
+               "lines_after": (sum(m.archive_hits(f"KILLNONCE{i}") for i in range(2)), len(m.archive_lines())),
+               "bad": bad,
+               "withheld": withheld, "hist": list(hist), "reconcile": m.reconcile()}
+        m.stop()
+        return out
+
+    o = k1_run("k1")
+    check("K1 setup: the proxy died at the kill point (after the archive append, before the sidecar write); the "
+          "8 pages (2 nonce'd tool results) were already in the archive",
+          o["died"] and o["lines_at_kill"] == (2, 8), (o["died"], o["lines_at_kill"]))
+    check("K1: after the restart the replayed yeet applied (status 0) and wrote NO duplicate archive line "
+          "(the trailing-batch digest healed the replay)", o["status"][0] == 0 and o["lines_after"] == (2, 8),
+          (o["status"][0], o["lines_after"]))
+    check("K1: zero withheld pages lack a pointer: every withheld group's pointers resolve to its own pages",
+          o["withheld"] == 2 and not o["bad"], (o["withheld"], o["bad"]))
+    check("K1: the 8 pages are off the wire", o["wire"] == o["hist"][:o["a"] - 1] + o["hist"][o["b"]:])
+    check("K1: tools/reconcile-archive.py is clean (exit 0)", o["reconcile"][0] == 0, o["reconcile"])
+    tree, prob = tp.plant_tree(root, "plant-hidefirst", {"proxy/ferry_tags.py": [(
+        "        try:\n            batch = self._archive_groups(d, todo)",
+        "        for (_s0, _e0, _g0) in todo:  # PLANTED: hide before archive\n"
+        "            _g0[\"hidden\"] = True\n"
+        "            _g0[\"pointers\"] = [\"archive_19700101.jsonl#L1\"] * len(_g0[\"keys\"])\n"
+        "        self._dirty = True\n        self.persist(force=True)\n"
+        "        try:\n            batch = self._archive_groups(d, todo)")]})
+    oc = k1_run("k1-plant", tree)
+    check("CONTROL (must FAIL K1): hide-before-archive leaves withheld pages whose pointers do NOT resolve to them "
+          "after the same kill", not prob and oc["bad"], (prob, oc["bad"], oc["withheld"]))
+
+    # =====================================================================================
+    print("Q1 a set op during a live curation is queued, then applied after it; the other order dedupes")
+    # =====================================================================================
+    SLOW = {"FERRY_TEST_HOOKS": "1", "FERRY_TEST_SLOW_CURATION": "5"}
+
+    def q1_run(name, tree=REPO):
+        m = Mind(root, name, BLOCK, rec, PROCS, tree=tree, trigger=TRIG, target=TARG, env=SLOW)
+        QG = yeet_group(1, "QUEUENONCE")
+        m.hist = work(150, "q") + QG + work(3, "q2") + [user("go")]
+        m.send()
+        FLAG["over"] = True
+        m.send()                                         # trips curation: the thread sleeps 5 s first
+        FLAG["over"] = False
+        oid, _ = m.queue("yeet", "--grep", "QUEUENONCE")
+        t0 = time.time()
+        m.send()                                         # the curation thread is alive
+        during = m.status(oid)
+        alive = time.time() - t0 < 4
+        done = tp.wait_until(lambda: m.curations() >= 1, timeout=30)
+        m.hist += [asst("r"), user("after the curation")]
+        m.send()
+        after = m.status(oid)
+        lines = [r_.get("outcome") for r_ in m.receipts(oid)]
+        rows = [r_["note"] for r_ in m.tag_rows("yeet") if f"op_id={oid}" in r_["note"]]
+        out = {"during": during, "alive": alive, "done": done, "after": after, "lines": lines, "rows": rows}
+        # the other order: the op first, then (same request) the curation that sweeps its group
+        m.hist += [asst("r"), user("next")] + yeet_group(2, "SWEEPNONCE") + work(150, "q3") + [user("go2")]
+        m.send()
+        oid2, _ = m.queue("yeet", "--grep", "SWEEPNONCE")
+        FLAG["over"] = True
+        m.send()                                         # consume applies the yeet, then curation starts
+        FLAG["over"] = False
+        out["swept_done"] = tp.wait_until(lambda: m.curations() >= 2, timeout=30)
+        m.hist += [asst("r"), user("landed")]
+        w = m.send()
+        out["other"] = m.status(oid2)
+        out["sweep_lines"] = m.archive_hits("SWEEPNONCE")
+        out["sweep_in_prefix"] = "table read 2" in summary_of(w)
+        m.stop()
+        return out
+
+    o = q1_run("q1")
+    check("Q1 setup: the request ran while the curation thread was alive; the curation then finished",
+          o["alive"] and o["done"], (o["alive"], o["done"]))
+    check("Q1: during the curation the yeet is QUEUED (status 1) with one receipt line `queued`",
+          o["during"][0] == 1 and o["lines"][:1] == ["queued"], (o["during"], o["lines"]))
+    check("Q1: after the thread ended it applied (status 0): two receipt lines (queued, applied) and two tag rows",
+          o["after"][0] == 0 and o["lines"] == ["queued", "applied"] and len(o["rows"]) == 2, (o["lines"], o["rows"]))
+    check("Q1 (the other order): a yeet applied just before a curation that sweeps its group -> the group is in the "
+          "archive ONCE (curation reused the yeet's pointers) and its slug is in the prefix",
+          o["other"][0] == 0 and o["swept_done"] and o["sweep_lines"] == 1 and o["sweep_in_prefix"],
+          (o["other"][0], o["sweep_lines"], o["sweep_in_prefix"]))
+    tree, prob = tp.plant_tree(root, "plant-busy", {"proxy/ferry_tags.py": [(
+        "        if verb in SET_MOVE_VERBS and self._busy():",
+        "        if False:  # PLANTED: no curation check")]})
+    oc = q1_run("q1-plant", tree)
+    check("CONTROL (must FAIL Q1): with the busy check planted out the yeet applies while the curation is in flight",
+          not prob and oc["alive"] and oc["during"][0] == 0, (prob, oc["during"][0], oc["alive"]))
+
+    # =====================================================================================
+    print("R1 a retroactive set over archived pages, mapped in newest first under a budget")
+    # =====================================================================================
+    DIAG = [table_group(1000 + i, chars=200) for i in range(40)]
+    for i, g in enumerate(DIAG):
+        g[0]["content"] = f"DIAGRAM-{i} " + g[0]["content"]
+
+    def r1_run(name, tree=REPO):
+        m = Mind(root, name, BLOCK, rec, PROCS, tree=tree, trigger=TRIG, target=TARG)
+        m.hist = work(2, "d0")
+        for g in DIAG:
+            m.hist += g
+        m.hist += work(220, "d1") + [user("go")]
+        m.send()
+        FLAG["over"] = True
+        m.send()
+        FLAG["over"] = False
+        cur = tp.wait_until(lambda: m.curations() >= 1, timeout=30)
+        m.hist += [asst("r"), user("landed")]
+        w0 = m.send()
+        lines_before = len(m.archive_lines())
+        oid_a, _ = m.queue("add", "diagram", "--grep", "DIAGRAM-")
+        m.send()
+        m.send()                                        # the pointers of the swept members are read from the prefix
+        oid_k, _ = m.queue("ka-thunk", "diagram")
+        m.send()
+        k = m.status(oid_k)
+        lines_after_k = len(m.archive_lines())
+        oid_y, _ = m.queue("yeet", "--last", "40")      # room under target for the restore
+        m.send()
+        oid_r, _ = m.queue("re-thunk", "diagram", "--budget", "2k")
+        w = m.send()
+        r = m.status(oid_r)
+        side = m.side()["sets"]["diagram"]
+        out = {"cur": cur, "behind": not contains(w0[2:], "DIAGRAM-"), "add": m.status(oid_a), "k": k,
+               "lines": (lines_before, lines_after_k), "r": r, "w": w, "side": side, "y": m.status(oid_y)}
+        m.stop()
+        return out
+
+    def r1_claim(o):
+        r = o["r"][1]
+        n = r.get("mapped_in") or 0
+        newest = [pg for g in DIAG[40 - n:] for pg in g]
+        return (o["r"][0] == 0 and n >= 1 and (r.get("mapped_in_est") or 0) <= r.get("budget", -1) <= 2000
+                and find_run(o["w"], newest) == 2 and not contains(o["w"][2:], f"DIAGRAM-{39 - n} ")
+                and pairs_ok(o["w"]))
+
+    o = r1_run("r1")
+    check("R1 setup: curation swept the 40 diagram groups into the prefix before the set existed",
+          o["cur"] and o["behind"], (o["cur"], o["behind"]))
+    check("R1: `add diagram --grep DIAGRAM-` applied over 40 groups behind the prefix; its ka-thunk applied and "
+          "wrote NOTHING to the archive (the pointers came from the prefix's slugs)",
+          o["add"][0] == 0 and o["add"][1].get("groups") == 40 and o["k"][0] == 0 and o["lines"][0] == o["lines"][1],
+          (o["add"][1].get("groups"), o["k"][0], o["lines"]))
+    rr = o["r"][1]
+    n = rr.get("mapped_in") or 0
+    check(f"R1: `re-thunk diagram --budget 2k` mapped in the NEWEST {n} members right after the ack, verbatim, "
+          f"chronological, est {rr.get('mapped_in_est')} <= {rr.get('budget')} <= 2,000, tool pairs intact",
+          r1_claim(o), rr)
+    cnt = {v: list(o["side"]["members"].values()).count(v) for v in set(o["side"]["members"].values())}
+    check(f"R1: the manifest reads per member: {n * 4} mapped-in, {(40 - n) * 4} archived", cnt == {
+        "mapped-in": n * 4, "archived": (40 - n) * 4}, cnt)
+    tree, prob = tp.plant_tree(root, "plant-budget", {"proxy/ferry_tags.py": [(
+        "            if not full and spent + est <= budget:", "            if True:  # PLANTED: no budget")]})
+    oc = r1_run("r1-plant", tree)
+    check("CONTROL (must FAIL R1): the budget ignored maps every member in (past 2k)",
+          not prob and not r1_claim(oc) and (oc["r"][1].get("mapped_in") or 0) == 40, (prob, oc["r"][1].get("mapped_in")))
+finally:
+    tp.stop_all(PROCS)
+    if check.failed:
+        print(f"(kept {root} for inspection: {check.failed} failed)")
+    else:
+        shutil.rmtree(root, ignore_errors=True)
+
+print(f"\n{check.passed} passed, {check.failed} failed")
+sys.exit(1 if check.failed else 0)
