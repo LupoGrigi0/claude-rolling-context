@@ -345,10 +345,15 @@ try:
             code, body, got, po = size_run("f13-overlay-size-old", otree)
         except px.CouldNotLook as e:
             print(f"COULD-NOT-LOOK: {e}"); teardown(); sys.exit(3)
+        # Since stage 4's T11(a) an OVERLAID body whose curated retry is dropped is retried ONCE with the
+        # raw body, so the plant no longer ends in the client's 400; the claim still fails: the curated
+        # retry (smaller than raw, larger than wire) is never sent -- the only retry is the RAW body.
+        retry_cc = count(got[1]["messages"]) if len(got) > 1 else None
         check("overlay size CONTROL (must fail the claim): with msg_chars reassigned to the wire, the same retry "
-              "(smaller than raw, larger than wire) is DROPPED as 'nothing evicted': the stub records only the "
-              "first request and the client gets the 400",
-              code == 400 and len(got) == 1, (code, [g["n"] for g in got], body[:120]))
+              "(smaller than raw, larger than wire) is DROPPED as 'nothing evicted': the curated retry is never "
+              "sent (the client gets the 400, or T11(a)'s one retry is the RAW body, not the curated one)",
+              (code == 400 and len(got) == 1) or (len(got) == 2 and retry_cc == raw_c),
+              (code, [g["n"] for g in got], body[:120]))
         po.stop()
 
     # ---- CONTROL: plant A + no refusal -----------------------------------------------------------

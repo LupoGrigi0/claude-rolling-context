@@ -22,12 +22,14 @@ Nothing here reads anything outside its temp root and the repo.
 """
 import csv
 import hashlib
+import io
 import json
 import os
 import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import urllib.request
@@ -48,7 +50,7 @@ class CouldNotLook(Exception):
 class Recorder:
     """The stub upstream. `got` is the list of bodies received, oldest first."""
 
-    def __init__(self, tokens_for=lambda n_msgs: 1000, tokens_for_body=None):
+    def __init__(self, tokens_for=lambda n_msgs: 1000, tokens_for_body=None, events_for=None):
         self.got = []            # {path, n, sha, messages}
         self.tokens_for = tokens_for
         # Optional: input_tokens computed from the received messages themselves (a suite
@@ -57,6 +59,9 @@ class Recorder:
         # Optional per-request answers for /v1/messages POSTs (count_tokens untouched):
         # each queued (status, body_bytes) is popped by the next such POST; empty -> 200 SSE.
         self.statuses = []
+        # Optional: the SSE events for a /v1/messages POST, computed from the parsed body
+        # (stage 4: an OpenRouter-shaped usage, a longest-common-prefix cache model).
+        self.events_for = events_for
         rec = self
 
         class Stub(BaseHTTPRequestHandler):
@@ -68,9 +73,11 @@ class Recorder:
             def do_POST(self):
                 n = int(self.headers.get("Content-Length", 0))
                 raw = self.rfile.read(n)
-                msgs = json.loads(raw).get("messages", [])
+                parsed = json.loads(raw)
+                msgs = parsed.get("messages", [])
                 rec.got.append({"path": self.path, "n": len(msgs),
-                                "sha": hashlib.sha256(raw).hexdigest(), "messages": msgs})
+                                "sha": hashlib.sha256(raw).hexdigest(), "messages": msgs,
+                                "payload": parsed, "raw": raw})
                 if "count_tokens" not in self.path and rec.statuses:
                     st, body = rec.statuses.pop(0)
                     self.send_response(st)
@@ -82,6 +89,10 @@ class Recorder:
                 if "count_tokens" in self.path:
                     body = json.dumps({"input_tokens": 4242, "stub": "probe-reply-verbatim"}).encode()
                     ctype = "application/json"
+                elif rec.events_for is not None:
+                    ev = rec.events_for(parsed, self.path)
+                    body = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in ev).encode()
+                    ctype = "text/event-stream"
                 else:
                     toks = (rec.tokens_for_body(msgs) if rec.tokens_for_body is not None
                             else rec.tokens_for(len(msgs)))
@@ -144,6 +155,37 @@ def plant_tree(root, name, edits=None):
         if out != src:
             f.write_text(out, encoding="utf-8")
     return tree, problems
+
+
+def history_tree(root, name, needle, rel):
+    """A "before the fix" tree taken from HISTORY, never from a branch name (a branch moves:
+    taking origin/master as "before" broke master twice): the parent of the commit that
+    introduced `needle` into `rel`, found with `git log -S`; while HEAD itself does not carry
+    the needle (the change is not committed yet) HEAD IS the before-tree. The TREE_DIRS of that
+    commit are extracted under root/name. -> (tree, sha) or (None, why)."""
+    def git(*a, **kw):
+        return subprocess.run(["git", "-C", str(REPO), *a], capture_output=True, **kw)
+    r = git("show", f"HEAD:{rel}", text=True)
+    if r.returncode != 0:
+        return None, f"git show failed: {r.stderr.strip()[:200]}"
+    if needle not in r.stdout:
+        sha = git("rev-parse", "HEAD", text=True).stdout.strip()
+    else:
+        lg = git("log", "-S", needle, "--format=%H", "--reverse", "--", rel, text=True)
+        intro = (lg.stdout.split() or [None])[0]
+        if not intro:
+            return None, "git log -S found no introducing commit"
+        sha = git("rev-parse", f"{intro}^", text=True).stdout.strip()
+    ar = git("archive", "--format=tar", sha, *TREE_DIRS)
+    if ar.returncode != 0:
+        return None, f"git archive failed: {ar.stderr.decode()[:200]}"
+    tree = Path(root) / name
+    tree.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(fileobj=io.BytesIO(ar.stdout)) as tf:
+        tf.extractall(tree, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+    if needle in (tree / rel).read_text(encoding="utf-8"):
+        return None, f"the history tree {sha[:10]} already carries the change"
+    return tree, sha
 
 
 class Proxy:
