@@ -43,11 +43,17 @@ keepalive.last). The working set is tagged with `ferry_tag.py add for:heartbeat 
   T8(b) three byte-identical keepalives: three minimal requests (occurrence-counted ledger).
   Kill switch mid-stretch: the next request is FULL; after it lifts the loop does not re-enter
         minimal (`gap`).
-  T39   heartbeat cache math on a fake longest-common-prefix cache (the max LCP against every
-        earlier body: Hark's model of a prefix cache, NOT the API's): four policies (carry /
-        remove / minimal / both), billed tokens reported; consecutive minimal requests read
-        their whole body from the cache. CONTROL: an early marker (a per-request nonce in the
-        system text) collapses cache_read to the prefix before it, or the run is NO VERDICT.
+  T39   heartbeat cache math on a fake longest-common-prefix cache WITH A TTL (Hark's model of a
+        prefix cache, NOT the API's; review M5): four policies (carry / remove / minimal / both),
+        each run once on the proxy, the stub's received bodies priced at TTL 5 min and 1 h as
+        uncached + 1.25 x cache_creation + 0.1 x cache_read (the weights are printed); the CSV
+        goes to tests/out/heartbeat_cache_math.csv; the costed table must print. The model's
+        main-chain expiry: under (iii) an idle stretch (80 min of heartbeats) longer than the TTL
+        makes the next main turn pay creation on all but the frame; under (i) the full-history
+        heartbeats keep it live. Consecutive minimal events read their whole body (1 h). Which
+        policy wins on the real API is NOT claimed: "real-API run required (Forge)". CONTROL: an
+        early marker (a per-request nonce in the system text) collapses cache_read to the prefix
+        before it, or the run is NO VERDICT.
 
 Ports: the stubs on 0, proxies on free ports. Private temp root, removed at exit unless a check
 failed. Prints "N passed, M failed". Hark, 2026-12-19.
@@ -721,105 +727,155 @@ try:
               "readings: the main series differs", c_rows != without_rows, (c_rows, without_rows))
 
     # =========================================================================================
-    print("T39: heartbeat cache math on the fake longest-common-prefix cache")
+    print("T39: heartbeat cache math on a fake longest-common-prefix cache with a TTL (Hark's model, NOT the API)")
     # =========================================================================================
-    def lcp_events(cache, marker):
-        def events_for(parsed, path):
-            sysblk = parsed.get("system")
-            s = json.dumps(parsed.get("tools")) + json.dumps(sysblk) + json.dumps(parsed.get("messages"))
-            best = 0
-            for p in cache:
-                best = max(best, len(os.path.commonprefix([s, p])))
-            cache.append(s)
-            total, read = len(s) // 4, best // 4
-            return [{"type": "message_start", "message": {"id": "m", "type": "message", "role": "assistant", "model": "m",
-                     "content": [], "usage": {"input_tokens": total - read, "cache_read_input_tokens": read,
-                                              "cache_creation_input_tokens": 0, "output_tokens": 1}}},
-                    {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 2}},
-                    {"type": "message_stop"}]
-        return events_for
+    # The proxy runs each policy once against the stub; the stub's RECEIVED bodies (tools + system +
+    # messages, as JSON) are then priced on the model, for each TTL:
+    #   a request reads the longest prefix it shares with a LIVE entry (one used within TTL of now;
+    #   a read refreshes that entry), and the rest of its body is WRITTEN (cache_creation); nothing
+    #   is billed uncached (Claude Code's breakpoint sits on the last message). Cost per request =
+    #   uncached + 1.25 x cache_creation + 0.1 x cache_read (tokens = chars/4).
+    # Timeline per cycle: a main turn; an idle stretch of N_HB heartbeats DT apart (each the event
+    # and one in-loop stat 5 s later); the next main turn DT after the last heartbeat.
+    W_UNCACHED, W_CREATE, W_READ = 1.0, 1.25, 0.1
+    TTLS = (("5min", 300.0), ("1h", 3600.0))
+    DT, N_HB, N_CYCLES = 1200.0, 3, 3               # 20 min apart: the idle stretch is 80 min (> 1 h)
 
-    def cache_run(policy, rules, n_hb=3, early_marker=False):
-        cache = []
-        r4 = tp.Recorder(events_for=lcp_events(cache, early_marker))
-        hb = dict(HB, prompt=KA)
+    def lcp(x, y):
+        lo, hi = 0, min(len(x), len(y))
+        while lo < hi:                               # binary search on C-speed slice compares
+            mid = (lo + hi + 1) // 2
+            if x[:mid] == y[:mid]:
+                lo = mid
+            else:
+                hi = mid - 1
+        return lo
+
+    def body_str(g):
+        p = g["payload"]
+        return json.dumps(p.get("tools")) + json.dumps(p.get("system")) + json.dumps(p.get("messages"))
+
+    def cache_run(policy, rules, early_marker=False):
+        r4 = tp.Recorder(tokens_for_body=honest)
         mm = Mind(root, f"t39-{policy}{'-marker' if early_marker else ''}", block(rules=rules), r4, PROCS)
-        nonce = [0]
+        clock, series, nonce = [0.0], [], [0]
 
-        def go(kind):
+        def go(kind, dt):
+            clock[0] += dt
             nonce[0] += 1
             pl = fx.payload(mm.hist)
             if early_marker:
                 pl["system"] = [{"type": "text", "text": f"nonce-{nonce[0]} sys"}]
-            send(mm, "sess-t39", pl=pl)
-            r = req_rows(mm)[-1]
-            cr = next((x.split("=", 1)[1] for x in tp.marks(r) if x.startswith("cache_read=")), "")
-            ctx = int(r.get("context_tokens") or 0)
-            series.append({"policy": policy, "kind": kind, "stream": r.get("stream"), "tokens": ctx,
-                           "cache_read": int(cr or 0), "uncached": ctx - int(cr or 0),
-                           "body_n": r4.last["n"]})
-        series = []
+            _pl, got, _ = send(mm, "sess-t39", pl=pl)
+            series.append({"t": clock[0], "kind": kind, "stream": req_rows(mm)[-1].get("stream"),
+                           "body": body_str(got[-1]), "body_n": got[-1]["n"]})
+
         mm.hist = work(30, "slab", 900) + GUIDE + work(2, "s2", 300) + [u("tag please")]
-        go("setup")
+        go("setup", 0)
         mm.queue("add", "for:heartbeat", "--grep", "PILOTS-GUIDE")
         mm.hist += [a("queued"), u("carry on")]
-        go("setup")
+        go("setup", 5)
         mm.hist += [a("ok")]
-        for k in range(n_hb):
-            mm.hist += [u(KA)]
-            go("hb-event")
-            mm.hist += [use(f"toolu_t39_{k}"), result(f"toolu_t39_{k}")]
-            go("hb-step")
-            mm.hist += [a("Keepalive is fresh; nothing to do."), u(f"t39 work {k}")]
-            go("main")
-            mm.hist += [a(f"did t39 work {k}")]
+        for c in range(N_CYCLES):
+            mm.hist += [u(f"t39 work {c} " + "dolor " * 30)]
+            go("main", DT)
+            mm.hist += [a(f"did t39 work {c}")]
+            for k in range(N_HB):
+                mm.hist += [u(KA)]
+                go("hb-event", DT)
+                tid = f"toolu_t39_{c}_{k}"
+                mm.hist += [use(tid), result(tid)]
+                go("hb-step", 5)
+                mm.hist += [a("Keepalive is fresh; nothing to do.")]
+        mm.hist += [u("t39 last work")]
+        go("main", DT)
         mm.stop()
         r4.server.shutdown()
-        return series, hb
+        return series
+
+    def price(series, ttl):
+        entries, out = [], []                        # entries: [body, last_used]
+        for q in series:
+            entries = [e for e in entries if q["t"] - e[1] <= ttl]
+            best, hit = 0, None
+            for e in entries:
+                n = lcp(q["body"], e[0])
+                if n > best:
+                    best, hit = n, e
+            if hit is not None:
+                hit[1] = q["t"]
+            entries.append([q["body"], q["t"]])
+            read, create = best // 4, (len(q["body"]) - best) // 4
+            out.append(dict({k: v for k, v in q.items() if k != "body"}, tokens=len(q["body"]) // 4, cache_read=read,
+                            cache_creation=create, uncached=0,
+                            cost=W_UNCACHED * 0 + W_CREATE * create + W_READ * read))
+        return out
 
     hbr = dict(HB, prompt=KA)
     policies = {"i-carry": [], "ii-remove": [KEEP], "iii-minimal": [hbr], "iv-both": [KEEP, hbr]}
-    figs = {}
-    csv_lines = ["policy,kind,stream,tokens,cache_read,uncached,body_n"]
-    for pol, rules in policies.items():
-        series, _ = cache_run(pol, rules)
-        figs[pol] = series
-        for s in series:
-            csv_lines.append(",".join(str(s[k]) for k in ("policy", "kind", "stream", "tokens", "cache_read",
-                                                            "uncached", "body_n")))
-    (root / "heartbeat_cache_math.csv").write_text("\n".join(csv_lines) + "\n")
-    for pol, series in figs.items():
-        work_s = [s for s in series if s["kind"] != "setup"]
-        print(f"  T39 {pol:12s} uncached={sum(s['uncached'] for s in work_s):7d} "
-              f"cache_read={sum(s['cache_read'] for s in work_s):8d} "
-              f"main_uncached={sum(s['uncached'] for s in work_s if s['kind'] == 'main'):7d} "
-              f"hb_uncached={sum(s['uncached'] for s in work_s if s['kind'] != 'main'):7d}")
-    mins = [s for s in figs["iii-minimal"] if s["kind"] == "hb-event"]
-    print("  T39 cache_read on consecutive minimal event requests (iii): "
-          + ", ".join(f"{s['cache_read']}/{s['tokens']}" for s in mins))
-    check("T39: in (iii) every heartbeat event request is minimal (3 messages: GUIDE + the event, stream "
-          "main:minimal:heartbeat)",
-          all(s["body_n"] == 3 and s["stream"] == "main:minimal:heartbeat" for s in mins) and len(mins) == 3, mins)
-    check("T39: consecutive minimal requests read their WHOLE body from the cache (heartbeats 2 and 3: "
-          "cache_read >= 99% of the body, the identical previous minimal body)",
-          all(s["cache_read"] >= 0.99 * s["tokens"] for s in mins[1:]), mins)
-    check("T39: the first minimal request reads at least the frame (system + tools are byte-identical to the "
-          "main request's)", mins[0]["cache_read"] * 4 >= len(json.dumps(fx.TOOLS_MAIN)), mins[0])
-    cheaper = min(("ii-remove", "iv-both"), key=lambda p: sum(s["uncached"] for s in figs[p] if s["kind"] != "setup"))
-    print(f"  T39 measured cheaper of (ii) and (iv) on this fixture: {cheaper} (a CHANGES line, not a default flip)")
-    check("T39: the four policies were all measured (a series per policy, 9 heartbeat/main requests each)",
-          all(len([s for s in figs[p] if s["kind"] != "setup"]) == 9 for p in policies), {p: len(v) for p, v in figs.items()})
-    # CONTROL: the early marker must collapse cache_read on those same requests
-    mseries, _ = cache_run("iii-minimal", [hbr], early_marker=True)
-    mm_ = [s for s in mseries if s["kind"] == "hb-event"]
+    runs = {pol: cache_run(pol, rules) for pol, rules in policies.items()}
+    priced = {(pol, tn): price(series, ttl) for pol, series in runs.items() for (tn, ttl) in TTLS}
+    out_dir = REPO / "tests" / "out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = out_dir / "heartbeat_cache_math.csv"
+    cols = ("policy", "ttl", "t", "kind", "stream", "body_n", "tokens", "uncached", "cache_creation", "cache_read", "cost")
+    lines = [",".join(cols)]
+    for (pol, tn), rows in priced.items():
+        for r in rows:
+            lines.append(",".join(str(v) for v in [pol, tn] + [r[c] for c in cols[2:]]))
+    csv_path.write_text("\n".join(lines) + "\n")
+    table = [f"  T39 cost = {W_UNCACHED:g} x uncached + {W_CREATE:g} x cache_creation + {W_READ:g} x cache_read "
+             f"(tokens = chars/4; setup requests excluded; {N_CYCLES} cycles of a main turn + {N_HB} heartbeats "
+             f"{DT / 60:.0f} min apart)",
+             f"  {'policy':12s} {'ttl':>5s} {'uncached':>9s} {'creation':>9s} {'read':>9s} {'cost':>11s} "
+             f"{'main cost':>11s} {'hb cost':>11s}"]
+    for (pol, tn), rows in priced.items():
+        w = [r for r in rows if r["kind"] != "setup"]
+        table.append(f"  {pol:12s} {tn:>5s} {sum(r['uncached'] for r in w):9d} {sum(r['cache_creation'] for r in w):9d} "
+                     f"{sum(r['cache_read'] for r in w):9d} {sum(r['cost'] for r in w):11.1f} "
+                     f"{sum(r['cost'] for r in w if r['kind'] == 'main'):11.1f} "
+                     f"{sum(r['cost'] for r in w if r['kind'] != 'main'):11.1f}")
+    table.append("  T39 which policy is cheaper on the real API: real-API run required (Forge)")
+    print("\n".join(table))
+    check("T39: the costed comparison PRINTED: the weights line, a row per policy x TTL (8) with a cost, and the "
+          "real-API line", len(table) == 2 + 8 + 1 and "1.25 x cache_creation" in table[0]
+          and all(any(ln.split()[:2] == [p, tn] for ln in table) for p in policies for (tn, _t) in TTLS)
+          and table[-1].endswith("real-API run required (Forge)"), table)
+    check(f"T39: the CSV is written where the card says ({csv_path.relative_to(REPO)}): {len(lines) - 1} rows, "
+          f"every policy x TTL", csv_path.exists() and len(lines) - 1 == sum(len(v) for v in priced.values())
+          and all(f"{p},{tn}," in csv_path.read_text() for p in policies for (tn, _t) in TTLS), len(lines))
+    mins = [r for r in priced[("iii-minimal", "1h")] if r["kind"] == "hb-event"]
+    check("T39: in (iii) every heartbeat event is minimal (3 messages: GUIDE + the event, stream "
+          "main:minimal:heartbeat)", len(mins) == N_CYCLES * N_HB
+          and all(r["body_n"] == 3 and r["stream"] == "main:minimal:heartbeat" for r in mins), mins[:2])
+    later = [r for i, r in enumerate(mins) if i % N_HB]
+    check("T39 (TTL 1 h): consecutive minimal events in a stretch (20 min apart) read their WHOLE body from the "
+          "cache (>= 99%)", later and all(r["cache_read"] >= 0.99 * r["tokens"] for r in later),
+          [(r["cache_read"], r["tokens"]) for r in later])
+    frame_tok = len(json.dumps(fx.TOOLS_MAIN) + json.dumps([{"type": "text", "text": "sys"}])) // 4
+    m3 = [r for r in priced[("iii-minimal", "1h")] if r["kind"] == "main"][1:]
+    m1 = [r for r in priced[("i-carry", "1h")] if r["kind"] == "main"][1:]
+    print("  T39 main-chain expiry (TTL 1 h, idle stretch 80 min): main turns' cache_read/tokens, (iii) "
+          + ", ".join(f"{r['cache_read']}/{r['tokens']}" for r in m3) + "; (i) "
+          + ", ".join(f"{r['cache_read']}/{r['tokens']}" for r in m1))
+    check("T39 (main-chain expiry, the model's TTL): under (iii) an idle stretch longer than the TTL leaves the "
+          "main chain's entry unused (the minimal heartbeats share only the frame with it), so the next main turn "
+          "reads no more than the frame and pays creation on the rest",
+          m3 and all(r["cache_read"] <= frame_tok + 64 and r["cache_creation"] >= r["tokens"] - frame_tok - 64
+                     for r in m3), ([(r["cache_read"], r["cache_creation"]) for r in m3], frame_tok))
+    check("T39 (the same model): under (i) the full-history heartbeats keep the main chain live: its next main "
+          "turn reads >= 90% of its body", m1 and all(r["cache_read"] >= 0.9 * r["tokens"] for r in m1),
+          [(r["cache_read"], r["tokens"]) for r in m1])
+    # CONTROL: an early marker (a per-request nonce in the system text) must collapse cache_read
+    mk = price(cache_run("iii-minimal", [hbr], early_marker=True), 3600.0)
+    mm_ = [r for r in mk if r["kind"] == "hb-event"]
     tools_tok = len(json.dumps(fx.TOOLS_MAIN)) // 4
-    print("  T39 early-marker control: " + ", ".join(f"{s['cache_read']}/{s['tokens']}" for s in mm_))
-    check("CONTROL (must fail the claim): a per-request nonce early in the system text collapses cache_read on "
-          "the consecutive minimal requests to the prefix BEFORE it (the tools): the whole-body claim (>= 99%) "
-          "fails and everything after the marker is billed uncached -- the instrument can see the effect it "
-          "exists to see (else NO VERDICT)",
-          len(mm_) == 3 and all(s["cache_read"] <= tools_tok + 16 and s["cache_read"] < 0.99 * s["tokens"]
-                                and s["uncached"] > 0 for s in mm_[1:]), (mm_, tools_tok))
+    print("  T39 early-marker control (TTL 1 h): " + ", ".join(f"{r['cache_read']}/{r['tokens']}" for r in mm_[:N_HB]))
+    check("CONTROL (must fail the claim): a per-request nonce early in the system text collapses cache_read on the "
+          "consecutive minimal events to the prefix BEFORE it (the tools): the whole-body claim (>= 99%) fails -- "
+          "the instrument can see the effect it exists to see (else NO VERDICT)",
+          len(mm_) == N_CYCLES * N_HB and all(r["cache_read"] <= tools_tok + 16 and r["cache_read"] < 0.99 * r["tokens"]
+                                               for i, r in enumerate(mm_) if i % N_HB), (mm_[:3], tools_tok))
 finally:
     teardown()
 

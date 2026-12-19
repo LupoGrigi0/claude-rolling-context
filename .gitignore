@@ -12,3 +12,6 @@ test/
 unsloth_compiled_cache/
 __pycache__/
 *.pyc
+
+# Test outputs written by the suites (tests/test_tags_minimal.py T39's CSV, ...).
+tests/out/
