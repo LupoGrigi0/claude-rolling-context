@@ -14,11 +14,14 @@ does. The evidence is the stub's record of what it received.
   * an overlaid body (an older doorbell ring removed) passes through intact the same way;
   * a 1-2 message request is untouched: the stub's bytes are the client's bytes (sha256);
   * the null cache field records BLANK, not 0, on the minimal row (`cache_read=`);
-  * tokens_in of the minimal heartbeat (the stub's message_delta count, recorded as
-    context_tokens) is <= 0.10 of the SAME heartbeat on full context (pre-registered, card T24),
-    the full-context figure measured on the same proxy with the kill switch on.
+  * T24's table (review M4: no single pass bar): a realistic Claude Code FRAME (system + tools,
+    ~25k and ~50k tokens) x HISTORY (~100k, 300k, 600k tokens); per cell the measured tokens_in
+    (the stub's message_delta count, recorded as context_tokens) of the SAME heartbeat on FULL
+    context (kill switch on) and on minimal, the measured ratio, and the model (F+E)/(F+H) with
+    F, H, E stated (frame, full body's messages, minimal body's messages). The claim per cell:
+    the minimal body is the 5-message selection and minimal < full. The table is printed.
 CONTROLS (must fail the claim): the tree before stage 4 (from history, git log -S): the same
-heartbeat costs ~1.0 of full; a plant without the strip's cache_control scrub leaves cache_control
+heartbeat ships the whole history at ~1.0 of full; a plant without the strip's cache_control scrub leaves cache_control
 in the body (the check can see one); a plant writing 0 for an unreported cache_read writes
 `cache_read=0`.
 
@@ -46,7 +49,13 @@ PROCS = []
 KS = root / "fleet" / "tags-kill-switch"
 KA = fx.KEEPALIVE["prompt"]
 MODEL = "z-ai/glm-4.6"
-RATIO = 0.10                       # pre-registered (card T24): tokens_in minimal / full
+# T24's evidence (review M4): no single pass bar. A table over a realistic Claude Code FRAME
+# (system + tools: ~25k and ~50k tokens) x HISTORY (~100k, 300k, 600k tokens of messages); per cell
+# the measured tokens_in of the heartbeat on FULL context and on minimal, their ratio, and the
+# model ratio (F + E) / (F + H) (F frame, E the minimal body's messages, H the full body's). The
+# claim, per cell: minimal < full.
+FRAMES = (25000, 50000)
+HISTORIES = (100000, 300000, 600000)
 HB = {"name": "heartbeat",
       "match": {"role": "user", "text_prefix": ["[keepalive check]"], "only_content": True, "reply_tools": "any"},
       "policy": "minimal", "context": ["for:heartbeat"],
@@ -101,10 +110,18 @@ GUIDE = [u("PILOTS-GUIDE: a keepalive is one stat and one short line.", cc=True)
 TODO = [u("TODO-LIST for heartbeats: nothing pending."), a("Noted the todo list.")]
 
 
-def pl_of(hist, system=True):
+def frame_text(tokens):
+    """A system prompt that brings system + tools to about `tokens` (chars/4), Claude Code-shaped:
+    prose instructions, after the billing header (which the strip removes)."""
+    want = max(0, tokens * 4 - len(json.dumps(fx.TOOLS_MAIN)) - 200)
+    unit = "You are a careful mind; read the pilots guide, answer the keepalive, keep the house in order. "
+    return "You are a mind. " + (unit * (want // len(unit) + 1))[:want]
+
+
+def pl_of(hist, system=True, frame=None):
     p = {"model": MODEL, "max_tokens": 16, "stream": True, "tools": fx.TOOLS_MAIN, "messages": hist}
     if system:
-        p["system"] = [dict(BILLING), {"type": "text", "text": "You are a mind.", "cache_control": dict(CC)}]
+        p["system"] = [dict(BILLING), {"type": "text", "text": frame or "You are a mind.", "cache_control": dict(CC)}]
     return p
 
 
@@ -124,14 +141,14 @@ def last_row(m):
     return rs[-1] if rs else {}
 
 
-def setup(m, big=0):
-    m.hist = work(3, "w", 600) + (work(big, "big", 1100) if big else []) + GUIDE + work(2, "x", 600) + TODO \
+def setup(m, big=0, frame=None, big_chars=1100):
+    m.hist = work(3, "w", 600) + (work(big, "big", big_chars) if big else []) + GUIDE + work(2, "x", 600) + TODO \
         + fx.ring_group("r1") + fx.ring_group("r2") + [u("tag the heartbeat pages")]
-    send(m, pl_of(m.hist))
+    send(m, pl_of(m.hist, frame=frame))
     ops = [m.queue("add", "for:heartbeat", "--grep", "PILOTS-GUIDE")[0],
            m.queue("add", "for:heartbeat", "--grep", "TODO-LIST")[0]]
     m.hist += [a("queued"), u("carry on")]
-    got = send(m, pl_of(m.hist))
+    got = send(m, pl_of(m.hist, frame=frame))
     m.hist += [a("carrying on")]
     return [m.status(o)[0] for o in ops], got
 
@@ -192,41 +209,69 @@ try:
           got[-1]["sha"] == hashlib.sha256(json.dumps(two).encode()).hexdigest() and got[-1]["n"] == 2, got[-1]["n"])
     m.stop()
 
-    # ---- the tokens_in ratio on a large history ----
-    def ratio_run(name, tree=REPO):
-        mm = Mind(root, name, BLOCK, rec, PROCS, tree=tree)
-        setup(mm, big=300)
+    # ---- T24 (review M4): the table, frame x history ----
+    def tok(obj):
+        return len(json.dumps(obj)) // 4
+
+    def ratio_run(name, frame_tokens, hist_tokens, tree=REPO):
+        """One cell. -> dict: F, H, E (measured on the stub's bodies, chars/4 like its count), the
+        measured tokens_in full / minimal and both ratios."""
+        mm = Mind(root, name, BLOCK, rec, PROCS, tree=tree, trigger=4000000, target=3000000)
+        frame = frame_text(frame_tokens)
+        groups = max(1, hist_tokens // 1030)              # work(n, ..., 4000): ~1,030 tokens a group
+        setup(mm, big=groups, frame=frame, big_chars=4000)
         mm.hist += [u(KA, cc=True)]
         KS.parent.mkdir(parents=True, exist_ok=True)
         KS.write_text("off\n")                        # the kill switch: the heartbeat on FULL context
-        send(mm, pl_of(mm.hist))
+        gf = send(mm, pl_of(mm.hist, frame=frame))
         full = last_row(mm)
         KS.unlink()
-        g = send(mm, pl_of(mm.hist))                  # the same request; the event is still new (off marks nothing)
+        gm = send(mm, pl_of(mm.hist, frame=frame))     # the same request; the event is still new
         mini = last_row(mm)
         mm.stop()
-        return int(full.get("context_tokens") or 0), int(mini.get("context_tokens") or 0), g[-1]["n"], full, mini
+        pf, pm = gf[-1]["payload"], gm[-1]["payload"]
+        F = tok(pf.get("system")) + tok(pf.get("tools"))
+        H, E = tok(pf["messages"]), tok(pm["messages"])
+        ft, mt = int(full.get("context_tokens") or 0), int(mini.get("context_tokens") or 0)
+        return {"F": F, "H": H, "E": E, "full": ft, "min": mt, "n_min": gm[-1]["n"], "n_full": gf[-1]["n"],
+                "measured": (mt / ft) if ft else None, "model": (F + E) / (F + H) if (F + H) else None,
+                "streams": (full.get("stream"), mini.get("stream"))}
 
-    f_tok, m_tok, n_min, full, mini = ratio_run("or-ratio")
-    ratio = m_tok / f_tok if f_tok else None
-    print(f"  T24 tokens_in: full-context heartbeat {f_tok:,}, minimal heartbeat {m_tok:,}, ratio {ratio:.4f} "
-          f"(pre-registered <= {RATIO})")
-    check("T24: with the kill switch on the heartbeat went out on FULL context (stream main); the same request "
-          "after it lifted went out minimal (5 messages, main:minimal:heartbeat)",
-          full.get("stream") == "main" and mini.get("stream") == "main:minimal:heartbeat" and n_min == 5,
-          (full.get("stream"), mini.get("stream"), n_min))
-    check(f"T24: tokens_in of the minimal heartbeat <= {RATIO} of the full-context heartbeat",
-          ratio is not None and ratio <= RATIO, ratio)
+    cells = {}
+    for F in FRAMES:
+        for H in HISTORIES:
+            cells[(F, H)] = ratio_run(f"or-t24-{F // 1000}k-{H // 1000}k", F, H)
+    print("  T24 table (tokens = chars/4 of what the stub received; F frame = system + tools after the strip,")
+    print("       H = the FULL body's messages, E = the minimal body's messages; ratio = measured minimal/full;")
+    print("       model = (F+E)/(F+H))")
+    print(f"  {'frame~':>7} {'hist~':>7} | {'F':>7} {'H':>8} {'E':>5} | {'full':>8} {'minimal':>8} | "
+          f"{'ratio':>7} {'model':>7}")
+    for (F, H), c in cells.items():
+        print(f"  {F:>7,} {H:>7,} | {c['F']:>7,} {c['H']:>8,} {c['E']:>5,} | {c['full']:>8,} {c['min']:>8,} | "
+              f"{c['measured']:>7.4f} {c['model']:>7.4f}")
+    check("T24: every cell: with the kill switch on the heartbeat went out on FULL context (stream main); the "
+          "same request after it lifted went out minimal (5 messages, main:minimal:heartbeat)",
+          all(c["streams"] == ("main", "main:minimal:heartbeat") and c["n_min"] == 5 for c in cells.values()),
+          {k: (c["streams"], c["n_min"]) for k, c in cells.items()})
+    check("T24: every cell: the minimal body is the 5-message selection AND its tokens_in < full tokens_in (no single "
+          "ratio bar; the table above is the evidence)", all(c["n_min"] == 5 and c["min"] < c["full"] for c in cells.values()),
+          {k: (c["min"], c["full"]) for k, c in cells.items()})
+    check("T24: the frames and histories are the sizes the table names (F within 15% of 25k / 50k, H within 15% "
+          "of 100k / 300k / 600k)", all(abs(c["F"] - F) <= 0.15 * F and abs(c["H"] - H) <= 0.15 * H
+                                         for (F, H), c in cells.items()),
+          {k: (c["F"], c["H"]) for k, c in cells.items()})
 
     # ---- CONTROLS ----
     htree, hsha = tp.history_tree(root, "before-stage4", "def _minimal(self, d, current_messages, validate):",
                                   "proxy/ferry_tags.py")
     check("control setup: a before-stage-4 tree from history", htree is not None, hsha)
     if htree is not None:
-        hf, hm, hn, _f, _m = ratio_run("or-ratio-history", htree)
-        hr = hm / hf if hf else None
-        check(f"CONTROL (must fail the claim): on {hsha[:10]} the same heartbeat costs {hr:.3f} of full context "
-              f"(> {RATIO})", hr is not None and hr > RATIO and hn > 5, (hr, hn))
+        hc = ratio_run("or-t24-history", FRAMES[0], HISTORIES[0], htree)
+        print(f"  T24 control {hsha[:10]} (25k frame, 100k history): full {hc['full']:,} minimal {hc['min']:,} "
+              f"ratio {hc['measured']:.4f}")
+        check(f"CONTROL (must fail the claim): on {hsha[:10]} the cell's claim (the 5-message selection, cheaper than "
+              f"full) fails: the heartbeat ships {hc['n_min']} messages at {hc['measured']:.3f} of full (only the "
+              f"older ring overlaid)", not (hc["n_min"] == 5 and hc["min"] < hc["full"]) and hc["measured"] > 0.95, hc)
     SCRUB = '            if isinstance(b, dict) and b.pop("cache_control", None) is not None:\n'
     ctree, problems = tp.plant_tree(root, "plant-noscrub", {"proxy/server.py": [
         (SCRUB, '            if isinstance(b, dict) and b.get("cache_control", None) is not None and False:  # PLANTED\n')]})
