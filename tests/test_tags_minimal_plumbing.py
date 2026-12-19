@@ -13,6 +13,9 @@ introduced; HEAD while uncommitted), which must FAIL the claim.
       tool_use's input (a property or argument of that name is the mind's data).
   S6  a minimal request never lowers the observed floor (ROLLING_CONTEXT_OBSERVED_FLOOR=1): its
       count is the event's selection, not the conversation (/health.observed_floor).
+  S4  minimal receipts are appended to tags.receipts.jsonl too (chosen over making `receipts`
+      merge the sidecar ring: the file is the one record the CLI reads), so `ferry_tag.py
+      receipts` shows them.
 
 Ports: the stub on 0, proxies on free ports. Private temp root, removed unless a check failed.
 Prints "N passed, M failed". Hark, 2026-12-19.
@@ -201,11 +204,49 @@ def s6():
               h0 == 50000 and hn == 3 and h1 == 3000, (h0, h1, hn))
 
 
+# =============================================================================================
+# S4: minimal receipts in tags.receipts.jsonl
+# =============================================================================================
+def s4_run(name, tree=REPO):
+    m = Mind(root, name, T.block(KS), rec, PROCS, tree=tree)
+    T.setup(m)
+    m.hist += [u(KA)]
+    T.send(m)
+    m.hist += [T.use("toolu_s4", "hacs read 42"), T.result("toolu_s4", T.MAIL)]
+    T.send(m)
+    T.close(m, "s4")
+    rc, out = m.cli("receipts", "200")
+    rows = []
+    for ln in out.splitlines():
+        try:
+            rows.append(json.loads(ln))
+        except ValueError:
+            pass
+    m.stop()
+    return rc, [r.get("outcome") for r in rows if r.get("op") == "minimal"], out
+
+
+def s4():
+    print("S4: `ferry_tag.py receipts` shows the minimal receipts")
+    rc, outs, out = s4_run("s4")
+    check("S4: `receipts` (exit 0) lists `applied: answered on minimal context` and `minimal: broke out on "
+          "Bash:command`", rc == 0 and "applied: answered on minimal context" in outs
+          and "minimal: broke out on Bash:command" in outs, (rc, outs))
+    check("S4: no content in those lines (the mail is not in the receipts)", T.MAIL not in out, out[-300:])
+    htree, hsha = T.before(root, "before-s4", "def _min_receipt(self, **r):", "proxy/ferry_tags.py")
+    check("S4 control setup: the tree before the fix, from history", htree is not None, hsha)
+    if htree is not None:
+        hrc, houts, _ = s4_run("s4-history", htree)
+        check(f"CONTROL (must fail the claim): on {hsha[:10]} `receipts` shows no minimal receipt", not houts,
+              (hrc, houts))
+
+
 try:
     try:
         s1()
         s2()
         s6()
+        s4()
     except tp.CouldNotLook as e:
         print(f"COULD-NOT-LOOK: {e}")
         teardown()

@@ -1094,6 +1094,14 @@ class Tags:
         del rc[:-RECEIPTS_MAX]
         self._dirty = True
 
+    def _min_receipt(self, **r):
+        """A minimal decision's receipt (review S4): in the sidecar's ring AND appended to
+        tags.receipts.jsonl, so `ferry_tag.py receipts` shows it beside the ops' (the file is
+        the one record the CLI reads). A failed append is logged and alarmed by
+        _append_receipts; the ring still holds it. Caller holds the lock."""
+        self._receipt(**r)
+        self._append_receipts([self.state["receipts"][-1]])
+
     # -- sidecar ---------------------------------------------------------------
     @staticmethod
     def fresh_state(config_hash):
@@ -2084,7 +2092,7 @@ class Tags:
             self._dirty = True
             self._min_row(d, rule.name, f"minimal: tool loop exceeded ({steps} > {self.minimal_max_steps}); "
                                         f"stays minimal")
-            self._receipt(op="minimal", owner=d.owner, rule=rule.name, outcome="minimal: tool loop exceeded",
+            self._min_receipt(op="minimal", owner=d.owner, rule=rule.name, outcome="minimal: tool loop exceeded",
                           steps=steps, applied_ts=d.ts)
             self.persist(force=True)
         return self._minimal_body(d, rule, gs, ge, current_messages, validate, cont=True, op_=op_, steps=steps)
@@ -2177,7 +2185,7 @@ class Tags:
                f"private_excluded={n_priv} body_sha={body_sha[:16]}")
         self._min_row(d, rule.name, out)
         if not cont:
-            self._receipt(op="minimal", owner=d.owner, rule=rule.name, key=self._key_out(d.keys[gs]),
+            self._min_receipt(op="minimal", owner=d.owner, rule=rule.name, key=self._key_out(d.keys[gs]),
                           outcome="applied: answered on minimal context", ws_groups=len(ws), ws_est=ws_est,
                           body_n=len(wire), private_excluded=n_priv, applied_ts=d.ts)
             self._dirty = True
@@ -2193,7 +2201,7 @@ class Tags:
         op_["broke_out"] = what
         op_["broke_ts"] = d.ts
         d.breakout = what
-        self._receipt(op="minimal", owner=d.owner, rule=op_.get("rule"), outcome=f"minimal: broke out on {what}",
+        self._min_receipt(op="minimal", owner=d.owner, rule=op_.get("rule"), outcome=f"minimal: broke out on {what}",
                       key=self._key_out(op_.get("event_key")), applied_ts=d.ts)
         self._min_row(d, op_.get("rule"), f"minimal: broke out on {what}; FULL (raw history + the open group, "
                                           f"ordinary overlays)")
@@ -2254,7 +2262,7 @@ class Tags:
                     op_["broke_out"] = f"upstream {status}"
                     op_["broke_ts"] = d.ts
                 d.breakout = f"upstream {status}"
-                self._receipt(op="minimal", owner=d.owner, rule=rule, outcome=f"minimal: {what}; raw via F13",
+                self._min_receipt(op="minimal", owner=d.owner, rule=rule, outcome=f"minimal: {what}; raw via F13",
                               applied_ts=d.ts)
                 self._min_row(d, rule, f"minimal: {what}; raw via F13 (no overlay, never a second minimal attempt)")
                 self._dirty = True
@@ -2268,7 +2276,7 @@ class Tags:
         try:
             with self.lock:
                 op_ = (self.state.get("open_minimal") or {}).get(d.owner) or {}
-                self._receipt(op="minimal", owner=d.owner, rule=op_.get("rule"), status=status,
+                self._min_receipt(op="minimal", owner=d.owner, rule=op_.get("rule"), status=status,
                               outcome=f"minimal: broke out on {d.breakout}; raw via F13", applied_ts=d.ts)
                 self._min_row(d, op_.get("rule"), f"minimal: broke out on {d.breakout}; raw via F13 "
                                                   f"(upstream {status})")
