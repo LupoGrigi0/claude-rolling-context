@@ -182,6 +182,27 @@ PROMOTION_DISCARDED = "applied; the in-flight curation was discarded"
 DISCARD_NOTE = "pending curation discarded: carries a page made private while it ran"
 DISCARD_ALARM_KIND = "private-discard-starvation"
 DISCARD_STRIKES = 3
+# LATE PRIVATE AFTER PROMOTION (private-recurate; Crossing + Forge + Hark, 2026-12-19). A page
+# made private AFTER a curation was promoted, whose tool_use that curation carried VERBATIM into
+# its stored ack: the index lines are scrubbed, but a stored ack is NEVER edited (editing breaks
+# tool pairing or thinking signatures). Instead:
+#   1. it FORCES A RE-CURATION of the raw history whose cut lies before the private turn (the
+#      existing curation machinery; compressor's `private["before"]` cap);
+#   2. while that is pending, a request whose matched prefix carries such an ack ships the RAW
+#      history (the prefix is dropped), unless the raw body would exceed the provider window
+#      (raw chars/4 > trigger x RECURATE_GUARD_FACTOR, or the raw-size alarm is up): then the
+#      prefix is KEPT and the receipt states that window honestly (RECURATE_KEPT);
+#   3. a re-curation that cannot cut before the private turn (it sits inside the floor) raises
+#      RECURATE_IMPOSSIBLE_KIND once and is never retried in a loop;
+#   4. every forced re-curation counts toward DISCARD_ALARM_KIND's counter (a forced one's own
+#      promotion does not reset it), and none is forced at DISCARD_STRIKES: a stream of late
+#      privates cannot loop curation.
+RECURATE_DROPPED = "private from {ts}; prefix dropped until the re-curation lands"
+RECURATE_KEPT = ("pending re-curation; the stored ack still carries it until the next curation lands "
+                 "(at most one cycle + landing timeout)")
+RECURATE_LANDED = "re-curation landed (done {ts}): no stored prefix carries it"
+RECURATE_IMPOSSIBLE_KIND = "private-recurate-impossible"
+RECURATE_GUARD_FACTOR = 1.2
 TRANSCRIPT_NOTE = ("the page is still in Claude Code's local history (its transcript); Ferry never edits "
                    "the transcript")
 
@@ -933,7 +954,7 @@ class Decision:
                  "head", "reset", "rewrite", "last_full_n", "new_idx", "matches", "counted",
                  "kept", "would_match", "messages", "keys", "removed", "ts", "path",
                  "withheld_est", "mapped_in_est", "retained_est", "evicted", "thunked_est",
-                 "main", "minimal", "breakout")
+                 "main", "minimal", "breakout", "raw_bytes")
 
     def __init__(self, hashes, reason="null"):
         self.hashes = hashes
@@ -961,6 +982,7 @@ class Decision:
         self.main = False        # the owner's F3 key says `main` (minimal is main only, §3.8)
         self.minimal = None      # stage 4: {rule, ...} when THIS request ships a minimal body
         self.breakout = None     # stage 4: what this request broke out of minimal on, if it did
+        self.raw_bytes = None    # private-recurate: the client's request body size (the guard)
 
 
 # ---------------------------------------------------------------------------
@@ -977,7 +999,7 @@ class Tags:
                  is_turn_path=None, api_form=None, chassis=None, flush_seconds=None,
                  trigger=None, target=None, clear_alarm=None, alarm_kind=None,
                  curation_busy=None, prefix_text=None, scrub_prefixes=None,
-                 curation_in_flight=None, is_main=None):
+                 curation_in_flight=None, is_main=None, stored_acks=None):
         self.block = dict(block or {})
         self.data_dir = data_dir
         self.path = os.path.join(data_dir, "tags.json")
@@ -1070,6 +1092,11 @@ class Tags:
         # to write; reconcile_curation rewrites it when it lands (review F3/F4).
         self._in_flight = curation_in_flight or (lambda: False)
         self._discards = 0                                # consecutive promotion-gate discards
+        # private-recurate: `stored_acks()` -> the tool_use ids every PROMOTED stored prefix's
+        # ack carries verbatim (server.py's store, read-only). A forced re-curation in flight
+        # is process state only (a restart never leaves one "in flight" forever).
+        self._stored_acks = stored_acks or (lambda: set())
+        self._recurate_flight = False
         self.store_bad = None                             # None | ("unreadable"|"missing", reason)
         self._sig = None                                  # stat signature of the tags.json we hold
         self._store_alarm_at = 0.0
@@ -1362,7 +1389,7 @@ class Tags:
                 "set_by": self.pin_set_by, "pins": n_pins, "spool": self.spool_path,
                 "spool_trust": self.spool_trust(), "sets": sets, "priority_est": prio,
                 "priority_budget": self.priority_budget, "held_ops": held, "private": n_private,
-                "discards": self._discards,
+                "discards": self._discards, "recurate": self._recurate_health(),
                 "minimal_rules": {n: {"context": r.context, "loop_tools": len(r.loop), "inert": r.inert,
                                       "route": r.route} for n, r in self.minimal_rules.items()},
                 "open_minimal": open_min,
@@ -3092,7 +3119,7 @@ class Tags:
         except Exception as e:                            # never a reason to apply less privacy
             self._log("error", f"[TAGS] stored prefixes unreadable for late private: {type(e).__name__}: {e}")
             cands = []
-        n_new, gisted, cache = 0, [], {}
+        n_new, gisted, cache, op_tids = 0, [], {}, set()
         for (s, e) in groups:
             for i in range(s, e):
                 b = self._binding(d.keys[i])
@@ -3107,6 +3134,7 @@ class Tags:
                         if x.get("type") == "tool_use" and isinstance(x.get("id"), str) and x.get("id")]
                 if tids:                                  # a curation's ack may carry these verbatim
                     b["tool_use_ids"] = sorted(set(b.get("tool_use_ids") or []) | set(tids))
+                    op_tids.update(tids)
                 ptrs = self._archive_matches(cands, raw[i], cache)
                 b["pointers"] = sorted(set(b.get("pointers") or []) | set(ptrs))
                 gisted.extend(ptrs)
@@ -3115,6 +3143,7 @@ class Tags:
                  transcript_note=TRANSCRIPT_NOTE, files=GIST_FILES)
         if released:
             r["pinned_est"] = self._pinned_est()
+        self._recurate_on_op(d, r, op_tids)
         try:
             in_flight = bool(self._in_flight())
         except Exception:
@@ -3392,7 +3421,7 @@ class Tags:
                 out.append(o)
         return out
 
-    def promotion_gate(self, prefix, others_text=""):
+    def promotion_gate(self, prefix, others_text="", forced=False):
         """THE PROMOTION GATE. `prefix` = a pending curation result about to be promoted (after
         this request's ops applied); `others_text` = every OTHER stored prefix's text. -> None:
         promote it. -> a reason: DISCARD it (never stored, never sent; the next cycle curates
@@ -3404,7 +3433,7 @@ class Tags:
         A bad tag store: a result whose ack carries any tool_use is discarded (privacy unknown).
         An exception: discarded (fail closed). Never raises."""
         try:
-            return self._promotion_gate(prefix, others_text or "")
+            return self._promotion_gate(prefix, others_text or "", forced)
         except Exception as e:
             self._log("error", f"[TAGS] promotion gate failed, the pending curation is DISCARDED (fail closed): "
                                f"{type(e).__name__}: {e}")
@@ -3418,14 +3447,14 @@ class Tags:
                 pass
             return why
 
-    def _promotion_gate(self, prefix, others_text):
+    def _promotion_gate(self, prefix, others_text, forced=False):
         with self.lock:
             bad = self.store_bad or (("unreadable", self.off) if self.off else None)
             ack = _ack_tool_ids(prefix)
             ops, still, hit_a, hit_p = [], set(), [], []
             if bad:
                 if not ack:
-                    return self._promoted_locked()
+                    return self._promoted_locked(forced)
                 hit_a = ack
                 why = f"{DISCARD_NOTE} (tag store {bad[0]}: privacy unknown and its ack carries a tool_use)"
             else:
@@ -3437,7 +3466,7 @@ class Tags:
                          if f"{f}#L{n}" in ptrs]
                 hit_a = [t for t in ack if t in tids]
                 if not hit_p and not hit_a:
-                    return self._promoted_locked()
+                    return self._promoted_locked(forced)
                 others = {f"{f}#L{n}" for (f, n) in self._gist_slugs(others_text)}
                 for b in priv:
                     o = b.get("private_op")
@@ -3484,14 +3513,202 @@ class Tags:
                         step="pages are being tagged private while every curation runs; tag them before the "
                              "trigger, or between curations: the next promoted curation clears this")
 
-    def _promoted_locked(self):
-        """A promotion: the consecutive-discard count ends, its alarm clears. Caller holds the lock."""
+    def _promoted_locked(self, forced=False):
+        """A promotion: the consecutive-discard count ends, its alarm clears. A FORCED
+        re-curation's own promotion (private-recurate) does not end it: those re-curations are
+        what the counter limits. Caller holds the lock."""
+        if forced:
+            return None
         if self._discards:
             n, self._discards = self._discards, 0
             self._log("info", f"[TAGS] a curation was promoted after {n} consecutive discard(s)")
             if self._alarm_kind() == DISCARD_ALARM_KIND:
                 self._clear_alarm()
         return None
+
+    # -- private-recurate: a late private after promotion (see RECURATE_* above) ----------------
+    def private_tool_ids(self):
+        """The tool_use ids of every private page (its binding's `tool_use_ids`). Never raises."""
+        try:
+            with self.lock:
+                return {t for b in (self.state.get("bindings") or {}).values() if b.get("private")
+                        for t in (b.get("tool_use_ids") or [])}
+        except Exception as e:
+            self._log("error", f"[TAGS] private tool ids unreadable: {type(e).__name__}: {e}")
+            return set()
+
+    def recurate_guard(self, raw_bytes):
+        """Hark's guard. -> None: drop the prefix (ship the raw history); else WHY the prefix is
+        kept: the raw-size alarm is up, or the raw body (chars/4, the client's whole request:
+        system, tools and messages) exceeds trigger x RECURATE_GUARD_FACTOR."""
+        try:
+            kind = self._alarm_kind()
+        except Exception:
+            kind = None
+        if kind == "raw-size":
+            return "the raw-size alarm is up"
+        if self.trigger and isinstance(raw_bytes, int) and raw_bytes // 4 > self.trigger * RECURATE_GUARD_FACTOR:
+            return (f"raw ~{raw_bytes // 4} tokens (chars/4) > trigger {self.trigger} x {RECURATE_GUARD_FACTOR}: "
+                    f"the raw body would exceed the provider window")
+        return None
+
+    @staticmethod
+    def _recurate_wording(st):
+        return RECURATE_KEPT if st.get("mode") == "kept" else RECURATE_DROPPED.format(ts=st.get("from"))
+
+    def _recurate_on_op(self, d, r, op_tids):
+        """In `_op_private` (lock held): a page of this op whose tool_use a PROMOTED stored ack
+        carries -> the re-curation is pending from now; the op's receipt says which window
+        applies (`recurate`). A stored-prefix read failure is logged, never fatal: the per-request
+        check (recurate_seen) sees the same ack and opens the state then."""
+        if not op_tids:
+            return
+        try:
+            carried = sorted(set(op_tids) & set(self._stored_acks() or ()))
+        except Exception as e:
+            self._log("error", f"[TAGS] stored acks unreadable for late private: {type(e).__name__}: {e}")
+            return
+        if not carried:
+            return
+        raw_bytes = d.raw_bytes if isinstance(d.raw_bytes, int) else len(json.dumps(d.messages or []))
+        why = self.recurate_guard(raw_bytes)
+        st = self.state.get("recurate")
+        if not st:
+            st = self.state["recurate"] = {"from": d.ts or _now(), "ops": [], "ids": [], "attempts": 0,
+                                           "impossible": False}
+        if r["op_id"] not in st["ops"]:
+            st["ops"].append(r["op_id"])
+        st["ids"] = sorted(set(st["ids"]) | set(carried))
+        st["mode"] = "kept" if why else "dropped"
+        r["recurate"] = self._recurate_wording(st)
+        r["stored_ack_blocks"] = len(carried)
+        if why:
+            r["prefix_kept"] = why
+        self._dirty = True
+        self._log("warning", f"[TAGS] private: {len(carried)} tool_use block(s) of this op sit in a promoted "
+                             f"stored ack (never edited): a re-curation is forced; "
+                             f"{'prefix KEPT: ' + why if why else 'the prefix is dropped until it lands'}")
+
+    def recurate_pending(self):
+        with self.lock:
+            return bool(self.state.get("recurate"))
+
+    def recurate_seen(self, d, ids, why):
+        """A request whose matched prefix's ack carries private tool_use `ids`: the state is
+        opened if it is not (a restart, a store read that failed at the op), and a mode change
+        (dropped <-> kept) gets a receipt per op stating the window. -> the wording. Never raises."""
+        try:
+            results = []
+            with self.lock:
+                st = self.state.get("recurate")
+                if not st:
+                    ops = []
+                    for b in (self.state.get("bindings") or {}).values():
+                        o = b.get("private_op")
+                        if b.get("private") and o and set(b.get("tool_use_ids") or []) & set(ids) and o not in ops:
+                            ops.append(o)
+                    st = self.state["recurate"] = {"from": (d.ts if d is not None and d.ts else _now()),
+                                                   "ops": ops, "ids": [], "attempts": 0, "impossible": False,
+                                                   "mode": None}
+                st["ids"] = sorted(set(st.get("ids") or []) | set(ids))
+                mode = "kept" if why else "dropped"
+                if st.get("mode") != mode:
+                    st["mode"] = mode
+                    ts = _now()
+                    results = [{"ts": ts, "op_id": o, "op": "add", "tag": "private", "outcome": "applied",
+                                "provenance": "auto", "by": "ferry", "recurate": self._recurate_wording(st),
+                                **({"prefix_kept": why} if why else {})} for o in st.get("ops") or []]
+                    self._append_receipts(results)
+                    self._dirty = True
+                    self.persist(force=True)
+                wording = self._recurate_wording(st)
+            self._row("gate", f"private-recurate: {wording}")
+            return wording
+        except Exception as e:
+            self._log("error", f"[TAGS] recurate_seen failed: {type(e).__name__}: {e}")
+            return None
+
+    def recurate_due(self):
+        """A forced re-curation should start now: one is pending, none is in flight, it was not
+        found impossible, and the starvation counter is below DISCARD_STRIKES."""
+        with self.lock:
+            st = self.state.get("recurate")
+            return bool(st and not st.get("impossible") and not self._recurate_flight
+                        and self._discards < DISCARD_STRIKES)
+
+    def recurate_started(self, before=None):
+        """A forced re-curation starts: it counts toward the starvation counter (PR #19's)."""
+        with self.lock:
+            st = self.state.get("recurate") or {}
+            self._recurate_flight = True
+            st["attempts"] = int(st.get("attempts") or 0) + 1
+            self._discards += 1
+            n = self._discards
+            self._dirty = True
+        self._log("warning", f"[TAGS] private-recurate: forcing a re-curation of the raw history, cut before "
+                             f"message {before} (attempt {st.get('attempts')}; consecutive {n})")
+        self._row("gate", f"private-recurate: forced re-curation; consecutive={n}")
+        if n >= DISCARD_STRIKES and self._alarm_kind() != DISCARD_ALARM_KIND:
+            self._alarm(f"tags: {n} consecutive curations discarded or forced (late private): curation is starving",
+                        kind=DISCARD_ALARM_KIND, consecutive=n, strikes=DISCARD_STRIKES,
+                        step="pages are being tagged private after their curation landed; no further "
+                             "re-curation is forced until a normal curation is promoted")
+
+    def recurate_failed(self, impossible=False, why=""):
+        """The forced re-curation did not land. `impossible` (no cut before the private turn above
+        the floor): RECURATE_IMPOSSIBLE_KIND, once, and never retried; else it may be forced again
+        (each attempt counts toward the starvation counter)."""
+        with self.lock:
+            self._recurate_flight = False
+            st = self.state.get("recurate")
+            first = bool(st and impossible and not st.get("impossible"))
+            if first:
+                st["impossible"] = True
+                ts = _now()
+                self._append_receipts([{"ts": ts, "op_id": o, "op": "add", "tag": "private", "outcome": "applied",
+                                        "provenance": "auto", "by": "ferry",
+                                        "recurate": f"impossible: {why}; not retried. " + self._recurate_wording(st)}
+                                       for o in st.get("ops") or []])
+                self._dirty = True
+                self.persist(force=True)
+        self._log("error" if impossible else "warning", f"[TAGS] private-recurate: did not land: {why}")
+        if first:
+            self._alarm("tags: a late private cannot be re-curated out of the stored ack",
+                        kind=RECURATE_IMPOSSIBLE_KIND, reason=why,
+                        step="the private turn sits inside the floor: no cut before it is legal. The prefix "
+                             "stays dropped while the raw history fits (else kept, receipted); the next "
+                             "normal curation that lands clears this")
+
+    def recurate_landed(self, removed=0):
+        """A promoted curation's ack carries no private tool_use, and every stored prefix that did is
+        removed (never edited): the window closes; each op gets its receipt. -> True if one was open."""
+        with self.lock:
+            self._recurate_flight = False
+            st = self.state.pop("recurate", None)
+            if st:
+                ts = _now()
+                self._append_receipts([{"ts": ts, "op_id": o, "op": "add", "tag": "private", "outcome": "applied",
+                                        "provenance": "auto", "by": "ferry",
+                                        "recurate": RECURATE_LANDED.format(ts=ts),
+                                        "stored_prefixes_removed": removed} for o in st.get("ops") or []])
+                self._dirty = True
+                self.persist(force=True)
+        if st:
+            self._log("info", f"[TAGS] private-recurate: landed; {removed} stored prefix(es) carrying a private "
+                              f"tool_use removed")
+            self._row("gate", f"private-recurate: landed; removed={removed}")
+            if self._alarm_kind() == RECURATE_IMPOSSIBLE_KIND:
+                self._clear_alarm()
+        return bool(st)
+
+    def _recurate_health(self):
+        with self.lock:
+            st = self.state.get("recurate")
+            if not st:
+                return None
+            return {"from": st.get("from"), "mode": st.get("mode"), "attempts": st.get("attempts"),
+                    "impossible": bool(st.get("impossible")), "in_flight": self._recurate_flight,
+                    "ack_blocks": len(st.get("ids") or [])}
 
     def suspend_alarms(self, d):
         """Under the kill switch (review S1). The decision is null, so no pin rides the

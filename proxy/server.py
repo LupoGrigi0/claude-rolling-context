@@ -949,8 +949,10 @@ _alarm = None
 # switch is on; it outlives a 200 too, and check_starvation restores or clears it.
 # "private-discard-starvation" (private-ack-scrub): 3 consecutive pending curations discarded
 # by the promotion gate; a 200 is no evidence curation works again, a promotion clears it.
+# "private-recurate-impossible" (private-recurate): a late private's turn sits inside the floor,
+# no re-curation can cut before it; a 200 changes nothing, a clean curation landing clears it.
 _PERSISTENT_ALARMS = ("thrash", "raw-size", "pin-starvation", "pin-starvation-suspended",
-                      "private-discard-starvation")
+                      "private-discard-starvation", "private-recurate-impossible")
 _last_session = None   # the main session last seen (not subagents)
 # An alarm written while this proxy was NOT running (ferry_config's DEAF, a
 # previous process's F13) is adopted at start, so the next successful turn
@@ -1238,6 +1240,42 @@ def _ack_tool_ids(prefix):
             and isinstance(b.get("id"), str)] if isinstance(c, list) else []
 
 
+def _stored_ack_ids():
+    """private-recurate: the tool_use ids every PROMOTED stored prefix's ack carries verbatim."""
+    out = set()
+    with store._lock:
+        for e in store._compressions:
+            out.update(_ack_tool_ids(e.get("prefix")))
+    return out
+
+
+def _recurate_after_promotion(entry):
+    """private-recurate: a curation was just promoted (the gate passed it, so its own ack carries no
+    private tool_use). Every OTHER stored prefix whose ack does is REMOVED, never edited (an edit
+    breaks tool pairing or thinking signatures); the caller persists proxy-state.json. If a forced
+    re-curation was pending its window closes (receipts). Never raises."""
+    try:
+        priv = _tagger.private_tool_ids()
+        removed = 0
+        if priv:
+            with store._lock:
+                keep = []
+                for e in store._compressions:
+                    if e is not entry and set(_ack_tool_ids(e.get("prefix"))) & priv:
+                        removed += 1
+                    else:
+                        keep.append(e)
+                store._compressions = keep
+        if removed:
+            log.warning(f"[TAGS] private-recurate: {removed} stored prefix(es) whose ack carries a private "
+                        f"tool_use removed (a clean curation was promoted)")
+        if removed or _tagger.recurate_pending():
+            if not (_stored_ack_ids() & priv):
+                _tagger.recurate_landed(removed)
+    except Exception as e:
+        log.error(f"[TAGS] private-recurate after promotion failed: {type(e).__name__}: {e}")
+
+
 def _promote_pending(entry):
     """Promote one entry's pending curation result (pending -> its stored prefix). Tags on: the
     PROMOTION GATE first (ferry_tags.promotion_gate, private-ack-scrub): a result that carries a
@@ -1257,13 +1295,17 @@ def _promote_pending(entry):
                     p = e.get(key)
                     if p and isinstance(p[0], dict) and isinstance(p[0].get("content"), str):
                         others.append(p[0]["content"])
-        why = _tagger.promotion_gate(pre, "\n".join(others))
+        forced = bool(entry.get("recurate"))
+        why = _tagger.promotion_gate(pre, "\n".join(others), forced=forced)
         if why:
             log.warning(f"[TAGS] {why}: the pending prefix is discarded (never stored, never sent)")
             store.remove(entry)
-            # It will never land: the landing check must not hold the next cycle for it
-            # (nor the thrash detector measure a landing that did not happen).
-            _convergence["awaiting"] = False
+            if forced:
+                _tagger.recurate_failed(False, "the forced re-curation was discarded by the promotion gate")
+            else:
+                # It will never land: the landing check must not hold the next cycle for it
+                # (nor the thrash detector measure a landing that did not happen).
+                _convergence["awaiting"] = False
             return False
     with store._lock:
         if entry.get("pending") is not pre:
@@ -1272,6 +1314,8 @@ def _promote_pending(entry):
         entry["original_hashes"] = entry["pending_hashes"]
         entry["pending"] = None
         entry["pending_hashes"] = None
+    if _tagger is not None:
+        _recurate_after_promotion(entry)
     return True
 
 
@@ -1289,6 +1333,8 @@ if (ferry_tags is not None and _ferry_curation and _tags_err is None
                                   prefix_text=_stored_prefix_text,
                                   scrub_prefixes=_scrub_private_prefixes,
                                   curation_in_flight=lambda: store.any_in_flight(),
+                                  # private-recurate: the ids a promoted stored ack carries
+                                  stored_acks=_stored_ack_ids,
                                   # stage 4 (§3.8): minimal is `main` only, by F3's own read-only rule
                                   is_main=lambda path, agent, n, s, sess:
                                       _is_main_request(path, agent or "", n, s, sess))
@@ -1621,6 +1667,10 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         if compressed is None:
             # Nothing worth compressing — don't leave an empty entry behind
             store.remove(entry)
+            if entry.get("recurate") and _tagger is not None:
+                _imp = bool(getattr(compressor, "recurate_impossible", False))
+                _tagger.recurate_failed(_imp, "no cut before the private turn above the floor" if _imp
+                                        else "the forced re-curation found nothing to curate")
             return
         # Stage 3 of ferry-tags (§3.9): the pending set lines entered the index, the
         # mapped-in groups the plan released go back to pointers, and the discard-kind
@@ -1710,6 +1760,35 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
                          note=f"compression failed, cooling down "
                               f"{FAILURE_COOLDOWN}s: {e}")
         entry["pending"] = None
+        if entry.get("recurate") and _tagger is not None:
+            _tagger.recurate_failed(False, f"the forced re-curation failed: {type(e).__name__}")
+
+
+def _start_recurate(messages, msg_hashes, payload, auth_headers, total_input, raw_len, wire_len):
+    """The forced re-curation (private-recurate): the raw history, the privacy decision on it,
+    `before` = the first raw turn carrying a private tool_use a promoted stored ack holds. Its
+    token count is the wire's scaled to the raw body (the wire may have carried the kept prefix).
+    The entry is marked `recurate` (its promotion does not reset the starvation counter)."""
+    ids = _tagger.private_tool_ids() & _stored_ack_ids()
+    if not ids:
+        _tagger.recurate_landed(0)          # nothing stored carries it any more: the window is closed
+        return
+    before = next((i for i, m in enumerate(messages) if isinstance(m.get("content"), list)
+                   and any(isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id") in ids
+                           for b in m["content"])), None)
+    priv = _curation_private(messages, msg_hashes, messages)
+    if before is not None:
+        priv = dict(priv or {}, before=before)
+    est = int(total_input * raw_len / wire_len) if wire_len else total_input
+    kw = {"real_token_count": est, "payload": dict(payload, messages=messages), "private": priv,
+          "page_keys": _tagger.keys_for(messages, msg_hashes, messages)}
+    entry = store.add()
+    entry["recurate"] = True
+    _tagger.recurate_started(before=before)
+    t = threading.Thread(target=_do_background_compression, args=(entry, messages, auth_headers),
+                         kwargs=kw, daemon=True)
+    entry["thread"] = t
+    t.start()
 
 
 class ProxyHandler(BaseHTTPRequestHandler):
@@ -2004,6 +2083,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                  if _tagger is not None else None)
         if _tdec is not None:
             msg_hashes = _tdec.hashes
+            _tdec.raw_bytes = len(raw_body)     # private-recurate's guard (the client's whole body)
             if not _tdec.live:
                 # Kill switch on: a pin-starvation alarm is re-labelled suspended (it no
                 # longer describes the wire, and unpin cannot run until the switch lifts).
@@ -2109,6 +2189,30 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # exactly as it was.
         match, match_end = (None, -1) if disabled else store.find_match(msg_hashes, messages)
         injected = False
+
+        # PRIVATE-RECURATE (Forge's stricter window, Hark's guard): the matched prefix's ack carries
+        # a private page's tool_use verbatim (made private after that curation was promoted; a
+        # stored ack is never edited). Until the forced re-curation lands this request ships the RAW
+        # history (no prefix: the stored ack is not resent) -- unless the raw body would exceed the
+        # provider window, then the prefix is KEPT and the receipt says so (ferry_tags RECURATE_*).
+        if (_tagger is not None and match is not None and match.get("prefix") is not None
+                and match_end > 0):
+            try:
+                _rc_ids = set(_ack_tool_ids(match["prefix"])) & _tagger.private_tool_ids()
+                if _rc_ids:
+                    _rc_why = _tagger.recurate_guard(len(raw_body))
+                    _tagger.recurate_seen(_tdec, _rc_ids, _rc_why)
+                    if _rc_why is None:
+                        log.warning(f"[TAGS] private-recurate: the matched prefix's ack carries "
+                                    f"{len(_rc_ids)} private tool_use block(s): RAW history forwarded "
+                                    f"(prefix dropped) until the re-curation lands")
+                        match, match_end = None, -1
+                    else:
+                        log.warning(f"[TAGS] private-recurate: prefix KEPT ({_rc_why}); the stored ack still "
+                                    f"carries {len(_rc_ids)} private tool_use block(s) until the next "
+                                    f"curation lands")
+            except Exception as _e:
+                log.error(f"[TAGS] private-recurate check failed: {type(_e).__name__}: {_e}")
 
         if match and match["prefix"] is not None and match_end > 0:
             # Replace everything up to match_end with the prefix
@@ -2730,6 +2834,20 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     # was invisible to it for its first instructions.
                     entry["thread"] = t
                     t.start()
+
+            # PRIVATE-RECURATE: a late private whose tool_use a promoted stored ack carries FORCES a
+            # re-curation of the RAW history (the client's own `messages`, as F13's emergency one),
+            # capped before the private turn (compressor `private["before"]`). Not gated on the
+            # trigger, the hysteresis gate or the lockout (it is not a convergence cycle); it is
+            # gated on no curation alive, the failure cooldown, and ferry_tags.recurate_due (none
+            # in flight, not found impossible, the starvation counter below its strikes).
+            if (_tagger is not None and not disabled and not _is_min and total_input > 0
+                    and len(messages) >= 6 and _tagger.recurate_due() and not store.any_alive()):
+                if time.time() - _compression_failed_at < FAILURE_COOLDOWN:
+                    log.info("[TAGS] private-recurate: held by the failure cooldown")
+                else:
+                    _start_recurate(messages, msg_hashes, payload, auth_headers, total_input,
+                                    len(raw_body), len(body))
 
             # The one remaining SILENT way past the trigger (production, Zara,
             # 2026-11-26: 802k, no curation, no log line, no gate row). Every
