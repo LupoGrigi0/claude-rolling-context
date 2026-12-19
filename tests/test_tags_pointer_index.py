@@ -100,8 +100,16 @@ def night(name, with_set):
 
 try:
     print("F3: the landing request after a curation swept an open set's 300 groups (archive prefilled to 20 MB)")
-    base = night("baseline", with_set=False)
-    st = night("set", with_set=True)
+    # Two nights of each, interleaved, and the FASTER landing of each pair is compared: one
+    # landing is one request, and a shared box can stall any single request by 100+ ms.
+    b1 = night("baseline", with_set=False)
+    s1 = night("set", with_set=True)
+    b2 = night("baseline-2", with_set=False)
+    s2 = night("set-2", with_set=True)
+    print(f"  measured (both pairs): landing {b1['ms']:.0f} / {b2['ms']:.0f} ms (no set) vs "
+          f"{s1['ms']:.0f} / {s2['ms']:.0f} ms (open set)")
+    base = min((b1, b2), key=lambda o: o["ms"])
+    st = min((s1, s2), key=lambda o: o["ms"])
     check("setup: today's archive was prefilled to >= 20 MB in both runs; each curated once and the landing "
           "request carried the prefix", base["prefill"] >= PREFILL_BYTES and st["prefill"] >= PREFILL_BYTES
           and base["curated"] and st["curated"] and "→ archive_" in str(st["w"][0].get("content")),
