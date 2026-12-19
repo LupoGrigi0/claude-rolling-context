@@ -175,11 +175,20 @@ def scenario_refuse():
 
 def control():
     print("\n[2] CONTROL: scenario 1 against a copy of the tree with pre-fix curation.py")
-    pre = subprocess.run(["git", "-C", str(REPO), "show", "origin/master:proxy/curation.py"],
+    # The pre-fix tree comes from HISTORY, never from a branch name: the parent of the
+    # first commit that introduced _heal_torn_tail. "origin/master" stopped being pre-fix
+    # the moment this merged (Crossing, 2026-12-19: master went red).
+    first = subprocess.run(["git", "-C", str(REPO), "log", "--reverse", "-S_heal_torn_tail",
+                            "--format=%H", "--", "proxy/curation.py"], capture_output=True, text=True)
+    intro = (first.stdout.split() or [""])[0]
+    if not intro:
+        print("COULD-NOT-LOOK: no commit introducing _heal_torn_tail in this checkout's history "
+              "(shallow clone?)"); sys.exit(3)
+    pre = subprocess.run(["git", "-C", str(REPO), "show", f"{intro}^:proxy/curation.py"],
                          capture_output=True, text=True)
     if pre.returncode != 0 or "_heal_torn_tail" in pre.stdout:
-        check("pre-fix curation.py available from origin/master",
-              False, pre.stderr.strip() or "origin/master already has the fix")
+        check(f"pre-fix curation.py available at {intro[:7]}^", False,
+              pre.stderr.strip() or "that revision already has the fix")
         return
     tree = TMP / "control-tree"
     shutil.copytree(REPO, tree, ignore=shutil.ignore_patterns(".git", "__pycache__"))
