@@ -762,21 +762,9 @@ class Tags:
             raise ValueError(f"schema {st.get('schema') if isinstance(st, dict) else type(st).__name__!r}")
 
     def _existed_evidence(self):
-        """-> the name of a file proving a tag store existed here, or None (a fresh mind
-        has none of them: §8 row 1). The receipts (written only by the proxy, after its
-        first store) and a `tags.json.corrupt.<ts>` set aside by an earlier start.
-        NOT the spool (a deviation from §6.6's text, stated): the CLI creates tags.ops.jsonl,
-        so a fresh mind that queues an op before its first full-history request has a spool
-        and no store; counting it locked every such mind out of tags."""
-        if os.path.lexists(os.path.join(self.data_dir, RECEIPTS_NAME)):
-            return RECEIPTS_NAME
-        try:
-            for f in os.listdir(self.data_dir):
-                if f.startswith("tags.json.corrupt."):
-                    return f
-        except OSError:
-            pass
-        return None
+        """-> the name of a file proving a tag store existed here, or None: the module
+        function `store_evidence` (shared with the read-only path, tags off)."""
+        return store_evidence(self.data_dir)
 
     def _stat_sig(self):
         st = os.stat(self.path)
@@ -2305,18 +2293,8 @@ class Tags:
             bad = self.store_bad or (("unreadable", self.off) if self.off else None)
             if bad:
                 return {"all": True, "idx": [], "ptrs": {}, "why": f"tag store {bad[0]}: {bad[1]}"}
-            priv = self._private_keys()
-            ptrs = self._private_ptrs_locked()
-        if not priv:
-            return None
-        keys = self.page_keys_of(hashes)
-        if len(keys) != len(raw):
-            raise ValueError(f"{len(keys)} hashes for {len(raw)} pages")
-        ids = {id(raw[i]) for i, k in enumerate(keys) if k in priv}
-        idx = [i for i, m in enumerate(current_messages) if id(m) in ids]
-        if not idx and not ptrs:
-            return None
-        return {"all": False, "idx": idx, "ptrs": ptrs}
+            bindings = {k: dict(b) for k, b in (self.state.get("bindings") or {}).items() if b.get("private")}
+        return private_decision(bindings, raw, hashes, current_messages)
 
     def note_private_scrubbed(self, lines, entries, where="next-curation"):
         """The default stated point was reached (a curation rewrote every stored prefix):
@@ -2441,3 +2419,96 @@ class Tags:
     def _quota(self):
         q = self.state.setdefault("quota", {})
         q.update(pin_budget_tokens=self.pin_budget, pinned_est=self._pinned_est(), set_by=self.pin_set_by)
+
+
+# ---- stage 2b, tags OFF: privacy survives the toggle (review F1/F2) --------------------------
+def store_evidence(data_dir):
+    """-> the name of a file proving a tag store existed in `data_dir`, or None (a fresh
+    mind has none of them: §8 row 1). The receipts (written only by the proxy, after its
+    first store) and a `tags.json.corrupt.<ts>` set aside by an earlier start.
+    NOT the spool (a deviation from §6.6's text, stated): the CLI creates tags.ops.jsonl,
+    so a fresh mind that queues an op before its first full-history request has a spool
+    and no store; counting it locked every such mind out of tags."""
+    if os.path.lexists(os.path.join(data_dir, RECEIPTS_NAME)):
+        return RECEIPTS_NAME
+    try:
+        for f in os.listdir(data_dir):
+            if f.startswith("tags.json.corrupt."):
+                return f
+    except OSError:
+        pass
+    return None
+
+
+def private_decision(bindings, raw, hashes, current_messages):
+    """THE privacy decision from a set of bindings (Tags._curation_private and the read-only
+    path share it, so tags on and tags off decide alike). `bindings`: {page key: binding};
+    only those with `private` count. -> None (no private page in this request and no
+    pointer to rewrite) or {"all": False, "idx": [...], "ptrs": {...}}. Raises on a hash
+    count that does not match the request (the caller fails closed)."""
+    priv = {k for k, b in bindings.items() if isinstance(b, dict) and b.get("private")}
+    if not priv:
+        return None
+    ptrs = {}
+    for k in priv:
+        b = bindings[k]
+        for p in b.get("pointers") or []:
+            ptrs[p] = int(b.get("tokens_est") or 0)
+    keys = Tags.page_keys_of(hashes)
+    if len(keys) != len(raw):
+        raise ValueError(f"{len(keys)} hashes for {len(raw)} pages")
+    ids = {id(raw[i]) for i, k in enumerate(keys) if k in priv}
+    idx = [i for i, m in enumerate(current_messages) if id(m) in ids]
+    if not idx and not ptrs:
+        return None
+    return {"all": False, "idx": idx, "ptrs": ptrs}
+
+
+def _read_store_readonly(data_dir):
+    """-> ("absent", None) | ("missing", why) | ("ok", state) | ("unreadable", why). Reads only."""
+    p = os.path.join(data_dir, "tags.json")
+    if not os.path.lexists(p):
+        ev = store_evidence(data_dir)
+        return ("missing", f"tags.json is absent but {ev} exists beside it") if ev else ("absent", None)
+    try:
+        with open(p, encoding="utf-8") as f:
+            st = json.load(f)
+        Tags._check_schema(st)
+        return ("ok", st)
+    except Exception as e:
+        return ("unreadable", f"{type(e).__name__}: {e}")
+
+
+def readonly_private(data_dir, raw, hashes, current_messages):
+    """The privacy decision when tags are OFF in ferry mode (no block, `enabled: false`, a
+    config error, the module failing to start): a mind's privacy intent outlives the toggle
+    (review F1/F2). The tag store is READ ONLY here (nothing is written, no alarm):
+      no tags.json and no evidence one existed -> None (master's curation, byte-identical);
+      tags.json with no private binding         -> None;
+      private bindings                          -> the decision `_curation_private` makes;
+      unreadable, wrong schema, or missing after it existed -> FAIL CLOSED: {"all": True}.
+    Never raises."""
+    try:
+        how, st = _read_store_readonly(data_dir)
+        if how == "absent":
+            return None
+        if how != "ok":
+            return {"all": True, "idx": [], "ptrs": {}, "why": f"tags off; tag store {how}: {st}"}
+        return private_decision(st.get("bindings") or {}, raw, hashes, current_messages)
+    except Exception as e:
+        return {"all": True, "idx": [], "ptrs": {}, "why": f"tags off; privacy decision failed: {type(e).__name__}"}
+
+
+def readonly_private_count(data_dir):
+    """For /health.tags with tags off: the number of private bindings the read-only path
+    honours (an int), "unreadable"/"missing" (it fails closed), or None (no store, none
+    expected: the key is not reported). Never raises."""
+    try:
+        how, st = _read_store_readonly(data_dir)
+        if how == "absent":
+            return None
+        if how != "ok":
+            return how
+        return sum(1 for b in (st.get("bindings") or {}).values() if isinstance(b, dict) and b.get("private"))
+    except Exception:
+        return "unreadable"

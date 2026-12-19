@@ -1195,6 +1195,46 @@ if (ferry_tags is not None and _ferry_curation and _tags_err is None
             log.error(f"[FERRY] tags module failed ({_e!r}) and the alarm failed too: {_e2!r}")
 
 
+def _note_private_readonly():
+    """/health.tags.private_readonly with tags OFF in ferry mode: how many private bindings
+    the read-only path honours (or "unreadable"/"missing": it fails closed). Not reported
+    when there is no tag store and no evidence of one (master's /health)."""
+    if _tagger is not None or ferry_tags is None or not _ferry_curation:
+        return
+    try:
+        n = ferry_tags.readonly_private_count(_ferry_data)
+    except Exception as e:
+        n = f"unreadable: {type(e).__name__}"
+    if n is None:
+        _tags.pop("private_readonly", None)
+    else:
+        _tags["private_readonly"] = n
+
+
+def _curation_private(raw, hashes, current):
+    """The privacy decision for one curation (ferry-tags §6.6). Tags on: the module's
+    (fails closed inside). Tags OFF in ferry mode (no block, enabled false, a config error,
+    the module failing to start): the tag store READ ONLY (ferry_tags.readonly_private,
+    review F1/F2), so a private page never gets a gist because tags were switched off. No
+    tag store and no evidence of one -> None: master's curation, byte-identical."""
+    if _tagger is not None:
+        return _tagger.curation_private(raw, hashes, current)
+    if ferry_tags is None or not _ferry_curation:
+        return None
+    dec = ferry_tags.readonly_private(_ferry_data, raw, hashes, current)
+    if dec is not None:
+        _note_private_readonly()
+        if dec.get("all"):
+            log.warning(f"[TAGS] tags off, privacy FAILS CLOSED (no gists this cycle): {dec.get('why')}")
+        else:
+            log.info(f"[TAGS] tags off: {len(dec.get('idx') or [])} private page(s) honoured read-only, "
+                     f"{len(dec.get('ptrs') or {})} pointer(s) to rewrite")
+    return dec
+
+
+_note_private_readonly()
+
+
 # F3: the largest tool set seen per session. The main loop carries the full set;
 # side calls (titles, post-turn calls) carry fewer or none (measured on Crossing,
 # 2026-11-29: main 187 tools streaming; side 0 tools, not streaming). A subagent
@@ -1483,9 +1523,12 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         # LATE PRIVATE, the default stated point (ferry-tags §6.6, U4): this curation
         # wrote its own prefix without the gist; every OLDER stored prefix is rewritten
         # now and proxy-state.json persisted, then the pending ops get their receipt.
-        if private and private.get("ptrs") and _tagger is not None:
+        # Tags off (the read-only decision, review F1/F2): the same rewrite, no receipt
+        # (a pending op keeps its state in tags.json until tags are on again).
+        if private and private.get("ptrs"):
             _pl, _pe = _scrub_private_prefixes(private["ptrs"])
-            _tagger.note_private_scrubbed(_pl, _pe, where="next-curation")
+            if _tagger is not None:
+                _tagger.note_private_scrubbed(_pl, _pe, where="next-curation")
         log.info(
             f"[BG] Compression ready: "
             f"{compressor._count_chars(prefix):,} chars "
@@ -2037,8 +2080,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     entry = store.add() if retry is None else None
                     if entry is None:
                         raise StopIteration
-                    _f13_priv = (_tagger.curation_private(messages, msg_hashes, messages)
-                                 if _tagger is not None else None)
+                    _f13_priv = _curation_private(messages, msg_hashes, messages)
                     _do_background_compression(entry, messages, auth_headers,
                                                real_token_count=est, payload=payload,
                                                private=_f13_priv)
@@ -2401,8 +2443,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                                             compressor._count_chars)
                     # The privacy decision (ferry-tags §6.6): fails closed inside. Not
                     # gated on a live decision: the kill switch never makes a gist appear.
-                    _private_arg = (_tagger.curation_private(messages, msg_hashes, current_messages)
-                                    if _tagger is not None else None)
+                    _private_arg = _curation_private(messages, msg_hashes, current_messages)
                     entry = store.add()
                     _convergence["awaiting"] = True
                     _hysteresis_note_cycle(total_input, _now)
