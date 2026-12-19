@@ -261,6 +261,8 @@ class FerryCurationProducer:
             ARCHIVE_LOCK_STATS["max_inside"] = max(ARCHIVE_LOCK_STATS["max_inside"],
                                                    ARCHIVE_LOCK_STATS["inside"])
             try:
+                if os.environ.get("FERRY_TEST_HOOKS") == "1" and os.environ.get("FERRY_TEST_SLOW_ARCHIVE"):
+                    time.sleep(float(os.environ["FERRY_TEST_SLOW_ARCHIVE"]))   # card T18: hold the lock
                 return self._archive_turns_locked(turns)
             finally:
                 ARCHIVE_LOCK_STATS["inside"] -= 1

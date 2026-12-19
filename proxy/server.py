@@ -1735,6 +1735,14 @@ class ProxyHandler(BaseHTTPRequestHandler):
             # proxy would check, the raw-size alarm limit. Read at import.
             "tags": (dict(_tags, **_tagger.health()) if _tagger is not None else _tags),
         }
+        if os.environ.get("FERRY_TEST_HOOKS") == "1":
+            # card T18's instrument (review F6): how many archive writers were ever
+            # inside ARCHIVE_LOCK at once in THIS process. Test hooks only.
+            try:
+                import curation as _cur_mod
+                data["test_archive_lock"] = dict(_cur_mod.ARCHIVE_LOCK_STATS)
+            except Exception:
+                data["test_archive_lock"] = None
         body = json.dumps(data).encode()
         self.send_response(200)
         self.send_header("content-type", "application/json")

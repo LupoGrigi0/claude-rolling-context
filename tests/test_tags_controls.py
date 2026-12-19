@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""Ferry tags, stage 3: two claims the stage-3 suites asserted without a control that could
+fail them (review F6; card T18, T19; design §3.9).
+
+  P1  plan honesty under a HIDDEN set plus pins (T19): a ka-thunked set withheld in the
+      raw tail and a pinned group curation evicts (re-inserted after the ack); one
+      curation; the plan row's planned_landing is within 10% of the measured landing.
+      control: the hidden pages put back into the plan's arithmetic (compressor's
+      msg_chars_wire and _find_keep_index's skip planted to count them) -> the landing
+      misses planned_landing by more than 10%. (The ruler alone is a proportion and moves
+      the plan by well under 1%; the keep walk is where it bites. Not covered here: a
+      hidden set SWEPT into the prefix adds one slug per member to the index, which the
+      plan does not count: measured 16k est over plan for 602 swept pages.)
+  A1  ARCHIVE_LOCK single-holder (T18): a real proxy where a ka-thunk's archive write
+      MEETS a live curation's (both runs plant H8's busy check out so the two can meet,
+      and FERRY_TEST_SLOW_ARCHIVE holds the lock 2 s); /health's test_archive_lock
+      (FERRY_TEST_HOOKS=1) reads max_inside == 1, and the ka-thunk's batch and the
+      curation's batch do not interleave (each resolves to its own pages).
+      control: ARCHIVE_LOCK planted to a no-op -> max_inside == 2.
+
+The lockout guard's control is tests/test_tags_lockout.py (review F1): on the pre-fix
+tree it fails.
+
+A real proxy for every claim, a recording stub upstream (port 0) reporting chars/4 of the
+body it received, private temp dirs removed at exit unless a check failed.
+Hark, 2026-12-19, review F6.
+"""
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tests"))
+import _tags_proxy as tp  # noqa: E402
+from _tags_s3 import Mind, Checker, work, table_group, user, asst, honest, find_run, summary_of  # noqa: E402
+
+check = Checker()
+root = Path(tempfile.mkdtemp(prefix="ferry-tags-controls-"))
+PROCS = []
+TRIG, TARG = 200000, 60000
+FLAG = {"over": False}
+
+
+def toks(msgs):
+    h = honest(msgs)
+    return max(TRIG + 500, h) if FLAG["over"] else h
+
+
+rec = tp.Recorder(tokens_for_body=toks)
+BLOCK = {"enabled": True, "kill_switch": str(root / "fleet" / "tags-kill-switch"),
+         "capacity_margin_tokens": 1000, "set_op_max_per_window": 50}
+
+try:
+    # =====================================================================================
+    print("P1 the plan's ruler under a hidden set plus an evicted pin (T19)")
+    # =====================================================================================
+    # Geometry (P1 trigger 150k, target 90k): old work 110k + the hidden set 31k stays under
+    # trigger while the set is resident; withheld, the post-set work (44k) carries the wire
+    # over. The plan keeps ~85k from the end: the post-set work, the hidden set FOR FREE,
+    # then old work, so the set stays in the kept tail (withheld, never swept: no slug per
+    # member to confound the measurement) and the pin (oldest) is evicted and re-inserted.
+    # With the hidden pages in the ruler the plan believes the messages are ~20% larger
+    # than the wire and keeps ~20% too little.
+    P1_TRIG, P1_TARG = 150000, 90000
+    PIN = table_group(700, beacon="P1PINNONCE", chars=1600)
+    HID = [table_group(800 + i, beacon=f"P1HID{i:03d}X", chars=900) for i in range(100)]
+
+    def p1_run(name, tree=REPO):
+        m = Mind(root, name, BLOCK, rec, PROCS, tree=tree, trigger=P1_TRIG, target=P1_TARG)
+        FLAG["over"] = False
+        m.hist = work(2, "p0") + PIN + work(55, "p1", chars=8000) + [user("the hidden part")]
+        m.send()
+        o_pin, _ = m.queue("pin", "--grep", "P1PINNONCE")
+        o_open, _ = m.queue("set", "open", "hid")
+        m.send()
+        m.hist += [asst("hidden begins")]
+        for g in HID:
+            m.hist += g
+        m.hist += [user("hidden ends")]
+        m.send()
+        o_kt, _ = m.queue("ka-thunk", "hid")
+        m.send()
+        st = (m.status(o_pin)[0], m.status(o_open)[0], m.status(o_kt)[0])
+        withheld = m.status(o_kt)[1].get("withheld_est")
+        pre = m.curations()                               # none yet: the plan below is the first
+        m.hist += [asst("ok")] + work(40, "p2", chars=4400) + [user("over the trigger")]
+        m.send()                                          # honest > trigger: one curation
+        cur = tp.wait_until(lambda: m.curations() >= 1, timeout=90)
+        m.hist += [asst("r"), user("landed")]
+        w = m.send()
+        plans = [r["note"] for r in m.rows("plan")]
+        planned = None
+        if plans:
+            try:
+                planned = int(plans[-1].split("planned_landing=")[1].split(";")[0])
+            except (IndexError, ValueError):
+                planned = None
+        side = m.side()
+        mem = list(((side.get("sets") or {}).get("hid") or {}).get("members", {}).values())
+        o = {"st": st, "withheld": withheld, "cur": cur and pre == 0, "w": w, "landing": honest(w),
+             "planned": planned, "withheld_after": mem.count("withheld"), "n_mem": len(mem)}
+        m.stop()
+        return o
+
+    def p1_claim(o):
+        return o["planned"] is not None and abs(o["planned"] - o["landing"]) <= 0.10 * o["landing"]
+
+    o = p1_run("p1")
+    check(f"P1 setup: pin, set open and ka-thunk applied (withheld_est {o['withheld']}); then (and only then) one curation ran; on the "
+          "landing the pinned group rides after the ack and the hidden set is still withheld in the kept tail",
+          o["st"] == (0, 0, 0) and (o["withheld"] or 0) > 25000 and o["cur"] and summary_of(o["w"])
+          and find_run(o["w"], PIN) == 2 and not any("P1HID" in str(x) for x in o["w"])
+          and o["n_mem"] and o["withheld_after"] == o["n_mem"],
+          (o["st"], o["withheld"], o["cur"], find_run(o["w"], PIN), o["withheld_after"], o["n_mem"]))
+    check(f"T19 P1: planned_landing ({o['planned']}) is within 10% of the measured landing ({o['landing']}): the "
+          "withheld pages are kept OUT of the ruler, the re-inserted pin IN it", p1_claim(o),
+          (o["planned"], o["landing"]))
+    # The hidden pages planted back into the plan's arithmetic: the ruler (msg_chars_wire) AND
+    # the keep walk (_find_keep_index's skip). The ruler alone is a proportion (scaffolding's
+    # share of the request's characters), so counting the hidden chars there moves the plan by
+    # well under 1% (measured 2026-12-19: 91,295 vs 91,316); the walk is where counting a
+    # withheld page as kept content costs the landing its size.
+    tree, prob = tp.plant_tree(root, "plant-ruler", {"proxy/compressor.py": [
+        ("            msg_chars_wire = msg_chars - _hid_chars + _pin_extra",
+         "            msg_chars_wire = msg_chars + _pin_extra  # PLANTED: hidden pages counted in the ruler"),
+        ("skip=(_pin_idx | _hid_idx)", "skip=(_pin_idx)")]})
+    oc = p1_run("p1-plant", tree)
+    check("CONTROL (must FAIL T19 P1): with the hidden pages counted (ruler and keep walk) planned_landing misses the "
+          f"measured landing by more than 10% ({oc['planned']} vs {oc['landing']})",
+          not prob and oc["cur"] and not p1_claim(oc), (prob, oc["planned"], oc["landing"]))
+
+    # =====================================================================================
+    print("A1 ARCHIVE_LOCK: a ka-thunk's archive write meets a live curation's; one holder at a time (T18)")
+    # =====================================================================================
+    CUR_SLOW = 2.0
+    KT = [table_group(900 + i, beacon=f"A1KT{i:02d}X", chars=200) for i in range(20)]
+    BUSY_OFF = ("        if verb in SET_MOVE_VERBS and self._busy():",
+                "        if False:  # PLANTED (both runs): H8 off, so a ka-thunk can meet a live curation")
+
+    def a1_run(name, tree):
+        m = Mind(root, name, BLOCK, rec, PROCS, tree=tree, trigger=TRIG, target=TARG,
+                 env={"FERRY_TEST_HOOKS": "1", "FERRY_TEST_SLOW_ARCHIVE": str(CUR_SLOW)})
+        FLAG["over"] = False
+        m.hist = work(300, "a0") + [user("the set")]
+        m.send()
+        o_open, _ = m.queue("set", "open", "kt")
+        m.send()
+        m.hist += [asst("set begins")]
+        for g in KT:
+            m.hist += g
+        m.hist += [user("set ends")]
+        m.send()
+        o_close, _ = m.queue("set", "close", "kt")
+        m.send()
+        m.hist += [asst("ok")] + work(10, "a1") + [user("over the trigger")]
+        FLAG["over"] = True
+        m.send()                                          # curation starts; its archive write holds the lock 2 s
+        FLAG["over"] = False
+        inside = tp.wait_until(lambda: (tp.health(m.px.port).get("test_archive_lock") or {}).get("inside") == 1,
+                               timeout=20)
+        o_kt, _ = m.queue("ka-thunk", "kt")
+        m.hist += [asst("r"), user("ka-thunk now")]
+        m.send()                                          # the ka-thunk's archive write, during the curation's
+        cur = tp.wait_until(lambda: m.curations() >= 1, timeout=60)
+        tp.wait_until(lambda: (tp.health(m.px.port).get("test_archive_lock") or {}).get("inside") == 0, timeout=20)
+        stats = tp.health(m.px.port).get("test_archive_lock") or {}
+        kst = m.status(o_kt)
+        side = m.side()
+        grp = list(((side.get("sets") or {}).get("kt") or {}).get("groups", {}).values())
+        # every set group's pointers resolve, page by page, to that group (the batches did not interleave)
+        fetched = []
+        for g in grp:
+            pages = [m.fetch(p_) for p_ in (g.get("pointers") or [])]
+            fetched.append([p_[0] for p_ in pages] if pages and all(p_ and len(p_) == 1 for p_ in pages) else None)
+        ok_groups = sum(1 for kg in KT if kg in fetched)
+        o = {"open": m.status(o_open)[0], "close": m.status(o_close)[0], "inside": inside, "cur": cur,
+             "stats": stats, "kt": kst, "ok_groups": ok_groups, "all_resolve": all(f is not None for f in fetched),
+             "reconcile": m.reconcile()}
+        m.stop()
+        return o
+
+    tree, prob = tp.plant_tree(root, "plant-a1", {"proxy/ferry_tags.py": [BUSY_OFF]})
+    o = a1_run("a1", tree)
+    check("A1 setup: set open / close applied; the curation was INSIDE the archive lock when the ka-thunk request "
+          "went out; the curation finished and the ka-thunk applied (status 0)",
+          not prob and o["open"] == 0 and o["close"] == 0 and o["inside"] and o["cur"] and o["kt"][0] == 0,
+          (prob, o["open"], o["close"], o["inside"], o["cur"], o["kt"][0], o["kt"][1].get("outcome")))
+    check(f"T18 A1: ARCHIVE_LOCK had ONE holder at a time: test_archive_lock.max_inside == 1 ({o['stats']})",
+          o["stats"].get("max_inside") == 1, o["stats"])
+    check(f"T18 A1: every set group's pointers resolve to its own pages ({o['ok_groups']} of {len(KT)} table "
+          "groups found whole); tools/reconcile-archive.py is clean (no interleaved batch)",
+          o["ok_groups"] == len(KT) and o["all_resolve"] and o["reconcile"][0] == 0,
+          (o["ok_groups"], o["all_resolve"], o["reconcile"]))
+    tree, prob = tp.plant_tree(root, "plant-a1-nolock", {
+        "proxy/ferry_tags.py": [BUSY_OFF],
+        "proxy/curation.py": [("ARCHIVE_LOCK = threading.RLock()",
+                               "ARCHIVE_LOCK = __import__('contextlib').nullcontext()  # PLANTED: no lock")]})
+    oc = a1_run("a1-nolock", tree)
+    check("CONTROL (must FAIL T18 A1): with ARCHIVE_LOCK planted to a no-op the ka-thunk's write enters while the "
+          f"curation's is inside: max_inside == 2 ({oc['stats']})",
+          not prob and oc["inside"] and oc["stats"].get("max_inside") == 2, (prob, oc["inside"], oc["stats"]))
+finally:
+    tp.stop_all(PROCS)
+    if check.failed:
+        print(f"(kept {root} for inspection: {check.failed} failed)")
+    else:
+        shutil.rmtree(root, ignore_errors=True)
+
+print(f"\n{check.passed} passed, {check.failed} failed")
+sys.exit(1 if check.failed else 0)
