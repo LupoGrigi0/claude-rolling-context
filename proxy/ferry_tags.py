@@ -127,6 +127,8 @@ TAG_STORE_MISSING = "tag-store-missing"
 STORE_ALARM_KIND = "tags-store"
 PRIVATE_SLUG_LEAD = "- [private, "              # curation.PRIVATE_SLUG's lead (the same text)
 GIST_NEXT_CURATION = "next-curation; gist still visible in the current prefix until then"
+GIST_IN_FLIGHT = ("next-curation: a curation is in flight and may write a gist of these pages; its line "
+                  "is rewritten when it lands, before its prefix is used")
 GIST_FILES = ("$FERRY_DATA/proxy-state.json: every stored prefix (the current one and every older "
               "one) is rewritten and persisted; the wire prefix: the first request after the rewrite")
 TRANSCRIPT_NOTE = ("the page is still in Claude Code's local history (its transcript); Ferry never edits "
@@ -634,7 +636,7 @@ class Tags:
     def __init__(self, block, data_dir, *, log=None, metrics=None, tag_row=None, raise_alarm=None,
                  is_turn_path=None, api_form=None, chassis=None, flush_seconds=None,
                  trigger=None, target=None, clear_alarm=None, alarm_kind=None,
-                 prefix_text=None, scrub_prefixes=None):
+                 prefix_text=None, scrub_prefixes=None, curation_in_flight=None):
         self.block = dict(block or {})
         self.data_dir = data_dir
         self.path = os.path.join(data_dir, "tags.json")
@@ -686,6 +688,10 @@ class Tags:
         # the store's lock. ferry_tags never opens proxy-state.json itself (DEC L6).
         self._prefix_text = prefix_text or (lambda: "")
         self._scrub = scrub_prefixes
+        # `curation_in_flight()` -> True while a curation is running (it has not landed its
+        # prefix): a late-private op applied then cannot see the gist that curation is about
+        # to write; reconcile_curation rewrites it when it lands (review F3/F4).
+        self._in_flight = curation_in_flight or (lambda: False)
         self.store_bad = None                             # None | ("unreadable"|"missing", reason)
         self._sig = None                                  # stat signature of the tags.json we hold
         self._store_alarm_at = 0.0
@@ -2155,6 +2161,7 @@ class Tags:
                 b = self._binding(d.keys[i])
                 if not b.get("private"):
                     n_new += 1
+                    b["private_op"] = r["op_id"]          # whose receipt a later rewrite completes
                 b["private"] = True
                 if "private" not in b["tags"]:
                     b["tags"].append("private")
@@ -2167,22 +2174,31 @@ class Tags:
                  transcript_note=TRANSCRIPT_NOTE, files=GIST_FILES)
         if released:
             r["pinned_est"] = self._pinned_est()
-        if not gisted:
+        try:
+            in_flight = bool(self._in_flight())
+        except Exception:
+            in_flight = True                              # on doubt: the landing completes the receipt
+        pend = self.state.setdefault("private_pending", [])
+        if not gisted and not in_flight:
             r["gist_removed_at"] = ("none: no gist of these pages is in any stored prefix (not curated yet: "
                                     "their curation writes `[private, N tokens] → ptr`)")
             r["prefix_changes"] = 0
             return r
-        if now and self._scrub is not None:
+        if gisted and now and self._scrub is not None:
             try:
                 lines, entries = self._scrub(self._private_ptrs_locked())
                 r.update(gist_removed_at=f"now ({d.ts})", prefix_changes=1 if lines else 0,
                          gist_lines_removed=lines, prefixes_rewritten=entries)
+                if in_flight:
+                    # The stored prefixes are rewritten; the curation in flight is not stored yet.
+                    r["gist_removed_at"] += f" in every stored prefix; then {GIST_IN_FLIGHT}"
+                    if r["op_id"] not in pend:
+                        pend.append(r["op_id"])
                 return r
             except Exception as e:                        # fall back to the default point, said so
                 self._log("error", f"[TAGS] --now prefix rewrite failed: {type(e).__name__}: {e}")
                 r["now_failed"] = f"{type(e).__name__}: the rewrite falls back to the next curation"
-        r["gist_removed_at"] = GIST_NEXT_CURATION
-        pend = self.state.setdefault("private_pending", [])
+        r["gist_removed_at"] = GIST_NEXT_CURATION if gisted else GIST_IN_FLIGHT
         if r["op_id"] not in pend:
             pend.append(r["op_id"])
         return r
@@ -2296,32 +2312,117 @@ class Tags:
             bindings = {k: dict(b) for k, b in (self.state.get("bindings") or {}).items() if b.get("private")}
         return private_decision(bindings, raw, hashes, current_messages)
 
-    def note_private_scrubbed(self, lines, entries, where="next-curation"):
-        """The default stated point was reached (a curation rewrote every stored prefix):
-        one more receipt line per pending late-private op (same op_id, so `status` shows
-        it), with the time, and a `tag` row. Never raises."""
+    def keys_for(self, raw, hashes, current_messages):
+        """Page key of every message of `current_messages` (what curation cuts), by identity
+        with the raw request; None for one that is not a raw page (the injected prefix).
+        Never raises (-> [] on any doubt: reconcile_curation then fails closed)."""
         try:
-            with self.lock:
-                pend = list(self.state.get("private_pending") or [])
-                if not pend:
-                    return 0
+            keys = self.page_keys_of(hashes)
+            if len(keys) != len(raw):
+                return []
+            by_id = {id(m): k for m, k in zip(raw, keys)}
+            return [by_id.get(id(m)) for m in current_messages]
+        except Exception:
+            return []
+
+    @staticmethod
+    def _batch_ptrs(batch, batch_tokens):
+        """Every archive line of `batch` -> tokens: the fail-closed rewrite of one curation."""
+        if not batch:
+            return {}
+        f, first, n = batch["file"], int(batch["first"]), int(batch["n"])
+        toks = list(batch_tokens or [])
+        return {f"{f}#L{first + k}": int(toks[k]) if k < len(toks) else 0 for k in range(n)}
+
+    def _covered(self, op_id, ptrs):
+        """Every page `op_id` made private has its pointers inside `ptrs` (the rewrite that
+        just ran covered them). An op with no binding left (rm private) is covered."""
+        for b in (self.state.get("bindings") or {}).values():
+            if (b.get("private") and b.get("private_op") == op_id
+                    and not set(b.get("pointers") or []) <= set(ptrs)):
+                return False
+        return True
+
+    def reconcile_curation(self, batch, page_keys, batch_tokens, decided, land):
+        """THE END OF ONE CURATION (review F3/F4; §6.6, U4), before its prefix can be promoted.
+        Under the sidecar lock (no op applies meanwhile) the bindings are re-read: every
+        evicted page of `batch` ({file, first, start, n}: messages[start+k] archived at
+        file#L(first+k)) that is private NOW but was not in the curation's own decision
+        (`decided`: the indices it wrote `[private]` for, or "all" for a fail-closed cycle)
+        gets that pointer recorded; then `land(ptrs)` rewrites the new prefix and every
+        stored prefix with the FRESH pointers, sets the entry's pending prefix and persists
+        proxy-state.json; only then are receipts written: one line per pending op the rewrite
+        covered (`_covered`). A bad store -> every line of this batch rewritten, no receipt,
+        nothing written over the evidence. `land` is called exactly once, even on an
+        exception (then fail closed for the batch). -> receipts written. Never raises."""
+        landed = []
+
+        def _land(ptrs):
+            landed.append(1)
+            return land(ptrs)
+
+        try:
+            return self._reconcile(batch, page_keys or [], batch_tokens, decided, _land)
+        except Exception as e:
+            self._log("error", f"[TAGS] end-of-curation reconcile failed, FAIL CLOSED for this batch: "
+                               f"{type(e).__name__}: {e}")
+            if not landed:
+                ptrs = self._batch_ptrs(batch, batch_tokens)
+                ptrs.update(self.private_pointers())
+                land(ptrs)
+            return 0
+
+    def _reconcile(self, batch, page_keys, batch_tokens, decided, land):
+        with self.lock:
+            bad = self.store_bad or (("unreadable", self.off) if self.off else None)
+            if bad or (batch and not page_keys):
+                land({**self._batch_ptrs(batch, batch_tokens), **({} if bad else self._private_ptrs_locked())})
+                return 0
+            ops, newly = [], 0
+            if batch and decided != "all":
+                bindings = self.state.get("bindings") or {}
+                f, first, start, n = batch["file"], int(batch["first"]), int(batch["start"]), int(batch["n"])
+                for k in range(n):
+                    i = start + k
+                    if i in decided:
+                        continue                          # written `[private]` by this very curation
+                    key = page_keys[i] if 0 <= i < len(page_keys) else None
+                    b = bindings.get(key) if key else None
+                    if b and b.get("private"):
+                        p = f"{f}#L{first + k}"
+                        if p not in (b.get("pointers") or []):
+                            b["pointers"] = sorted(set(b.get("pointers") or []) | {p})
+                            newly += 1
+                            if b.get("private_op") and b["private_op"] not in ops:
+                                ops.append(b["private_op"])
+            ptrs = self._private_ptrs_locked()
+            lines, entries = land(ptrs)
+            pend = list(self.state.get("private_pending") or [])
+            pend += [o for o in ops if o not in pend]
+            covered = [o for o in pend if self._covered(o, ptrs)]
+            results = []
+            if covered:
                 ts = _now()
                 results = [{"ts": ts, "op_id": oid, "op": "add", "tag": "private", "outcome": "applied",
-                            "provenance": "auto", "by": "ferry", "gist_removed_at": f"{where} (done {ts})",
+                            "provenance": "auto", "by": "ferry", "gist_removed_at": f"next-curation (done {ts})",
                             "gist_lines_removed": lines, "prefixes_rewritten": entries,
-                            "prefix_changes": 1 if lines else 0, "files": GIST_FILES} for oid in pend]
-                if not self._append_receipts(results):
-                    return 0                               # kept pending: written at the next one
-                self.state["private_pending"] = []
+                            "prefix_changes": 1 if lines else 0, "files": GIST_FILES} for oid in covered]
+                if self._append_receipts(results):
+                    pend = [o for o in pend if o not in covered]
+                else:
+                    results = []                          # kept pending: written at the next one
+            if newly or pend != list(self.state.get("private_pending") or []):
+                self.state["private_pending"] = pend
                 self._dirty = True
+            if self._dirty:
                 self.persist(force=True)
-            for r in results:
-                self.tag(None, op="private-gist-removed", op_id=r["op_id"], applied_ts=ts, provenance="auto",
-                         outcome=f"applied gist_removed_at={where} lines={lines} prefixes={entries}")
-            return len(results)
-        except Exception as e:
-            self._log("error", f"[TAGS] late-private receipt failed: {type(e).__name__}: {e}")
-            return 0
+        for r in results:
+            self.tag(None, op="private-gist-removed", op_id=r["op_id"], applied_ts=r["ts"], provenance="auto",
+                     outcome=f"applied gist_removed_at=next-curation lines={lines} prefixes={entries}")
+        if newly:
+            self._log("info", f"[TAGS] private: {newly} page(s) made private during the curation; "
+                              f"their lines rewritten before the prefix was used")
+        return len(results)
 
     def suspend_alarms(self, d):
         """Under the kill switch (review S1). The decision is null, so no pin rides the

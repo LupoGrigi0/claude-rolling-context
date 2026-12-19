@@ -797,7 +797,9 @@ class RollingCompressor:
         """Compress messages using rolling summarization (synchronous).
 
         Returns the compressed message list, or None when there is nothing
-        worth compressing (callers must not build a compression entry then)."""
+        worth compressing (callers must not build a compression entry then).
+        `self.last_batch`: the archive batch this call wrote (ferry mode), else None."""
+        self.last_batch = None
         # THE DENOMINATOR BUG (found 2026-08-26 by instrumenting rather than
         # guessing; DESIGN-REV2 §23).
         #
@@ -1001,6 +1003,7 @@ class RollingCompressor:
                 # the cliff floats free of the climb that caused it. None
                 # when upstream never told us: blank, never a guess.
                 real_tokens=real_token_count or None, **_pkw)
+            self.last_batch = getattr(self._curation_producer, "last_batch", None)
             if not new_summary:
                 log.info("Nothing to curate")
                 return None

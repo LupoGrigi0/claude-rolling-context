@@ -1182,7 +1182,10 @@ if (ferry_tags is not None and _ferry_curation and _tags_err is None
                                   clear_alarm=_clear_alarm,
                                   alarm_kind=lambda: (_alarm or {}).get("kind"),
                                   prefix_text=_stored_prefix_text,
-                                  scrub_prefixes=_scrub_private_prefixes)
+                                  scrub_prefixes=_scrub_private_prefixes,
+                                  curation_in_flight=lambda: any(
+                                      e.get("prefix") is None and e.get("pending") is None
+                                      for e in list(store.compressions)))
         _tags["state"] = "on"
         _tags["sidecar"] = _tagger.path
     except Exception as _e:
@@ -1474,11 +1477,13 @@ _last_injection_ts = 0.0
 
 def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
                                real_token_count: int = None, payload: dict = None,
-                               pinned: dict = None, private: dict = None):
+                               pinned: dict = None, private: dict = None, page_keys: list = None):
     """Compress messages. Key = hashes of messages that were summarized (not kept verbatim).
     `pinned` (ferry-tags §3.9): the pinned pages curation must count as unevictable;
     `private` (ferry-tags §6.6): the privacy decision (no gist for those pages);
-    None when tags are off -> compress() is called exactly as before."""
+    `page_keys` (tags on): the page key of each of `messages`, for the end-of-curation
+    reconcile (review F3/F4). None when tags are off -> compress() is called exactly as
+    before and the entry lands exactly as before."""
     global _compression_failed_at
     log.info(f"[BG] Starting compression of {len(messages)} messages...")
     try:
@@ -1517,18 +1522,44 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
             if SUMMARY_MARKER in summarized[0]["content"]:
                 start = 2
         key_hashes = _hash_messages(summarized[start:])
-        entry["pending"] = prefix
-        entry["pending_hashes"] = key_hashes
-        entry["_debug_messages"] = summarized[start:]  # for mismatch debugging
-        # LATE PRIVATE, the default stated point (ferry-tags §6.6, U4): this curation
-        # wrote its own prefix without the gist; every OLDER stored prefix is rewritten
-        # now and proxy-state.json persisted, then the pending ops get their receipt.
-        # Tags off (the read-only decision, review F1/F2): the same rewrite, no receipt
-        # (a pending op keeps its state in tags.json until tags are on again).
-        if private and private.get("ptrs"):
-            _pl, _pe = _scrub_private_prefixes(private["ptrs"])
-            if _tagger is not None:
-                _tagger.note_private_scrubbed(_pl, _pe, where="next-curation")
+
+        def _land(ptrs):
+            """Set the entry's pending prefix (it can be promoted from here on), first
+            rewriting every gisted line whose pointer is in `ptrs`: in this prefix and in
+            every OLDER stored one (proxy-state.json persisted). -> (lines, prefixes)."""
+            nonlocal prefix
+            lines = entries = 0
+            if ptrs:
+                from curation import scrub_private_slugs
+                new, n = scrub_private_slugs(prefix[0].get("content"), ptrs)
+                if n:
+                    prefix = [dict(prefix[0], content=new)] + list(prefix[1:])
+                sl, se = _scrub_private_prefixes(ptrs)
+                lines, entries = n + sl, (1 if n else 0) + se
+            entry["pending"] = prefix
+            entry["pending_hashes"] = key_hashes
+            entry["_debug_messages"] = summarized[start:]  # for mismatch debugging
+            return lines, entries
+
+        # LATE PRIVATE (ferry-tags §6.6, U4) and the END-OF-CURATION RECONCILE (review F3/F4):
+        # under the sidecar lock the bindings are re-read, every evicted page that is private
+        # NOW (an op may have applied while this ran) gets its pointer, this prefix and every
+        # older stored one are rewritten with the fresh pointers BEFORE the pending prefix can
+        # be promoted, and only then are the pending ops receipted. Tags off (the read-only
+        # decision, review F1/F2): the decision's pointers, no receipt. No decision and no
+        # tagger: exactly the old landing.
+        if _tagger is not None and page_keys is not None:
+            _batch = getattr(compressor, "last_batch", None)
+            _btoks = []
+            if _batch:
+                from curation import _page_tokens
+                _b0 = int(_batch["start"])
+                _btoks = [_page_tokens(m.get("content", "")) for m in messages[_b0:_b0 + int(_batch["n"])]]
+            _decided = ("all" if private and private.get("all")
+                        else set((private or {}).get("idx") or ()))
+            _tagger.reconcile_curation(_batch, page_keys, _btoks, _decided, _land)
+        else:
+            _land(private.get("ptrs") if private else None)
         log.info(
             f"[BG] Compression ready: "
             f"{compressor._count_chars(prefix):,} chars "
@@ -2081,9 +2112,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     if entry is None:
                         raise StopIteration
                     _f13_priv = _curation_private(messages, msg_hashes, messages)
+                    _f13_kw = ({"page_keys": _tagger.keys_for(messages, msg_hashes, messages)}
+                               if _tagger is not None else {})
                     _do_background_compression(entry, messages, auth_headers,
                                                real_token_count=est, payload=payload,
-                                               private=_f13_priv)
+                                               private=_f13_priv, **_f13_kw)
                     if entry.get("pending") is not None:
                         entry["prefix"], entry["original_hashes"] = entry["pending"], entry["pending_hashes"]
                         entry["pending"] = entry["pending_hashes"] = None
@@ -2444,14 +2477,17 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     # The privacy decision (ferry-tags §6.6): fails closed inside. Not
                     # gated on a live decision: the kill switch never makes a gist appear.
                     _private_arg = _curation_private(messages, msg_hashes, current_messages)
+                    _bg_kw = {"real_token_count": total_input, "payload": payload,
+                              "pinned": _pinned_arg, "private": _private_arg}
+                    if _tagger is not None:
+                        _bg_kw["page_keys"] = _tagger.keys_for(messages, msg_hashes, current_messages)
                     entry = store.add()
                     _convergence["awaiting"] = True
                     _hysteresis_note_cycle(total_input, _now)
                     t = threading.Thread(
                         target=_do_background_compression,
                         args=(entry, current_messages, auth_headers),
-                        kwargs={"real_token_count": total_input, "payload": payload,
-                                "pinned": _pinned_arg, "private": _private_arg},
+                        kwargs=_bg_kw,
                         daemon=True,
                     )
                     t.start()

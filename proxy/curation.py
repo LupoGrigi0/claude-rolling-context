@@ -511,6 +511,7 @@ class FerryCurationProducer:
         evicted turn is archived with `"private": true` and indexed as `[private, N
         tokens] → ptr`; "all" (the fail-closed decision) treats every evicted turn so;
         a PRIOR line whose pointer is in "ptrs" (late private, U4) loses its gist."""
+        self.last_batch = None
         evicted = messages[start_idx:keep_from_idx]
         if not evicted:
             return existing_payload or ""
@@ -524,6 +525,10 @@ class FerryCurationProducer:
                                            if pflags else self._archive_turns(evicted))
         new_slugs = (self._slugs(evicted, fname, first, private=pflags)
                      if pflags else self._slugs(evicted, fname, first))
+        # The batch this call wrote (review F3/F4): messages[start:start+n] are archived at
+        # file#L<first>.. in order. The tags module reconciles it at the end of curation
+        # (a page tagged private WHILE this ran gets its line rewritten before it is used).
+        self.last_batch = {"file": fname, "first": first, "start": start_idx, "n": len(evicted)}
 
         prior_slugs = [ln for ln in (existing_payload or "").splitlines()
                        if ln.startswith(SLUG_PREFIX)]

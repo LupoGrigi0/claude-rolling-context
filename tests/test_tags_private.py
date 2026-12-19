@@ -43,6 +43,11 @@ before its fix (FERRY_PRIVATE_ONLY=<section> runs one section against any tree):
   off  F1/F2: tags OFF (enabled false, no block, a config error, the module failing to start)
        still honours private bindings, read only; an unreadable or missing-after-existed
        store fails closed; a store with no private binding is master's curation.
+  race F3/F4: an op (default and --now) consumed while a curation is in flight (a planted 4 s
+       delay in produce()): 0 beacon lines after that curation lands and after the next one,
+       and the receipts say so. control (planted): the reconcile removed -> gisted. The
+       fail-open and kill-switch controls above plant the reconcile out too (it is a second
+       line of defence that would otherwise hide what they measure).
 
 A REAL proxy (python3 server.py) for every claim, against a recording stub upstream (port
 0); the wire evidence is what the stub received. Synthetic text only. Private temp dirs,
@@ -57,6 +62,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -264,6 +270,13 @@ def nxt(hist, tag):
                    {"role": "user", "content": f"next {tag}"}]
 
 
+# The end-of-curation reconcile (review F3/F4) planted out: the old landing (the decision's
+# pointers only). A control of the DECISION plants this too, or the reconcile -- a second line
+# of defence that re-reads the bindings -- hides what the control measures.
+NO_RECONCILE = {"proxy/server.py": [(
+    "            _tagger.reconcile_curation(_batch, page_keys, _btoks, _decided, _land)\n",
+    "            _land(private.get(\"ptrs\") if private else None)  # PLANTED: no reconcile\n")]}
+
 try:
     if want("base"):
         # =========================================================================================
@@ -415,14 +428,23 @@ try:
               and BEACON not in rfc["state"] and PUBLIC not in rfc["state"])
         check("FAIL CLOSED: an `error` row says the privacy decision failed",
               any("privacy decision failed" in n for n in rfc["errors"]), rfc["errors"])
-        tree_fo, prob = tp.plant_tree(root, "plant-fo", {"proxy/ferry_tags.py": [INJECT, (
+        FAIL_OPEN = (
             '            return {"all": True, "idx": [], "ptrs": {}, "why": f"privacy decision failed: {type(e).__name__}"}',
-            "            return None  # PLANTED: fail OPEN")]})
+            "            return None  # PLANTED: fail OPEN")
+        tree_fo, prob = tp.plant_tree(root, "plant-fo", {"proxy/ferry_tags.py": [INJECT, FAIL_OPEN],
+                                                         **NO_RECONCILE})
         rfo = fc_run("fc-open", tree_fo)
-        check("CONTROL (must FAIL the fail-closed claim): the same exception with a fail-OPEN handler gists both "
-              "pages (the beacon reaches the prefix)",
+        check("CONTROL (must FAIL the fail-closed claim): the same exception with a fail-OPEN handler (and the "
+              "end-of-curation reconcile planted out) gists both pages (the beacon reaches the prefix)",
               not prob and rfo["curated"] and gist_lines(rfo["summary"]) and BEACON in rfo["summary"]
               and PUBLIC in rfo["summary"], (prob, gist_lines(rfo["summary"])[:3]))
+        tree_fo2, prob = tp.plant_tree(root, "plant-fo2", {"proxy/ferry_tags.py": [INJECT, FAIL_OPEN]})
+        rfo2 = fc_run("fc-open2", tree_fo2)
+        check("SECOND LINE (review F3/F4): with only the fail-OPEN handler planted, the end-of-curation reconcile "
+              "still rewrites the private pages' lines (no beacon in the prefix); the untagged page is gisted, so "
+              "the fail-closed claim above still FAILS under this plant",
+              not prob and rfo2["curated"] and BEACON not in rfo2["summary"] and BEACON not in rfo2["state"]
+              and any(PUBLIC in ln for ln in gist_lines(rfo2["summary"])), (prob, gist_lines(rfo2["summary"])[:3]))
 
         # =========================================================================================
         print("T20 FAIL CLOSED (b): tags.json unreadable at runtime (invalid JSON; chmod 000)")
@@ -618,7 +640,9 @@ try:
 
         TAG_ONLY = {"proxy/server.py": [(
             '                new, n = scrub_private_slugs(pre[0]["content"], ptrs)',
-            '                new, n = pre[0]["content"], 0  # PLANTED: tag only, no prefix rewrite')],
+            '                new, n = pre[0]["content"], 0  # PLANTED: tag only, no prefix rewrite'), (
+            '                new, n = scrub_private_slugs(prefix[0].get("content"), ptrs)',
+            '                new, n = prefix[0].get("content"), 0  # PLANTED: tag only')],
             "proxy/curation.py": [(
                 "        if pptrs:\n            prior_slugs = [scrub_slug_line",
                 "        if False:  # PLANTED\n            prior_slugs = [scrub_slug_line")]}
@@ -718,10 +742,12 @@ try:
         tree_ks, prob = tp.plant_tree(root, "plant-ks", {"proxy/server.py": [(
             "                    _private_arg = _curation_private(messages, msg_hashes, current_messages)\n",
             "                    _private_arg = (_curation_private(messages, msg_hashes, current_messages)\n"
-            "                                    if _tdec is not None and _tdec.live else None)  # PLANTED\n")]})
+            "                                    if _tdec is not None and _tdec.live else None)  # PLANTED\n"),
+            NO_RECONCILE["proxy/server.py"][0]]})
         rkp = ks_run("ks-plant", tree_ks)
-        check("CONTROL (must FAIL the decision): the privacy decision gated on a live classification gists the "
-              "private page under the kill switch", not prob and rkp["curated"] and BEACON in rkp["summary"], prob)
+        check("CONTROL (must FAIL the decision): the privacy decision gated on a live classification (and the "
+              "end-of-curation reconcile planted out) gists the private page under the kill switch",
+              not prob and rkp["curated"] and BEACON in rkp["summary"], prob)
 
     if want("off"):
         # =========================================================================================
@@ -816,6 +842,107 @@ try:
               r["curated"] and not private_lines(r["summary"]) and any(BEACON in ln for ln in gist_lines(r["summary"]))
               and any(PUBLIC in ln for ln in gist_lines(r["summary"]))
               and (r["h_after"].get("tags") or {}).get("private_readonly") == 0, r["h_after"].get("tags"))
+
+    if want("race"):
+        # =========================================================================================
+        print("F3/F4 a page made private WHILE a curation runs: its line is rewritten before the prefix is used")
+        # =========================================================================================
+        # A planted 4 s delay inside produce() (only while $FERRY_DATA/SLOW exists) holds a
+        # curation in flight; the op is consumed by a request inside that window. The
+        # curation's decision was taken before the op, so it writes the page's gist: the
+        # end-of-curation reconcile must rewrite it before its prefix can be promoted.
+        SLOW = {"proxy/curation.py": [(
+            "        evicted = messages[start_idx:keep_from_idx]\n        if not evicted:\n",
+            "        evicted = messages[start_idx:keep_from_idx]\n"
+            "        import time as _t\n"
+            "        if (self.data_dir / 'SLOW').exists():\n"
+            "            _t.sleep(4)  # PLANTED: a slow curation\n"
+            "        if not evicted:\n")]}
+        tree_slow, prob_slow = tp.plant_tree(root, "plant-slow", SLOW)
+
+        def blines(msgs):
+            return sum(BEACON in ln for ln in summary_of(msgs).splitlines())
+
+        def op_receipts(data, oid):
+            return [x for x in receipts(data) if x.get("op_id") == oid]
+
+        def more(h, tag):
+            return h + [{"role": "assistant", "content": [{"type": "text", "text": "ok"}]}] + plain(20, tag) \
+                + [{"role": "user", "content": f"event {tag}"}]
+
+        def race_run(name, now, tree=None):
+            tree = tree or tree_slow
+            px = start(name, tree)
+            S = f"sess-{name}"
+            data = px.data
+            tp.send(px.port, payload(HIST), session=S)
+            out = {}
+            h = HIST
+            if now:                                            # gisted first by a quick curation
+                out["c0"] = curate(px, HIST, S)
+                h = nxt(HIST, "0")
+                tp.send(px.port, payload(h), session=S)
+                out["gisted0"] = blines(rec.last["messages"])
+                h = more(h, "c")
+            (data / "SLOW").write_text("1", encoding="utf-8")
+            n0 = n_curations(data)
+            FLAG["over"] = True
+            try:
+                tp.send(px.port, payload(h), session=S)        # the curation starts; sleeps in produce()
+            finally:
+                FLAG["over"] = False
+            time.sleep(1)
+            args = ["add", "private", "--grep", "PRIVSEL"] + (["--now"] if now else [])
+            _rc, oid = queue(tree, data, *args)
+            h = nxt(h, "1")
+            tp.send(px.port, payload(h), session=S)            # consumes the op inside the window
+            out["in_window"] = n_curations(data) == n0
+            out["r1"] = (op_receipts(data, oid) or [{}])[0]
+            out["landed"] = tp.wait_until(lambda: n_curations(data) > n0, timeout=30)
+            time.sleep(1)
+            (data / "SLOW").unlink()
+            wires = []
+            for i in range(2, 5):
+                h = nxt(h, str(i))
+                tp.send(px.port, payload(h), session=S)
+                wires.append(blines(rec.last["messages"]))
+            out.update(after_landing=wires, state_after_landing=state_text(data).count(BEACON))
+            out["c_next"] = curate(px, more(h, "d"), S)
+            h = nxt(more(h, "d"), "5")
+            tp.send(px.port, payload(h), session=S)
+            out.update(after_next=blines(rec.last["messages"]), state_end=state_text(data).count(BEACON),
+                       receipts=op_receipts(data, oid), leaks=leaks(data, BEACON, False),
+                       ptrs=[b.get("pointers") for b in (side(data).get("bindings") or {}).values()
+                             if b.get("private")])
+            px.stop()
+            return out
+
+        for now in (False, True):
+            lab = "--now" if now else "default"
+            r = race_run(f"race-{'now' if now else 'def'}", now)
+            check(f"[{lab}] setup: the plant applied, the op was consumed while the curation was in flight, "
+                  f"and that curation then landed" + (", the page gisted first" if now else ""),
+                  not prob_slow and r["in_window"] and r["landed"] and (not now or (r["c0"] and r["gisted0"] >= 1)),
+                  (prob_slow, r.get("in_window"), r.get("landed"), r.get("gisted0")))
+            check(f"[{lab}] after the in-flight curation lands: 0 beacon lines on the wire (3 requests) and "
+                  f"none in proxy-state.json",
+                  r["after_landing"] == [0, 0, 0] and r["state_after_landing"] == 0,
+                  (r["after_landing"], r["state_after_landing"]))
+            check(f"[{lab}] ... and after the NEXT curation: 0 on the wire, none in proxy-state.json, none in any "
+                  f"file but the archive's content; the bindings carry the pointers",
+                  r["c_next"] and r["after_next"] == 0 and r["state_end"] == 0 and not r["leaks"]
+                  and r["ptrs"] and all(r["ptrs"]), (r["after_next"], r["state_end"], r["leaks"][:2], r["ptrs"]))
+            g1 = str(r["r1"].get("gist_removed_at", ""))
+            done = [x for x in r["receipts"] if str(x.get("gist_removed_at", "")).startswith("next-curation (done ")]
+            check(f"[{lab}] the receipt tells the truth: the first says a curation is in flight (not 'none' / not "
+                  f"only 'now'), a second says when its line was rewritten (gist_lines_removed >= 2)",
+                  "in flight" in g1 and (not now or g1.startswith("now (")) and len(done) == 1
+                  and done[0].get("gist_lines_removed", 0) >= 2, (g1, r["receipts"]))
+        tree_snr, prob = tp.plant_tree(root, "plant-slow-norec", {**NO_RECONCILE, **SLOW})
+        r = race_run("race-norec", False, tree_snr)
+        check("CONTROL (must FAIL F3/F4): with the end-of-curation reconcile planted out, the in-flight "
+              "curation's gist of the page is on the wire after it lands",
+              not prob and r["landed"] and r["after_landing"][0] >= 1, (prob, r["after_landing"]))
 finally:
     teardown()
 
