@@ -1950,6 +1950,12 @@ class Tags:
                 self._min_row(d, rule.name, f"not minimal: the event page carries more than the fixed body "
                                             f"({why}); FULL")
                 return None
+            if not self._closes_before(raw, segs):
+                # Review M2: an unanswered user page just before the event (a human's message
+                # Claude Code sent, then the keepalive) must never be dropped by a minimal body.
+                self._min_row(d, rule.name, "not minimal: the page before the event is not the reply that "
+                                            "closes a closed group (an unanswered user page?); FULL")
+                return None
             if not d.main:
                 self._min_row(d, rule.name, f"not minimal: owner is not main ({d.f3}); FULL")
                 return None
@@ -1957,6 +1963,17 @@ class Tags:
                 self._min_row(d, rule.name, "not minimal: the event is private; FULL")
                 return None
             return self._minimal_body(d, rule, gs, ge, current_messages, validate, cont=False, op_=None)
+
+    @staticmethod
+    def _closes_before(raw, segs):
+        """-> True when raw[gs-1] (gs: the event's index, the last group's start) is an
+        assistant page that closes a CLOSED group ending exactly at gs (review M2)."""
+        if len(segs) < 2:
+            return False
+        ps, pe = segs[-2]
+        gs = segs[-1][0]
+        return (pe == gs and gs > 0 and raw[gs - 1].get("role") == "assistant"
+                and is_closed(raw, ps, pe))
 
     def _classify_event(self, msg):
         """-> (rule, None) when the page is exactly a minimal rule's event: EVERY block is a

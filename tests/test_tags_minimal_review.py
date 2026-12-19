@@ -14,6 +14,9 @@ synthetic; Claude Code's injected blocks are their literal tag names, as data.
   M1  human text NESTED inside a tool_result's content breaks out (message-content): two text
       blocks, an injected block in a string or a single text block, a non-text block; a
       one-text-block result stays minimal.
+  M2  an unanswered user page just before the event (a human's message, then the keepalive; or an
+      unfinished tool loop) is FULL with a tag row: the page before the event must be the reply
+      that closes a closed group.
 
 Ports: the stub on 0, proxies on free ports. Private temp root, removed unless a check failed.
 Prints "N passed, M failed". Hark, 2026-12-19.
@@ -191,10 +194,54 @@ def m1():
         mh.stop()
 
 
+# =============================================================================================
+# M2: the page before the event must close a closed group
+# =============================================================================================
+def m2_run(m):
+    out = {}
+    m.hist += [u(HUMAN), u(KA)]
+    g = T.send(m)
+    out["E4"] = (T.is_minimal(g, m), not T.on_body(g, NEEDLE), g and g["n"])
+    T.close(m, "m2-e4")
+    m.hist += [u("look at the mail"), T.use("toolu_m2_mail", "hacs read 42"), T.result("toolu_m2_mail", T.MAIL), u(KA)]
+    g = T.send(m)
+    out["E4b"] = (T.is_minimal(g, m), not T.on_body(g, T.MAIL), g and g["n"])
+    T.close(m, "m2-e4b")
+    return out
+
+
+def m2():
+    print("M2: an unanswered user page just before the event is never dropped")
+    m, _ = mind("m2")
+    n0 = len(T.min_notes(m))
+    res = m2_run(m)
+    check("M2 E4 (a human's page, then the keepalive, no reply between): FULL, the human's page on the body",
+          not res["E4"][0] and not res["E4"][1], res["E4"])
+    check("M2 E4b (an unfinished tool loop that read mail, then the keepalive): FULL, the mail on the body",
+          not res["E4b"][0] and not res["E4b"][1], res["E4b"])
+    notes = T.min_notes(m)[n0:]
+    check("M2: a tag row `not minimal: the page before the event is not the reply that closes a closed group` "
+          "for each", sum("the page before the event is not the reply" in n for n in notes) == 2, notes)
+    m.hist += [u(KA)]
+    g = T.send(m)
+    check("M2: after a closed group the keepalive is minimal again (3 messages)", g is not None and g["n"] == 3,
+          g and g["n"])
+    m.stop()
+    htree, hsha = T.before(root, "before-m2", "def _closes_before(raw, segs):", "proxy/ferry_tags.py")
+    check("M2 control setup: the tree before the fix, from history", htree is not None, hsha)
+    if htree is not None:
+        mh, _ = mind("m2-history", tree=htree)
+        res = m2_run(mh)
+        check(f"CONTROL (must fail the claim): on {hsha[:10]} both ship MINIMAL and the unanswered page is NOT on "
+              f"the body (dropped)", res["E4"][0] and res["E4"][1] and res["E4b"][0] and res["E4b"][1], res)
+        mh.stop()
+
+
 try:
     try:
         b1()
         m1()
+        m2()
     except tp.CouldNotLook as e:
         print(f"COULD-NOT-LOOK: {e}")
         teardown()
