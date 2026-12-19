@@ -53,6 +53,9 @@ before its fix (FERRY_PRIVATE_ONLY=<section> runs one section against any tree):
        stated point, the receipt's gist_lines_removed 2.
   u2028 F6: a record holding U+2028/U+2029/U+0085 archived before the private pages: late
        private (both points) still rewrites them; the leak scanner reads records whole.
+  persist F7: CompressionStore.persist, 2 threads x 200 rounds: the file never goes back to an
+       older generation (also with a planted 2 ms snapshot->write window). control (planted):
+       the old persist goes back at least once (widened by the sleep if 200 rounds do not show it).
 
 A REAL proxy (python3 server.py) for every claim, against a recording stub upstream (port
 0); the wire evidence is what the stub received. Synthetic text only. Private temp dirs,
@@ -1048,6 +1051,105 @@ try:
         check("CONTROL (what F6 removes): str.splitlines() cuts the same archive into MORE lines than it has "
               "records, pieces that do not parse (every later record read at the wrong number)",
               len(n_sl) > n_nl and sum(not _parses(ln) for ln in n_sl) >= 2, (len(n_sl), n_nl))
+
+    if want("persist"):
+        # =========================================================================================
+        print("F7 CompressionStore.persist: an older snapshot never lands after a newer one")
+        # =========================================================================================
+        # Two threads each set a new generation G on the store (under its _lock, as a curation or
+        # a scrub does) and persist, 200 rounds. After a persist returns, the file must hold a
+        # generation >= the newest one whose persist had already returned: the file never goes
+        # BACK. server.py is imported in a subprocess from the tree under test (private HOME).
+        PERSIST_SCRIPT = textwrap.dedent(r'''
+            import importlib.util, itertools, json, os, sys, threading
+            tree, path, rounds = sys.argv[1], sys.argv[2], int(sys.argv[3])
+            spec = importlib.util.spec_from_file_location("srv_persist", os.path.join(tree, "proxy", "server.py"))
+            srv = importlib.util.module_from_spec(spec)
+            sys.path.insert(0, os.path.join(tree, "proxy"))
+            spec.loader.exec_module(srv)
+            store = srv.CompressionStore(persist_path=path)
+            entry = store.add()
+            entry["original_hashes"] = ["h"]
+            gen, mon = itertools.count(1), threading.Lock()
+            state = {"returned_max": 0, "back": 0, "reads": 0}
+
+            def on_disk():
+                with open(path, encoding="utf-8") as f:
+                    return int(json.load(f)[0]["prefix"][0]["content"])
+
+            def worker():
+                for _ in range(rounds):
+                    with mon:
+                        g = next(gen)
+                    with store._lock:
+                        entry["prefix"] = [{"role": "user", "content": str(g)}]
+                    store.persist()
+                    with mon:
+                        state["returned_max"] = max(state["returned_max"], g)
+                        floor = state["returned_max"]
+                    d = on_disk()
+                    with mon:
+                        state["reads"] += 1
+                        if d < floor:
+                            state["back"] += 1
+
+            ts = [threading.Thread(target=worker) for _ in range(2)]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+            leftover = [f for f in os.listdir(os.path.dirname(path)) if ".tmp." in f]
+            print(json.dumps(dict(state, final=on_disk(), last=next(gen) - 1, leftover=leftover)))
+        ''')
+
+        def persist_run(name, tree):
+            d = root / name
+            (d / "home" / ".claude").mkdir(parents=True)
+            env = {k: v for k, v in os.environ.items()
+                   if not k.startswith(("ROLLING_CONTEXT_", "FERRY_", "ANTHROPIC_")) and k != "CLAUDE_CONFIG_DIR"}
+            env.update(HOME=str(d / "home"), USERPROFILE=str(d / "home"), CLAUDE_CONFIG_DIR=str(d / "home" / ".claude"),
+                       ROLLING_CONTEXT_HOME=str(d / "rch"), ROLLING_CONTEXT_LOG=str(d / "debug.log"),
+                       FERRY_DATA=str(d / "ferry-data"))
+            r = subprocess.run([sys.executable, "-c", PERSIST_SCRIPT, str(tree), str(d / "proxy-state.json"), "200"],
+                               capture_output=True, text=True, timeout=300, env=env, cwd=str(d))
+            try:
+                return json.loads(r.stdout.strip().splitlines()[-1])
+            except Exception:
+                return {"error": (r.stdout[-300:], r.stderr[-800:])}
+
+        OLD_PERSIST = (
+            "        with self._persist_lock:\n"
+            "            with self._lock:\n"
+            "                snapshot = [{\"original_hashes\": e[\"original_hashes\"], \"prefix\": e[\"prefix\"]}\n"
+            "                            for e in self._compressions if e.get(\"prefix\")]\n"
+            "            tmp = f\"{self._persist_path}.tmp.{os.getpid()}.{threading.get_ident()}\"\n",
+            "        if True:  # PLANTED: the old persist, no _persist_lock\n"
+            "            with self._lock:\n"
+            "                snapshot = [{\"original_hashes\": e[\"original_hashes\"], \"prefix\": e[\"prefix\"]}\n"
+            "                            for e in self._compressions if e.get(\"prefix\")]\n"
+            "            tmp = f\"{self._persist_path}.tmp.{os.getpid()}.{threading.get_ident()}\"\n")
+        WIDEN = (
+            "                            for e in self._compressions if e.get(\"prefix\")]\n"
+            "            tmp = f\"{self._persist_path}.tmp.{os.getpid()}.{threading.get_ident()}\"\n",
+            "                            for e in self._compressions if e.get(\"prefix\")]\n"
+            "            time.sleep(0.002)  # PLANTED: widen the snapshot -> write window\n"
+            "            tmp = f\"{self._persist_path}.tmp.{os.getpid()}.{threading.get_ident()}\"\n")
+        rp = persist_run("persist", REPO)
+        check("2 threads x 200 persists: the file never goes back (0 reads below the newest returned generation), "
+              "ends at the last generation, no tmp file left",
+              rp.get("reads") == 400 and rp.get("back") == 0 and rp.get("final") == rp.get("last") == 400
+              and rp.get("leftover") == [], rp)
+        tree_pw, prob_w = tp.plant_tree(root, "plant-persist-widen", {"proxy/server.py": [WIDEN]})
+        rpw = persist_run("persist-widen", tree_pw)
+        check("... and still 0 with a planted 2 ms sleep between snapshot and write (the lock holds the window)",
+              not prob_w and rpw.get("reads") == 400 and rpw.get("back") == 0, (prob_w, rpw))
+        tree_po, prob_o = tp.plant_tree(root, "plant-persist-old", {"proxy/server.py": [OLD_PERSIST]})
+        rpo = persist_run("persist-old", tree_po)
+        how = "200 rounds"
+        if not prob_o and rpo.get("back") == 0:
+            tree_po, prob_o = tp.plant_tree(root, "plant-persist-old-widen", {"proxy/server.py": [OLD_PERSIST, WIDEN]})
+            rpo = persist_run("persist-old-widen", tree_po)
+            how = "200 rounds, widened by the planted 2 ms sleep"
+        check(f"CONTROL (must FAIL F7): the old persist (no _persist_lock) lands an older snapshot after a newer "
+              f"one at least once ({how})", not prob_o and rpo.get("back", 0) >= 1, (prob_o, rpo))
 finally:
     teardown()
 

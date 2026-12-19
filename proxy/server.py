@@ -659,6 +659,7 @@ class CompressionStore:
 
     def __init__(self, persist_path=None):
         self._lock = threading.Lock()
+        self._persist_lock = threading.Lock()   # persist(): snapshot + write, one at a time (F7)
         self._compressions = []  # list of compression entries
         # Ferry: restart-safety. Without this, a proxy restart forgets the
         # match table, so the next request ships the client's FULL history
@@ -692,20 +693,27 @@ class CompressionStore:
         """Atomically write resolved entries. Call after any prefix change."""
         if not self._persist_path:
             return
-        with self._lock:
-            snapshot = [{"original_hashes": e["original_hashes"], "prefix": e["prefix"]}
-                        for e in self._compressions if e.get("prefix")]
-        tmp = f"{self._persist_path}.tmp.{os.getpid()}"
-        try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(snapshot, f, ensure_ascii=False)
-            os.replace(tmp, self._persist_path)
-        except OSError as err:
-            log.warning(f"[FERRY] persist failed: {err}")
+        # ONE WRITER AT A TIME, snapshot through replace (ferry-tags 2b review F7, the fix
+        # Crossing specified): two persists used to snapshot and write unordered, so an OLDER
+        # snapshot could land last -- stale state on disk, and since late private rewrites
+        # prefixes, a pre-scrub gist back in proxy-state.json. `_persist_lock`, not `_lock`,
+        # so find_match and promotion never wait on disk I/O; always acquired before `_lock`.
+        # The tmp name is per call (pid + thread id) as a belt.
+        with self._persist_lock:
+            with self._lock:
+                snapshot = [{"original_hashes": e["original_hashes"], "prefix": e["prefix"]}
+                            for e in self._compressions if e.get("prefix")]
+            tmp = f"{self._persist_path}.tmp.{os.getpid()}.{threading.get_ident()}"
             try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(snapshot, f, ensure_ascii=False)
+                os.replace(tmp, self._persist_path)
+            except OSError as err:
+                log.warning(f"[FERRY] persist failed: {err}")
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
 
     def find_match(self, msg_hashes: list, messages: list = None):
         """Find a compression whose hash chain appears in msg_hashes.
