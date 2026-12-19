@@ -54,6 +54,19 @@ runs, the set-thrash gate, and what curation needs to plan honestly under an ove
 `curation_pins` / `after_curation`). It never writes model-side content: every page it
 puts on the wire is a raw page of the same request; the synopsis is the mind's page.
 
+Stage 4 (design §3.8; card T9, T10, T11, T24, U3, T39) adds `minimal`: a `policy: minimal`
+rule answers its EVENT (a lone new text-only user page whose whole text is the rule's
+pattern, on a `main` owner) with a body that is a SELECTION of this request's raw pages:
+system and tools unchanged + the working set (the closed groups of the sets its `context`
+names, in ord order, private groups excluded, a partial working set never sent) + the event
+group. Nothing is composed. The stretch stays minimal through the tool loop while every
+tool_use matches `loop_tools` (a tool name plus a command predicate) and every tool_result
+message carries only tool_result blocks; anything else breaks out to FULL until the group
+closes (receipt `minimal: broke out on <what>`). The reply produced on minimal context is
+labelled `produced-on:minimal:<rule>` and keeps it. A minimal request's row is its own
+stream (`main:minimal:<rule>`, `<F3 key>|minimal:<rule>`); a 400/413 on a minimal body is
+retried once RAW (server.py H3). `route` on a rule is recorded, never acted on (G3).
+
 stdlib only. server.py imports it the way it imports metrics (try/except),
 constructs it only when the block exists and `enabled` is true, and guards every
 call site. With no block, `enabled: false`, the flag file present or the sidecar
@@ -702,10 +715,118 @@ def build_rules(block_rules, api_form=None, chassis=None):
             continue
         if r.get("kind") == "builtin":
             raise ValueError(f"unknown builtin kind {name!r}")
-        # Non-builtin fixed-marker rules (text_prefix / text_regex) are stage 2+:
-        # a minimal or yeet rule decides nothing here. Ignored, not refused -- the
-        # proxy never breaks a mind over a rule it does not act on yet.
+        # Non-builtin fixed-marker rules (text_prefix / text_regex): a `minimal` rule is
+        # built by build_minimal_rules (stage 4; it answers the EVENT, it never removes
+        # history, so it is not a kind here); a yeet rule decides nothing. Ignored, not
+        # refused -- the proxy never breaks a mind over a rule it does not act on yet.
     return rules, preface, "<cross-session-message ", aux
+
+
+# ---------------------------------------------------------------------------
+# stage 4: minimal rules (design §3.5, §3.8; card T9, T10)
+# ---------------------------------------------------------------------------
+
+MINIMAL_LABEL = "produced-on:minimal:"     # the label a reply produced on minimal context keeps (Crossing F-5)
+DEFAULT_MINIMAL_MAX_TOKENS = 60000
+DEFAULT_MINIMAL_MAX_STEPS = 8
+WS_OVERSIZE_ALARM_AFTER = 3               # consecutive ws_oversize fall-backs before the alarm (§8)
+
+
+class MinimalRule:
+    """One `policy: minimal` rule. It matches the trailing EVENT (a lone, new, text-only user
+    page whose whole text is the rule's pattern, §3.5 only_content) and says which tool uses
+    keep its loop minimal (§3.8: a tool name plus a command predicate). It reads; it never
+    composes anything. `route` is the room left for a per-class upstream/model override
+    (40-CLASSES §2 `route-cheap`, G3): recorded, never acted on in this stage."""
+
+    def __init__(self, name, *, exact_texts=None, regex=None, context=None, loop_tools=None, route=None):
+        self.name = name
+        self.exact_texts = list(exact_texts or [])
+        self.regex = regex
+        self.context = list(context or [])
+        self.loop = []
+        for t in loop_tools or []:
+            if isinstance(t, str):
+                self.loop.append((t, None))
+            else:
+                cr = t.get("command_regex")
+                self.loop.append((t["tool"], re.compile(cr) if isinstance(cr, str) else None))
+        self.route = route
+        self._kind = Rule(name, exact_texts=self.exact_texts) if self.exact_texts else None
+
+    @property
+    def inert(self):
+        """No fixed body to match in full: the rule can never fire (logged at start)."""
+        return self.regex is None and not self.exact_texts
+
+    def match_event(self, text):
+        """-> True when the event's whole text is this rule's pattern. A text_prefix rule
+        matches only a KNOWN fixed body (a declared kind's exact prompt, or the rule's own
+        `prompt`), once or as two byte-identical copies; anything appended is bundled and
+        never matches (§3.5)."""
+        if not isinstance(text, str):
+            return False
+        if self.regex is not None:
+            return self.regex.fullmatch(text) is not None
+        if self._kind is not None:
+            v, _copies = self._kind.match_prompt(text)
+            return v == "ok"
+        return False
+
+    def loop_ok(self, block):
+        """-> (True, None) when this tool_use keeps the loop minimal, else (False, label):
+        the tool name, or `<tool>:command` when the name is listed but the command is not.
+        A run_in_background use is never part of the loop (a re-arm is work)."""
+        name = block.get("name") if isinstance(block.get("name"), str) else "?"
+        inp = block.get("input") if isinstance(block.get("input"), dict) else {}
+        listed = [rx for (tool, rx) in self.loop if tool == name]
+        if not listed:
+            return False, name
+        if inp.get("run_in_background"):
+            return False, f"{name}:run_in_background"
+        for rx in listed:
+            if rx is None:
+                if "command" not in inp:
+                    return True, None
+                continue
+            cmd = inp.get("command")
+            if isinstance(cmd, str) and rx.fullmatch(cmd.strip()):
+                return True, None
+        return False, f"{name}:command"
+
+
+def build_minimal_rules(block_rules, rules):
+    """-> OrderedDict name -> MinimalRule from the block's `policy: minimal` rules.
+    `text_regex` is anchored at both ends; `text_prefix` names the prefix of a known fixed
+    body: the exact prompt of a declared plain kind that starts with it (the per-mind
+    keepalive-check prompt for `[keepalive check]`), or the rule's own `prompt`. Raises
+    ValueError on a shape ferry_config should have refused (the proxy then runs tags off)."""
+    out = OrderedDict()
+    known = [t for r in (rules or {}).values() for t in (r.exact_texts or [])]
+    for r in block_rules or []:
+        if not isinstance(r, dict) or r.get("policy") != "minimal":
+            continue
+        name = r.get("name")
+        m = r.get("match") or {}
+        lt = r.get("loop_tools")
+        if not isinstance(lt, list) or not lt:
+            raise ValueError(f"minimal rule {name!r}: loop_tools is required (§3.8)")
+        for t in lt:
+            if isinstance(t, dict) and t.get("tool") in ("Bash", "PowerShell", "Shell") \
+                    and not isinstance(t.get("command_regex"), str):
+                raise ValueError(f"minimal rule {name!r}: {t.get('tool')} needs a command_regex")
+        regex = re.compile(m["text_regex"]) if isinstance(m.get("text_regex"), str) else None
+        exact = []
+        if regex is None:
+            prefixes = [p for p in (m.get("text_prefix") or []) if isinstance(p, str) and p]
+            own = r.get("prompt")
+            cands = known + ([own] if isinstance(own, str) and own else [])
+            for t in cands:
+                if any(t.startswith(p) for p in prefixes) and t not in exact:
+                    exact.append(t)
+        out[name] = MinimalRule(name, exact_texts=exact, regex=regex, context=r.get("context"),
+                                loop_tools=lt, route=r.get("route") or r.get("upstream") or r.get("model"))
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -718,7 +839,8 @@ class Decision:
     __slots__ = ("hashes", "live", "reason", "shape", "owner", "f3", "session", "agent", "n",
                  "head", "reset", "rewrite", "last_full_n", "new_idx", "matches", "counted",
                  "kept", "would_match", "messages", "keys", "removed", "ts", "path",
-                 "withheld_est", "mapped_in_est", "retained_est", "evicted", "thunked_est")
+                 "withheld_est", "mapped_in_est", "retained_est", "evicted", "thunked_est",
+                 "main", "minimal", "breakout")
 
     def __init__(self, hashes, reason="null"):
         self.hashes = hashes
@@ -743,6 +865,9 @@ class Decision:
         self.withheld_est = self.mapped_in_est = self.retained_est = 0   # the overlay, chars/4 (H5)
         self.evicted = None      # raw pages behind the prefix on this request (None: not resolved)
         self.thunked_est = 0     # est of every thunked (hidden) group in this history, wherever it sits
+        self.main = False        # the owner's F3 key says `main` (minimal is main only, §3.8)
+        self.minimal = None      # stage 4: {rule, ...} when THIS request ships a minimal body
+        self.breakout = None     # stage 4: what this request broke out of minimal on, if it did
 
 
 # ---------------------------------------------------------------------------
@@ -759,7 +884,7 @@ class Tags:
                  is_turn_path=None, api_form=None, chassis=None, flush_seconds=None,
                  trigger=None, target=None, clear_alarm=None, alarm_kind=None,
                  curation_busy=None, prefix_text=None, scrub_prefixes=None,
-                 curation_in_flight=None):
+                 curation_in_flight=None, is_main=None):
         self.block = dict(block or {})
         self.data_dir = data_dir
         self.path = os.path.join(data_dir, "tags.json")
@@ -781,6 +906,26 @@ class Tags:
         self.config_hash = hashlib.sha256(
             json.dumps(self.block, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         self.rules, self._preface, self._open_lead, self._aux = build_rules(self.block.get("rules"), api_form, chassis)
+        # Stage 4 (§3.8): minimal rules answer the EVENT; they are not kinds (self.rules
+        # removes history and must never see them).
+        self.minimal_rules = build_minimal_rules(self.block.get("rules"), self.rules)
+        mt = self.block.get("minimal_max_tokens")
+        self.minimal_max_tokens = mt if isinstance(mt, int) and mt > 0 else DEFAULT_MINIMAL_MAX_TOKENS
+        ms = self.block.get("minimal_max_tool_steps")
+        self.minimal_max_steps = ms if isinstance(ms, int) and ms > 0 else DEFAULT_MINIMAL_MAX_STEPS
+        # `is_main(path, agent, n_tools, streaming, session)`: server.py hands F3's own
+        # read-only rule (_is_main_request); the default is its shape without the per-session
+        # tool window (no agent id, the turn path, tools present, streaming).
+        self._is_main = is_main or (lambda path, agent, n_tools, streaming, session:
+                                    not agent and self._is_turn_path(path) and bool(n_tools) and bool(streaming))
+        self._ws_oversize_run = 0
+        for name, r in self.minimal_rules.items():
+            if r.inert:
+                self._log("warning", f"[TAGS] minimal rule {name}: text_prefix names no known fixed body "
+                                     f"(no kind prompt starts with it, no `prompt`): it can never fire")
+            if r.route:
+                self._log("info", f"[TAGS] minimal rule {name}: route {r.route!r} recorded, not acted on "
+                                  f"(route-cheap is its own card)")
         self._dirty = False
         self._last_flush = 0.0
         self._unrec_ts = []                               # ring-tail alarm window
@@ -1099,6 +1244,7 @@ class Tags:
             sets = {n: self._set_counts(st_) for n, st_ in (self.state.get("sets") or {}).items()}
             prio = sum(int(g.get("tokens_est") or 0) for g in (self.state.get("priority") or {}).values())
             held = len(self.state.get("held_ops") or [])
+            open_min = len(self.state.get("open_minimal") or {})
         detail = {name: {"wrapped": r.wrapped, "source_prefix": r.source_prefix, "reply_tools": r.reply_tools,
                          "tail_version": r.tail_version, "policy": r.policy}
                   for name, r in self.rules.items()}
@@ -1109,6 +1255,9 @@ class Tags:
                 "spool_trust": self.spool_trust(), "sets": sets, "priority_est": prio,
                 "priority_budget": self.priority_budget, "held_ops": held, "private": n_private,
                 "discards": self._discards,
+                "minimal_rules": {n: {"context": r.context, "loop_tools": len(r.loop), "inert": r.inert,
+                                      "route": r.route} for n, r in self.minimal_rules.items()},
+                "open_minimal": open_min,
                 "store": bad[0] if bad else ("unreadable" if self.off else "ok"),
                 "reason": bad[1] if bad else None}
 
@@ -1210,6 +1359,11 @@ class Tags:
         d.owner = self.owner_key(d.session, d.agent, d.f3)
         d.n = len(messages)
         d.live = True
+        try:
+            d.main = bool(self._is_main(path, d.agent, len(payload.get("tools") or []),
+                                        bool(payload.get("stream", False)), d.session))
+        except Exception:
+            d.main = False                                # on any doubt: not main, never minimal
         if not self._is_turn_path(path):
             d.shape = "PROBE"
             d.reason = "probe"
@@ -1308,8 +1462,21 @@ class Tags:
         """-> a WIRE-ONLY shallow copy with recognised history groups removed, or None
         (nothing to do, or the overlay refused). Never mutates a message; the raw
         list and `current_messages` are untouched (the curation key never sees this)."""
+        if d.live and d.shape == "SHORT" and self.minimal_rules:
+            self._note_delta_passthrough(d)
         if not d.live or d.shape != "FULL":
             return None
+        # Stage 4 (§3.8): a minimal body REPLACES the overlay for this request; anything that
+        # is not minimal (no rule, a break-out, a fall-back) goes on to the ordinary overlay.
+        if self.minimal_rules:
+            try:
+                mw = self._minimal(d, current_messages, validate)
+            except Exception as e:
+                self._log("error", f"[TAGS] minimal failed: {type(e).__name__}: {e}")
+                self._row("error", f"tags: minimal failed: {type(e).__name__}", session=d.session)
+                d.minimal, mw = None, None
+            if mw is not None:
+                return mw
         wire = None
         if d.matches:
             try:
@@ -1678,6 +1845,307 @@ class Tags:
                 "tail_version": rule.tail_version if rule else None, "left": [], "counted": [], "kept": [],
                 "kept_keys": []}
 
+    # -- H2, stage 4: minimal (design §3.8; card T9, T10, T11(b), U3) -------------------
+    def _min_row(self, d, rule, outcome, **kw):
+        """One `tag` row for a minimal decision, on the minimal stream (U3)."""
+        self.tag(d.session, stream=f"main:minimal:{rule or 'unknown'}", op="minimal", owner=d.owner, applied_ts=d.ts,
+                 applied_at_ord=d.n, outcome=outcome, provenance=f"rule:{rule}", **kw)
+
+    def _minimal(self, d, current_messages, validate):
+        """-> the minimal body (a list of RAW pages of this request, by identity) or None.
+
+        Fresh event: the trailing group is ONE new, text-only user page whose whole text is
+        a minimal rule's pattern, on a `main` owner. Continuation: the owner's open_minimal
+        names the trailing group's event, the group grew by exactly one assistant turn and
+        its tool_result since the last minimal 200, every tool_use in the group is in the
+        rule's loop_tools and every user page after the event carries only tool_result
+        blocks; otherwise the request BREAKS OUT (None: FULL, ordinary overlays) and the
+        rest of that group stays FULL. Body = the working set's closed groups in order +
+        the event group. Nothing composed, nothing rewritten (Forge part 1)."""
+        raw, keys = d.messages or [], d.keys or []
+        segs = segment(raw)
+        if not segs or not keys:
+            return None
+        gs, ge = segs[-1]
+        with self.lock:
+            om = self.state.setdefault("open_minimal", {})
+            op_ = om.get(d.owner)
+            pos = self._pos(d)
+            changed = False
+            if op_ is not None:
+                ev = pos.get(op_.get("event_key"))
+                if ev is not None:
+                    changed |= self._label_produced(d, op_, ev)
+                if ev is None or ev != gs:
+                    # The stretch is over: the event's group closed (a new user turn) or the
+                    # history no longer carries it. This request is decided afresh below; the
+                    # minimal turns are in Claude Code's own history, which it just sent.
+                    del om[d.owner]
+                    op_ = None
+                    changed = True
+            if changed:
+                self._dirty = True
+                self.persist(force=True)
+            if op_ is not None:
+                return self._minimal_continue(d, op_, gs, ge, current_messages, validate)
+            if ge - gs != 1 or gs not in set(d.new_idx):
+                return None
+            text = _text_only(raw[gs])
+            if text is None:
+                return None
+            rule = next((r for r in self.minimal_rules.values() if r.match_event(text)), None)
+            if rule is None:
+                return None
+            if not d.main:
+                self._min_row(d, rule.name, f"not minimal: owner is not main ({d.f3}); FULL")
+                return None
+            if keys[gs] in self._private_keys():
+                self._min_row(d, rule.name, "not minimal: the event is private; FULL")
+                return None
+            return self._minimal_body(d, rule, gs, ge, current_messages, validate, cont=False, op_=None)
+
+    def _minimal_continue(self, d, op_, gs, ge, current_messages, validate):
+        """A request inside an open minimal stretch. Caller holds the lock."""
+        rule = self.minimal_rules.get(op_.get("rule"))
+        if op_.get("broke_out"):
+            return None                                   # FULL until the group closes (§3.8)
+        if rule is None:
+            self._break_out(d, op_, "rule-removed")
+            return None
+        raw = d.messages
+        if ge - gs != int(op_.get("sent_n") or 0) + 2:
+            # Not the direct continuation of the last minimal 200 (a delta, the kill switch,
+            # an off path or a failed request answered part of the loop): never re-enter
+            # minimal mid-loop on a history Ferry did not shape. FULL.
+            self._break_out(d, op_, "gap")
+            return None
+        what = None
+        for i in range(gs + 1, ge):
+            m = raw[i]
+            if m.get("role") == "assistant":
+                for b in _blocks(m):
+                    if b.get("type") == "tool_use":
+                        ok, lbl = rule.loop_ok(b)
+                        if not ok:
+                            what = lbl
+                            break
+            else:
+                if any(b.get("type") != "tool_result" for b in _blocks(m)) or not _blocks(m):
+                    what = "message-content"
+            if what:
+                break
+        if what:
+            self._break_out(d, op_, what)
+            return None
+        steps = sum(1 for i in range(gs + 1, ge) if raw[i].get("role") == "assistant" and _has(raw[i], "tool_use"))
+        if steps > self.minimal_max_steps and not op_.get("exceeded"):
+            op_["exceeded"] = True
+            self._dirty = True
+            self._min_row(d, rule.name, f"minimal: tool loop exceeded ({steps} > {self.minimal_max_steps}); "
+                                        f"stays minimal")
+            self._receipt(op="minimal", owner=d.owner, rule=rule.name, outcome="minimal: tool loop exceeded",
+                          steps=steps, applied_ts=d.ts)
+            self.persist(force=True)
+        return self._minimal_body(d, rule, gs, ge, current_messages, validate, cont=True, op_=op_, steps=steps)
+
+    def _working_set(self, d, rule, gs):
+        """-> ([(s, e)] closed groups in ord order, n_private_excluded, None) or (None, 0, why).
+        The groups of the sets the rule's `context` names, located in THIS request's raw
+        history by page key; a private group is excluded (§6.6); a member the history does
+        not carry fails the whole attempt (a partial working set is never sent). Caller
+        holds the lock."""
+        raw, keys = d.messages, d.keys
+        sets = self.state.get("sets") or {}
+        pos = self._pos(d)
+        closed = {s: e for (s, e) in segment(raw)}
+        private = self._private_keys()
+        found, n_priv = {}, 0
+        for ctx in rule.context:
+            st = sets.get(ctx)
+            if not st:
+                continue
+            for gid, g in (st.get("groups") or {}).items():
+                loc = self._locate(pos, g.get("keys"))
+                if loc is None:
+                    return None, 0, f"ws: page unavailable {self._key_out(gid)}"
+                s, e = loc
+                if s >= gs:
+                    continue
+                if closed.get(s) != e or not is_closed(raw, s, e):
+                    return None, 0, f"ws: not a closed group {self._key_out(gid)}"
+                if private & set(keys[s:e]):
+                    n_priv += 1
+                    continue
+                found[s] = (s, e)
+        return [found[s] for s in sorted(found)], n_priv, None
+
+    def _minimal_body(self, d, rule, gs, ge, current_messages, validate, cont, op_, steps=0):
+        """Assemble and validate the minimal body. Caller holds the lock."""
+        raw = d.messages
+        ws, n_priv, why = self._working_set(d, rule, gs)
+        if why:
+            self._min_row(d, rule.name, f"not minimal: {why}; FULL")
+            if cont:
+                self._break_out(d, op_, "working-set")
+            return None
+        ws_chars = sum(page_chars(raw[i]) for (s, e) in ws for i in range(s, e))
+        ws_est = ws_chars // 4
+        if ws_est > self.minimal_max_tokens:
+            self._ws_oversize_run += 1
+            self._min_row(d, rule.name, f"ws_oversize: working set {ws_est} est > minimal_max_tokens "
+                                        f"{self.minimal_max_tokens}; FULL")
+            if self._ws_oversize_run >= WS_OVERSIZE_ALARM_AFTER:
+                self._alarm("tags: minimal working set oversize", kind="tags-minimal", rule=rule.name,
+                            ws_est=ws_est, minimal_max_tokens=self.minimal_max_tokens,
+                            consecutive=self._ws_oversize_run, step="retag the working set smaller")
+            if cont:
+                self._break_out(d, op_, "ws_oversize")
+            return None
+        self._ws_oversize_run = 0
+        wire = [raw[i] for (s, e) in ws for i in range(s, e)] + [raw[i] for i in range(gs, ge)]
+        bad = None
+        uses = [b.get("id") for m in wire for b in _blocks(m) if b.get("type") == "tool_use"]
+        if len(wire) < 2:
+            bad = f"{len(wire)} message(s): an empty working set"
+        elif wire[0].get("role") != "user":
+            bad = "the body would not start with a user turn"
+        elif len(validate(wire)) != len(wire) or not pairs_adjacent(wire):
+            bad = "orphaned tool_result"
+        elif not alternates(wire):
+            bad = "roles would not alternate"
+        elif not current_messages or wire[-1] is not current_messages[-1]:
+            bad = "the final turn would change"
+        elif len(uses) != len(set(uses)):
+            bad = "a tool_use id would appear twice"
+        if bad:
+            if not bad.endswith("empty working set"):
+                self._alarm(f"tags: overlay refused: minimal: {bad}", kind="tags-overlay", owner=d.owner,
+                            rule=rule.name)
+            self._min_row(d, rule.name, f"not minimal: {bad}; FULL")
+            if cont:
+                self._break_out(d, op_, "refused")
+            return None
+        body_sha = hashlib.sha256(json.dumps(wire, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+        d.minimal = {"rule": rule.name, "event_key": d.keys[gs], "group_n": ge - gs, "continuation": cont,
+                     "ws_groups": len(ws), "ws_pages": sum(e - s for (s, e) in ws), "ws_est": ws_est,
+                     "private_excluded": n_priv, "body_n": len(wire), "body_sha": body_sha[:16],
+                     "steps": steps, "route": rule.route}
+        out = (f"applied minimal rule={rule.name} event={self._key_out(d.keys[gs])} "
+               f"{'continuation steps=' + str(steps) if cont else 'event'} ws_groups={len(ws)} "
+               f"ws_pages={d.minimal['ws_pages']} ws_est={ws_est} body={len(wire)} of {len(raw)} "
+               f"private_excluded={n_priv} body_sha={body_sha[:16]}")
+        self._min_row(d, rule.name, out)
+        if not cont:
+            self._receipt(op="minimal", owner=d.owner, rule=rule.name, key=self._key_out(d.keys[gs]),
+                          outcome="applied: answered on minimal context", ws_groups=len(ws), ws_est=ws_est,
+                          body_n=len(wire), private_excluded=n_priv, applied_ts=d.ts)
+            self._dirty = True
+            self.persist(force=True)
+        self._log("info", f"[TAGS] minimal ({rule.name}): {len(raw)} -> {len(wire)} messages "
+                          f"(ws {len(ws)} group(s), {ws_est:,} est; {'continuation' if cont else 'event'})")
+        return wire
+
+    def _break_out(self, d, op_, what):
+        """From this request on the owner is FULL until the group closes (§3.8). The receipt
+        spelling is the card's: `minimal: broke out on <tool>` / `... on message-content`.
+        Caller holds the lock."""
+        op_["broke_out"] = what
+        op_["broke_ts"] = d.ts
+        d.breakout = what
+        self._receipt(op="minimal", owner=d.owner, rule=op_.get("rule"), outcome=f"minimal: broke out on {what}",
+                      key=self._key_out(op_.get("event_key")), applied_ts=d.ts)
+        self._min_row(d, op_.get("rule"), f"minimal: broke out on {what}; FULL (raw history + the open group, "
+                                          f"ordinary overlays)")
+        self._dirty = True
+        self.persist(force=True)
+        self._log("info", f"[TAGS] minimal ({op_.get('rule')}): broke out on {what}: FULL")
+
+    def _label_produced(self, d, op_, ev):
+        """The reply page the last minimal request produced is labelled
+        `produced-on:minimal:<rule>` the first time a request carries it; the label is never
+        removed, a break-out included (Crossing F-5). -> True when something changed. Caller
+        holds the lock."""
+        if not op_.get("label_pending"):
+            return False
+        i = ev + int(op_.get("sent_n") or 0)
+        raw = d.messages
+        if i >= len(raw) or raw[i].get("role") != "assistant":
+            return False
+        b = self._binding(d.keys[i])
+        lbl = MINIMAL_LABEL + str(op_.get("rule"))
+        if lbl not in b["tags"]:
+            b["tags"].append(lbl)
+        op_["label_pending"] = False
+        op_.setdefault("labelled", []).append(d.keys[i])
+        del op_["labelled"][:-64]
+        return True
+
+    def _note_delta_passthrough(self, d):
+        """A SHORT request is never minimal (DEC L9): receipted `delta-passthrough` when a
+        minimal stretch is open for the owner or a minimal rule would match its last page."""
+        try:
+            with self.lock:
+                op_ = (self.state.get("open_minimal") or {}).get(d.owner)
+            rule = op_.get("rule") if op_ else None
+            if rule is None and d.messages:
+                t = _text_only(d.messages[-1]) if d.messages[-1].get("role") == "user" else None
+                r = next((r for r in self.minimal_rules.values() if t is not None and r.match_event(t)), None)
+                rule = r.name if r else None
+            if rule is not None:
+                self._min_row(d, rule, f"delta-passthrough: a {d.n}-message request is never minimal")
+        except Exception as e:
+            self._log("error", f"[TAGS] delta-passthrough note failed: {type(e).__name__}: {e}")
+
+    def minimal_failed(self, d, status):
+        """H3 (§4; card T11(b)): the upstream answered the minimal body `status` (400/413).
+        The caller retries ONCE with the raw body (no overlay, no minimal) and F13 handles
+        whatever that answers; never a second minimal attempt. The decision stops being
+        minimal (its row is an ordinary main-chain row, nothing opens) and an open stretch
+        breaks out."""
+        try:
+            m = d.minimal or {}
+            rule = m.get("rule")
+            d.minimal = None
+            with self.lock:
+                om = self.state.setdefault("open_minimal", {})
+                op_ = om.get(d.owner)
+                what = f"upstream {status} on the minimal body"
+                if op_ is not None:
+                    op_["broke_out"] = f"upstream {status}"
+                    op_["broke_ts"] = d.ts
+                d.breakout = f"upstream {status}"
+                self._receipt(op="minimal", owner=d.owner, rule=rule, outcome=f"minimal: {what}; raw via F13",
+                              applied_ts=d.ts)
+                self._min_row(d, rule, f"minimal: {what}; raw via F13 (no overlay, never a second minimal attempt)")
+                self._dirty = True
+                self.persist(force=True)
+        except Exception as e:
+            self._log("error", f"[TAGS] minimal_failed failed: {type(e).__name__}: {e}")
+
+    def breakout_f13(self, d, status):
+        """H3: the break-out continuation itself answered 400/413 (Forge #6): T11's path,
+        receipted in the card's one spelling `minimal: broke out on <tool>; raw via F13`."""
+        try:
+            with self.lock:
+                op_ = (self.state.get("open_minimal") or {}).get(d.owner) or {}
+                self._receipt(op="minimal", owner=d.owner, rule=op_.get("rule"), status=status,
+                              outcome=f"minimal: broke out on {d.breakout}; raw via F13", applied_ts=d.ts)
+                self._min_row(d, op_.get("rule"), f"minimal: broke out on {d.breakout}; raw via F13 "
+                                                  f"(upstream {status})")
+                self._dirty = True
+                self.persist(force=True)
+        except Exception as e:
+            self._log("error", f"[TAGS] breakout_f13 failed: {type(e).__name__}: {e}")
+
+    def minimal_stream(self, d, stream, stream_key):
+        """U3: a minimal request's (stream, stream_key) are `main:minimal:<rule>` and
+        `<F3 key>|minimal:<rule>`, so metrics' delta chain (keyed session|stream_key) never
+        reads it as a main-chain turn. Anything else passes through unchanged."""
+        if d is None or not d.live or not d.minimal or stream != "main":
+            return stream, stream_key
+        r = d.minimal["rule"]
+        return f"main:minimal:{r}", f"{stream_key}|minimal:{r}"
+
     # -- H4 --------------------------------------------------------------------
     def mark_seen(self, d, status):
         """Only on a 200 for a FULL turn-path request: ledger += occurrences, head and
@@ -1723,6 +2191,19 @@ class Tags:
         rec["last_full_n"] = d.n
         rec["next_ord"] = rec.get("next_ord", 1) + len(d.new_idx)
         self._dirty = True
+        if d.minimal:
+            # Stage 4 (§3.8): the stretch opens (or advances) only on a 200 for the minimal
+            # body: the reply it produced is the page the next request labels.
+            om = self.state.setdefault("open_minimal", {})
+            prev = om.get(d.owner) or {}
+            om[d.owner] = {"rule": d.minimal["rule"], "event_key": d.minimal["event_key"],
+                           "sent_n": d.minimal["group_n"], "steps": d.minimal.get("steps", 0),
+                           "label_pending": True, "broke_out": None, "ts": d.ts,
+                           "exceeded": bool(prev.get("exceeded")) if d.minimal.get("continuation") else False,
+                           "labelled": list(prev.get("labelled") or []) if d.minimal.get("continuation") else []}
+            while len(om) > OWNERS_MAX:
+                del om[next(k for k in om if k != d.owner)]
+            changed = True
         kinds = self.state.setdefault("kinds", {})
         # Fires, counters and kept rows are each recorded ONCE per instance, by page
         # key, never "when the page is new": a group closes (reply present) one
@@ -2200,6 +2681,11 @@ class Tags:
         if verb in ("add", "rm"):
             if not isinstance(tag, str) or not TAG_NAME_RE.match(tag):
                 r["outcome"] = "failed:bad-tag-name"
+                return r
+            if tag.startswith(MINIMAL_LABEL):
+                # Ferry's own record that a reply was produced on minimal context (Crossing
+                # F-5): never added or removed by an op, so the record cannot be made to lie.
+                r["outcome"] = "failed:reserved-label (produced-on:minimal:* is Ferry's record)"
                 return r
             if tag == "pinned":                            # a pin is a tag + a cap: one code path
                 verb = "pin" if verb == "add" else "unpin"
@@ -3231,6 +3717,11 @@ class Tags:
             v = getattr(d, k, 0)
             if v:
                 out.append(f"{k}={v}")
+        if d.minimal:                                     # stage 4: the row says it was minimal (§3.8)
+            out.append(f"minimal={d.minimal['rule']}")
+            out.append(f"minimal_body={d.minimal['body_n']}")
+        if d.breakout:
+            out.append(f"minimal_broke_out={d.breakout}")
         return out
 
     # -- H1b: the pre-step -------------------------------------------------------------

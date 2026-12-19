@@ -1288,7 +1288,10 @@ if (ferry_tags is not None and _ferry_curation and _tags_err is None
                                   curation_busy=lambda: store.any_alive(),
                                   prefix_text=_stored_prefix_text,
                                   scrub_prefixes=_scrub_private_prefixes,
-                                  curation_in_flight=lambda: store.any_in_flight())
+                                  curation_in_flight=lambda: store.any_in_flight(),
+                                  # stage 4 (§3.8): minimal is `main` only, by F3's own read-only rule
+                                  is_main=lambda path, agent, n, s, sess:
+                                      _is_main_request(path, agent or "", n, s, sess))
         _tags["state"] = "on"
         _tags["sidecar"] = _tagger.path
     except Exception as _e:
@@ -2148,11 +2151,18 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # it differs (the overlay; then F13's curated retry), read only by the
         # chars/4 tokens fallback, which describes what the upstream received.
         wire_chars = None
+        _overlaid = False      # the body that ships is not current_messages (an overlay or minimal)
+        _is_min = False        # stage 4: the body is a minimal one (design §3.8)
         if _tdec is not None and _tdec.live:
             _wire = _tagger.resolve(_tdec, current_messages, _validate_tool_pairs)
             if _wire is not None:
                 payload["messages"] = _wire
                 wire_chars = compressor._count_chars(_wire)
+                _overlaid = True
+                _is_min = bool(_tdec.minimal)
+        _injected_raw = injected
+        if _is_min:
+            injected = False   # the minimal body carries no curated prefix (and lands nothing)
 
         # NON-ANTHROPIC UPSTREAM (Lupo, via Forge 2026-12-10): Claude Code's
         # billing-header system block is for Anthropic only -- OpenRouter hands it
@@ -2184,6 +2194,37 @@ class ProxyHandler(BaseHTTPRequestHandler):
             _gen_id = resp.getheader("x-generation-id") or ""
             if _gen_id:
                 log.info(f"[MSG] upstream generation id: {_gen_id}")
+
+            # H3, stage 4 (ferry-tags §3.8, §4; card T11(b)): the upstream refused a MINIMAL
+            # body. Exactly one retry with the RAW body -- current_messages, what master would
+            # have sent: no overlay, no minimal -- and F13 below then handles whatever THAT
+            # answers exactly as master's would (a size-400 still gets curate-and-retry). Never
+            # a second minimal attempt: the decision stops being minimal here.
+            if resp.status in (400, 413) and _is_min:
+                _min_body = resp.read()
+                conn.close()
+                log.warning(f"[TAGS] upstream {resp.status} on a minimal body "
+                            f"({len(payload.get('messages') or [])} messages): retrying with the raw body")
+                _tagger.minimal_failed(_tdec, resp.status)
+                _raise_alarm("tags: overlay dropped on retry", kind="tags-overlay",
+                             cause=f"upstream {resp.status} on the minimal body", owner=_tdec.owner,
+                             body=_min_body[:200].decode("utf-8", "replace"))
+                _is_min = False
+                _overlaid = False
+                injected = _injected_raw
+                payload["messages"] = current_messages
+                wire_chars = None
+                body = json.dumps(payload).encode()
+                headers = _forward_headers(req_headers, body, strip_encoding=True)
+                conn = _upstream_conn()
+                conn.request("POST", upstream_full_path, body=body, headers=headers)
+                resp = conn.getresponse()
+                _upstream_status = resp.status
+                log.info(f"[MSG] Upstream response (raw retry after minimal): {resp.status} {resp.reason}")
+            # The break-out continuation itself refused (Forge #6): T11's path below, receipted.
+            if (resp.status in (400, 413) and _tdec is not None and _tdec.live
+                    and getattr(_tdec, "breakout", None)):
+                _tagger.breakout_f13(_tdec, resp.status)
 
             # 413 too: a request too large in BYTES (Forge). Same remedy.
             if (resp.status in (400, 413) and not disabled and _ferry_curation
@@ -2260,6 +2301,19 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     pass                   # the in-flight curation already serves
                 except Exception as e:
                     log.error(f"[FERRY] emergency curation failed: {e}", exc_info=True)
+                _raw_fallback = False
+                if retry is None and _overlaid:
+                    _raw_fallback = True
+                    # T11(a) (ferry-tags §4 H3): the body that 400'd was OVERLAID, and curation
+                    # cannot shrink the raw one: not a size problem master would have had.
+                    # Exactly one retry with the RAW body (current_messages: no overlay).
+                    retry = current_messages
+                    log.warning("[TAGS] curation cannot shrink; retrying once with the raw body "
+                                "(the overlay is dropped)")
+                if _overlaid and retry is not None:
+                    _raise_alarm("tags: overlay dropped on retry", kind="tags-overlay",
+                                 cause=f"upstream {resp.status} on an overlaid body",
+                                 owner=(_tdec.owner if _tdec is not None else None))
                 if retry is None:
                     _raise_alarm("upstream 400 and curation could not shrink this request "
                                  "(not a size problem, or nothing evictable)",
@@ -2275,7 +2329,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 payload["messages"] = retry
                 current_messages = retry
                 wire_chars = compressor._count_chars(retry)   # the retry is what ships now
-                injected = True
+                if not _raw_fallback:
+                    injected = True        # a curated prefix (the raw fallback is not one)
                 body = json.dumps(payload).encode()
                 headers = _forward_headers(req_headers, body, strip_encoding=True)
                 log.warning(f"[FERRY] retrying curated: {len(messages)} -> {len(retry)} messages "
@@ -2503,6 +2558,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     _stream, _skey = classify_stream(
                         self.headers.get("x-claude-code-agent-id") or "",
                         len(payload.get("tools") or []), is_streaming, session_id, model)
+                    if _tagger is not None:
+                        # U3: a minimal row is `main:minimal:<rule>` on `<F3 key>|minimal:<rule>`,
+                        # its own delta chain, never a main-chain reading. Else unchanged.
+                        _stream, _skey = _tagger.minimal_stream(_tdec, _stream, _skey)
                     _tkw = {}
                     if _tdec is not None and _tdec.live and _tdec.ts:
                         # U2 (ferry-tags §5): the row an applied tag op names by applied_ts
@@ -2528,7 +2587,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             # A withheld set (ferry-tags §4 H6) makes the WIRE smaller than the
             # conversation: exit 1 counts it back in; exit 2 never waits on it (review
             # F1: guarding both exits on it deadlocked the lockout, 2026-08-26 again).
-            if total_input:
+            if total_input and not _is_min:      # a minimal body says nothing about the main context (§4 H6)
                 _thrash_maybe_clear(total_input, log,
                                     withheld_est=(_tdec.withheld_est if _tdec is not None and _tdec.live
                                                   and _tagger is not None else 0))
@@ -2542,6 +2601,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         f"[MSG] {total_input:,} tokens is over trigger, but "
                         f"rolling-context is OFF — not compressing"
                     )
+            elif _is_min:
+                # H7 (ferry-tags §4): a minimal request never triggers, gates or plans a curation:
+                # its token count is the minimal body's, not the conversation's.
+                pass
             elif (total_input > 0 and total_input > TRIGGER_TOKENS
                   and len(current_messages) >= 6 and _convergence["locked_out"]):
                 # Provably not converging. Curating again would evict a couple
@@ -2633,7 +2696,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
             # 2026-11-26: 802k, no curation, no log line, no gate row). Every
             # "over trigger and did nothing" must say why.
             _pending = any(e.get("prefix") is not None for e in store.compressions)
-            if (not disabled and total_input > TRIGGER_TOKENS
+            if _is_min:
+                pass               # the `<6 messages` gate branch is skipped too (H7)
+            elif (not disabled and total_input > TRIGGER_TOKENS
                     and len(current_messages) < 6 and _pending):
                 # Expected: a curated prefix is stored and takes effect at the
                 # next FULL-history request. Newer Claude Code sends 1-2 message
