@@ -16,6 +16,8 @@ introduced; HEAD while uncommitted), which must FAIL the claim.
   S4  minimal receipts are appended to tags.receipts.jsonl too (chosen over making `receipts`
       merge the sidecar ring: the file is the one record the CLI reads), so `ferry_tag.py
       receipts` shows them.
+  S3  the produced-on:minimal label store is bounded: the last `minimal_label_max` per owner
+      (default 200; 3 here), the oldest GC'd from its binding.
 
 Ports: the stub on 0, proxies on free ports. Private temp root, removed unless a check failed.
 Prints "N passed, M failed". Hark, 2026-12-19.
@@ -241,12 +243,55 @@ def s4():
               (hrc, houts))
 
 
+# =============================================================================================
+# S3: the label store is bounded
+# =============================================================================================
+def labelled(m):
+    return [k for k, b in (m.side().get("bindings") or {}).items()
+            if any(t.startswith("produced-on:minimal:") for t in (b.get("tags") or []))]
+
+
+def s3_run(name, tree=REPO):
+    m = Mind(root, name, T.block(KS, minimal_label_max=3), rec, PROCS, tree=tree)
+    T.setup(m)
+    produced = []
+    for k in range(4):
+        m.hist += [u(KA)]
+        T.send(m)
+        m.hist += [T.use(f"toolu_s3_{k}"), T.result(f"toolu_s3_{k}")]
+        produced.append(len(m.hist) - 2)
+        T.send(m)
+        produced.append(len(m.hist))
+        T.close(m, f"s3-{k}")
+    import ferry_tags as ft
+    from pagekey import hash_messages
+    ks = ft.Tags.page_keys_of(hash_messages(m.hist))
+    out = (labelled(m), [ks[i] for i in produced])
+    m.stop()
+    return out
+
+
+def s3():
+    print("S3: the produced-on:minimal label store is bounded per owner")
+    got, produced = s3_run("s3")
+    check("S3: 8 pages were produced on minimal context (4 heartbeats x event + step), 3 labels are kept "
+          "(minimal_label_max 3), and they are the NEWEST 3", len(got) == 3 and set(got) == set(produced[-3:]),
+          (len(got), len(produced)))
+    htree, hsha = T.before(root, "before-s3", "def _label_gc(self, owner, key):", "proxy/ferry_tags.py")
+    check("S3 control setup: the tree before the fix, from history", htree is not None, hsha)
+    if htree is not None:
+        hg, hp = s3_run("s3-history", htree)
+        check(f"CONTROL (must fail the claim): on {hsha[:10]} all 8 labels stay (unbounded)",
+              len(hg) == 8 and set(hg) == set(hp), (len(hg), len(hp)))
+
+
 try:
     try:
         s1()
         s2()
         s6()
         s4()
+        s3()
     except tp.CouldNotLook as e:
         print(f"COULD-NOT-LOOK: {e}")
         teardown()

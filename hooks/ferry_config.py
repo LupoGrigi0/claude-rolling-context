@@ -88,7 +88,7 @@ FIELDS = {
 # window, T40); stage 1 validates the whole block (T31).
 TAGS_POSITIVE_INTS = ("raw_size_alarm_chars", "alarm_rearm_seconds",
                       "pin_budget_tokens", "priority_budget_tokens", "minimal_max_tokens",
-                      "minimal_max_tool_steps", "set_op_max_per_window", "set_op_window_seconds",
+                      "minimal_max_tool_steps", "minimal_label_max", "set_op_max_per_window", "set_op_window_seconds",
                       "thrash_overlay_tolerance", "flush_seconds", "pin_stale_days",
                       "capacity_margin_tokens")
 TAGS_BOOLS = ("enabled", "discard_keep_bytes")

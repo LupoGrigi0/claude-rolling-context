@@ -780,6 +780,7 @@ LOOP_SUBJECTS = {"Read": ("file_path", "path"), "Grep": ("path", "path"), "WebFe
 MINIMAL_LABEL = "produced-on:minimal:"     # the label a reply produced on minimal context keeps (Crossing F-5)
 DEFAULT_MINIMAL_MAX_TOKENS = 60000
 DEFAULT_MINIMAL_MAX_STEPS = 8
+DEFAULT_MINIMAL_LABEL_MAX = 200           # produced-on:minimal labels kept per owner (review S3)
 WS_OVERSIZE_ALARM_AFTER = 3               # consecutive ws_oversize fall-backs before the alarm (§8)
 
 
@@ -1000,6 +1001,8 @@ class Tags:
         self.minimal_rules = build_minimal_rules(self.block.get("rules"), self.rules)
         mt = self.block.get("minimal_max_tokens")
         self.minimal_max_tokens = mt if isinstance(mt, int) and mt > 0 else DEFAULT_MINIMAL_MAX_TOKENS
+        ml = self.block.get("minimal_label_max")
+        self.minimal_label_max = ml if isinstance(ml, int) and ml > 0 else DEFAULT_MINIMAL_LABEL_MAX
         ms = self.block.get("minimal_max_tool_steps")
         self.minimal_max_steps = ms if isinstance(ms, int) and ms > 0 else DEFAULT_MINIMAL_MAX_STEPS
         # `is_main(path, agent, n_tools, streaming, session)`: server.py hands F3's own
@@ -2227,7 +2230,33 @@ class Tags:
         op_["label_pending"] = False
         op_.setdefault("labelled", []).append(d.keys[i])
         del op_["labelled"][:-64]
+        self._label_gc(d.owner, d.keys[i])
         return True
+
+    def _label_gc(self, owner, key):
+        """Review S3: the produced-on:minimal labels are bounded, the last `minimal_label_max`
+        (default 200) per owner, and owners at OWNERS_MAX. The oldest label is removed from its
+        binding (an empty binding with no pin, private flag or pointer goes too). The record's
+        promise holds for the window kept: a labelled page is never unlabelled while newer
+        than the N-th last. Caller holds the lock."""
+        ml = self.state.setdefault("minimal_labels", {})
+        keys = ml.pop(owner, [])
+        if key in keys:
+            keys.remove(key)
+        keys.append(key)
+        ml[owner] = keys                                  # most recently labelled owner last
+        drop = keys[:-self.minimal_label_max]
+        del keys[:-self.minimal_label_max]
+        while len(ml) > OWNERS_MAX:
+            drop.extend(ml.pop(next(iter(ml))))
+        bindings = self.state.setdefault("bindings", {})
+        for k in drop:
+            b = bindings.get(k)
+            if not b:
+                continue
+            b["tags"] = [t for t in b.get("tags", []) if not t.startswith(MINIMAL_LABEL)]
+            if not b["tags"] and not b.get("pin") and not b.get("private") and not b.get("pointer"):
+                del bindings[k]
 
     def _note_delta_passthrough(self, d):
         """A SHORT request is never minimal (DEC L9): receipted `delta-passthrough` when a
