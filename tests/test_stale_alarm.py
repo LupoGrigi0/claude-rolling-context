@@ -76,6 +76,22 @@ def get(path):
     return b
 
 
+def waitfor(pred, timeout=5.0):
+    """The proxy finishes its post-response bookkeeping (alarm clear, status.json,
+    last_session) AFTER the client has the last byte: poll, never race it. Under
+    full-suite load a fixed read flaked (Hark, 2026-12-13 and 12-19)."""
+    end = time.monotonic() + timeout
+    while True:
+        try:
+            if pred():
+                return True
+        except (OSError, ValueError, KeyError):
+            pass
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.05)
+
+
 check("a THRASH alarm left in status.json is adopted at start (/health shows it)",
       (get("/health").get("alarm") or {}).get("alarm", "").startswith("NOT CONVERGING"), get("/health").get("alarm"))
 check("...as a carried kind, not a live persistent one (this process holds no lockout)",
@@ -88,18 +104,25 @@ c = http.client.HTTPConnection("127.0.0.1", px.server_address[1], timeout=10)
 c.request("POST", "/v1/messages", body, {"content-type": "application/json"})
 c.getresponse().read()
 c.close()
-check("the next successful turn clears it in /health", get("/health").get("alarm") is None)
+check("the next successful turn clears it in /health", waitfor(lambda: get("/health").get("alarm") is None))
 check("/health names this proxy's data dir", get("/health").get("data_dir") == data, get("/health").get("data_dir"))
 check("...and has no last session before a request carries one", get("/health").get("last_session") is None)
 c = http.client.HTTPConnection("127.0.0.1", px.server_address[1], timeout=10)
 c.request("POST", "/v1/messages", body, {"content-type": "application/json", "X-Claude-Code-Session-Id": "sess-HARK"})
 c.getresponse().read(); c.close()
-check("...then the main session's id (Hark's ask)", (get("/health").get("last_session") or {}).get("id") == "sess-HARK")
+check("...then the main session's id (Hark's ask)", waitfor(lambda: (get("/health").get("last_session") or {}).get("id") == "sess-HARK"))
+waitfor(lambda: json.load(open(os.path.join(data, "status.json"))).get("ok") is True)
 st = json.load(open(os.path.join(data, "status.json")))
 check("...and status.json says ok, keeping the old alarm as previous_alarm",
       st.get("ok") is True and "NOT CONVERGING" in (st.get("previous_alarm") or {}).get("alarm", ""), st)
 # --- thrash lockout raises a PERSISTENT alarm (Hark, 2026-12-13) ---
 import logging as _lg
+# The previous request's handler may still be in its post-response bookkeeping, and that
+# includes _thrash_maybe_clear: a 1,000-token turn is below target, so it would clear the
+# lockout this section is about to set (seen under load: 2 of 30 runs). Let every handler
+# thread finish before touching the convergence state.
+waitfor(lambda: not [t for t in threading.enumerate()
+                     if t is not threading.current_thread() and getattr(t, "_target", None) is not None and getattr(t._target, "__name__", "") == "process_request_thread"], 10)
 srv._convergence.update(awaiting=True, strikes=srv.THRASH_STRIKES - 1, locked_out=False)
 srv._thrash_note_landing(srv.TARGET_TOKENS * 10, _lg.getLogger("t"), None)
 a = get("/health").get("alarm") or {}
@@ -115,6 +138,7 @@ check("an F13 alarm overwriting a live thrash lockout -> thrash comes back when 
 c = http.client.HTTPConnection("127.0.0.1", px.server_address[1], timeout=10)
 c.request("POST", "/v1/messages", body, {"content-type": "application/json"})
 c.getresponse().read(); c.close()
+time.sleep(0.5)   # a NEGATIVE check: give the post-response bookkeeping time to (wrongly) clear
 check("...and a successful turn does NOT clear it (a locked-out proxy still serves)",
       (get("/health").get("alarm") or {}).get("kind") == "thrash")
 srv._thrash_maybe_clear = _real_clear
