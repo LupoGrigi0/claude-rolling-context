@@ -56,6 +56,11 @@ before its fix (FERRY_PRIVATE_ONLY=<section> runs one section against any tree):
   persist F7: CompressionStore.persist, 2 threads x 200 rounds: the file never goes back to an
        older generation (also with a planted 2 ms snapshot->write window). control (planted):
        the old persist goes back at least once (widened by the sleep if 200 rounds do not show it).
+  evidence F8: tags.json AND the receipts deleted (deleted.py): still `tag-store-missing` when a
+       `[private, ` line in proxy-state.json, a private archive record or a tags.json.tmp.*
+       says a store existed; the alarm's step is `ferry_tag.py reset --confirm`, which refuses
+       without --confirm and on a readable store, and otherwise writes an empty store the
+       running proxy adopts.
 
 A REAL proxy (python3 server.py) for every claim, against a recording stub upstream (port
 0); the wire evidence is what the stub received. Synthetic text only. Private temp dirs,
@@ -1150,6 +1155,89 @@ try:
             how = "200 rounds, widened by the planted 2 ms sleep"
         check(f"CONTROL (must FAIL F7): the old persist (no _persist_lock) lands an older snapshot after a newer "
               f"one at least once ({how})", not prob_o and rpo.get("back", 0) >= 1, (prob_o, rpo))
+
+    if want("evidence"):
+        # =========================================================================================
+        print("F8 a deleted store is 'missing' on any evidence it existed; `ferry_tag.py reset --confirm`")
+        # =========================================================================================
+        # deleted.py: tags.json AND the receipts removed. What else proves a store existed: a
+        # `[private, ` line in proxy-state.json, a private archive record, a tags.json.tmp.*.
+        def ev_run(name, remove, extra=None, curated=True):
+            data = root / name / "ferry-data"
+            px = start(name + "-1", data=data)
+            S = f"sess-{name}"
+            tp.send(px.port, payload(HIST), session=S)
+            queue(REPO, data, "add", "private", "--grep", "PRIVSEL")
+            tp.send(px.port, payload(HIST), session=S)
+            if curated:
+                curate(px, HIST, S)
+
+                def _landed():                             # the next request promotes + persists it
+                    tp.send(px.port, payload(nxt(HIST, "p")), session=S)
+                    return "- [private, " in state_text(data)
+                tp.wait_until(_landed, timeout=20)
+            px.stop()
+            for f in remove:
+                p = data / f
+                if p.is_dir():
+                    shutil.rmtree(p)
+                elif p.exists():
+                    p.unlink()
+            if extra:
+                extra(data)
+            px2 = start(name + "-2", data=data)
+            out = {"h": tp.health(px2.port), "px": px2, "data": data, "S": S}
+            return out
+
+        variants = [
+            ("ev-state", ["tags.json", "tags.receipts.jsonl", "archive"], None, True, "proxy-state.json"),
+            ("ev-archive", ["tags.json", "tags.receipts.jsonl", "proxy-state.json"], None, True, "archive/"),
+            ("ev-tmp", ["tags.json", "tags.receipts.jsonl"],
+             lambda d: (d / "tags.json.tmp.4242").write_text("{", encoding="utf-8"), False, "tags.json.tmp."),
+        ]
+        kept = None
+        for name, rm, extra, cur, needle in variants:
+            r = ev_run(name, rm, extra, cur)
+            al = r["h"].get("alarm") or {}
+            check(f"[{name}] tags.json and the receipts deleted, the only evidence {needle}...: state unreadable, "
+                  f"alarm tag-store-missing naming it",
+                  r["h"]["tags"].get("state") == "unreadable" and al.get("alarm") == "tag-store-missing"
+                  and needle in str(al.get("reason")), (r["h"]["tags"].get("state"), al))
+            if name == "ev-archive":
+                h2 = HIST + [{"role": "assistant", "content": [{"type": "text", "text": "ok"}]}] \
+                    + plain(20, "c") + [{"role": "user", "content": "event c"}]
+                c = curate(r["px"], h2, r["S"])
+                tp.send(r["px"].port, payload(nxt(h2, "1")), session=r["S"])
+                s = summary_of(rec.last["messages"])
+                check(f"[{name}] ... and a curation in that state writes no gist (fail closed)",
+                      c and private_lines(s) and not gist_lines(s), gist_lines(s)[:3])
+            if name == "ev-state":
+                kept = r
+            else:
+                r["px"].stop()
+        check("the alarm's operator step is `ferry_tag.py reset --confirm`",
+              "ferry_tag.py reset --confirm" in str((kept["h"].get("alarm") or {}).get("step")),
+              (kept["h"].get("alarm") or {}).get("step"))
+        data = kept["data"]
+        rc0, out0 = cli(REPO, data, "reset")
+        check("reset without --confirm: exit 2, says what it forgets, writes nothing",
+              rc0 == 2 and "--confirm" in out0 and not (data / "tags.json").exists(), (rc0, out0))
+        rc1, out1 = cli(REPO, data, "reset", "--confirm")
+        st = side(data)
+        rr = [x for x in receipts(data) if x.get("op") == "reset"]
+        mode = (data / "tags.json").stat().st_mode & 0o777 if (data / "tags.json").exists() else None
+        check("reset --confirm: exit 0, an empty store of the right schema (no bindings), one `reset` receipt",
+              rc1 == 0 and st.get("schema") == "ferry-tags/1" and st.get("bindings") == {} and len(rr) == 1
+              and (os.name == "nt" or mode == 0o600), (rc1, out1, st.get("schema"), rr, oct(mode or 0)))
+        tp.send(kept["px"].port, payload(HIST), session=kept["S"])
+        h3 = tp.health(kept["px"].port)
+        check("the running proxy adopts the reset store at its next request: state on, store ok, private 0",
+              h3["tags"].get("state") == "on" and h3["tags"].get("store") == "ok" and h3["tags"].get("private") == 0,
+              h3["tags"])
+        rc2, out2 = cli(REPO, data, "reset", "--confirm")
+        check("reset --confirm on a READABLE store: refused (exit 2), the store untouched",
+              rc2 == 2 and "readable" in out2 and side(data).get("written") == st.get("written"), (rc2, out2))
+        kept["px"].stop()
 finally:
     teardown()
 

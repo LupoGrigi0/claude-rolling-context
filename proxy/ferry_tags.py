@@ -865,7 +865,8 @@ class Tags:
                 self._alarm(why, kind=STORE_ALARM_KIND, reason=bad[1], sidecar=self.path,
                             step=("tags are OFF and no gist is written while this holds: restore the newest "
                                   "parseable tags.json.corrupt.<ts> (or a backup) as tags.json, or fix its mode; "
-                                  "to declare a fresh start instead, move tags.receipts.jsonl aside"))
+                                  "to declare a fresh start instead (every binding, private ones included, is "
+                                  "forgotten): ferry_tag.py reset --confirm"))
                 self._store_alarm_at = time.monotonic()
         except Exception as e:
             self._log("error", f"[TAGS] store alarm failed: {type(e).__name__}: {e}")
@@ -2550,21 +2551,77 @@ class Tags:
 
 
 # ---- stage 2b, tags OFF: privacy survives the toggle (review F1/F2) --------------------------
+PRIVATE_RECORD_MARKS = (b'"private": true', b'"private": "unknown"')   # an archive record's key (json.dumps)
+_EVIDENCE_SCAN = {}        # archive path -> (bytes scanned, found): the scan reads only what was appended
+
+
+def _archive_has_private(adir):
+    """-> the name of an archive file holding a private record, or None. Incremental: each
+    file is read from where the last scan stopped (an archive only grows), so this costs
+    the appended bytes, not the archive. Read-only."""
+    try:
+        names = sorted(f for f in os.listdir(adir) if f.startswith("archive_") and f.endswith(".jsonl"))
+    except OSError:
+        return None
+    keep = max(len(m) for m in PRIVATE_RECORD_MARKS)
+    for fn in names:
+        path = os.path.join(adir, fn)
+        try:
+            size = os.path.getsize(path)
+            done, found = _EVIDENCE_SCAN.get(path, (0, False))
+            if found:
+                return fn
+            if size < done:                                  # replaced: scan again from the start
+                done = 0
+            if size > done:
+                with open(path, "rb") as f:
+                    f.seek(max(0, done - keep))           # a mark split at the old end is still seen
+                    tail = b""
+                    while True:
+                        chunk = f.read(1 << 20)
+                        if not chunk:
+                            break
+                        buf = tail + chunk
+                        if any(m in buf for m in PRIVATE_RECORD_MARKS):
+                            found = True
+                            break
+                        tail = buf[-keep:]
+                _EVIDENCE_SCAN[path] = (size, found)
+            if found:
+                return fn
+        except OSError:
+            continue
+    return None
+
+
 def store_evidence(data_dir):
     """-> the name of a file proving a tag store existed in `data_dir`, or None (a fresh
-    mind has none of them: §8 row 1). The receipts (written only by the proxy, after its
-    first store) and a `tags.json.corrupt.<ts>` set aside by an earlier start.
+    mind has none of them: §8 row 1). Any of:
+      tags.receipts.jsonl            written only by the proxy, after its first store;
+      tags.json.corrupt.<ts>         set aside by an earlier start;
+      tags.json.tmp.<pid>            a persist the proxy began (review F8);
+      `- [private, ` in proxy-state.json   a private index line a curation wrote (review F8);
+      a `"private": true` (or "unknown") archive record   the same, in the archive (review F8).
     NOT the spool (a deviation from §6.6's text, stated): the CLI creates tags.ops.jsonl,
     so a fresh mind that queues an op before its first full-history request has a spool
-    and no store; counting it locked every such mind out of tags."""
+    and no store; counting it locked every such mind out of tags. Read-only; never raises."""
     if os.path.lexists(os.path.join(data_dir, RECEIPTS_NAME)):
         return RECEIPTS_NAME
     try:
         for f in os.listdir(data_dir):
-            if f.startswith("tags.json.corrupt."):
+            if f.startswith(("tags.json.corrupt.", "tags.json.tmp.")):
                 return f
     except OSError:
         pass
+    try:
+        with open(os.path.join(data_dir, "proxy-state.json"), "rb") as f:
+            if PRIVATE_SLUG_LEAD.encode("utf-8") in f.read():
+                return "proxy-state.json (a `[private, N tokens]` index line)"
+    except OSError:
+        pass
+    fn = _archive_has_private(os.path.join(data_dir, "archive"))
+    if fn:
+        return f"archive/{fn} (a private record)"
     return None
 
 

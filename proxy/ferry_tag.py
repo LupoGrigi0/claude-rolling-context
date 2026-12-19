@@ -9,7 +9,7 @@ to $FERRY_DATA/tags.ops.jsonl (0600, O_APPEND, flock, fsync) and prints
 THE CLI DECIDES NOTHING. A budget refusal, an unknown name or a --grep with no hit
 is the proxy's call when it consumes the spool at the next full-history request.
 The CLI never writes tags.json and never writes the receipts: the proxy is the
-only writer of both.
+only writer of both -- with ONE exception, the operator's `reset --confirm` below.
 
     ferry_tag.py pin <selector> | unpin <selector>      a pin is a tag + a cap (§6.4)
     ferry_tag.py add TAG <selector> | rm TAG <selector>
@@ -18,6 +18,12 @@ only writer of both.
                                                          the next request (§6.6). Refuses nothing;
                                                          a pin on those pages is released
     ferry_tag.py status <op_id> | receipts [N] | quota | ls | health
+    ferry_tag.py reset --confirm      OPERATOR: declare a fresh start of the tag store (design §8),
+                                      only while tags.json is missing or unreadable (the
+                                      `tags-store` alarm). Every binding, private ones included,
+                                      is forgotten: the old file (if any) is set aside as
+                                      tags.json.reset.<ts>, an empty store is written (0600) and
+                                      one `reset` receipt appended. Without --confirm: exit 2.
       selector   := --ord A[-B] | --grep TEXT | --line N | --set NAME | --from-find R-ID
       provenance := [--proposed-by NAME] [--agreed-with NAME] [--via cli|chat|hacs:<id>]
       --data DIR overrides $FERRY_DATA (else ~/ferry-data, as the proxy resolves it)
@@ -59,6 +65,7 @@ RECEIPTS_NAME = "tags.receipts.jsonl"
 SIDECAR_NAME = "tags.json"
 OP_VERBS = ("pin", "unpin", "add", "rm")
 READS = ("status", "receipts", "quota", "ls", "health")
+ADMIN = ("reset",)
 SELECTORS = {"--ord": "ord", "--grep": "grep", "--line": "line", "--set": "set", "--from-find": "from_find"}
 PROVENANCE = {"--proposed-by": "proposed_by", "--agreed-with": "agreed_with", "--via": "via"}
 ORD_RE = re.compile(r"^[1-9][0-9]*(-[1-9][0-9]*)?$")
@@ -340,6 +347,76 @@ def health(ddir):
     sys.exit(0)
 
 
+def reset(ddir, args):
+    """`reset --confirm` (design §8, review F8): the operator's fresh start of a tag store the
+    proxy reports missing or unreadable. Refused (exit 2) without --confirm, and while the
+    store is READABLE (nothing to reset: a readable store is never discarded from here; the
+    running proxy would write its own copy over it). The old file is set aside, never
+    deleted; the new store is written atomically 0600; one receipt line is appended. The
+    running proxy adopts the new store at its next request (an operator restore); a store
+    set aside at the proxy's start (tags.json.corrupt.<ts>) needs a proxy restart."""
+    if args != ["--confirm"]:
+        die(EXIT_MALFORMED, "reset forgets EVERY tag binding, private ones included (their pages get gists "
+                            "again at the next curation); re-run as `ferry_tag.py reset --confirm`")
+    p = os.path.join(ddir, SIDECAR_NAME)
+    why = None
+    if not os.path.lexists(p):
+        why = "missing"
+    else:
+        try:
+            with open(p, encoding="utf-8") as f:
+                st = json.load(f)
+            if not isinstance(st, dict) or st.get("schema") != SCHEMA or not isinstance(st.get("ledger"), dict):
+                why = f"unreadable (schema {st.get('schema') if isinstance(st, dict) else '?'!r})"
+        except (OSError, ValueError) as e:
+            why = f"unreadable ({type(e).__name__})"
+    if why is None:
+        die(EXIT_MALFORMED, "the tag store is readable: nothing to reset (rm private / unpin change bindings)")
+    ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    aside = None
+    if os.path.lexists(p):
+        aside = f"{p}.reset.{ts}"
+        os.replace(p, aside)
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import ferry_tags
+        fresh = ferry_tags.Tags.fresh_state(None)
+    except Exception:
+        fresh = {"schema": SCHEMA, "written": None, "config_hash": None, "ledger": {}, "elements": {},
+                 "bindings": {}, "sets": {}, "kinds": {}, "proposals": {}, "receipts": [], "applied_ops": [],
+                 "open_minimal": {}, "quota": {}, "stale": {}, "next_receipt": 1, "pins": {}}
+    fresh["written"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    tmp = f"{p}.reset-tmp.{os.getpid()}"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(fresh, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+    except OSError as e:
+        die(EXIT_UNWRITABLE, f"store unwritable: {e}")
+    op_id = f"reset-{ts}-{secrets.token_hex(4)}"
+    line = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "op_id": op_id, "op": "reset",
+            "outcome": "applied", "by": "operator", "via": "cli",
+            "why": f"fresh start declared: the tag store was {why}", "set_aside": os.path.basename(aside) if aside else None}
+    try:
+        fd = os.open(os.path.join(ddir, RECEIPTS_NAME), os.O_WRONLY | os.O_APPEND | os.O_CREAT
+                     | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            os.write(fd, (json.dumps(line, ensure_ascii=False) + "\n").encode("utf-8"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as e:
+        print(f"ferry_tag: the store was reset but the receipt could not be written ({e})", file=sys.stderr)
+    print(f"reset {op_id}: an empty tag store was written ({why} before"
+          + (f"; the old file is {os.path.basename(aside)}" if aside else "")
+          + "). The running proxy adopts it at its next request; if /health.tags.state still reads "
+            "unreadable (a store set aside at the proxy's start), restart the proxy.")
+    sys.exit(0)
+
+
 def main(argv):
     argv = list(argv)
     ddir = data_dir(argv)
@@ -369,7 +446,10 @@ def main(argv):
         ls(ddir)
     if verb == "health":
         health(ddir)
-    die(EXIT_MALFORMED, f"unknown verb {verb!r} (ops: {', '.join(OP_VERBS)}; reads: {', '.join(READS)})")
+    if verb == "reset":
+        reset(ddir, args)
+    die(EXIT_MALFORMED, f"unknown verb {verb!r} (ops: {', '.join(OP_VERBS)}; reads: {', '.join(READS)}; "
+                        f"operator: {', '.join(ADMIN)})")
 
 
 if __name__ == "__main__":
