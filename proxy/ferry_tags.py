@@ -3944,6 +3944,40 @@ class Tags:
         except Exception as e:
             self._log("error", f"[TAGS] after-curation failed: {type(e).__name__}: {e}")
 
+def relay_completed(body, sse):
+    """Card T8(a), design §3.3: did a 200 actually COMPLETE? (a seen mark needs it).
+
+    SSE: a `message_stop` event was relayed and no `error` event was (an Anthropic
+    mid-stream overload is a 200 that carries `event: error` and never stops; a
+    length-framed body closed early relays cleanly but never reaches message_stop).
+    Non-stream JSON: the whole body parses as one JSON object that is not an error.
+    Never raises; anything it cannot read is NOT complete."""
+    try:
+        text = bytes(body or b"").decode("utf-8", errors="replace")
+        if not sse:
+            obj = json.loads(text)
+            return isinstance(obj, dict) and obj.get("type") != "error"
+        stopped = False
+        for line in text.split("\n"):
+            line = line.rstrip("\r")
+            kind = None
+            if line.startswith("event:"):
+                kind = line[6:].strip()
+            elif line.startswith("data:"):
+                try:
+                    d = json.loads(line[5:].strip())
+                    kind = d.get("type") if isinstance(d, dict) else None
+                except ValueError:
+                    continue
+            if kind == "error":
+                return False
+            if kind == "message_stop":
+                stopped = True
+        return stopped
+    except Exception:
+        return False
+
+
 # ---- stage 2b, tags OFF: privacy survives the toggle (review F1/F2) --------------------------
 PRIVATE_RECORD_MARKS = (b'"private": true', b'"private": "unknown"')   # an archive record's key (json.dumps)
 _EVIDENCE_SCAN = {}        # archive path -> (bytes scanned, found): the scan reads only what was appended

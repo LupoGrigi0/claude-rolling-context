@@ -15,14 +15,18 @@ count 3.
      exactly one seen mark (every hash at its occurrence count, not twice).
   B. a stream dropped after THREE SSE chunks (chunked framing, no terminating chunk):
      nothing marked; the next 200 marks.
-  C. findings, printed, not counted (the product does NOT do what the card says; the
-     test is not bent to pass): a Content-Length-framed 200 closed after three events,
-     and a complete 200 whose stream carries `event: error` and no message_stop.
+  C. a 200 that did not COMPLETE marks nothing: a Content-Length-framed 200 closed after
+     three events, and a complete 200 whose stream carries `event: error` and no
+     message_stop (was a printed FINDING; fixed: server.py asks
+     ferry_tags.relay_completed before mark_seen).
 
 Controls, each in a COPY of the tree (tests/_tags_proxy.plant_tree), must fail the claim:
-  * A: server.py's `_tagger.mark_seen(_tdec, _upstream_status)` handed 200 always -> the
+  * A: server.py's `_tagger.mark_seen(...)` handed 200 always -> the
     529 marks the event seen;
-  * B: the mark moved BEFORE the relay loop -> the dropped stream is marked seen.
+  * B: the mark moved BEFORE the relay loop -> the dropped stream is marked seen;
+  * C, from HISTORY (not a plant, not a branch): the parent of the commit `git log -S
+    relay_completed -- proxy/server.py` names, git-archived -> both broken 200s of C
+    are marked seen there.
 
 Private temp root, removed at exit unless a check failed. Hark, 2026-12-19. Card T8(a),
 design v1 §3.3 ("a 5xx, a mid-SSE stall or a probe leaves the event new").
@@ -140,17 +144,50 @@ try:
     check("the next (complete) 200 marks: 1 owner, ring count 3", code2 == 200 and seen(p) == (1, 3), (code2, seen(p)))
     p.stop()
 
-    # ---- C. findings: the card's "mid-SSE stall leaves the event new" does not hold for these -----------
-    print("C. two broken 200s the relay cannot tell from a good one (FINDINGS, printed, not counted)")
-    for name, mode, what in (("ctrunc", "truncate-cl", "a Content-Length-framed 200 closed after 3 of 6 events"),
-                             ("csseerr", "sse-error", "a 200 whose stream carries `event: error` and no message_stop")):
+    # ---- C. a 200 that did not COMPLETE marks nothing (card T8a; was a FINDING) ------------------
+    print("C. two broken 200s: a Content-Length-framed 200 closed early, a 200 carrying `event: error`")
+    BROKEN = (("ctrunc", "truncate-cl", "a Content-Length-framed 200 closed after 3 of 6 events"),
+              ("csseerr", "sse-error", "a 200 whose stream carries `event: error` and no message_stop"))
+    for name, mode, what in BROKEN:
         p, code, s_fail, reached = scenario(name, [mode])
-        print(f"  FINDING (card T8a): {what}: after it /health reads owners={s_fail[0]}, ring count={s_fail[1]} "
-              f"(marked seen: {s_fail == (1, 3)}; the card says the event stays new)")
+        check(f"{what}: the stub got it once; after it 0 owners, ring count 0 (the event stays new)",
+              reached == 1 and s_fail == (0, 0), (code, reached, s_fail))
+        code2 = send(p, f"sess-{name}")
+        time.sleep(0.5)
+        check(f"{what}: the next (complete) 200 marks: 1 owner, ring count 3",
+              code2 == 200 and seen(p) == (1, 3), (code2, seen(p)))
         p.stop()
 
+    # the completion rule itself, in-process (the non-stream JSON half has no stub mode)
+    import ferry_tags as _ft
+    import _tags_stub as _ts
+    _full = b"".join(_ts.sse(_ts.turn_events("anthropic", 9)))
+    check("relay_completed: a whole SSE stream (message_stop, no error) is complete; cut before message_stop, "
+          "or carrying an `event: error`, it is not",
+          _ft.relay_completed(_full, True) and not _ft.relay_completed(_full[:len(_full) // 2], True)
+          and not _ft.relay_completed(_full + b'event: error\ndata: {"type": "error"}\n\n', True))
+    _js = json.dumps({"type": "message", "content": [], "usage": {"input_tokens": 9}}).encode()
+    check("relay_completed: a non-stream JSON 200 is complete only when the body parses whole (truncated or "
+          "an error object is not)",
+          _ft.relay_completed(_js, False) and not _ft.relay_completed(_js[:-3], False)
+          and not _ft.relay_completed(b'{"type": "error", "error": {}}', False))
+
+    # control C, from HISTORY: the parent of the commit that brought `relay_completed` into
+    # server.py (git log -S). There the same two broken 200s are marked seen.
+    tree_c, c_sha, c_intro = px.history_tree(root, "hist-pre-completed", "relay_completed", "proxy/server.py")
+    check(f"control C setup: pre-fix tree from history = {c_sha[:7]} (parent of {c_intro[:7] or '?'}, the commit "
+          f"`git log -S relay_completed -- proxy/server.py` names); its server.py has no completion check",
+          tree_c is not None and "relay_completed" not in (tree_c / "proxy" / "server.py").read_text(encoding="utf-8"),
+          (c_sha, c_intro))
+    if tree_c is not None:
+        for name, mode, what in BROKEN:
+            p, code, s_fail, _ = scenario("ctl-c-" + name, [mode], tree=tree_c)
+            check(f"CONTROL (must fail the claim): on the pre-fix tree, {what} IS marked seen (1 owner, count 3)",
+                  s_fail == (1, 3), (code, s_fail))
+            p.stop()
+
     # ---- controls ------------------------------------------------------------------------------------
-    MARK = "                _tagger.mark_seen(_tdec, _upstream_status)\n"
+    MARK = '                _tagger.mark_seen(_tdec, _upstream_status if _tdone else "incomplete")\n'
     tree_a, problems = px.plant_tree(root, "plant-any-status",
                                      {"proxy/server.py": [(MARK, "                _tagger.mark_seen(_tdec, 200)  # PLANTED\n")]})
     check("control A setup: the mark_seen call occurs exactly once in server.py (the plant took)", not problems, problems)

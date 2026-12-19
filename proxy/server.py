@@ -2321,6 +2321,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             total_bytes = 0
             total_input = 0
             cache_read = None       # upstream cache_read_input_tokens; None = not reported (T38: blank, not 0)
+            _tbody = b""
             while True:
                 chunk = resp.read(8192)
                 if not chunk:
@@ -2330,14 +2331,20 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 total_bytes += len(chunk)
                 if is_streaming:
                     buffer += chunk
+                elif _tdec is not None and _tdec.live:
+                    _tbody += chunk     # T8a: a non-stream 200 marks seen only if it parses whole
 
             log.info(f"[MSG] Done streaming {total_bytes:,} bytes")
 
-            # H4 mark seen (design §4): only after the relay loop ended on a 200,
-            # and only for a FULL turn-path request (the module checks the shape;
+            # H4 mark seen (design §4): only after the relay loop ended on a 200 that
+            # COMPLETED (T8a: SSE reached message_stop with no `event: error`; JSON parsed
+            # whole), and only for a FULL turn-path request (the module checks the shape;
             # a probe or a delta marks nothing). Never raises.
             if _tdec is not None and _tdec.live:
-                _tagger.mark_seen(_tdec, _upstream_status)
+                _tct = resp.getheader("content-type") or ""
+                _tdone = ferry_tags.relay_completed(buffer if is_streaming else _tbody,
+                                                    ("event-stream" in _tct) if _tct else is_streaming)
+                _tagger.mark_seen(_tdec, _upstream_status if _tdone else "incomplete")
 
             # Extract input tokens from SSE stream
             if is_streaming and buffer:
