@@ -2538,7 +2538,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
             # The phantom sawtooth, third appearance, in a component I wrote
             # while looking straight at the code that marks these rows
             # "interleaved". metrics.py already detects them. This did not.
-            if OBSERVED_FLOOR_ON and not estimated:
+            if OBSERVED_FLOOR_ON and not estimated and not _is_min:
+                # Review S6: a minimal body's count is the event's selection, not this
+                # conversation's context: it says nothing about the floor (H6, H7).
                 _note_observed_floor(total_input)
 
             if _metrics:

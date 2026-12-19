@@ -11,6 +11,8 @@ introduced; HEAD while uncommitted), which must FAIL the claim.
   S2  the strip pops cache_control only at a system block, a tool's top level, a message content
       block (and a tool_result's own content blocks); never inside a tool's input_schema or a
       tool_use's input (a property or argument of that name is the mind's data).
+  S6  a minimal request never lowers the observed floor (ROLLING_CONTEXT_OBSERVED_FLOOR=1): its
+      count is the event's selection, not the conversation (/health.observed_floor).
 
 Ports: the stub on 0, proxies on free ports. Private temp root, removed unless a check failed.
 Prints "N passed, M failed". Hark, 2026-12-19.
@@ -169,10 +171,41 @@ def s2():
               f"removed", not hr["schema_prop"] and "cache_control" not in hr["use_input"], hr)
 
 
+# =============================================================================================
+# S6: the observed floor ignores a minimal request
+# =============================================================================================
+def s6_run(name, tree=REPO):
+    r = tp.Recorder(tokens_for_body=lambda msgs: 3000 if len(msgs) <= 3 else 50000)
+    m = Mind(root, name, T.block(KS), r, PROCS, tree=tree, env={"ROLLING_CONTEXT_OBSERVED_FLOOR": "1"})
+    T.setup(m)
+    f0 = tp.health(m.px.port).get("observed_floor")
+    m.hist += [u(KA)]
+    g = T.send(m)
+    f1 = tp.health(m.px.port).get("observed_floor")
+    m.stop()
+    r.server.shutdown()
+    return f0, f1, g and g["n"]
+
+
+def s6():
+    print("S6: a minimal request never lowers the observed floor")
+    f0, f1, n = s6_run("s6")
+    check("S6 setup: the main requests (50,000 reported) set the floor to 50,000; the heartbeat went out minimal (3)",
+          f0 == 50000 and n == 3, (f0, n))
+    check("S6: after the minimal heartbeat (3,000 reported) the floor is still 50,000", f1 == 50000, f1)
+    htree, hsha = T.before(root, "before-s6", "OBSERVED_FLOOR_ON and not estimated and not _is_min", "proxy/server.py")
+    check("S6 control setup: the tree before the fix, from history", htree is not None, hsha)
+    if htree is not None:
+        h0, h1, hn = s6_run("s6-history", htree)
+        check(f"CONTROL (must fail the claim): on {hsha[:10]} the minimal heartbeat drives the floor to 3,000",
+              h0 == 50000 and hn == 3 and h1 == 3000, (h0, h1, hn))
+
+
 try:
     try:
         s1()
         s2()
+        s6()
     except tp.CouldNotLook as e:
         print(f"COULD-NOT-LOOK: {e}")
         teardown()
