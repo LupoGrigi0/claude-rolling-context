@@ -434,6 +434,28 @@ def _text_only(msg):
     return "".join(out)
 
 
+# Claude Code's injected blocks (pagekey.VOLATILE_TAGS_RE's names), matched by their OPENING
+# tag alone: an unclosed one counts too. Minimal (stage 4) never strips them: a reminder
+# beside the keepalive prompt can carry a human's words (review B1, 2026-12-19).
+VOLATILE_OPEN_RE = re.compile(r"<(system-reminder|local-command-caveat|local-command-stdout|"
+                              r"available-deferred-tools)\b")
+
+
+def _raw_blocks(msg):
+    """-> (texts, others): the RAW text of every text block (nothing stripped, order kept)
+    and the type of every block that is not a text block with a string text."""
+    c = msg.get("content", "")
+    if isinstance(c, str):
+        return [c], []
+    texts, others = [], []
+    for b in (c if isinstance(c, list) else [c]):
+        if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str):
+            texts.append(b["text"])
+        else:
+            others.append(str(b.get("type")) if isinstance(b, dict) else type(b).__name__)
+    return texts, others
+
+
 def _reply_text(msg):
     """Assistant reply text; thinking blocks are allowed beside text, tools are not."""
     out = []
@@ -760,10 +782,10 @@ class MinimalRule:
         return self.regex is None and not self.exact_texts
 
     def match_event(self, text):
-        """-> True when the event's whole text is this rule's pattern. A text_prefix rule
+        """-> True when the event's whole RAW text is this rule's pattern. A text_prefix rule
         matches only a KNOWN fixed body (a declared kind's exact prompt, or the rule's own
         `prompt`), once or as two byte-identical copies; anything appended is bundled and
-        never matches (§3.5)."""
+        never matches (§3.5). The caller passes the raw text: nothing is stripped (B1)."""
         if not isinstance(text, str):
             return False
         if self.regex is not None:
@@ -772,6 +794,16 @@ class MinimalRule:
             v, _copies = self._kind.match_prompt(text)
             return v == "ok"
         return False
+
+    def carries(self, text):
+        """-> True when `text` carries this rule's fixed body anywhere, or matches it once
+        Claude Code's injected blocks are stripped: the page looks like the event but may
+        not be only the event (it is then FULL, with a row saying why)."""
+        if not isinstance(text, str):
+            return False
+        if any(t in text for t in self.exact_texts):
+            return True
+        return self.match_event(strip_volatile_tags(text))
 
     def loop_ok(self, block):
         """-> (True, None) when this tool_use keeps the loop minimal, else (False, label):
@@ -1890,11 +1922,12 @@ class Tags:
                 return self._minimal_continue(d, op_, gs, ge, current_messages, validate)
             if ge - gs != 1 or gs not in set(d.new_idx):
                 return None
-            text = _text_only(raw[gs])
-            if text is None:
-                return None
-            rule = next((r for r in self.minimal_rules.values() if r.match_event(text)), None)
+            rule, why = self._classify_event(raw[gs])
             if rule is None:
+                return None
+            if why:
+                self._min_row(d, rule.name, f"not minimal: the event page carries more than the fixed body "
+                                            f"({why}); FULL")
                 return None
             if not d.main:
                 self._min_row(d, rule.name, f"not minimal: owner is not main ({d.f3}); FULL")
@@ -1903,6 +1936,32 @@ class Tags:
                 self._min_row(d, rule.name, "not minimal: the event is private; FULL")
                 return None
             return self._minimal_body(d, rule, gs, ge, current_messages, validate, cont=False, op_=None)
+
+    def _classify_event(self, msg):
+        """-> (rule, None) when the page is exactly a minimal rule's event: EVERY block is a
+        text block and their RAW text, nothing stripped (review B1: a system-reminder or a
+        local-command block beside the prompt can carry a human's words), is the fixed body,
+        once or as two byte-identical copies; empty text blocks are allowed. -> (rule, why)
+        when the page carries a rule's fixed body but something else too (FULL, with a row
+        naming what, never the text); (None, None) when it is no rule's event."""
+        texts, others = _raw_blocks(msg)
+        whole = "".join(texts)
+        if not others:
+            for r in self.minimal_rules.values():
+                if r.match_event(whole):
+                    return r, None
+        for r in self.minimal_rules.values():
+            if r.carries(whole) or any(r.carries(t) for t in texts):
+                why = []
+                tags = sorted(set(VOLATILE_OPEN_RE.findall(whole)))
+                if tags:
+                    why.append("Claude Code block(s) " + " ".join(f"<{t}>" for t in tags))
+                if others:
+                    why.append("non-text block(s) " + " ".join(sorted(set(others))))
+                if not why:
+                    why.append(f"other text beside it ({len([t for t in texts if t])} non-empty text block(s))")
+                return r, "; ".join(why)
+        return None, None
 
     def _minimal_continue(self, d, op_, gs, ge, current_messages, validate):
         """A request inside an open minimal stretch. Caller holds the lock."""
@@ -1920,7 +1979,14 @@ class Tags:
             self._break_out(d, op_, "gap")
             return None
         what = None
+        r_ev, why_ev = self._classify_event(raw[gs])
+        if r_ev is not rule or why_ev:
+            # The event page itself no longer reads as only the event (a page's key ignores
+            # Claude Code's injected blocks, so it can still be "the same page"): FULL (B1).
+            what = "message-content"
         for i in range(gs + 1, ge):
+            if what:
+                break
             m = raw[i]
             if m.get("role") == "assistant":
                 for b in _blocks(m):
@@ -2087,10 +2153,9 @@ class Tags:
             with self.lock:
                 op_ = (self.state.get("open_minimal") or {}).get(d.owner)
             rule = op_.get("rule") if op_ else None
-            if rule is None and d.messages:
-                t = _text_only(d.messages[-1]) if d.messages[-1].get("role") == "user" else None
-                r = next((r for r in self.minimal_rules.values() if t is not None and r.match_event(t)), None)
-                rule = r.name if r else None
+            if rule is None and d.messages and d.messages[-1].get("role") == "user":
+                r, why = self._classify_event(d.messages[-1])
+                rule = r.name if r is not None and not why else None
             if rule is not None:
                 self._min_row(d, rule, f"delta-passthrough: a {d.n}-message request is never minimal")
         except Exception as e:
