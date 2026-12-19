@@ -20,6 +20,7 @@ introduced; HEAD while uncommitted), which must FAIL the claim.
       (default 200; 3 here), the oldest GC'd from its binding.
   N1  T11(a)'s second 400 (overlaid, then raw) alarms "once on the overlaid body, once raw", not
       "once raw, once curated" (nothing was curated).
+  N2  a minimal rule whose context names no set is warned about at start-up.
 
 Ports: the stub on 0, proxies on free ports. Private temp root, removed unless a check failed.
 Prints "N passed, M failed". Hark, 2026-12-19.
@@ -320,6 +321,34 @@ def n1():
               any("once raw, once curated" in x for x in hnotes), hnotes)
 
 
+# =============================================================================================
+# N2: a start-up warning for a minimal rule with no context set
+# =============================================================================================
+def n2_run(name, tree=REPO):
+    m = Mind(root, name, T.block(KS, rules=[T.KEEP, dict(T.HB, context=[])]), rec, PROCS, tree=tree)
+    state = (tp.health(m.px.port).get("tags") or {}).get("state")
+    m.stop()
+    logs = ""
+    for f in ("debug.log", "proxy.log"):
+        p = root / name / f
+        if p.exists():
+            logs += p.read_text(encoding="utf-8", errors="replace")
+    return logs, state
+
+
+def n2():
+    print("N2: a minimal rule whose context names no set is warned about at start-up")
+    logs, state = n2_run("n2")
+    check("N2: tags are on and the proxy logs `minimal rule heartbeat: its context names no set` at start-up",
+          state == "on" and "minimal rule heartbeat: its context names no set" in logs, (state, logs[-400:]))
+    htree, hsha = T.before(root, "before-n2", "its context names no set", "proxy/ferry_tags.py")
+    check("N2 control setup: the tree before the fix, from history", htree is not None, hsha)
+    if htree is not None:
+        hl, hstate = n2_run("n2-history", htree)
+        check(f"CONTROL (must fail the claim): on {hsha[:10]} tags are on and nothing is logged at start-up",
+              hstate == "on" and "context names no set" not in hl, (hstate, hl[-300:]))
+
+
 try:
     try:
         s1()
@@ -328,6 +357,7 @@ try:
         s4()
         s3()
         n1()
+        n2()
     except tp.CouldNotLook as e:
         print(f"COULD-NOT-LOOK: {e}")
         teardown()

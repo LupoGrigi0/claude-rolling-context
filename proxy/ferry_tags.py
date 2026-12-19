@@ -1015,6 +1015,11 @@ class Tags:
             if r.inert:
                 self._log("warning", f"[TAGS] minimal rule {name}: text_prefix names no known fixed body "
                                      f"(no kind prompt starts with it, no `prompt`): it can never fire")
+            if not r.inert and not r.context:
+                # Review nit: no working set means every event body is the event alone, refused as
+                # "an empty working set" (FULL): say so at start-up, not at the first heartbeat.
+                self._log("warning", f"[TAGS] minimal rule {name}: its context names no set: the working set "
+                                     f"is always empty, so every event goes out FULL")
             if r.route:
                 self._log("info", f"[TAGS] minimal rule {name}: route {r.route!r} recorded, not acted on "
                                   f"(route-cheap is its own card)")
