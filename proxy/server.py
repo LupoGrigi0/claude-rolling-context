@@ -421,6 +421,32 @@ def _thrash_note_landing(total_input, log, metrics, model=None, window=None):
                              f"target={TARGET_TOKENS}")
 
 
+def _tags_landing_deferred(tdec, total_input, model=None):
+    """H6 (ferry-tags §4): a landing measured on a request whose overlay changed by more
+    than tags.thrash_overlay_tolerance since the plan is NOT judged (a gate row says so;
+    `awaiting` stays set); after 3 deferrals it is judged on the measured number. Runs
+    under the kill switch and `disabled` too (then the overlay is 0): the switch must
+    never falsify the thrash state. Tags off (no module) -> never deferred."""
+    if _tagger is None or _convergence.get("overlay_at_plan") is None:
+        return False
+    now = _tagger.overlay_est(tdec) if tdec is not None and tdec.live else 0
+    delta = now - _convergence["overlay_at_plan"]
+    if abs(delta) <= _tagger.overlay_tolerance:
+        _convergence["overlay_at_plan"] = None
+        return False
+    n = _convergence.get("landing_deferrals", 0)
+    if n >= 3:
+        _note_gate(f"landing judged after {n} deferrals on the measured number "
+                   f"(overlay changed {delta:+,} est)", total_input, model=model, window=_window)
+        _convergence["overlay_at_plan"] = None
+        return False
+    _convergence["landing_deferrals"] = n + 1
+    _note_gate(f"landing deferred: overlay changed {delta:+,} est"
+               + ("" if tdec is not None and tdec.live else " (off path)"),
+               total_input, model=model, window=_window)
+    return True
+
+
 def _thrash_maybe_clear(total_input, log):
     """End a lockout when the situation has genuinely changed.
 
@@ -1141,7 +1167,11 @@ if (ferry_tags is not None and _ferry_curation and _tags_err is None
                                   raise_alarm=_raise_alarm, is_turn_path=_is_turn_path,
                                   trigger=TRIGGER_TOKENS, target=TARGET_TOKENS,
                                   clear_alarm=_clear_alarm,
-                                  alarm_kind=lambda: (_alarm or {}).get("kind"))
+                                  alarm_kind=lambda: (_alarm or {}).get("kind"),
+                                  # stage 3 (§4 H8): set ops wait while a curation thread lives
+                                  curation_busy=lambda: any(
+                                      e["thread"] is not None and e["thread"].is_alive()
+                                      for e in store.compressions))
         _tags["state"] = "on"
         _tags["sidecar"] = _tagger.path
     except Exception as _e:
@@ -1399,6 +1429,8 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
     None when tags are off -> compress() is called exactly as before."""
     global _compression_failed_at
     log.info(f"[BG] Starting compression of {len(messages)} messages...")
+    if os.environ.get("FERRY_TEST_HOOKS") == "1" and os.environ.get("FERRY_TEST_SLOW_CURATION"):
+        time.sleep(float(os.environ["FERRY_TEST_SLOW_CURATION"]))   # card T18: a curation thread stays alive
     try:
         _ckw = {"pinned": pinned} if pinned else {}
         compressed = compressor.compress(messages, auth_headers,
@@ -1409,6 +1441,14 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
             # Nothing worth compressing — don't leave an empty entry behind
             store.remove(entry)
             return
+        # Stage 3 of ferry-tags (§3.9): the pending set lines entered the index, the
+        # mapped-in groups the plan released go back to pointers, and the discard-kind
+        # pages curation skipped are recorded (T34b). Only when the tags layer handed
+        # an overlay over (`pinned`); never raises.
+        if pinned and _tagger is not None:
+            _tagger.after_curation(
+                pinned, released=getattr(compressor, "released_map_in", None),
+                dedupe=getattr(getattr(compressor, "_curation_producer", None), "last_dedupe", None))
         # F2: the PLANNED landing, as a metrics row (the UI reads metrics.csv,
         # never the debug log, which can hold content -- Zara, 2026-11-26). The
         # ACTUAL landing is the next injected request's context_tokens.
@@ -2223,7 +2263,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     # token count is where the last curation actually LANDED.
                     # It is the only number that says whether the cycle
                     # accomplished anything (see THRASH DETECTOR above).
-                    if total_input:
+                    if total_input and not _tags_landing_deferred(_tdec, total_input, model):
                         _thrash_note_landing(total_input, log, _metrics,
                                              model=model, window=_window)
                 if disabled:
@@ -2256,11 +2296,16 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     _stream, _skey = classify_stream(
                         self.headers.get("x-claude-code-agent-id") or "",
                         len(payload.get("tools") or []), is_streaming, session_id, model)
+                    _tkw = {}
+                    if _tdec is not None and _tdec.live and _tdec.ts:
+                        # U2 (ferry-tags §5): the row an applied tag op names by applied_ts
+                        _tkw["ts_iso"] = _tdec.ts
+                        marks.extend(_tagger.request_marks(_tdec))
                     _metrics.row("request", session=session_id,
                                  stream_key=_skey, stream=_stream,
                                  context_tokens=total_input or None,
                                  model=model, window=_window,
-                                 note=", ".join(marks))
+                                 note=", ".join(marks), **_tkw)
                 else:
                     # Recorded (the traffic is real) but NOT as a turn: no
                     # context_tokens, no delta, tagged with the path so the
@@ -2273,7 +2318,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
             # below target the situation has changed -- a new session, a
             # smaller tool set -- and holding the old verdict would keep Ferry
             # switched off on stale evidence.
-            if total_input:
+            if total_input and not (_tdec is not None and _tdec.live and _tagger is not None
+                                    and _tdec.withheld_est > _tagger.overlay_tolerance):
                 _thrash_maybe_clear(total_input, log)
 
             # Trigger compression based on token count. The minimum message
@@ -2348,6 +2394,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                                             compressor._count_chars)
                     entry = store.add()
                     _convergence["awaiting"] = True
+                    if _tagger is not None:          # H7: the overlay this plan saw (H6 compares)
+                        _convergence["overlay_at_plan"] = (_tagger.overlay_est(_tdec)
+                                                           if _tdec is not None and _tdec.live else 0)
+                        _convergence["landing_deferrals"] = 0
                     _hysteresis_note_cycle(total_input, _now)
                     t = threading.Thread(
                         target=_do_background_compression,
