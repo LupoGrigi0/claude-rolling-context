@@ -38,6 +38,15 @@ What lives here and nowhere else:
     an unwrapped canary body is counted, alarmed after three, and NEVER
     removed (FULL on anything unrecognised).
 
+Stage 2a added the spool (H1b), receipts and pins under a cap. Stage 3 (the block at
+the end of the class) adds named sets (open / close / add, ka-thunk / re-thunk with
+map-in under a budget, per-member state), yeet as an anonymous set, priority, the
+capacity guard, the mind's synopsis, the --last selector, set ops held while a curation
+runs, the set-thrash gate, and what curation needs to plan honestly under an overlay
+(hidden pages, mapped-in groups released first, page-key dedupe, discard kinds skipped:
+`curation_pins` / `after_curation`). It never writes model-side content: every page it
+puts on the wire is a raw page of the same request; the synopsis is the mind's page.
+
 stdlib only. server.py imports it the way it imports metrics (try/except),
 constructs it only when the block exists and `enabled` is true, and guards every
 call site. With no block, `enabled: false`, the flag file present or the sidecar
@@ -93,7 +102,24 @@ SPOOL_NAME = "tags.ops.jsonl"            # written by proxy/ferry_tag.py, consum
 RECEIPTS_NAME = "tags.receipts.jsonl"    # one line per op state change, appended here only
 APPLIED_OPS_MAX = 2000
 FP_MAX = 64                              # per-group fingerprints in one receipt (the rest counted)
-OP_VERBS = ("pin", "unpin", "add", "rm")  # 2a: reversible, lossless ops only (sets/yeet are stage 3)
+# Reversible, lossless ops only (§3.7). 2a: pin / unpin / add / rm. Stage 3: yeet, the
+# named-set verbs (set open / close as `set-open` / `set-close`), ka-thunk, re-thunk.
+OP_VERBS = ("pin", "unpin", "add", "rm", "yeet", "set-open", "set-close", "ka-thunk", "re-thunk")
+# Set ops that MOVE content on or off the wire or write the archive: queued while a
+# curation thread is alive and applied after it ends (design §4 H8, §8; card T18).
+SET_MOVE_VERBS = ("yeet", "set-open", "set-close", "ka-thunk", "re-thunk")
+# Ops counted by the set-thrash gate (§8: set_op_max_per_window in set_op_window_seconds).
+THRASH_VERBS = ("yeet", "ka-thunk", "re-thunk")
+SET_THRASH_ALARM = "set_thrash"
+# Tags that are not set names (D-15: every other tag IS a set).
+RESERVED_TAGS = ("pinned", "private", "priority")
+SYNOPSIS_PREFIX = "synopsis-of:"
+DEFAULT_PRIORITY_BUDGET = 150000
+DEFAULT_SET_OP_MAX = 6
+DEFAULT_SET_OP_WINDOW = 600
+DEFAULT_OVERLAY_TOLERANCE = 20000
+HELD_OPS_MAX = 200
+PENDING_SLUGS_MAX = 500
 PIN_CAP_FRACTION = 0.25                  # the pin cap defaults to 25% of trigger (Lupo c)
 DEFAULT_CAPACITY_MARGIN = 20000
 STARVATION_ALARM = "pin_starvation"      # design §6.4: the alarm's name
@@ -223,6 +249,32 @@ def fire_ts(e):
 
 def _now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _archive_lock():
+    """curation.ARCHIVE_LOCK (one lock over every archive writer, §3.9), or None."""
+    try:
+        import curation as _cur
+        return _cur.ARCHIVE_LOCK
+    except Exception:
+        return None
+
+
+def is_private(group):
+    """Stage 2b (private, built in parallel on tags-stage2b) owns this answer. Stage 3
+    consults it in ONE place -- a ka-thunk / yeet receipt's `private_n` -- and it
+    returns False here, so nothing in this stage depends on privacy yet."""
+    return False
+
+
+def parse_budget(v):
+    """'120k' -> 120000, '2m' -> 2000000, '5000' -> 5000; None when malformed."""
+    if isinstance(v, int) and v > 0:
+        return v
+    m = re.fullmatch(r"([1-9][0-9]*)([kKmM]?)", str(v or ""))
+    if not m:
+        return None
+    return int(m.group(1)) * {"": 1, "k": 1000, "K": 1000, "m": 1000000, "M": 1000000}[m.group(2)]
 
 
 # ---------------------------------------------------------------------------
@@ -574,7 +626,8 @@ class Decision:
     `hashes` is always present (computed by the caller outside any try)."""
     __slots__ = ("hashes", "live", "reason", "shape", "owner", "f3", "session", "agent", "n",
                  "head", "reset", "rewrite", "last_full_n", "new_idx", "matches", "counted",
-                 "kept", "would_match", "messages", "keys", "removed", "ts", "path")
+                 "kept", "would_match", "messages", "keys", "removed", "ts", "path",
+                 "withheld_est", "mapped_in_est", "retained_est", "evicted", "thunked_est")
 
     def __init__(self, hashes, reason="null"):
         self.hashes = hashes
@@ -596,6 +649,9 @@ class Decision:
         self.removed = []
         self.ts = None
         self.path = None
+        self.withheld_est = self.mapped_in_est = self.retained_est = 0   # the overlay, chars/4 (H5)
+        self.evicted = None      # raw pages behind the prefix on this request (None: not resolved)
+        self.thunked_est = 0     # est of every thunked (hidden) group in this history, wherever it sits
 
 
 # ---------------------------------------------------------------------------
@@ -610,7 +666,8 @@ class _NoMetrics:
 class Tags:
     def __init__(self, block, data_dir, *, log=None, metrics=None, tag_row=None, raise_alarm=None,
                  is_turn_path=None, api_form=None, chassis=None, flush_seconds=None,
-                 trigger=None, target=None, clear_alarm=None, alarm_kind=None):
+                 trigger=None, target=None, clear_alarm=None, alarm_kind=None,
+                 curation_busy=None):
         self.block = dict(block or {})
         self.data_dir = data_dir
         self.path = os.path.join(data_dir, "tags.json")
@@ -655,6 +712,15 @@ class Tags:
         self._starve_detail = {}
         self._receipts_alarm_at = 0.0
         self._untrusted_at = 0.0
+        # Stage 3 (§6.1, §6.3, §6.5, §8).
+        pb = self.block.get("priority_budget_tokens")
+        self.priority_budget = pb if isinstance(pb, int) and pb >= 0 else DEFAULT_PRIORITY_BUDGET
+        self.set_op_max = self.block.get("set_op_max_per_window", DEFAULT_SET_OP_MAX)
+        self.set_op_window = self.block.get("set_op_window_seconds", DEFAULT_SET_OP_WINDOW)
+        self.overlay_tolerance = self.block.get("thrash_overlay_tolerance", DEFAULT_OVERLAY_TOLERANCE)
+        self._curation_busy = curation_busy or (lambda: False)
+        self._producer = None                             # curation's archiver (one lock, §3.9)
+        self._set_thrash_at = 0.0
         self.state = self._load()
 
     # -- logging / rows --------------------------------------------------------
@@ -693,7 +759,8 @@ class Tags:
         return {"schema": SCHEMA, "written": None, "config_hash": config_hash,
                 "ledger": {}, "elements": {}, "bindings": {}, "sets": {}, "kinds": {},
                 "proposals": {}, "receipts": [], "applied_ops": [], "open_minimal": {},
-                "quota": {}, "stale": {}, "next_receipt": 1, "pins": {}}
+                "quota": {}, "stale": {}, "next_receipt": 1, "pins": {},
+                "priority": {}, "held_ops": [], "pending_slugs": []}
 
     def _load(self):
         if not os.path.exists(self.path):
@@ -766,7 +833,15 @@ class Tags:
         ledger entry is what keeps tools/reconcile-archive.py clean: a line no
         batch covers is a GAP to it. Discards write nothing here (T34: the ledger
         is unchanged by them); only the example does. Caller holds the lock.
-        None on failure (nothing half-written is pointed at)."""
+        None on failure (nothing half-written is pointed at). Under curation's
+        ARCHIVE_LOCK when it is importable (one lock over every archive writer, §3.9)."""
+        lock = _archive_lock()
+        if lock is not None:
+            with lock:
+                return self._archive_records_locked(msgs, kind)
+        return self._archive_records_locked(msgs, kind)
+
+    def _archive_records_locked(self, msgs, kind=None):
         try:
             os.makedirs(self.archive_dir, mode=0o700, exist_ok=True)
             fname = f"archive_{time.strftime('%Y%m%d', time.gmtime())}.jsonl"
@@ -818,6 +893,9 @@ class Tags:
             kinds = {k: v.get("count", 0) for k, v in self.state.get("kinds", {}).items()}
             pinned = self._pinned_est()
             n_pins = len(self.state.get("pins") or {})
+            sets = {n: self._set_counts(st_) for n, st_ in (self.state.get("sets") or {}).items()}
+            prio = sum(int(g.get("tokens_est") or 0) for g in (self.state.get("priority") or {}).values())
+            held = len(self.state.get("held_ops") or [])
         detail = {name: {"wrapped": r.wrapped, "source_prefix": r.source_prefix, "reply_tools": r.reply_tools,
                          "tail_version": r.tail_version, "policy": r.policy}
                   for name, r in self.rules.items()}
@@ -825,7 +903,8 @@ class Tags:
                 "rules": list(self.rules), "rule_detail": detail, "owners": owners, "kinds": kinds,
                 "pinned_est": pinned, "pin_budget": self.pin_budget, "target": self.target,
                 "set_by": self.pin_set_by, "pins": n_pins, "spool": self.spool_path,
-                "spool_trust": self.spool_trust()}
+                "spool_trust": self.spool_trust(), "sets": sets, "priority_est": prio,
+                "priority_budget": self.priority_budget, "held_ops": held}
 
     @staticmethod
     def spool_trust():
@@ -1029,9 +1108,23 @@ class Tags:
                 self._log("error", f"[TAGS] resolve failed: {type(e).__name__}: {e}")
                 self._row("error", f"tags: resolve failed: {type(e).__name__}", session=d.session)
                 wire = None
+        # Stage 3 (§6.1, §6.5): every ka-thunked / yeeted group still in the raw tail
+        # is WITHHELD (removed whole, by identity; archive-first: only a group whose
+        # every page holds a pointer). On top of the removal wire; refused -> as before.
+        try:
+            held = self._withhold(d, wire if wire is not None else current_messages,
+                                  current_messages, validate)
+        except Exception as e:
+            self._log("error", f"[TAGS] withhold failed: {type(e).__name__}: {e}")
+            self._row("error", f"tags: withhold failed: {type(e).__name__}", session=d.session)
+            held = None
+        if held is not None:
+            wire = held
         # Pins (§6.4, §3.6; T14): a pinned group curation evicted rides the wire again,
-        # the RAW group re-inserted verbatim after the ack. On top of the removal wire,
-        # else the un-overlaid list; a refused re-insertion leaves the removal wire.
+        # the RAW group re-inserted verbatim after the ack. Stage 3 adds the retained
+        # priority groups (§6.3) and the mapped-in members of a re-thunked set (§6.5)
+        # to the same block. On top of the removal wire, else the un-overlaid list; a
+        # refused re-insertion leaves the removal wire.
         try:
             pinned = self._reinsert_pins(d, wire if wire is not None else current_messages,
                                          current_messages, validate)
@@ -1039,7 +1132,12 @@ class Tags:
             self._log("error", f"[TAGS] pin re-insertion failed: {type(e).__name__}: {e}")
             self._row("error", f"tags: pin re-insertion failed: {type(e).__name__}", session=d.session)
             pinned = None
-        return pinned if pinned is not None else wire
+        final = pinned if pinned is not None else wire
+        try:
+            self._note_overlay(d, current_messages, final if final is not None else current_messages)
+        except Exception as e:
+            self._log("error", f"[TAGS] overlay accounting failed: {type(e).__name__}: {e}")
+        return final
 
     @staticmethod
     def _legal_at(wire, i):
@@ -1058,7 +1156,8 @@ class Tags:
         curation key) is never touched; `base` is not mutated."""
         with self.lock:
             pins = {g: dict(p) for g, p in (self.state.get("pins") or {}).items()}
-        if not pins or not d.keys:
+            extras = self._extra_groups(d)                # stage 3: priority kept + mapped-in
+        if (not pins and not extras) or not d.keys:
             return None
         raw, n_raw, n_cur = d.messages, len(d.messages), len(current_messages)
         shared = 0
@@ -1071,7 +1170,11 @@ class Tags:
         pos = {k: i for i, k in enumerate(d.keys)}
         closed = {s: e for (s, e) in segment(raw)}
         chosen, skipped = [], []
-        for gid, p in pins.items():
+        labels = {}
+        for gid, p in list(pins.items()) + [(g, {"keys": ks}) for (g, ks, _lbl) in extras]:
+            if gid in labels:
+                continue
+            labels[gid] = "pin" if gid in pins else next(lbl for (g, _k, lbl) in extras if g == gid)
             keys = p.get("keys") or []
             s = pos.get(gid)
             if s is None or [pos.get(k) for k in keys] != list(range(s, s + len(keys))):
@@ -1117,8 +1220,9 @@ class Tags:
             self._alarm(f"tags: overlay refused: pin re-insertion: {why}", kind="tags-overlay",
                         owner=d.owner, pins=len(chosen))
             return None
-        self._note_reinserted(d, base, chosen, at, raw)
-        self._log("info", f"[TAGS] overlay: re-inserted {len(chosen)} pinned group(s) "
+        self._note_reinserted(d, base, [c for c in chosen if labels.get(c[2]) == "pin"], at, raw)
+        self._note_extras(d, [(s, e, g, labels.get(g)) for (s, e, g) in chosen if labels.get(g) != "pin"], at)
+        self._log("info", f"[TAGS] overlay: re-inserted {len(chosen)} group(s) "
                           f"({len(insert)} pages) after the ack at wire index {at} (wire-only)")
         return wire
 
@@ -1216,7 +1320,7 @@ class Tags:
                    and _text_only(raw0[m["start"]]) is not None
                    and is_closed(raw0, m["start"], m["end"])]
         # Precedence (§3.5): `pinned` beats `discard`. A pinned group never leaves the wire.
-        pinned_keys = self._pinned_keys()
+        pinned_keys = self._pinned_keys() | self._member_keys()   # a member is a member (§3.5)
         if pinned_keys:
             removed = [m for m in removed
                        if not any(k in pinned_keys for k in (d.keys or [])[m["start"]:m["end"]])]
@@ -1503,6 +1607,7 @@ class Tags:
         then remove `.consuming`. A kill before the removal leaves `.consuming`; the next
         consume decides it first (applied_ops / the terminal receipts make each a no-op)."""
         consuming = self.spool_path + ".consuming"
+        self._stage3_pre(d, payload)                      # auto-tag open sets; ops held for a curation
         with self.lock:
             if os.path.lexists(consuming):                # a previous consume did not finish
                 return self._consume_path(d, payload, consuming)
@@ -1595,10 +1700,13 @@ class Tags:
         applied_ops = self.state.setdefault("applied_ops", [])
         done = set(applied_ops)
         results, changed = [], False
+        held_ids = {h.get("op_id") for h in (self.state.get("held_ops") or [])}
         for op in ops:
             oid = op["op_id"]
             if oid in done or oid in self._terminal:
                 continue                                  # a replayed line: a no-op (§3.7 order)
+            if oid in held_ids:
+                continue                                  # already held for a curation (a replay)
             done.add(oid)
             r = self._apply_op(d, op, payload)
             results.append(r)
@@ -1606,6 +1714,11 @@ class Tags:
                 applied_ops.append(oid)
                 self._receipt(**{k: v for k, v in r.items() if k not in ("id", "ts")})
                 r["id"] = self.state["receipts"][-1]["id"]
+                changed = True
+            elif r["outcome"] == "queued":                # held for a live curation (§8): kept in the sidecar
+                held = self.state.setdefault("held_ops", [])
+                held.append(op)
+                del held[:-HELD_OPS_MAX]
                 changed = True
         del applied_ops[:-APPLIED_OPS_MAX]
         # A refusal or a failure writes NOTHING to tags.json (refused before any
@@ -1619,10 +1732,11 @@ class Tags:
         for r in results:
             if r["outcome"] != "applied" and not written:
                 continue                                  # not decided for the record: re-decided next time
-            if r["outcome"] != "applied":
+            if r["outcome"] not in ("applied", "queued"):
                 self._terminal.add(r["op_id"])
             self.tag(d.session, op=r["op"], op_id=r["op_id"], owner=d.owner,
                      applied_ts=r.get("applied_ts"), applied_at_ord=r.get("applied_at_ord"),
+                     withheld_est=r.get("withheld_est"), mapped_in_est=r.get("mapped_in_est"),
                      outcome=self._outcome_note(r), provenance=r["provenance"])
         if not written:
             # Review S3: a refusal or a failure lives ONLY in the receipts file (it writes
@@ -1664,7 +1778,9 @@ class Tags:
     @staticmethod
     def _outcome_note(r):
         bits = [r["outcome"]]
-        for k in ("tag", "target", "groups", "n", "tokens_est", "pinned_est", "pin_budget", "by", "agreed", "via", "why"):
+        for k in ("tag", "set", "target", "groups", "n", "tokens_est", "pinned_est", "pin_budget",
+                  "restore_headroom_est", "would_not_fit", "pinned_left_resident", "skipped", "note",
+                  "by", "agreed", "via", "why"):
             v = r.get(k)
             if v is not None and v != []:
                 bits.append(f"{k}={v}")
@@ -1702,6 +1818,8 @@ class Tags:
             return f"ords:{sel['ord']}"
         if "grep" in sel:
             return f"grep:{len(str(sel['grep']))} chars"
+        if "last" in sel:
+            return f"last:{sel['last']}"
         for k in ("line", "set", "from_find"):
             if k in sel:
                 return f"{k}:{sel[k]}"
@@ -1739,7 +1857,11 @@ class Tags:
                         skip.update(range(s, e))
             hits = [i for i in range(n) if i not in skip and text in _search_text(raw[i])]
             return (hits, None) if hits else (None, "no-match")
-        for k in ("line", "set", "from_find"):
+        if "last" in sel:
+            return self._select_last(d, sel)
+        if "set" in sel:
+            return self._select_set(d, sel["set"])
+        for k in ("line", "from_find"):
             if k in sel:
                 return None, f"unsupported-selector:{k}"
         return None, "malformed-selector"
@@ -1764,6 +1886,7 @@ class Tags:
         """Decide ONE op. Caller holds the lock. -> a receipt dict. Provenance is
         DECLARED, never verified (§5, T38): who the CLI was told proposed / agreed."""
         oid, verb = op.get("op_id"), op.get("op")
+        self._cur_op = op
         who = op.get("proposed_by") or None
         via = op.get("via") or "cli"
         agreed_with = op.get("agreed_with") or None
@@ -1787,6 +1910,14 @@ class Tags:
         if verb not in OP_VERBS:
             r["outcome"] = f"failed:unknown-op ({verb!r}; this stage knows {', '.join(OP_VERBS)})"
             return r
+        self._frame_now = frame_est(payload)
+        if verb in SET_MOVE_VERBS and self._busy():
+            # A curation thread is alive (§4 H8, §8; card T18): the op waits in the
+            # sidecar (held_ops) and is decided at the first request after it ends.
+            r.update(outcome="queued", note="curation in flight: applied after it ends")
+            return r
+        if verb in ("set-open", "set-close", "ka-thunk", "re-thunk"):
+            return self._set_verb(d, r, op, payload)
         tag = op.get("tag")
         if verb in ("add", "rm"):
             if not isinstance(tag, str) or not TAG_NAME_RE.match(tag):
@@ -1812,6 +1943,12 @@ class Tags:
         r["fp"] = self._fingerprint(d, groups)
         if len(groups) > FP_MAX:
             r["fp_more"] = len(groups) - FP_MAX
+        if verb == "yeet":
+            return self._op_yeet(d, r, groups, op, payload)
+        if verb in ("add", "rm") and tag not in RESERVED_TAGS:
+            return self._op_set_member(d, r, groups, tag, verb, payload)
+        if verb in ("add", "rm") and tag == "priority":
+            return self._op_priority(d, r, groups, verb)
         handler = getattr(self, f"_op_{verb}", None)
         if handler is None:
             r["outcome"] = f"failed:unknown-op ({verb!r})"
@@ -1829,6 +1966,8 @@ class Tags:
         carry those keys at those positions. An --ord op with no stamp is never
         applied (it could not have been checked)."""
         sel = op.get("selector") or {}
+        if "last" in sel:
+            return Tags._last_changed(d, op)
         if "ord" not in sel:
             return None
         ex = op.get("expect")
@@ -1921,8 +2060,8 @@ class Tags:
                 b["tokens_est"] = page_chars(raw[i]) // 4
         r.update(outcome="applied", pinned_est=self._pinned_est(), already=len(groups) - len(new),
                  applied_ts=d.ts, applied_at_ord=d.n, landed="in-place",
-                 # every thunked set whose whole restore would no longer fit (§6.4): sets are stage 3
-                 would_not_fit=[])
+                 # every thunked set whose whole restore would no longer fit (§6.4)
+                 would_not_fit=self._would_not_fit(payload_frame=self._frame_now, exclude=None, spend=0))
         return r
 
     def _op_unpin(self, d, r, groups, tag=None):
@@ -1972,30 +2111,69 @@ class Tags:
             return False
 
     def curation_pins(self, d, current_messages, wire, count_chars):
-        """-> {"idx": [...], "extra_chars": N, "pages": n} for curation's plan, or None
-        (no pin in this request). `idx` = indices into `current_messages` (what curation
-        cuts) of the pinned pages still resident there; `extra_chars` = the pinned pages
-        on the WIRE but not in `current_messages` (re-inserted after the ack). Both ride
-        the wire after the next curation whichever side of the cut they fall, so the
-        plan counts them as unevictable (design §3.9; review M1). By identity: nothing
-        is copied. Never raises."""
+        """-> the overlay curation must plan with (design §3.9), or None (nothing to say).
+          idx          indices into `current_messages` (what curation cuts) of pages that
+                       ride the wire after this curation whichever side of the cut they
+                       fall: pins, retained priority groups, mapped-in members;
+          extra_chars  those pages on the WIRE but not in `current_messages` (re-inserted
+                       after the ack): unevictable, and in the usage total;
+          hidden_idx   pages of `current_messages` the wire does not carry (withheld set
+                       members, removed discard instances): they cost nothing;
+          mapped_in    [(label, chars)] the mapped-in groups, oldest first (released first);
+          pointer_of   {id(page): pointer | ("discard", kind, key, chars)}: page-key dedupe
+                       for the archive (T18) and the discard kinds curation must skip (T34b);
+          pending_slugs the set lines ka-thunk / yeet left for the index.
+        By identity: nothing is copied. Never raises. (Kept under its 2a name: the 2a
+        suites plant on this call site.)"""
         try:
             if not d.live or not d.keys or not d.messages:
                 return None
+            raw = d.messages
             with self.lock:
-                keys = self._pinned_keys()
-            if not keys:
-                return None
-            pinned_ids = {id(d.messages[i]) for i, k in enumerate(d.keys) if k in keys}
-            if not pinned_ids:
-                return None
-            idx = [i for i, m in enumerate(current_messages) if id(m) in pinned_ids]
+                keys = set(self._pinned_keys())
+                pos = self._pos(d)
+                prio = self.state.get("priority") or {}
+                for gid in self._priority_kept(d, pos):
+                    keys.update(prio[gid]["keys"])
+                mapped, ptr_of_key = [], {}
+                for name, st in (self.state.get("sets") or {}).items():
+                    for gid, g in (st.get("groups") or {}).items():
+                        if g.get("mapped_in"):
+                            keys.update(g["keys"])
+                            loc = self._locate(pos, g["keys"])
+                            if loc:
+                                mapped.append((loc[0], f"{name}|{gid}", loc))
+                        for k, ptr in zip(g.get("keys") or [], g.get("pointers") or []):
+                            if ptr:
+                                ptr_of_key[k] = ptr
+                pending = list(self.state.get("pending_slugs") or [])
+            ids = {id(raw[i]) for i, k in enumerate(d.keys) if k in keys}
+            idx = [i for i, m in enumerate(current_messages) if id(m) in ids]
             on_cur = {id(current_messages[i]) for i in idx}
-            extra = [m for m in (wire or []) if id(m) in pinned_ids and id(m) not in on_cur]
-            if not idx and not extra:
+            wl = wire if wire is not None else current_messages
+            extra = [m for m in wl if id(m) in ids and id(m) not in on_cur]
+            extra_ids = {id(m) for m in extra}
+            hidden_idx = []
+            if wire is not None and wire is not current_messages:
+                wire_ids = {id(m) for m in wire}
+                hidden_idx = [i for i, m in enumerate(current_messages) if id(m) not in wire_ids]
+            mapped.sort()
+            mapped_in = [(lbl, count_chars([raw[i] for i in range(*loc)])) for (_s, lbl, loc) in mapped
+                         if id(raw[loc[0]]) in extra_ids]
+            pmap, kind_pages = {}, {}
+            for i, k in enumerate(d.keys):
+                if k in ptr_of_key:
+                    pmap[id(raw[i])] = ptr_of_key[k]
+            for m in d.matches or []:
+                for i in range(m["start"], m["end"]):
+                    pmap[id(raw[i])] = ("discard", m["kind"], m["key"], m["chars"])
+                kind_pages[m["key"]] = raw[m["start"]:m["end"]]
+            if not idx and not extra and not hidden_idx and not pmap and not pending:
                 return None
             return {"idx": idx, "extra_chars": count_chars(extra) if extra else 0,
-                    "pages": len(idx) + len(extra)}
+                    "pages": len(idx) + len(extra), "hidden_idx": hidden_idx, "mapped_in": mapped_in,
+                    "pointer_of": pmap, "pending_slugs": pending, "_kind_pages": kind_pages,
+                    "owner": d.owner, "session": d.session}
         except Exception as e:
             self._log("error", f"[TAGS] curation pins failed: {type(e).__name__}: {e}")
             return None
@@ -2044,3 +2222,928 @@ class Tags:
     def _quota(self):
         q = self.state.setdefault("quota", {})
         q.update(pin_budget_tokens=self.pin_budget, pinned_est=self._pinned_est(), set_by=self.pin_set_by)
+
+    # =====================================================================================
+    # STAGE 3 (design §3.9, §6.1, §6.3, §6.5, §8; card T15-T19, T36, T37, U2, T34b)
+    #
+    # A named set (a tag = a set, D-15) is a list of CLOSED GROUPS, each recorded by its
+    # page keys (content-derived, so a relaunch re-binds), its chars, and once archived
+    # one pointer per page. Two flags say what the overlay does with it:
+    #   hidden    ka-thunked / yeeted: withheld from the wire while it is in the raw tail
+    #             (only once every page holds a pointer: ARCHIVE-FIRST);
+    #   mapped_in re-thunked while behind the prefix: the RAW group re-inserted verbatim
+    #             after the ack (never from the archive, never composed).
+    # Per-member state (resident | withheld | archived | mapped-in, §3.4) is what the
+    # last request's overlay did, recorded at H2. Ferry writes no model-side content:
+    # every element of the wire is an element of the raw list; the synopsis is a page
+    # the MIND wrote.
+    # =====================================================================================
+    _frame_now = 0
+    _cur_op = None
+
+    def _busy(self):
+        try:
+            return bool(self._curation_busy())
+        except Exception:
+            return False
+
+    @staticmethod
+    def _new_set(anon=False):
+        return {"state": "closed", "anon": anon, "session": 1, "groups": {}, "members": {}, "pointers": [],
+                "synopsis": [], "synopsis_session": None, "opened": None, "closed": None,
+                "last_ka_thunk": None, "last_re_thunk": None, "restore_headroom_est": None,
+                "open_from": None, "budget": None}
+
+    @staticmethod
+    def _set_counts(st):
+        c = {"resident": 0, "withheld": 0, "archived": 0, "mapped-in": 0}
+        for v in (st.get("members") or {}).values():
+            c[v] = c.get(v, 0) + 1
+        n = sum(c.values())
+        return {"state": st.get("state"), "members": n, "groups": len(st.get("groups") or {}),
+                "counts": c, "readout": f"{c.get('mapped-in', 0)} of {n} mapped in",
+                "synopsis": len(st.get("synopsis") or []), "session": st.get("session")}
+
+    def _member_keys(self):
+        return {k for st in (self.state.get("sets") or {}).values()
+                for g in (st.get("groups") or {}).values() for k in g.get("keys", [])}
+
+    @staticmethod
+    def _pos(d):
+        return {k: i for i, k in enumerate(d.keys or [])}
+
+    @staticmethod
+    def _locate(pos, keys):
+        """-> (start, end) of a recorded group in this request's raw history, or None."""
+        if not keys:
+            return None
+        s = pos.get(keys[0])
+        if s is None or [pos.get(k) for k in keys] != list(range(s, s + len(keys))):
+            return None
+        return s, s + len(keys)
+
+    @staticmethod
+    def _evicted(d, current_messages):
+        """Raw pages behind the prefix on this request (0: no prefix): the run of raw
+        pages that `is` the tail of current_messages, counted from the end."""
+        raw, n_raw, n_cur = d.messages or [], len(d.messages or []), len(current_messages or [])
+        shared = 0
+        while (shared < min(n_raw, n_cur)
+               and current_messages[n_cur - 1 - shared] is raw[n_raw - 1 - shared]):
+            shared += 1
+        return n_raw - shared if shared else 0
+
+    def _kind_starts(self, d):
+        return {m["start"] for m in (d.matches or [])}
+
+    def _producer_(self):
+        if self._producer is None:
+            import curation as _cur                       # proxy/ is on the path (server, tests)
+            self._producer = _cur.FerryCurationProducer(data_dir=self.data_dir)
+        return self._producer
+
+    # -- H2: withhold --------------------------------------------------------------------
+    def _withhold(self, d, base, current_messages, validate):
+        with self.lock:
+            hid = [(n, gid, dict(g)) for n, st in (self.state.get("sets") or {}).items()
+                   for gid, g in (st.get("groups") or {}).items() if g.get("hidden") and not g.get("mapped_in")]
+            pinned = self._pinned_keys()
+        if not hid or not d.keys:
+            return None
+        raw = d.messages
+        evicted = self._evicted(d, current_messages)
+        pos = self._pos(d)
+        segs = segment(raw)
+        closed = {s: e for (s, e) in segs}
+        trailing = segs[-1][0] if segs else len(raw)
+        drop, est, left_pinned, missing, names = set(), 0, 0, 0, set()
+        for (name, gid, g) in hid:
+            loc = self._locate(pos, g.get("keys"))
+            if loc is None:
+                continue
+            s, e = loc
+            if s < evicted or s >= trailing:              # behind the prefix, or the event
+                continue
+            if closed.get(s) != e or not is_closed(raw, s, e):
+                continue
+            if any(k in pinned for k in g["keys"]):       # pinned beats the set: stays resident
+                left_pinned += 1
+                continue
+            ptrs = g.get("pointers") or []
+            if len(ptrs) != len(g["keys"]) or not all(ptrs):
+                missing += 1                              # ARCHIVE-FIRST: no pointer, never hidden
+                continue
+            drop.update(id(raw[i]) for i in range(s, e))
+            est += int(g.get("chars") or 0) // 4
+            names.add(name)
+        if missing:
+            self._log("error", f"[TAGS] {missing} thunked group(s) have no archive pointer: kept on the wire")
+        if not drop:
+            return None
+        wire = [m for m in base if id(m) not in drop]
+        why = None
+        if len(wire) < 2:
+            why = f"{len(wire)} messages would remain"
+        elif len(validate(wire)) != len(wire) or not pairs_adjacent(wire):
+            why = "orphaned tool_result"
+        elif not alternates(wire):
+            why = "roles would not alternate"
+        elif wire[-1] is not current_messages[-1]:
+            why = "the final turn would change"
+        if why:
+            self._alarm(f"tags: overlay refused: withhold: {why}", kind="tags-overlay", owner=d.owner,
+                        sets=",".join(sorted(names)))
+            return None
+        d.withheld_est += est
+        self._log("info", f"[TAGS] overlay: withheld {len(base) - len(wire)} page(s) of {len(names)} set(s) "
+                          f"(~{est:,} est; wire-only, every page archived)")
+        return wire
+
+    # -- H2: what rides after the ack besides the pins ------------------------------------
+    def _priority_kept(self, d, pos=None):
+        """gids of the priority groups retained: newest first within priority_budget_tokens
+        (§6.3). Caller holds the lock."""
+        prio = self.state.get("priority") or {}
+        if not prio or not d.keys:
+            return []
+        pos = pos or self._pos(d)
+        located = []
+        for gid, g in prio.items():
+            loc = self._locate(pos, g.get("keys"))
+            if loc is not None:
+                located.append((loc[0], gid, int(g.get("tokens_est") or 0)))
+        located.sort(reverse=True)
+        kept, spent = [], 0
+        for (_s, gid, t) in located:
+            if spent + t > self.priority_budget:
+                break                                     # the oldest overflow is released (§6.3)
+            spent += t
+            kept.append(gid)
+        return kept
+
+    def _extra_groups(self, d):
+        """[(gid, keys, label)]: retained priority groups and mapped-in set members.
+        Only those behind the prefix are re-inserted (the caller checks). A withheld
+        member of a thunked set is never retained by priority (the set wins). Caller
+        holds the lock."""
+        sets = self.state.get("sets") or {}
+        hidden = {gid for st in sets.values() for gid, g in (st.get("groups") or {}).items()
+                  if g.get("hidden") and not g.get("mapped_in")}
+        out = []
+        prio = self.state.get("priority") or {}
+        for gid in self._priority_kept(d):
+            if gid not in hidden:
+                out.append((gid, list(prio[gid]["keys"]), "priority"))
+        for name, st in sets.items():
+            for gid, g in (st.get("groups") or {}).items():
+                if g.get("mapped_in"):
+                    out.append((gid, list(g["keys"]), f"map-in:{name}"))
+        return out
+
+    def _note_extras(self, d, chosen, at):
+        """Retained / mapped-in groups re-inserted: the est deltas (H5, U2) and one tag row
+        whenever the inserted set changes."""
+        raw = d.messages
+        sig = []
+        for (s, e, gid, label) in chosen:
+            est = sum(page_chars(raw[i]) for i in range(s, e)) // 4
+            if label == "priority":
+                d.retained_est += est
+            else:
+                d.mapped_in_est += est
+            sig.append((gid, label))
+        sig = tuple(sorted(sig))
+        if sig and sig != getattr(self, "_extras_sig", None):
+            self._extras_sig = sig
+            by = {}
+            for (_g, label) in sig:
+                by[label] = by.get(label, 0) + 1
+            self.tag(d.session, op="reinsert", owner=d.owner, applied_ts=d.ts, applied_at_ord=d.n,
+                     mapped_in_est=d.mapped_in_est or None, provenance="auto",
+                     outcome="applied " + " ".join(f"{k}={v}" for k, v in sorted(by.items()))
+                             + f" retained_est={d.retained_est} landed=after-ack wire_index={at}")
+
+    def _note_overlay(self, d, current_messages, final):
+        """Per-member state (§3.4/§6.5: resident | withheld | archived | mapped-in) as THIS
+        request's overlay left it, the overlay view the next consume reads (raw pages
+        behind the prefix, the wire's est), and, once per prefix, the archive pointers of
+        set / priority groups curation archived (read from the prefix's slugs; no content
+        is stored)."""
+        with self.lock:
+            sets = self.state.get("sets") or {}
+            prio = self.state.get("priority") or {}
+            if not sets and not prio:
+                return                                    # no set, no priority: nothing to account (no cost)
+        d.evicted = self._evicted(d, current_messages)
+        with self.lock:
+            pos = self._pos(d)
+            wire_ids = {id(m) for m in final}
+            raw = d.messages
+            changed = False
+            summary = ""
+            c0 = current_messages[0].get("content") if current_messages and d.evicted else None
+            if isinstance(c0, str) and "→ archive_" in c0:
+                summary = c0
+            prefix_id = hashlib.sha256(summary.encode("utf-8")).hexdigest()[:16] if summary else None
+            for st in sets.values():
+                mem = st.setdefault("members", {})
+                for gid, g in (st.get("groups") or {}).items():
+                    loc = self._locate(pos, g.get("keys"))
+                    if loc is None:
+                        continue
+                    s, e = loc
+                    on = id(raw[s]) in wire_ids
+                    if g.get("hidden") and not g.get("mapped_in"):
+                        d.thunked_est += int(g.get("chars") or 0) // 4
+                    if s < d.evicted:
+                        state = "mapped-in" if (g.get("mapped_in") and on) else "archived"
+                        if summary and not g.get("pointers") and g.get("prefix_seen") != prefix_id:
+                            g["prefix_seen"] = prefix_id
+                            ptrs = self._find_pointers(summary, raw[s:e])
+                            if ptrs:
+                                g["pointers"] = ptrs
+                            changed = True
+                    else:
+                        state = "resident" if on else "withheld"
+                    for k in g["keys"]:
+                        if mem.get(k) != state:
+                            mem[k] = state
+                            changed = True
+            ov = {"evicted": d.evicted, "wire_est": sum(page_chars(m) for m in final) // 4, "ts": d.ts}
+            old = self.state.get("overlay_view") or {}
+            if (old.get("evicted"), old.get("wire_est")) != (ov["evicted"], ov["wire_est"]):
+                self.state["overlay_view"] = ov
+                changed = True
+            if changed:
+                self._dirty = True
+                self.persist(force=True)
+
+    def overlay_est(self, d):
+        """The overlay's net change of the wire, est (H6): mapped-in + retained - thunked.
+        `thunked` is every hidden group of this history WHEREVER it sits (in the raw tail,
+        withheld; or already behind the prefix): a curation that sweeps withheld pages
+        into the prefix does not change the overlay, a re-thunk or the kill switch does."""
+        if d is None or not d.live:
+            return 0
+        return int(d.mapped_in_est + d.retained_est - d.thunked_est)
+
+    def request_marks(self, d):
+        """H5: the request row's overlay marks, only when non-zero (design §4 H5)."""
+        if d is None or not d.live:
+            return []
+        out = []
+        for k in ("withheld_est", "mapped_in_est", "retained_est"):
+            v = getattr(d, k, 0)
+            if v:
+                out.append(f"{k}={v}")
+        return out
+
+    # -- H1b: the pre-step -------------------------------------------------------------
+    def _stage3_pre(self, d, payload):
+        """Before the spool: auto-tag every open set from this history (§6.5), then, when
+        no curation is in flight, decide the ops held for one (§8: queued -> applied).
+        Persist + receipts + rows, like the spool step. Caller does NOT hold the lock."""
+        try:
+            with self.lock:
+                if not (self.state.get("sets") or self.state.get("held_ops")):
+                    return
+                snapshot = json.dumps(self.state)
+                changed = self._autotag(d)
+                results = []
+                held = list(self.state.get("held_ops") or [])
+                if held and not self._busy():
+                    self.state["held_ops"] = []
+                    applied_ops = self.state.setdefault("applied_ops", [])
+                    for op in held:
+                        r = self._apply_op(d, op, payload)
+                        results.append(r)
+                        if r["outcome"] == "applied":
+                            applied_ops.append(op["op_id"])
+                            self._receipt(**{k: v for k, v in r.items() if k not in ("id", "ts")})
+                        elif r["outcome"] == "queued":
+                            self.state["held_ops"].append(op)
+                    changed = True
+                if not changed:
+                    return
+                self._quota()
+                self._dirty = True
+                if not self.persist(force=True):
+                    self.state = json.loads(snapshot)
+                    return
+                written = self._append_receipts([r for r in results if r["outcome"] != "queued"])
+                if self._terminal is None:
+                    self._terminal = self._load_terminal()
+                for r in results:
+                    if r["outcome"] == "queued":
+                        continue
+                    if r["outcome"] != "applied" and written:
+                        self._terminal.add(r["op_id"])
+                    self.tag(d.session, op=r["op"], op_id=r["op_id"], owner=d.owner,
+                             applied_ts=r.get("applied_ts"), applied_at_ord=r.get("applied_at_ord"),
+                             withheld_est=r.get("withheld_est"), mapped_in_est=r.get("mapped_in_est"),
+                             outcome=self._outcome_note(r), provenance=r["provenance"])
+        except Exception as e:
+            self._log("error", f"[TAGS] stage-3 pre-step failed: {type(e).__name__}: {e}")
+            self._row("error", f"tags: stage-3 pre-step failed: {type(e).__name__}", session=d.session)
+
+    def _autotag(self, d):
+        """Every CLOSED history group from an open set's start on joins it, except groups
+        a declared kind matched (kinds and sets never meet, §3.5). Caller holds the lock."""
+        sets = self.state.get("sets") or {}
+        opened = [(n, st) for n, st in sets.items() if st.get("state") == "open" and st.get("open_from")]
+        if not opened or not d.keys:
+            return False
+        raw = d.messages
+        pos = self._pos(d)
+        segs = segment(raw)[:-1]
+        kinds = self._kind_starts(d)
+        changed = False
+        for name, st in opened:
+            p0 = pos.get(st["open_from"])
+            if p0 is None:
+                continue                                  # the history moved: nothing auto-tagged
+            for (s, e) in segs:
+                if s < p0 or s in kinds or not is_closed(raw, s, e):
+                    continue
+                if d.keys[s] in st["groups"]:
+                    continue
+                self._add_group(d, st, s, e)
+                changed = True
+        return changed
+
+    def _add_group(self, d, st, s, e):
+        raw = d.messages
+        gid = d.keys[s]
+        st["groups"][gid] = {"keys": list(d.keys[s:e]), "chars": sum(page_chars(raw[i]) for i in range(s, e)),
+                             "pointers": None, "hidden": False, "mapped_in": False, "added": d.ts}
+        mem = st.setdefault("members", {})
+        for k in d.keys[s:e]:
+            mem.setdefault(k, "resident")
+        return gid
+
+    # -- selectors: --last, --set ----------------------------------------------------------
+    def _select_last(self, d, sel):
+        """--last N: the last N closed groups of the consuming history that lie inside the
+        view the CLI stamped (so "THIS turn" is the turn the mind saw, never one that
+        arrived after it queued the op). Groups a declared kind matched and groups that
+        ran ferry_tag.py are not counted: they are not the mind's turn."""
+        v = str(sel.get("last"))
+        if not re.fullmatch(r"[1-9][0-9]*", v):
+            return None, "malformed-selector"
+        n_want = int(v)
+        ex = (self._cur_op or {}).get("expect") or {}
+        bound = ex.get("n") if isinstance(ex.get("n"), int) else len(d.messages or [])
+        raw = d.messages or []
+        segs = segment(raw)[:-1]
+        kinds = self._kind_starts(d)
+        cands = [(s, e) for (s, e) in segs if e <= bound and s not in kinds
+                 and not _issues_ferry_tag(raw, s, e) and is_closed(raw, s, e)]
+        if len(cands) < n_want:
+            return None, f"no-such-last (this history has {len(cands)} countable closed groups)"
+        return [i for (s, e) in cands[-n_want:] for i in range(s, e)], None
+
+    @staticmethod
+    def _last_changed(d, op):
+        """--last is stamped like --ord (review M4): the view's page count and the keys at
+        its first and last page. A history that no longer carries them there fails closed."""
+        ex = op.get("expect")
+        if not isinstance(ex, dict) or not isinstance(ex.get("n"), int) or not ex.get("key") or not ex.get("end_key"):
+            return "unverified: the op carries no history stamp (queue it with ferry_tag.py after a full-history request)"
+        keys = d.keys or []
+        n = ex["n"]
+        if len(keys) < n:
+            return f"history has {len(keys)} pages, the op was counted in {n}"
+        if keys[0] != ex["key"]:
+            return f"page 1 is {keys[0]}, the op was counted on {ex['key']}"
+        if keys[n - 1] != ex["end_key"]:
+            return f"page {n} is {keys[n - 1]}, the op was counted on {ex['end_key']}"
+        return None
+
+    def _near(self, name):
+        import difflib
+        return difflib.get_close_matches(name, list((self.state.get("sets") or {}).keys()), n=3, cutoff=0.5)
+
+    def _select_set(self, d, name):
+        st = (self.state.get("sets") or {}).get(name)
+        if st is None:
+            return None, f"unknown-set {name!r} (near: {', '.join(self._near(name)) or 'none'})"
+        pos = self._pos(d)
+        idxs = []
+        for g in (st.get("groups") or {}).values():
+            loc = self._locate(pos, g.get("keys"))
+            if loc:
+                idxs.extend(range(*loc))
+        return (sorted(idxs), None) if idxs else (None, "no-member-in-this-history")
+
+    # -- the set verbs --------------------------------------------------------------------
+    def _set_name(self, r, name):
+        if not isinstance(name, str) or not TAG_NAME_RE.match(name) or name in RESERVED_TAGS \
+                or name.startswith(SYNOPSIS_PREFIX):
+            r["outcome"] = f"failed:bad-set-name ({name!r})"
+            return None
+        r["set"] = name
+        return name
+
+    def _set_verb(self, d, r, op, payload):
+        verb = op.get("op")
+        r["target"] = f"set:{op.get('set')}"
+        name = self._set_name(r, op.get("set"))
+        if name is None:
+            return r
+        sets = self.state.setdefault("sets", {})
+        st = sets.get(name)
+        if verb == "set-open":
+            if st is not None and st.get("state") == "open":
+                r.update(outcome="applied", note="already-open (no new set-session)",
+                         applied_ts=d.ts, applied_at_ord=d.n)
+                return r
+            released = 0
+            if st is None:
+                st = sets[name] = self._new_set()
+            else:
+                st["session"] = int(st.get("session") or 1) + 1
+                released = self._release_synopsis(st)
+            segs = segment(d.messages or [])
+            st["state"] = "open"
+            st["opened"] = d.ts
+            st["closed"] = None
+            st["open_from"] = d.keys[segs[-1][0]] if segs and d.keys else None
+            r.update(outcome="applied", applied_ts=d.ts, applied_at_ord=d.n,
+                     note=(f"set-session {st['session']}" + (f"; synopsis unpinned ({released} group(s))"
+                                                            if released else "")))
+            return r
+        if st is None:
+            r["outcome"] = f"failed:unknown-set {name!r} (near: {', '.join(self._near(name)) or 'none'})"
+            return r
+        if verb == "set-close":
+            if st.get("state") != "open":
+                r.update(outcome="applied", note=f"not open ({st.get('state')}): nothing to close",
+                         applied_ts=d.ts, applied_at_ord=d.n)
+                return r
+            self._autotag(d)
+            st["state"] = "closed"
+            st["closed"] = d.ts
+            st["open_from"] = None
+            r.update(outcome="applied", groups=len(st["groups"]), applied_ts=d.ts, applied_at_ord=d.n)
+            return r
+        if verb == "ka-thunk":
+            if st.get("state") == "open":
+                self._autotag(d)                          # ka-thunk closes the auto-tagging itself
+            return self._ka_thunk(d, r, name, st, payload, guard=True,
+                                  except_pinned=(op.get("except") == "pinned"))
+        return self._re_thunk(d, r, name, st, op, payload)
+
+    def _release_synopsis(self, st):
+        """A new set-session releases the previous synopsis's AUTO-pin (§6.5, T37): the
+        page stays a member. -> groups released."""
+        pins = self.state.setdefault("pins", {})
+        bindings = self.state.setdefault("bindings", {})
+        n = 0
+        for gid in st.get("synopsis") or []:
+            p = pins.get(gid)
+            if p is None or p.get("pin_reason") != "synopsis":
+                continue
+            pins.pop(gid)
+            n += 1
+            for k in p.get("keys", []):
+                b = bindings.get(k)
+                if not b:
+                    continue
+                if "pinned" in b.get("tags", []):
+                    b["tags"].remove("pinned")
+                b.pop("pin", None)
+                b["pin_reason"] = None
+        st["synopsis"] = []
+        return n
+
+    def _thrash_refused(self, d, r):
+        """The set-op thrash gate (§8): more than set_op_max_per_window moving ops in
+        set_op_window_seconds are refused (nothing written) and alarm `set_thrash`."""
+        now = time.time()
+        ts = [t for t in (self.state.get("set_op_ts") or []) if now - t < self.set_op_window]
+        if len(ts) >= self.set_op_max:
+            r["outcome"] = "refused:set-thrash"
+            r["why"] = f"{len(ts)} set ops in the last {self.set_op_window}s (max {self.set_op_max})"
+            if time.monotonic() - self._set_thrash_at >= self.alarm_rearm or not self._set_thrash_at:
+                self._alarm(SET_THRASH_ALARM, kind="tags-set-thrash", op_id=r["op_id"], n=len(ts),
+                            window_s=self.set_op_window, step="wait for the window to pass, then re-issue")
+                self._set_thrash_at = time.monotonic()
+            return True
+        ts.append(now)
+        self.state["set_op_ts"] = ts
+        return False
+
+    def _thunk_est(self, st, except_pinned=True):
+        """est(set): the members a ka-thunk withholds (pinned members are pinned_est's)."""
+        pinned = self._pinned_keys()
+        return sum(int(g.get("chars") or 0) // 4 for g in (st.get("groups") or {}).values()
+                   if not any(k in pinned for k in g.get("keys", [])))
+
+    def _would_not_fit(self, payload_frame=0, exclude=None, spend=0):
+        """For every thunked set but `exclude`: would its whole restore still fit beside
+        `spend` (§6.4, §6.5)? -> ["name: est vs headroom", ...]."""
+        if not self.target:
+            return []
+        headroom = self.target - self.margin - int(payload_frame or 0) - self._pinned_est() - int(spend or 0)
+        out = []
+        for name, st in sorted((self.state.get("sets") or {}).items()):
+            if name == exclude or st.get("state") != "thunked":
+                continue
+            est = self._thunk_est(st)
+            if est > headroom:
+                out.append(f"{name}: {est} vs {headroom}")
+        return out
+
+    def _archive_groups(self, d, todo):
+        """Archive-first (§6.1, §6.5): the RAW pages of `todo` [(s, e, g)] in ONE batch
+        through curation's archiver (one lock, media externalised, trailing-batch
+        idempotency heals a replay), then one pointer per page into each group.
+        -> the batch pointer 'archive_X#La-Lb' or None when nothing needed writing.
+        Raises on failure (the caller fails the op; nothing else has changed)."""
+        if not todo:
+            return None
+        todo = sorted(todo, key=lambda t: t[0])
+        pages = [d.messages[i] for (s, e, _g) in todo for i in range(s, e)]
+        fname, first, last, _chars = self._producer_()._archive_turns(pages)
+        if os.environ.get("FERRY_TEST_HOOKS") == "1" and os.environ.get("FERRY_TEST_CRASH_AFTER") == "archive":
+            import signal                                 # card T16's kill test: archive written, sidecar not
+            os.kill(os.getpid(), getattr(signal, "SIGKILL", signal.SIGTERM))
+        k = first
+        for (s, e, g) in todo:
+            g["pointers"] = [f"{fname}#L{k + j}" for j in range(e - s)]
+            k += e - s
+        return f"{fname}#L{first}" + (f"-L{last}" if last > first else "")
+
+    def _ka_thunk(self, d, r, name, st, payload, guard=True, except_pinned=False):
+        """Capacity guard FIRST (§6.5, T36), then archive every member not yet archived,
+        then hide them all (the overlay withholds them from THIS request on: the
+        pointers are durable before the sidecar names them and before the wire drops
+        them). No --force in v1."""
+        groups = st.get("groups") or {}
+        if not groups:
+            r["outcome"] = "refused:empty-set"
+            return r
+        if self._thrash_refused(d, r):
+            return r
+        frame = frame_est(payload)
+        pinned_est = self._pinned_est()
+        pinned = self._pinned_keys()
+        est_set = self._thunk_est(st)
+        syn_est = sum(int(groups[g].get("chars") or 0) // 4 for g in (st.get("synopsis") or [])
+                      if g in groups and not any(k in pinned for k in groups[g]["keys"]))
+        line = (self.target - self.margin) if self.target else None
+        r.update(tokens_est=est_set, frame_est=frame, pinned_est=pinned_est, synopsis_est=syn_est, line=line)
+        if guard and (line is None or est_set + frame + pinned_est + syn_est > line):
+            r["outcome"] = "refused:capacity"
+            r["why"] = (f"est(set) {est_set} + frame {frame} + pinned {pinned_est} + synopsis {syn_est} "
+                        f"= {est_set + frame + pinned_est + syn_est} > target {self.target} - margin {self.margin}"
+                        f" = {line}: the set could not come back whole")
+            # ONE refusal per state change, no write: nothing archived, nothing hidden.
+            self.state["set_op_ts"] = (self.state.get("set_op_ts") or [])[:-1]
+            return r
+        pos = self._pos(d)
+        ov = self.state.get("overlay_view") or {}
+        todo, unplaced, again = [], 0, 0
+        for gid, g in groups.items():
+            if g.get("pointers") and len(g["pointers"]) == len(g["keys"]) and all(g["pointers"]):
+                continue
+            loc = self._locate(pos, g.get("keys"))
+            if loc is None:
+                unplaced += 1                             # not in this history: cannot be archived now
+                continue
+            if loc[0] < int(ov.get("evicted") or 0):
+                again += 1                                # curation archived it; its slug was not found
+            todo.append((loc[0], loc[1], g))
+        try:
+            batch = self._archive_groups(d, todo)
+        except Exception as e:
+            r["outcome"] = f"failed:archive ({type(e).__name__}: {e}); nothing hidden"
+            for (_s, _e, g) in todo:
+                g["pointers"] = None
+            self.state["set_op_ts"] = (self.state.get("set_op_ts") or [])[:-1]
+            return r
+        if batch:
+            st.setdefault("pointers", []).append(batch)
+            f0, rng = batch.split("#L")
+            a, _, b = rng.partition("-L")
+            n_rec = (int(b) - int(a) + 1) if b else 1
+            slugs = self.state.setdefault("pending_slugs", [])
+            slugs.append(f"- [set:{name}] {n_rec} turn{'s' if n_rec != 1 else ''} → {batch}")
+            del slugs[:-PENDING_SLUGS_MAX]
+        withheld, left_pinned, private_n = 0, 0, 0
+        for gid, g in groups.items():
+            g["mapped_in"] = False
+            g["hidden"] = True
+            if any(k in pinned for k in g["keys"]):
+                left_pinned += 1
+            else:
+                withheld += int(g.get("chars") or 0) // 4
+            private_n += 1 if is_private(g) else 0
+        st["state"] = "thunked"
+        st["open_from"] = None
+        st["last_ka_thunk"] = d.ts
+        headroom = (line - frame - pinned_est) if line is not None else None
+        st["restore_headroom_est"] = headroom
+        r.update(outcome="applied", groups=len(groups), n=sum(len(g["keys"]) for g in groups.values()),
+                 withheld_est=withheld, restore_headroom_est=headroom,
+                 would_not_fit=self._would_not_fit(frame, exclude=name, spend=est_set),
+                 pinned_left_resident=left_pinned, pointers=st.get("pointers", [])[-FP_MAX:],
+                 batch=batch, private_n=private_n, landed="withheld (wire-only)",
+                 note=("; ".join(x for x in (f"{unplaced} group(s) not in this history" if unplaced else "",
+                                             f"{again} archived again (curation's slug not found)" if again else "")
+                                 if x) or None),
+                 transcript_note=f"wire-only; Claude Code still holds {d.n} messages",
+                 applied_ts=d.ts, applied_at_ord=d.n)
+        return r
+
+    def _re_thunk(self, d, r, name, st, op, payload):
+        """Members in the raw tail: the hide is lifted (in place, byte-identical).
+        Members behind the prefix: MAPPED IN after the ack, newest first until the budget
+        is spent, as their RAW groups (§6.5, T17). The budget always exists: --budget
+        clamped to, else equal to, the restore headroom recomputed now:
+        target - margin - frame - pinned - resident (the last wire's est)."""
+        groups = st.get("groups") or {}
+        if not groups:
+            r["outcome"] = "refused:empty-set"
+            return r
+        asked = op.get("budget")
+        want = parse_budget(asked) if asked is not None else None
+        if asked is not None and want is None:
+            r["outcome"] = f"failed:malformed-budget ({asked!r})"
+            return r
+        if self._thrash_refused(d, r):
+            return r
+        ov = self.state.get("overlay_view") or {}
+        evicted = int(ov.get("evicted") or 0)
+        frame = frame_est(payload)
+        pinned_est = self._pinned_est()
+        mine = sum(int(g.get("chars") or 0) // 4 for g in groups.values() if g.get("mapped_in"))
+        resident = max(0, int(ov.get("wire_est") or 0) - mine)
+        headroom = max(0, (self.target - self.margin - frame - pinned_est - resident) if self.target else 0)
+        note = None
+        if want is None:
+            budget = headroom
+        elif want > headroom:
+            budget, note = headroom, f"budget clamped to headroom {headroom}"
+        else:
+            budget = want
+        pos = self._pos(d)
+        in_place, behind = 0, []
+        for gid, g in groups.items():
+            loc = self._locate(pos, g.get("keys"))
+            g["hidden"] = False
+            g["mapped_in"] = False
+            if loc is None:
+                continue
+            if loc[0] >= evicted:
+                in_place += 1
+            else:
+                behind.append((loc[0], gid, g))
+        behind.sort(reverse=True)                         # newest first
+        spent, mapped, rest, full = 0, 0, [], False
+        for (_s, gid, g) in behind:
+            est = int(g.get("chars") or 0) // 4
+            if not full and spent + est <= budget:
+                g["mapped_in"] = True
+                spent += est
+                mapped += 1
+            else:
+                full = True                               # newest first UNTIL the budget is spent: one block
+                rest.extend(p for p in (g.get("pointers") or []) if p)
+        st["state"] = "closed"
+        st["last_re_thunk"] = d.ts
+        st["budget"] = budget
+        landed = "+".join(x for x, n in (("in-place", in_place), ("after-ack", mapped)) if n) or "nothing"
+        r.update(outcome="applied", groups=len(groups), in_place=in_place, mapped_in=mapped,
+                 mapped_in_est=spent or None, remainder=len(behind) - mapped, remainder_pointers=rest[:FP_MAX],
+                 budget=budget, restore_headroom_est=headroom, landed=landed, note=note,
+                 applied_ts=d.ts, applied_at_ord=d.n,
+                 transcript_note="wire-only; nothing is fetched into the transcript")
+        return r
+
+    def _op_yeet(self, d, r, groups, op, payload):
+        """yeet = an anonymous named set, ka-thunked at once (§6.1): archive-first, then
+        withheld from this request on; its pointers enter the index at the next
+        curation; nothing is inserted where the groups were. No capacity guard: a yeet
+        is "gone as soon as handled" (Lupo's class 3); its receipt still lists every
+        thunked set whose restore would no longer fit."""
+        kinds = self._kind_starts(d)
+        keep = [(s, e) for (s, e) in groups if s not in kinds]
+        skipped = len(groups) - len(keep)
+        if not keep:
+            r["outcome"] = "failed:no-group (only kind groups were selected; kinds are never set members)"
+            return r
+        name = f"yeet-{str(r['op_id'])[-8:]}"
+        sets = self.state.setdefault("sets", {})
+        if name in sets:
+            name = f"yeet-{os.urandom(4).hex()}"
+        st = self._new_set(anon=True)
+        for (s, e) in keep:
+            self._add_group(d, st, s, e)
+        sets[name] = st
+        self._ka_thunk(d, r, name, st, payload, guard=False)
+        r["set"] = name
+        if r["outcome"] != "applied":
+            sets.pop(name, None)
+        elif skipped:
+            r["skipped"] = f"{skipped} kind group(s)"
+        return r
+
+    def _op_set_member(self, d, r, groups, tag, verb, payload):
+        """add / rm NAME <selector> (D-15: a tag is a set). The binding tag as in 2a, and
+        set membership by whole closed group; groups a declared kind matched are skipped
+        (§3.5). `synopsis-of:NAME` is the mind's synopsis (§6.5, T37)."""
+        kinds = self._kind_starts(d)
+        keep = [(s, e) for (s, e) in groups if s not in kinds]
+        skipped = len(groups) - len(keep)
+        if tag.startswith(SYNOPSIS_PREFIX):
+            return self._op_synopsis(d, r, keep, tag, verb, skipped)
+        if not keep:
+            r["outcome"] = "failed:no-group (only kind groups were selected; kinds are never set members)"
+            return r
+        sets = self.state.setdefault("sets", {})
+        if verb == "add":
+            self._op_add(d, r, keep, tag)
+            st = sets.get(tag)
+            if st is None:
+                st = sets[tag] = self._new_set()
+            added = 0
+            for (s, e) in keep:
+                if d.keys[s] not in st["groups"]:
+                    self._add_group(d, st, s, e)
+                    added += 1
+            r.update(set=tag, groups=added)
+        else:
+            self._op_rm(d, r, keep, tag)
+            st = sets.get(tag)
+            gone = 0
+            if st is not None:
+                for (s, e) in keep:
+                    g = st["groups"].pop(d.keys[s], None)
+                    if g is not None:
+                        gone += 1
+                        for k in g["keys"]:
+                            st.get("members", {}).pop(k, None)
+                r.update(set=tag, groups=gone)
+        if skipped:
+            r["skipped"] = f"{skipped} kind group(s)"
+        return r
+
+    def _op_synopsis(self, d, r, keep, tag, verb, skipped):
+        name = tag[len(SYNOPSIS_PREFIX):]
+        sets = self.state.setdefault("sets", {})
+        st = sets.get(name)
+        r["set"] = name
+        if st is None:
+            r["outcome"] = f"failed:unknown-set {name!r} (near: {', '.join(self._near(name)) or 'none'})"
+            return r
+        if not keep:
+            r["outcome"] = "failed:no-group (the synopsis must be a closed group the mind wrote)"
+            return r
+        pins = self.state.setdefault("pins", {})
+        if verb == "rm":
+            n = self._release_synopsis(st)
+            r.update(outcome="applied", groups=n, applied_ts=d.ts, applied_at_ord=d.n)
+            return r
+        if st.get("synopsis_session") == st.get("session"):
+            r["outcome"] = "refused:one-synopsis-per-session"
+            r["why"] = (f"set {name} already has a synopsis in set-session {st.get('session')}; "
+                        "the next `set open` starts a new one")
+            return r
+        raw = d.messages
+        new = [(s, e) for (s, e) in keep if d.keys[s] not in pins]
+        new_est = sum(sum(page_chars(raw[i]) for i in range(s, e)) // 4 for (s, e) in new)
+        pinned_est = self._pinned_est()
+        r.update(tokens_est=new_est, pinned_est=pinned_est, pin_budget=self.pin_budget)
+        if new and (self.pin_budget is None or new_est + pinned_est > self.pin_budget):   # synopsis auto-pin
+            r["outcome"] = "refused:budget"
+            r["why"] = f"synopsis auto-pin: pinned {pinned_est} + new {new_est} > cap {self.pin_budget} est"
+            self._alarm("tags: pin refused: budget", kind="tags-pin-budget", op_id=r["op_id"],
+                        pinned_est=pinned_est, new_est=new_est, pin_budget=self.pin_budget,
+                        step="unpin something, or write a shorter synopsis")
+            return r
+        gids = []
+        for (s, e) in keep:
+            gid = d.keys[s]
+            if gid not in st["groups"]:
+                self._add_group(d, st, s, e)
+            gids.append(gid)
+            if gid not in pins:
+                pins[gid] = {"keys": list(d.keys[s:e]), "chars": sum(page_chars(raw[i]) for i in range(s, e)),
+                             "tokens_est": sum(page_chars(raw[i]) for i in range(s, e)) // 4, "pointer": None,
+                             "op_id": r["op_id"], "pinned_ts": d.ts, "by": r["by"], "agreed": r["agreed"],
+                             "via": r["via"], "pin_reason": "synopsis", "tool_use_ids": []}
+                for i in range(s, e):
+                    b = self._binding(d.keys[i])
+                    for t in ("pinned", tag):
+                        if t not in b["tags"]:
+                            b["tags"].append(t)
+                    b["pin"] = gid
+                    b["pin_reason"] = "synopsis"
+                    b["tokens_est"] = page_chars(raw[i]) // 4
+        st["synopsis"] = gids
+        st["synopsis_session"] = st.get("session")
+        r.update(outcome="applied", groups=len(gids), pinned_est=self._pinned_est(), applied_ts=d.ts,
+                 applied_at_ord=d.n, note=f"synopsis of set-session {st.get('session')}; auto-pinned "
+                                          f"(pin_reason synopsis) until the next `set open {name}`")
+        if skipped:
+            r["skipped"] = f"{skipped} kind group(s)"
+        return r
+
+    def _op_priority(self, d, r, groups, verb):
+        """`priority` (§6.3): retained after the ack when curation evicts it, newest first
+        within priority_budget_tokens; the overflow becomes ordinary pointers. Decided at
+        each curation and each request, so the tag itself is never refused."""
+        prio = self.state.setdefault("priority", {})
+        raw = d.messages
+        n = 0
+        for (s, e) in groups:
+            gid = d.keys[s]
+            if verb == "add":
+                if gid in prio:
+                    continue
+                chars = sum(page_chars(raw[i]) for i in range(s, e))
+                prio[gid] = {"keys": list(d.keys[s:e]), "chars": chars, "tokens_est": chars // 4, "ts": d.ts}
+                for k in d.keys[s:e]:
+                    b = self._binding(k)
+                    if "priority" not in b["tags"]:
+                        b["tags"].append("priority")
+            else:
+                g = prio.pop(gid, None)
+                if g is None:
+                    continue
+                for k in g["keys"]:
+                    b = (self.state.get("bindings") or {}).get(k)
+                    if b and "priority" in b.get("tags", []):
+                        b["tags"].remove("priority")
+            n += 1
+        r.update(outcome="applied", groups=n, applied_ts=d.ts, applied_at_ord=d.n,
+                 tokens_est=sum(int(g.get("tokens_est") or 0) for g in prio.values()))
+        r["note"] = f"priority_est {r['tokens_est']} / budget {self.priority_budget} (retained newest first)"
+        return r
+
+    # -- curation's side (§3.9; card T15, T18, T19, T34b) -----------------------------------
+    def after_curation(self, arg, released=None, dedupe=None):
+        """Called by the curation thread once compress() returned a prefix. Drops the
+        pending set lines that entered the index, releases the mapped-in groups the plan
+        released (lossless: they are archived), and records the kind instances curation
+        SKIPPED (T34b): the resident one swept now gets its discard row; the archive keeps
+        the kind's bytes once, in the example. Never raises."""
+        if not arg:
+            return
+        try:
+            with self.lock:
+                changed = False
+                done = set((dedupe or {}).get("pending_slugs") or [])
+                if done:
+                    self.state["pending_slugs"] = [x for x in (self.state.get("pending_slugs") or [])
+                                                   if x not in done]
+                    changed = True
+                rel = {}
+                for lbl in released or []:
+                    name, _, gid = str(lbl).partition("|")
+                    g = ((self.state.get("sets") or {}).get(name) or {}).get("groups", {}).get(gid)
+                    if g is not None and g.get("mapped_in"):
+                        g["mapped_in"] = False
+                        rel[name] = rel.get(name, 0) + len(g.get("keys", []))
+                        changed = True
+                for name, n in rel.items():
+                    self.tag(arg.get("session"), op="map-in-release", owner=arg.get("owner"), provenance="auto",
+                             outcome=f"applied map_in released: {name} {n} pages (back to pointers; the plan "
+                                     f"could not reach target with them)")
+                seen = set()
+                kinds = self.state.setdefault("kinds", {})
+                for v in (dedupe or {}).get("discarded") or []:
+                    try:
+                        _tagd, kind, key, chars = v
+                    except (TypeError, ValueError):
+                        continue
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    k = kinds.setdefault(kind, self._kind_rec(kind))
+                    left = k.setdefault("left", [])
+                    if key in left:
+                        continue                          # already discarded at H2: no second row
+                    left.append(key)
+                    del left[:-LEFT_MAX]
+                    if self.keep_bytes and (arg.get("_kind_pages") or {}).get(key):
+                        self._archive_records(arg["_kind_pages"][key], kind)
+                    else:
+                        k["bytes_discarded"] = k.get("bytes_discarded", 0) + int(chars or 0)
+                    if k.get("resident_key") == key or k.get("resident_key") is None:
+                        k["resident_key"] = None          # the wire carries no instance until the next fire
+                    rule = self.rules.get(kind)
+                    why = rule.why if rule else k.get("why")
+                    self._receipt(op="discard", kind=kind, key=key, chars=chars, owner=arg.get("owner"),
+                                  why=why, outcome="applied", swept="curation")
+                    self.tag(arg.get("session"), op="discard", owner=arg.get("owner"),
+                             withheld_est=int(chars or 0) // 4, provenance=f"rule:{kind}",
+                             outcome=(f"applied kind={kind} key={key} chars={chars} swept=curation "
+                                      f"why={why} example={k.get('example')}"))
+                    changed = True
+                if changed:
+                    self._dirty = True
+                    self.persist(force=True)
+        except Exception as e:
+            self._log("error", f"[TAGS] after-curation failed: {type(e).__name__}: {e}")

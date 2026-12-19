@@ -12,9 +12,17 @@ The CLI never writes tags.json and never writes the receipts: the proxy is the
 only writer of both.
 
     ferry_tag.py pin <selector> | unpin <selector>      a pin is a tag + a cap (§6.4)
-    ferry_tag.py add TAG <selector> | rm TAG <selector>
-    ferry_tag.py status <op_id> | receipts [N] | quota | ls | health
-      selector   := --ord A[-B] | --grep TEXT | --line N | --set NAME | --from-find R-ID
+    ferry_tag.py add TAG <selector> | rm TAG <selector>  a tag is a set (D-15); kind groups skipped
+    ferry_tag.py add priority <selector>                retained after the ack within its budget (§6.3)
+    ferry_tag.py add synopsis-of:NAME <selector>        the mind's own synopsis page: a member, auto-pinned
+    ferry_tag.py yeet <selector>                        archive now, withhold from the wire (§6.1)
+    ferry_tag.py set open NAME | set close NAME | set show NAME
+    ferry_tag.py ka-thunk NAME [--except pinned]        capacity-guarded: refused if it could not come back
+    ferry_tag.py re-thunk NAME [--budget Nk]            in place, or mapped in after the ack, newest first
+    ferry_tag.py status <op_id> | receipts [N] | quota | ls [--set NAME] | sets | health
+      selector   := --ord A[-B] | --last N | --grep TEXT | --line N | --set NAME | --from-find R-ID
+                    (--last N: the last N closed groups of the history Ferry last recorded,
+                     your own turns only; stamped like --ord, so a moved history fails closed)
       provenance := [--proposed-by NAME] [--agreed-with NAME] [--via cli|chat|hacs:<id>]
       --data DIR overrides $FERRY_DATA (else ~/ferry-data, as the proxy resolves it)
 
@@ -35,9 +43,11 @@ rather than apply it to a history that no longer carries those pages there (a
 /compact rewrite, say). Every applied receipt lists the groups it landed on
 (`fp`: page key, role, pages, chars). --grep is resolved by content and needs no stamp.
 
-Stage 2a ships pin / unpin / add / rm. --line, --set and --from-find are queued and
-then failed by the proxy (`failed:unsupported-selector`) until the stages that
-supply them (the Observatory's line map, named sets, find). stdlib only.
+Stage 2a shipped pin / unpin / add / rm; stage 3 adds yeet, the named sets (set
+open / close, ka-thunk, re-thunk), priority, the synopsis and the --last and --set
+selectors. --line and --from-find are queued and then failed by the proxy
+(`failed:unsupported-selector`) until the Observatory's line map and find exist.
+stdlib only.
 """
 import json
 import os
@@ -52,9 +62,11 @@ SPOOL_NAME = "tags.ops.jsonl"
 CONSUMING_SUFFIX = ".consuming"         # the proxy renames the spool to this while deciding it
 RECEIPTS_NAME = "tags.receipts.jsonl"
 SIDECAR_NAME = "tags.json"
-OP_VERBS = ("pin", "unpin", "add", "rm")
-READS = ("status", "receipts", "quota", "ls", "health")
-SELECTORS = {"--ord": "ord", "--grep": "grep", "--line": "line", "--set": "set", "--from-find": "from_find"}
+OP_VERBS = ("pin", "unpin", "add", "rm", "yeet", "set-open", "set-close", "ka-thunk", "re-thunk")
+READS = ("status", "receipts", "quota", "ls", "health", "sets", "set show")
+SELECTORS = {"--ord": "ord", "--last": "last", "--grep": "grep", "--line": "line", "--set": "set",
+             "--from-find": "from_find"}
+BUDGET_RE = re.compile(r"^[1-9][0-9]*[kKmM]?$")
 PROVENANCE = {"--proposed-by": "proposed_by", "--agreed-with": "agreed_with", "--via": "via"}
 ORD_RE = re.compile(r"^[1-9][0-9]*(-[1-9][0-9]*)?$")
 TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._@+-]{0,127}$")
@@ -125,6 +137,9 @@ def parse_op(verb, args):
     elif k == "line":
         if not v.isdigit():
             die(EXIT_MALFORMED, f"malformed --line {v!r}")
+    elif k == "last":
+        if not re.fullmatch(r"[1-9][0-9]*", v):
+            die(EXIT_MALFORMED, f"malformed --last {v!r} (a positive whole number of closed groups)")
     elif k == "set":
         if "/" in v or not v:
             die(EXIT_MALFORMED, f"malformed set name {v!r}")
@@ -138,6 +153,40 @@ def parse_op(verb, args):
     return op
 
 
+def parse_set_op(verb, args):
+    """set-open / set-close / ka-thunk / re-thunk NAME [flags] [provenance]."""
+    if not args or args[0].startswith("--"):
+        die(EXIT_MALFORMED, f"{verb} needs a set NAME")
+    name = args.pop(0)
+    if "/" in name or not TAG_RE.match(name) or name in ("pinned", "private", "priority") \
+            or name.startswith("synopsis-of:"):
+        die(EXIT_MALFORMED, f"malformed set name {name!r}")
+    op = {"op": verb, "set": name}
+    while args:
+        a = args.pop(0)
+        if a == "--except" and verb == "ka-thunk":
+            if not args or args[0] != "pinned":
+                die(EXIT_MALFORMED, "--except takes `pinned`")
+            op["except"] = args.pop(0)
+        elif a == "--budget" and verb == "re-thunk":
+            if not args or not BUDGET_RE.match(args[0]):
+                die(EXIT_MALFORMED, "--budget takes N, Nk or Nm (est tokens)")
+            op["budget"] = args.pop(0)
+        elif a in PROVENANCE:
+            if not args:
+                die(EXIT_MALFORMED, f"{a} needs a value")
+            v = args.pop(0)
+            if TAG_RE.match(v) is None:
+                die(EXIT_MALFORMED, f"malformed {a} {v!r} (one token of [A-Za-z0-9:._@+-]: no spaces, no '=')")
+            op[PROVENANCE[a]] = v
+        else:
+            die(EXIT_MALFORMED, f"unknown flag {a!r} for {verb}")
+    via = op.get("via")
+    if via is not None and not (via in ("cli", "chat") or (via.startswith("hacs:") and len(via) > 5)):
+        die(EXIT_MALFORMED, f"malformed --via {via!r} (cli | chat | hacs:<id>)")
+    return op
+
+
 def stamp_ord(ddir, op):
     """An --ord op is stamped with the history it was counted in (review M4): the
     proxy's recorded view (tags.json `view`: the last full-history request's page
@@ -146,6 +195,14 @@ def stamp_ord(ddir, op):
     at those positions; otherwise failed:history-changed, nothing applied. Exit 2
     when there is no view yet or the range runs past it (visible here)."""
     sel = op.get("selector") or {}
+    if "last" in sel and "expect" not in op:
+        v = read_store(ddir).get("view") or {}
+        keys = v.get("keys") if isinstance(v.get("keys"), list) else None
+        if not keys:
+            die(EXIT_MALFORMED, "--last counts turns of a history Ferry has not recorded yet "
+                                "(no full-history request since this store was made); use --grep, or retry after one")
+        op["expect"] = {"n": len(keys), "key": keys[0], "end_key": keys[-1]}
+        return op
     if "ord" not in sel or "expect" in op:
         return op
     v = read_store(ddir).get("view") or {}
@@ -298,7 +355,40 @@ def quota(ddir):
     sys.exit(0)
 
 
-def ls(ddir):
+def set_show(ddir, name):
+    """One set's per-member state (resident | withheld | archived | mapped-in), its
+    pointers and synopsis: "38 of 412 mapped in". No content."""
+    st = read_store(ddir)
+    s = (st.get("sets") or {}).get(name)
+    if s is None:
+        die(ST_FAILED, f"failed: unknown set {name!r} (sets: {', '.join(sorted(st.get('sets') or {})) or 'none'})")
+    counts = {"resident": 0, "withheld": 0, "archived": 0, "mapped-in": 0}
+    for v in (s.get("members") or {}).values():
+        counts[v] = counts.get(v, 0) + 1
+    n = sum(counts.values())
+    print(f"set {name}: {s.get('state')}, session {s.get('session')}, {len(s.get('groups') or {})} groups, "
+          f"{counts.get('mapped-in', 0)} of {n} mapped in")
+    print("members " + " ".join(f"{k}={v}" for k, v in counts.items()))
+    print(f"pointers {' '.join(s.get('pointers') or []) or '-'}")
+    print(f"synopsis {len(s.get('synopsis') or [])} group(s), set-session {s.get('synopsis_session')}; "
+          f"last ka-thunk {s.get('last_ka_thunk')}; last re-thunk {s.get('last_re_thunk')}; "
+          f"restore_headroom_est {s.get('restore_headroom_est')}")
+    sys.exit(0)
+
+
+def sets(ddir):
+    st = read_store(ddir)
+    for name, s in sorted((st.get("sets") or {}).items()):
+        mem = s.get("members") or {}
+        mi = sum(1 for v in mem.values() if v == "mapped-in")
+        print(f"set {name}: {s.get('state')} groups={len(s.get('groups') or {})} "
+              f"{mi} of {len(mem)} mapped in{' (yeet)' if s.get('anon') else ''}")
+    sys.exit(0)
+
+
+def ls(ddir, set_name=None):
+    if set_name is not None:
+        set_show(ddir, set_name)
     st = read_store(ddir)
     for gid, p in sorted((st.get("pins") or {}).items(), key=lambda kv: kv[1].get("pinned_ts") or ""):
         print(f"pinned  group={gid} pages={len(p.get('keys', []))} est={p.get('tokens_est')} "
@@ -334,6 +424,18 @@ def main(argv):
         print(__doc__)
         return 0
     verb, args = argv[0], argv[1:]
+    if verb == "set":
+        if len(args) < 2 or args[0] not in ("open", "close", "show"):
+            die(EXIT_MALFORMED, "set open NAME | set close NAME | set show NAME")
+        if args[0] == "show":
+            set_show(ddir, args[1])
+        verb, args = f"set-{args[0]}", args[1:]
+    if verb in ("set-open", "set-close", "ka-thunk", "re-thunk"):
+        op = parse_set_op(verb, args)
+        op.setdefault("via", "cli")
+        op_id = queue(ddir, op)
+        print(f"queued {op_id}: applies at your next full-history request; ferry_tag.py status {op_id} to confirm")
+        return EXIT_QUEUED
     if verb in OP_VERBS:
         op = parse_op(verb, args)
         op.setdefault("via", "cli")
@@ -353,7 +455,9 @@ def main(argv):
     if verb == "quota":
         quota(ddir)
     if verb == "ls":
-        ls(ddir)
+        ls(ddir, args[1] if len(args) >= 2 and args[0] == "--set" else None)
+    if verb == "sets":
+        sets(ddir)
     if verb == "health":
         health(ddir)
     die(EXIT_MALFORMED, f"unknown verb {verb!r} (ops: {', '.join(OP_VERBS)}; reads: {', '.join(READS)})")
