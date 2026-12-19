@@ -2217,6 +2217,12 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 injected = _injected_raw
                 payload["messages"] = current_messages
                 wire_chars = None
+                if not endpoints.is_anthropic(UPSTREAM_URL):
+                    # Review S1: the strip ran on the MINIMAL body; the raw pages it never saw
+                    # still carry Claude Code's cache_control. Run it on what ships now.
+                    _stripped = _strip_for_non_anthropic(payload, model)
+                    if _stripped:
+                        log.info(f"[FERRY] non-Anthropic upstream: stripped {_stripped} (raw retry)")
                 body = json.dumps(payload).encode()
                 headers = _forward_headers(req_headers, body, strip_encoding=True)
                 conn = _upstream_conn()
@@ -2334,6 +2340,12 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 wire_chars = compressor._count_chars(retry)   # the retry is what ships now
                 if not _raw_fallback:
                     injected = True        # a curated prefix (the raw fallback is not one)
+                if not endpoints.is_anthropic(UPSTREAM_URL):
+                    # Review S1: the strip ran on the body that 400'd; the retry's pages (the raw
+                    # body, or the curated retry's verbatim tail) are not all ones it saw.
+                    _stripped = _strip_for_non_anthropic(payload, model)
+                    if _stripped:
+                        log.info(f"[FERRY] non-Anthropic upstream: stripped {_stripped} (retry)")
                 body = json.dumps(payload).encode()
                 headers = _forward_headers(req_headers, body, strip_encoding=True)
                 log.warning(f"[FERRY] retrying curated: {len(messages)} -> {len(retry)} messages "
