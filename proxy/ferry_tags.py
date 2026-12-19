@@ -204,6 +204,23 @@ def _issues_ferry_tag(messages, s, e):
     return False
 
 
+def _only_ferry_tag(messages, s, e):
+    """A group whose EVERY tool_use is a ferry_tag.py call (and has at least one): pure
+    tag bookkeeping, never counted by --last (review F2). A group that did other work
+    beside it is the mind's turn and counts."""
+    n = 0
+    for i in range(s, e):
+        for b in _blocks(messages[i]):
+            if b.get("type") == "tool_use":
+                n += 1
+                try:
+                    if "ferry_tag" not in json.dumps(b.get("input"), ensure_ascii=False):
+                        return False
+                except Exception:
+                    return False
+    return n > 0
+
+
 # Ring senders (card G2, Lupo 2026-12-17): a ring kind's fire records WHO the ring
 # named, so the record answers "when did I get a notification from Lupo". Read from
 # the ring body exactly as it states them ("[doorbell] <channel>: N new message(s)
@@ -2583,10 +2600,14 @@ class Tags:
 
     # -- selectors: --last, --set ----------------------------------------------------------
     def _select_last(self, d, sel):
-        """--last N: the last N closed groups of the consuming history that lie inside the
-        view the CLI stamped (so "THIS turn" is the turn the mind saw, never one that
-        arrived after it queued the op). Groups a declared kind matched and groups that
-        ran ferry_tag.py are not counted: they are not the mind's turn."""
+        """--last N: the last N COMPLETED turns before the current one: closed groups of
+        the consuming history that lie inside the view the CLI stamped (that view ends
+        mid-turn, so the turn that ran the CLI is never counted, and never one that
+        arrived after it queued the op). Not counted: groups a declared kind matched,
+        groups whose every tool_use is a ferry_tag.py call (pure bookkeeping, not the
+        mind's work; a turn that read a file AND ran ferry_tag.py IS counted, review F2),
+        and groups already withheld by a thunked set (yeeting them again would land on
+        nothing new)."""
         v = str(sel.get("last"))
         if not re.fullmatch(r"[1-9][0-9]*", v):
             return None, "malformed-selector"
@@ -2596,8 +2617,12 @@ class Tags:
         raw = d.messages or []
         segs = segment(raw)[:-1]
         kinds = self._kind_starts(d)
+        keys = d.keys or []
+        withheld = {gid for st in (self.state.get("sets") or {}).values()
+                    for gid, g in (st.get("groups") or {}).items() if g.get("hidden") and not g.get("mapped_in")}
         cands = [(s, e) for (s, e) in segs if e <= bound and s not in kinds
-                 and not _issues_ferry_tag(raw, s, e) and is_closed(raw, s, e)]
+                 and not _only_ferry_tag(raw, s, e) and is_closed(raw, s, e)
+                 and not (s < len(keys) and keys[s] in withheld)]
         if len(cands) < n_want:
             return None, f"no-such-last (this history has {len(cands)} countable closed groups)"
         return [i for (s, e) in cands[-n_want:] for i in range(s, e)], None

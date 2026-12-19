@@ -163,6 +163,60 @@ try:
           not prob and oc["moved"][0] == 0 and len(oc["pins"]) > 1, (prob, oc["moved"][0]))
 
     # =====================================================================================
+    print("L2 --last 1 from inside a working turn: the previous turn, even when it ran ferry_tag.py itself")
+    # =====================================================================================
+    # Review F2. The mind's real shape: one turn = its prompt, a big Read, then the
+    # `ferry_tag.py yeet --last 1` Bash call, then the reply. A group is not countable only
+    # when EVERY tool_use in it is a ferry_tag call; a group already withheld is skipped.
+    # --last counts COMPLETED turns before the current one (the view the CLI stamps ends
+    # mid-turn), so turn k's yeet lands on turn k-1: with a plain read turn 0 first, three
+    # read+yeet turns withhold BIG0, BIG1, BIG2, three distinct groups; BIG3 (the last
+    # turn's own read) stays.
+    def l2_run(name, tree=REPO):
+        m = Mind(root, name, BLOCK, rec, PROCS, tree=tree, trigger=TRIG, target=TARG)
+        m.hist = work(3, "l2")
+        oids, starts = [], []
+        for k in range(4):
+            starts.append(len(m.hist))
+            m.hist += [user(f"turn {k}: read the big file {k}")]
+            m.send()
+            rid, bid = f"toolu_big_{k}", f"toolu_ft_{k}"
+            m.hist += [{"role": "assistant", "content": [{"type": "tool_use", "id": rid, "name": "Read",
+                                                          "input": {"file_path": f"/srv/big-{k}.md"}}]},
+                       {"role": "user", "content": [{"type": "tool_result", "tool_use_id": rid,
+                                                     "content": f"BIG{k}NONCE " + ("x" * 6000)}]}]
+            m.send()
+            if k:
+                oids.append(m.queue("yeet", "--last", "1")[0])
+            if k == 3:                                    # a second yeet in the same view: the group the
+                oids.append(m.queue("yeet", "--last", "1")[0])   # first one withheld is skipped
+            m.hist += [{"role": "assistant", "content": [{"type": "tool_use", "id": bid, "name": "Bash",
+                                                          "input": {"command": "python3 ferry_tag.py yeet --last 1"}}]},
+                       {"role": "user", "content": [{"type": "tool_result", "tool_use_id": bid,
+                                                     "content": "queued: applies at your next full-history request"}]}]
+            m.send()
+            m.hist += [asst(f"done with turn {k}")]
+        m.hist += [user("carry on")]
+        w = m.send()
+        keys = keys_of(m.hist)
+        o = {"w": w, "st": [m.status(x) for x in oids], "want": [keys[s_] for s_ in starts[:3]] + [keys[4]]}
+        m.stop()
+        return o
+
+    o = l2_run("l2")
+    fps = [[f.get("key") for f in (st[1].get("fp") or [])] for st in o["st"]]
+    check("L2: the four `yeet --last 1` ops applied (status 0), each on ONE group",
+          all(st[0] == 0 for st in o["st"]) and all(len(f) == 1 for f in fps), [st[1].get("outcome") for st in o["st"]])
+    check("L2: their fp keys are DISTINCT groups: turn k's yeet named turn k-1 (a turn that ran ferry_tag.py "
+          "beside other work is the mind's turn); a second yeet in the same view skipped the group the first one "
+          "withheld (and the two before it) and named the last plain work group",
+          [f[0] if f else None for f in fps] == o["want"], (fps, o["want"]))
+    check("L2: BIG0, BIG1 and BIG2 are off the wire; BIG3 (the last turn's own read: --last counts completed turns "
+          "before the current one) is still on it",
+          not any(contains(o["w"], f"BIG{k}NONCE") for k in range(3)) and contains(o["w"], "BIG3NONCE"),
+          [contains(o["w"], f"BIG{k}NONCE") for k in range(4)])
+
+    # =====================================================================================
     print("K1 archive-first under a kill between the archive append and the sidecar write")
     # =====================================================================================
     def k1_run(name, tree=REPO):

@@ -21,8 +21,10 @@ only writer of both.
     ferry_tag.py re-thunk NAME [--budget Nk]            in place, or mapped in after the ack, newest first
     ferry_tag.py status <op_id> | receipts [N] | quota | ls [--set NAME] | sets | health
       selector   := --ord A[-B] | --last N | --grep TEXT | --line N | --set NAME | --from-find R-ID
-                    (--last N: the last N closed groups of the history Ferry last recorded,
-                     your own turns only; stamped like --ord, so a moved history fails closed)
+                    (--last N: the last N COMPLETED turns before the current one, from the
+                     history Ferry last recorded: the turn running this command is never
+                     counted, nor a turn whose only tool calls were ferry_tag.py, nor one
+                     already withheld; stamped like --ord, so a moved history fails closed)
       provenance := [--proposed-by NAME] [--agreed-with NAME] [--via cli|chat|hacs:<id>]
       --data DIR overrides $FERRY_DATA (else ~/ferry-data, as the proxy resolves it)
 
