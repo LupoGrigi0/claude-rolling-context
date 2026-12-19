@@ -1434,6 +1434,11 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
     `pinned` (ferry-tags §3.9): the pinned pages curation must count as unevictable;
     None when tags are off -> compress() is called exactly as before."""
     global _compression_failed_at
+    if os.environ.get("FERRY_TEST_HOOKS") == "1":
+        # review F7's instrument: is this thread already the entry's thread (so H8's
+        # curation_busy sees it alive from its first instruction)?
+        log.info(f"[TEST] curation thread registered="
+                 f"{entry.get('thread') is threading.current_thread()}")
     log.info(f"[BG] Starting compression of {len(messages)} messages...")
     if os.environ.get("FERRY_TEST_HOOKS") == "1" and os.environ.get("FERRY_TEST_SLOW_CURATION"):
         time.sleep(float(os.environ["FERRY_TEST_SLOW_CURATION"]))   # card T18: a curation thread stays alive
@@ -2424,8 +2429,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                 "pinned": _pinned_arg},
                         daemon=True,
                     )
-                    t.start()
+                    # Registered BEFORE it runs (review F7): curation_busy (H8) reads
+                    # e["thread"].is_alive(), so a thread started first and stored after
+                    # was invisible to it for its first instructions.
                     entry["thread"] = t
+                    t.start()
 
             # The one remaining SILENT way past the trigger (production, Zara,
             # 2026-11-26: 802k, no curation, no log line, no gate row). Every

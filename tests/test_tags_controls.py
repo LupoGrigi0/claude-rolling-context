@@ -18,6 +18,9 @@ fail them (review F6; card T18, T19; design §3.9).
       curation's batch do not interleave (each resolves to its own pages).
       control: ARCHIVE_LOCK planted to a no-op -> max_inside == 2.
 
+  R1  the curation thread is in its store entry before it runs (review F7): H8's busy check
+      sees a curation from its first instruction (FERRY_TEST_HOOKS logs it; 5 of 5).
+
 The lockout guard's control is tests/test_tags_lockout.py (review F1): on the pre-fix
 tree it fails.
 
@@ -200,6 +203,29 @@ try:
     check("CONTROL (must FAIL T18 A1): with ARCHIVE_LOCK planted to a no-op the ka-thunk's write enters while the "
           f"curation's is inside: max_inside == 2 ({oc['stats']})",
           not prob and oc["inside"] and oc["stats"].get("max_inside") == 2, (prob, oc["inside"], oc["stats"]))
+    # =====================================================================================
+    print("R1 the curation thread is registered before it runs (H8's busy check sees it from its start)")
+    # =====================================================================================
+    # Review F7: server.py started the thread, THEN stored it in the entry, so for the first
+    # instructions of every curation `curation_busy` (e["thread"] alive) read False and a set
+    # op could apply beside a live curation. The FERRY_TEST_HOOKS instrument logs, from the
+    # thread's first line, whether the entry already names it. Five curations, every one.
+    m = Mind(root, "r1", BLOCK, rec, PROCS, trigger=TRIG, target=TARG, env={"FERRY_TEST_HOOKS": "1"})
+    m.hist = work(5, "r0") + [user("go")]
+    m.send()
+    for c in range(1, 6):
+        m.hist += [asst(f"c{c}")] + work(20, f"r{c}") + [user(f"over {c}")]
+        FLAG["over"] = True
+        m.send()
+        tp.wait_until(lambda: m.curations() >= c, timeout=60)
+        FLAG["over"] = False
+        m.hist += [asst("r"), user(f"landed {c}")]
+        m.send()
+    m.stop()
+    logtxt = (root / "r1" / "debug.log").read_text(encoding="utf-8", errors="replace")
+    regs = [ln.rsplit("registered=", 1)[1].strip() for ln in logtxt.splitlines() if "[TEST] curation thread registered=" in ln]
+    check(f"R1: every curation thread found itself in its entry from its first instruction ({regs})",
+          len(regs) == 5 and all(r == "True" for r in regs), regs)
 finally:
     tp.stop_all(PROCS)
     if check.failed:
