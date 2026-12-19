@@ -102,6 +102,8 @@ PIN_CAP_FRACTION = 0.25
 # kind, but it needs `prompt`.
 TAGS_BUILTIN_KINDS = ("doorbell-ring", "chassis-canary", "chassis-launch", "keepalive-check")
 TAGS_POLICIES = ("discard", "yeet", "minimal")
+# The reason a well-formed rule the proxy would not act on is refused (_rule_error, last).
+TAGS_NOT_IMPLEMENTED = "not implemented in this Ferry"
 # loop_tools entries: a bare name is allowed only for tools that take no command;
 # a command-taking tool must carry a command_regex (§3.8: a bare "Bash" would keep
 # the loop minimal through `hacs read` and `hacs send`).
@@ -291,6 +293,16 @@ def _rule_error(i, r):
         if ctx is not None and (not isinstance(ctx, list)
                                 or not all(isinstance(c, str) and c for c in ctx)):
             return (f + ".context", f"must be a list of tag names, not {ctx!r}")
+    # Last, once the rule is well-formed (card T34a, T31): a rule the module does not
+    # act on is REFUSED, never accepted and silently ignored. proxy/ferry_tags.py
+    # build_rules builds the built-in kinds and keepalive-check only; it has no
+    # yeet-policy kind and no non-builtin text_prefix / text_regex discard rule.
+    if policy == "yeet":
+        return (f + ".policy", f"{TAGS_NOT_IMPLEMENTED}: rules[{name}] policy yeet (would be silently ignored)")
+    if not builtin and policy == "discard":
+        mk = "text_prefix" if r["match"].get("text_prefix") is not None else "text_regex"
+        return (f + ".match." + mk, f"{TAGS_NOT_IMPLEMENTED}: rules[{name}] a non-builtin {mk} discard rule "
+                                    f"(would be silently ignored)")
     return None
 
 

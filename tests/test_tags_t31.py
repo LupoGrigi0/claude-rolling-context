@@ -11,7 +11,15 @@ install, hook registration and the proxy at start all call) refuses
      a `command_regex` (bare PowerShell / Shell names, and {tool: Bash|PowerShell} objects
      with no regex), beyond test_tags_core's one bare-"Bash" case;
   D. a non-builtin `discard` rule missing `found_markers` or `reply_max_chars`
-     (test_tags_core covers the missing `why`).
+     (test_tags_core covers the missing `why`);
+  N. a well-formed rule the module does not act on (a non-builtin text_prefix /
+     text_regex discard rule, a `policy: yeet` kind): "not implemented in this Ferry:
+     <rule> (would be silently ignored)", naming the field, in-process and through
+     `install`. Its control is from HISTORY: the parent of the commit that `git log -S
+     TAGS_NOT_IMPLEMENTED -- hooks/ferry_config.py` names accepts all of them.
+
+A complete non-builtin discard rule is therefore never ACCEPTED now: sections R and D
+read "accepted" as "passes every field check, refused only as not implemented".
 
 Each section names the field the refusal reports (the installer prints it) and shows a
 valid neighbour accepted, so the check measures the rule, not a validator that refuses
@@ -22,6 +30,8 @@ edited. Synthetic patterns and names only. Hark, 2026-12-19.
 """
 import importlib.util
 import json
+import os
+import subprocess
 import shutil
 import sys
 import tempfile
@@ -33,6 +43,7 @@ sys.path.insert(0, str(REPO / "tests"))
 sys.path.insert(0, str(REPO / "hooks"))
 import ferry_config as fc  # noqa: E402
 import _tags_proxy as px  # noqa: E402
+from _isolate import home_env  # noqa: E402
 
 passed = failed = 0
 
@@ -86,6 +97,12 @@ def hb_rule(loop_tools="__absent__"):
     return r
 
 
+def NI(e):
+    """True when the refusal is the not-implemented one (and so no field check fired first)."""
+    return (e is not None and e[1].startswith("not implemented in this Ferry: ")
+            and e[1].endswith("(would be silently ignored)"))
+
+
 BLK = lambda *rules, **kw: dict({"enabled": True, "rules": list(rules)}, **kw)  # noqa: E731
 EVIL = r"^(a+)+b"            # exponential on 'a' * 100000 with no b: never finishes
 FINE = r"^\[synthetic junk\] "
@@ -111,8 +128,9 @@ try:
           e is not None and e[0] == "tags.rules[hb].loop_tools[0].command_regex", e)
     check("a text_regex that does not compile is refused, naming the field",
           field(BLK(junk_rule(match={"text_regex": "([unclosed"}))) == "tags.rules[junk].match.text_regex")
-    check("neighbours accepted: an anchored text_regex and an anchored command_regex pass (None)",
-          err(BLK(junk_rule(match={"text_regex": FINE}))) is None and err(BLK(hb_rule(GOOD_LOOP))) is None,
+    check("neighbours: an anchored command_regex passes (None); an anchored text_regex passes the budget and is "
+          "refused ONLY as not implemented (a non-builtin discard rule, section N)",
+          NI(err(BLK(junk_rule(match={"text_regex": FINE})))) and err(BLK(hb_rule(GOOD_LOOP))) is None,
           (err(BLK(junk_rule(match={"text_regex": FINE}))), err(BLK(hb_rule(GOOD_LOOP)))))
     m, probs = planted("plant-no-timing", "    # The timing probe runs in a CHILD process with a hard timeout: a pathological\n",
                        "    return None  # PLANTED: compile only, never timed\n"
@@ -120,8 +138,8 @@ try:
     check("control setup: the timing-probe needle occurs exactly once (the plant took)", m is not None, probs)
     if m is not None:
         check("CONTROL (must FAIL R): the ferry_config copy with the timing probe removed ACCEPTS ^(a+)+b "
-              "in both a text_regex and a command_regex",
-              err(BLK(junk_rule(match={"text_regex": EVIL})), m) is None
+              "in a command_regex, and lets it through a text_regex (only the not-implemented refusal is left)",
+              NI(err(BLK(junk_rule(match={"text_regex": EVIL})), m))
               and err(BLK(hb_rule([{"tool": "Bash", "command_regex": EVIL}])), m) is None)
 
     # =========================================================================================
@@ -175,8 +193,8 @@ try:
     # =========================================================================================
     print("D. a non-builtin discard rule missing found_markers or reply_max_chars is refused")
     # =========================================================================================
-    check("the complete non-builtin discard rule is accepted (the neighbour)", err(BLK(junk_rule())) is None,
-          err(BLK(junk_rule())))
+    check("the complete non-builtin discard rule passes every field check: its ONLY refusal is not implemented "
+          "(the neighbour; section N)", NI(err(BLK(junk_rule()))), err(BLK(junk_rule())))
     check("no found_markers: refused, naming tags.rules[junk].found_markers",
           field(BLK(junk_rule(found_markers=None))) == "tags.rules[junk].found_markers",
           err(BLK(junk_rule(found_markers=None))))
@@ -194,8 +212,67 @@ try:
                        '            for need in ("why",):  # PLANTED: only why required\n')
     check("control setup: the required-fields needle occurs exactly once", m is not None, probs)
     if m is not None:
-        check("CONTROL (must FAIL D): the copy requiring only `why` ACCEPTS a discard rule with neither field",
-              err(BLK(junk_rule(found_markers=None, reply_max_chars=None)), m) is None)
+        check("CONTROL (must FAIL D): the copy requiring only `why` lets a discard rule with neither field past the "
+              "field checks (only the not-implemented refusal is left)",
+              NI(err(BLK(junk_rule(found_markers=None, reply_max_chars=None)), m)))
+
+    # =========================================================================================
+    print("N. a rule the module does not act on is REFUSED (card T34a, T31): never accepted and ignored")
+    # =========================================================================================
+    YEET = {"name": "junk-yeet", "policy": "yeet", "match": {"text_prefix": ["[synthetic junk]"]}}
+    NOT_ACTED = [
+        (BLK(junk_rule()), "tags.rules[junk].match.text_prefix",
+         "not implemented in this Ferry: rules[junk] a non-builtin text_prefix discard rule (would be silently ignored)"),
+        (BLK(junk_rule(match={"text_regex": FINE})), "tags.rules[junk].match.text_regex",
+         "not implemented in this Ferry: rules[junk] a non-builtin text_regex discard rule (would be silently ignored)"),
+        (BLK(YEET), "tags.rules[junk-yeet].policy",
+         "not implemented in this Ferry: rules[junk-yeet] policy yeet (would be silently ignored)"),
+        (BLK({"name": "doorbell-ring", "kind": "builtin", "policy": "yeet"}), "tags.rules[doorbell-ring].policy",
+         "not implemented in this Ferry: rules[doorbell-ring] policy yeet (would be silently ignored)"),
+    ]
+    got = [err(b) for b, _, _ in NOT_ACTED]
+    check("four rules the module does not act on (non-builtin text_prefix and text_regex discard, a non-builtin "
+          "yeet kind, a built-in given policy yeet) are each REFUSED naming the field, with the exact reason",
+          all(g == (fl, why) for g, (_, fl, why) in zip(got, NOT_ACTED)), got)
+    ACTED = [BLK({"name": k, "kind": "builtin"}) for k in ("doorbell-ring", "chassis-canary", "chassis-launch")] + [
+        BLK({"name": "keepalive-check", "prompt": "synthetic keepalive prompt"}),
+        BLK({"name": "doorbell-ring", "why": "a synthetic why", "found_markers": ["mail"], "reply_max_chars": 99}),
+        BLK(hb_rule(GOOD_LOOP))]
+    check("neighbours accepted: the three built-in kinds, keepalive-check with a prompt, a built-in override "
+          "(why / found_markers / reply_max_chars), a well-formed minimal rule",
+          all(err(b) is None for b in ACTED), [err(b) for b in ACTED])
+    # install says the same (the one resolver): exit non-zero, the field named, nothing written
+    ihome = root / "n-home"
+    (ihome / ".claude").mkdir(parents=True)
+    (ihome / ".claude" / "settings.json").write_text('{"env": {}}\n')
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("ROLLING_CONTEXT_", "FERRY_", "ANTHROPIC_")) and k != "CLAUDE_CONFIG_DIR"}
+    env.update(home_env(ihome), CLAUDE_CONFIG_DIR=str(ihome / ".claude"))
+    outs = []
+    for b, fl, _ in NOT_ACTED:
+        (ihome / "preferences.json").write_text(json.dumps(
+            {"ferry": {"port": 15752, "trigger": TRIGGER, "target": TARGET, "tags": b}}))
+        r = subprocess.run([sys.executable, str(REPO / "hooks" / "ferry_config.py"), "install"], env=env,
+                           capture_output=True, text=True)
+        o = r.stdout + r.stderr
+        outs.append((r.returncode, f'"{fl}"' in o, "not implemented in this Ferry" in o))
+    check("`ferry_config.py install` refuses each of the four: exit non-zero, the field and the reason printed, "
+          "settings.json untouched", all(c != 0 and a and b for c, a, b in outs)
+          and (ihome / ".claude" / "settings.json").read_text() == '{"env": {}}\n', outs)
+    # CONTROL from HISTORY: the parent of the commit that brought TAGS_NOT_IMPLEMENTED into
+    # hooks/ferry_config.py (git log -S): there every one of the four is ACCEPTED (None).
+    htree, hsha, hintro = px.history_tree(root, "hist-pre-ni", "TAGS_NOT_IMPLEMENTED", "hooks/ferry_config.py")
+    check(f"control N setup: pre-fix ferry_config from history = {hsha[:7]} (parent of {hintro[:7] or '?'}, the "
+          f"commit `git log -S TAGS_NOT_IMPLEMENTED -- hooks/ferry_config.py` names)",
+          htree is not None and (htree / "hooks" / "ferry_config.py").exists()
+          and "TAGS_NOT_IMPLEMENTED" not in (htree / "hooks" / "ferry_config.py").read_text(encoding="utf-8"),
+          (hsha, hintro))
+    if htree is not None:
+        spec = importlib.util.spec_from_file_location("fc_hist_pre_ni", htree / "hooks" / "ferry_config.py")
+        hmod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hmod)
+        check("CONTROL (must FAIL N): the pre-fix ferry_config ACCEPTS all four (they would be silently ignored)",
+              all(err(b, hmod) is None for b, _, _ in NOT_ACTED), [err(b, hmod) for b, _, _ in NOT_ACTED])
 finally:
     if failed:
         print(f"(kept {root} for inspection: {failed} failed)")

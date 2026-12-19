@@ -703,8 +703,9 @@ def build_rules(block_rules, api_form=None, chassis=None):
         if r.get("kind") == "builtin":
             raise ValueError(f"unknown builtin kind {name!r}")
         # Non-builtin fixed-marker rules (text_prefix / text_regex) are stage 2+:
-        # a minimal or yeet rule decides nothing here. Ignored, not refused -- the
-        # proxy never breaks a mind over a rule it does not act on yet.
+        # a minimal or yeet rule decides nothing here. hooks/ferry_config.py REFUSES
+        # the yeet and non-builtin discard ones ("not implemented in this Ferry",
+        # card T34a/T31), so a block that reaches here does not carry them.
     return rules, preface, "<cross-session-message ", aux
 
 

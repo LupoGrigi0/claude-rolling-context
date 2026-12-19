@@ -46,6 +46,7 @@ removed at exit unless a check failed. Hark, 2026-12-13.
 """
 import csv
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -71,6 +72,7 @@ from _tags_fixtures import (ft, TAIL_VERSION, ring_group, ring_text, ring_body, 
 import ferry_config as fc  # noqa: E402
 from _isolate import home_env  # noqa: E402
 from _tags_proxy import plant_tree as fx_plant  # noqa: E402
+import _tags_proxy as px  # noqa: E402
 
 passed = failed = 0
 
@@ -272,12 +274,15 @@ try:
     check("ferry_config refuses a built-in with an empty why (tags.rules[doorbell-ring].why) and a discard rule with "
           "no why (tags.rules[junk].why)",
           e1 and e1[0] == "tags.rules[doorbell-ring].why" and e2 and e2[0] == "tags.rules[junk].why", (e1, e2))
-    check("ferry_config accepts the same discard rule once it says why",
-          fc.tags_error(json.dumps({"enabled": True, "rules": [{"name": "junk", "match": {"text_prefix": ["[junk]"]},
+    e3 = fc.tags_error(json.dumps({"enabled": True, "rules": [{"name": "junk", "match": {"text_prefix": ["[junk]"]},
                                                               "policy": "discard", "found_markers": ["mail"],
                                                               "reply_max_chars": 200,
                                                               "why": "a junk banner, repeated by design"}]}),
-                        800000, 600000) is None)
+                       800000, 600000)
+    check("the same discard rule once it says why passes every field check: its only refusal is that this Ferry "
+          "does not act on a non-builtin discard rule (tags.rules[junk].match.text_prefix, not implemented)",
+          e3 is not None and e3[0] == "tags.rules[junk].match.text_prefix"
+          and e3[1].startswith("not implemented in this Ferry: "), e3)
     MYWHY = "Hark's own words: the doorbell repeats itself and the archive needs one copy"
     tw, dw, rows_w, _ = make("d3-why/mindW", block=fx.block_for(root, rules=[{"name": "doorbell-ring", "kind": "builtin", "why": MYWHY},
                                                                               {"name": "keepalive-check", "prompt": fx.KEEPALIVE["prompt"]}]))
@@ -575,32 +580,61 @@ try:
           and w_rkp is not None and len(w_rkp) == len(raw) - 8, (rk_prob, t_rkp.state["kinds"]["doorbell-ring"].get("resident_key")))
 
     # =========================================================================================
-    print("T34a yeet-policy kind: FINDING -- a valid `policy: yeet` rule is accepted by ferry_config and decides NOTHING")
+    print("T34a yeet-policy kind: REFUSED -- this Ferry has no yeet-policy kind, so ferry_config says so")
     # =========================================================================================
-    # Card T34a: "A yeet-policy kind archives every instance with a slug (stage 2; not in the
-    # suite yet)". Stages 1-3 have shipped; proxy/ferry_tags.py build_rules still ignores every
-    # non-builtin rule ("stage 2+ ... Ignored, not refused"). These checks pin TODAY's behaviour
-    # as the demonstration of the gap, so they FAIL the day a yeet-policy kind is built and the
-    # clause can then be asserted for real. They are not evidence for the claim.
+    # Card T34a: "A yeet-policy kind archives every instance with a slug (stage 2)". The module
+    # does not build one (proxy/ferry_tags.py build_rules: built-ins and keepalive-check only),
+    # so a `policy: yeet` rule is REFUSED by ferry_config, never accepted and silently ignored
+    # (was a printed FINDING). The proxy given the block stays up: tags off + alarm, like any
+    # invalid block. Control from HISTORY: the parent of the commit that brought
+    # TAGS_NOT_IMPLEMENTED into hooks/ferry_config.py (git log -S) accepts the block, and a proxy
+    # from that tree runs tags ON with the rule deciding nothing.
     yblk = fx.block_for(root, rules=[fx.block_for(root)["rules"][0],
                                      {"name": "junk-yeet", "policy": "yeet",
                                       "match": {"text_prefix": ["[synthetic-junk]"]}}])
+    YWHY = "not implemented in this Ferry: rules[junk-yeet] policy yeet (would be silently ignored)"
     yerr = fc.tags_error(json.dumps(yblk), 800000, 600000)
+    check("ferry_config REFUSES the block, naming tags.rules[junk-yeet].policy with the not-implemented reason",
+          yerr == ("tags.rules[junk-yeet].policy", YWHY), yerr)
     t_y, d_y, rows_y, _ = make("yeet-kind/mind", block=yblk)
-    jg = [[user(f"[synthetic-junk] tick {i}"), assistant(f"tock {i}")] for i in range(1, 4)]
-    raw_y = slab(3) + jg[0] + jg[1] + jg[2] + ring_group("yr1") + ring_group("yr2") + event("go")
-    dy, wy = turn(t_y, raw_y)
-    check("FINDING setup: ferry_config ACCEPTS the block (a non-builtin rule, policy yeet, a text_prefix match)",
-          yerr is None, yerr)
-    check("FINDING setup: the same tagger still acts on the built-in ring rule (yr1 removed): the layer is on",
-          wy is not None and not on_wire(wy, raw_y[idx(raw_y, jg[2][1]) + 1]), wy and len(wy))
-    check("FINDING (card T34a 'a yeet-policy kind archives every instance with a slug' is FALSE today): the module "
-          "builds no `junk-yeet` rule, all three junk groups stay on the wire, nothing of them is archived, no tag row "
-          "names the kind",
-          "junk-yeet" not in t_y.rules and all(on_wire(wy, g[0]) for g in jg)
-          and not any("synthetic-junk" in ln for ln in archive_lines(d_y))
-          and not any("junk-yeet" in (r.get("note") or "") for r in rows_y.rows),
-          (list(t_y.rules), [on_wire(wy, g[0]) for g in jg]))
+    check("why refusing is right: the module itself builds no `junk-yeet` rule (it would decide nothing)",
+          "junk-yeet" not in t_y.rules, list(t_y.rules))
+    rec_y = px.Recorder()
+    try:
+        py = px.start_proxy(root, "yeet-proxy", yblk, rec_y.port, PROCS)
+        hy = px.health(py.port)
+        raw_y = slab(3) + ring_group("yr1") + ring_group("yr2") + event("go")
+        px.send(py.port, payload(raw_y), session="sess-yeet")
+        al_y = [r for r in px.rows_of(py.data) if r["event"] == "alarm" and "tags config invalid" in r["note"]]
+        check("the proxy given that block stays UP: /health 200, tags.state config-error naming the field, tags off, "
+              "an alarm (row and /health), and the request goes through raw (no ring removed)",
+              hy["tags"].get("state") == "config-error" and hy["tags"].get("enabled") is False
+              and "junk-yeet" in (hy["tags"].get("reason") or "") + json.dumps(hy.get("alarm"))
+              and hy.get("alarm") and al_y and rec_y.last and rec_y.last["n"] == len(raw_y),
+              (hy["tags"], hy.get("alarm"), al_y[:1], rec_y.last and rec_y.last["n"]))
+        py.stop()
+    except px.CouldNotLook as e:
+        check("the proxy given the yeet block answered /health", False, e)
+    htree, hsha, hintro = px.history_tree(root, "hist-pre-ni", "TAGS_NOT_IMPLEMENTED", "hooks/ferry_config.py")
+    check(f"control setup: pre-fix tree from history = {hsha[:7]} (parent of {hintro[:7] or '?'}, the commit "
+          f"`git log -S TAGS_NOT_IMPLEMENTED -- hooks/ferry_config.py` names)",
+          htree is not None and "TAGS_NOT_IMPLEMENTED" not in (htree / "hooks" / "ferry_config.py").read_text(encoding="utf-8"),
+          (hsha, hintro))
+    if htree is not None:
+        spec_h = importlib.util.spec_from_file_location("fc_hist_pre_ni", htree / "hooks" / "ferry_config.py")
+        fc_h = importlib.util.module_from_spec(spec_h)
+        spec_h.loader.exec_module(fc_h)
+        check("CONTROL (must FAIL the claim): the pre-fix ferry_config ACCEPTS the yeet block (None)",
+              fc_h.tags_error(json.dumps(yblk), 800000, 600000) is None)
+        try:
+            ph = px.start_proxy(root, "yeet-proxy-hist", yblk, rec_y.port, PROCS, tree=htree)
+            check("CONTROL (must FAIL the claim): a proxy from the pre-fix tree runs the block with tags ON, no alarm "
+                  "(the yeet rule silently ignored)",
+                  px.health(ph.port)["tags"].get("state") == "on" and not px.health(ph.port).get("alarm"),
+                  px.health(ph.port)["tags"])
+            ph.stop()
+        except px.CouldNotLook as e:
+            check("CONTROL: the pre-fix proxy answered /health", False, e)
 
 finally:
     teardown()
