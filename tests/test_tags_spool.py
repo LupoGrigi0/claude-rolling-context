@@ -406,11 +406,14 @@ try:
         res = {k: cli(tree, d, *a) for k, a in (("seq", ("add", "x", "--seq", "3")),
                                                  ("open", ("pin", "--ord", "12-")),
                                                  ("slash", ("add", "x", "--set", "a/b")),
-                                                 ("tagslash", ("add", "a/b", "--ord", "1")))}
+                                                 ("tagslash", ("add", "a/b", "--ord", "1")),
+                                                 # review F7: removed, a pinned member always stays
+                                                 ("except", ("ka-thunk", "s", "--except", "pinned")))}
         return res, spool_bytes(d)
 
     r6, sp6 = s6_run(REPO, "s6")
-    check("S6: --seq, an open --ord 12-, a set name with '/', a tag with '/' each exit 2",
+    check("S6: --seq, an open --ord 12-, a set name with '/', a tag with '/', `ka-thunk --except pinned` "
+          "(removed: pinned members always stay resident) each exit 2",
           all(v[0] == 2 for v in r6.values()), {k: v[0] for k, v in r6.items()})
     check("S6: and not one spool line was written", sp6 is None, sp6)
     rc, _o = queue(REPO, root / "no-such-data-dir", "add", "x", "--ord", "1")

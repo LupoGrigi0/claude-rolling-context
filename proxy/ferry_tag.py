@@ -17,7 +17,9 @@ only writer of both.
     ferry_tag.py add synopsis-of:NAME <selector>        the mind's own synopsis page: a member, auto-pinned
     ferry_tag.py yeet <selector>                        archive now, withhold from the wire (§6.1)
     ferry_tag.py set open NAME | set close NAME | set show NAME
-    ferry_tag.py ka-thunk NAME [--except pinned]        capacity-guarded: refused if it could not come back
+    ferry_tag.py ka-thunk NAME                          capacity-guarded: refused if it could not come back
+                                                        (a pinned member always stays resident: pinned
+                                                         beats the set, so there is no --except pinned)
     ferry_tag.py re-thunk NAME [--budget Nk]            in place, or mapped in after the ack, newest first
     ferry_tag.py status <op_id> | receipts [N] | quota | ls [--set NAME] | sets | health
       selector   := --ord A[-B] | --last N | --grep TEXT | --line N | --set NAME | --from-find R-ID
@@ -167,10 +169,9 @@ def parse_set_op(verb, args):
     while args:
         a = args.pop(0)
         if a == "--except" and verb == "ka-thunk":
-            if not args or args[0] != "pinned":
-                die(EXIT_MALFORMED, "--except takes `pinned`")
-            op["except"] = args.pop(0)
-        elif a == "--budget" and verb == "re-thunk":
+            die(EXIT_MALFORMED, "ka-thunk has no --except: a pinned member always stays resident "
+                                "(pinned beats the set) and the receipt counts it (pinned_left_resident)")
+        if a == "--budget" and verb == "re-thunk":
             if not args or not BUDGET_RE.match(args[0]):
                 die(EXIT_MALFORMED, "--budget takes N, Nk or Nm (est tokens)")
             op["budget"] = args.pop(0)

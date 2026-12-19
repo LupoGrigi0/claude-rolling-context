@@ -2766,8 +2766,7 @@ class Tags:
         if verb == "ka-thunk":
             if st.get("state") == "open":
                 self._autotag(d)                          # ka-thunk closes the auto-tagging itself
-            return self._ka_thunk(d, r, name, st, payload, guard=True,
-                                  except_pinned=(op.get("except") == "pinned"))
+            return self._ka_thunk(d, r, name, st, payload, guard=True)
         return self._re_thunk(d, r, name, st, op, payload)
 
     def _release_synopsis(self, st):
@@ -2810,7 +2809,7 @@ class Tags:
         self.state["set_op_ts"] = ts
         return False
 
-    def _thunk_est(self, st, except_pinned=True):
+    def _thunk_est(self, st):
         """est(set): the members a ka-thunk withholds (pinned members are pinned_est's)."""
         pinned = self._pinned_keys()
         return sum(int(g.get("chars") or 0) // 4 for g in (st.get("groups") or {}).values()
@@ -2851,7 +2850,7 @@ class Tags:
             k += e - s
         return f"{fname}#L{first}" + (f"-L{last}" if last > first else "")
 
-    def _ka_thunk(self, d, r, name, st, payload, guard=True, except_pinned=False):
+    def _ka_thunk(self, d, r, name, st, payload, guard=True):
         """Capacity guard FIRST (§6.5, T36), then archive every member not yet archived,
         then hide them all (the overlay withholds them from THIS request on: the
         pointers are durable before the sidecar names them and before the wire drops
