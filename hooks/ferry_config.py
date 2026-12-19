@@ -355,6 +355,12 @@ def _rule_error(i, r):
         if tp is not None and (not isinstance(tp, list) or not tp
                                or not all(isinstance(t, str) and t for t in tp)):
             return (f + ".match.text_prefix", f"must be a non-empty list of strings, not {tp!r}")
+        if tr is not None and policy == "minimal":
+            # Review S5: a minimal rule matches only a KNOWN fixed body (text_prefix over a declared
+            # kind's exact prompt or the rule's own `prompt`). A regex can always admit the fixed
+            # body + "\n" + a human's line; minimal never takes the risk.
+            return (f + ".match.text_regex", "a minimal rule matches only a known fixed body: use text_prefix "
+                                             "(over a kind's exact prompt or the rule's own prompt), not text_regex")
         if tr is not None:
             e = _regex_error(f + ".match.text_regex", tr)
             if e:

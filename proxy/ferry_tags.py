@@ -881,7 +881,10 @@ def build_minimal_rules(block_rules, rules):
             if isinstance(t, dict) and t.get("tool") in ("Bash", "PowerShell", "Shell") \
                     and not isinstance(t.get("command_regex"), str) and not t.get("command_exact"):
                 raise ValueError(f"minimal rule {name!r}: {t.get('tool')} needs command_exact or a command_regex")
-        regex = re.compile(m["text_regex"]) if isinstance(m.get("text_regex"), str) else None
+        if m.get("text_regex") is not None:
+            # Review S5 (ferry_config refuses it first): a minimal rule matches only a KNOWN fixed body.
+            raise ValueError(f"minimal rule {name!r}: text_regex is not allowed (use text_prefix)")
+        regex = None
         exact = []
         if regex is None:
             prefixes = [p for p in (m.get("text_prefix") or []) if isinstance(p, str) and p]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ferry tags STAGE 4 `minimal`, the adversarial review's event and loop findings (2026-12-19).
+r"""Ferry tags STAGE 4 `minimal`, the adversarial review's event and loop findings (2026-12-19).
 
 GOVERNING RULE: a human's words must NEVER reach a minimal body. When in doubt, FULL context.
 Each section below is one finding, tested on a REAL proxy against the recording stub; each has a
@@ -23,6 +23,10 @@ synthetic; Claude Code's injected blocks are their literal tag names, as data.
       backtick, < > or ; & | inserted), so `[^;&|]*` no longer loads (the proxy runs tags
       config-error); at run time a command with any of those that is not an exact form breaks
       out. Probes: P1 a newline-joined `hacs read`, P2 $(hacs read), P3 backtick + redirect.
+  S5  minimal is restricted to text_prefix (over a known fixed body): ferry_config refuses a minimal
+      rule's text_regex, so `(?s)\[keepalive check\].*` no longer answers the prompt + "\n" + a
+      human's line on minimal context (the proxy runs tags config-error). Chosen over probing the
+      regex with fixed body + "\n" + text: a regex rule has no fixed body to probe with.
 
 Ports: the stub on 0, proxies on free ports. Private temp root, removed unless a check failed.
 Prints "N passed, M failed". Hark, 2026-12-19.
@@ -324,12 +328,50 @@ def m3():
         mh.stop()
 
 
+# =============================================================================================
+# S5: minimal is text_prefix only
+# =============================================================================================
+HB_RX = dict(T.HB, match={"role": "user", "text_regex": r"(?s)\[keepalive check\].*", "only_content": True})
+
+
+def s5():
+    print("S5: a minimal rule's text_regex is refused (text_prefix over a known fixed body only)")
+    sys.path.insert(0, str(REPO / "hooks"))
+    import ferry_config as fc
+    e = fc.tags_error(json.dumps({"enabled": True, "rules": [T.KEEP, HB_RX]}), 800000, 600000)
+    check("S5: ferry_config refuses a minimal rule's text_regex, naming match.text_regex",
+          e is not None and e[0].endswith("match.text_regex"), e)
+    e = fc.tags_error(json.dumps({"enabled": True, "rules": [T.KEEP, T.HB]}), 800000, 600000)
+    check("S5: the text_prefix heartbeat rule is accepted", e is None, e)
+    m = Mind(root, "s5", T.block(KS, rules=[T.KEEP, HB_RX]), rec, PROCS)
+    h = tp.health(m.px.port).get("tags") or {}
+    check("S5: a proxy given the regex rule runs tags config-error", h.get("state") == "config-error", h)
+    T.setup(m)
+    m.hist += [u(KA + "\n" + HUMAN)]
+    g = T.send(m)
+    check("S5: the prompt + a human's line goes out FULL (the human's words on the full body)",
+          not T.is_minimal(g, m) and T.on_body(g, NEEDLE), g and g["n"])
+    m.stop()
+    htree, hsha = T.before(root, "before-s5", "a minimal rule matches only a known fixed body", "hooks/ferry_config.py")
+    check("S5 control setup: the tree before the fix, from history", htree is not None, hsha)
+    if htree is not None:
+        mh = Mind(root, "s5-history", T.block(KS, rules=[T.KEEP, HB_RX]), rec, PROCS, tree=htree)
+        T.setup(mh)
+        mh.hist += [u(KA + "\n" + HUMAN)]
+        g = T.send(mh)
+        check(f"CONTROL (must fail the claim): on {hsha[:10]} the regex rule loads and the prompt + the human's "
+              f"line ships MINIMAL with the human's words on it", T.is_minimal(g, mh) and T.on_body(g, NEEDLE),
+              g and g["n"])
+        mh.stop()
+
+
 try:
     try:
         b1()
         m1()
         m2()
         m3()
+        s5()
     except tp.CouldNotLook as e:
         print(f"COULD-NOT-LOOK: {e}")
         teardown()
