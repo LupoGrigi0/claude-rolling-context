@@ -467,6 +467,28 @@ class RollingCompressor:
             f"keep growing. This is a real gap, not a quiet no-op.")
         return floor
 
+    def _private_cut(self, messages: list, cut: int, floor: int, every: bool, idx: set) -> int:
+        """`cut` unless the ack would carry a tool_use out of a PRIVATE turn (messages[cut-1]
+        in `idx`, or `every`: privacy unknown, fail closed). Then the nearest cut below it
+        that is intact (legal) or repairable from a non-private turn; `floor` (curate
+        nothing this cycle, said in the log) when there is none."""
+        def carries_private(c):
+            return bool(self._orphaned_tool_uses(messages, c)) and (every or (c - 1) in idx)
+
+        if not carries_private(cut):
+            return cut
+        for c in range(cut - 1, floor, -1):
+            m = messages[c]
+            intact = (m.get("role") == "user" and not self._has_tool_result(m)
+                      and not self._has_tool_use(messages[c - 1]))
+            if intact or (self._orphaned_tool_uses(messages, c) and not carries_private(c)):
+                log.info(f"[CUTDIAG] private: the cut at {cut} would carry a private turn's tool_use "
+                         f"into the ack; moved back to {c} (keeps MORE)")
+                return c
+        log.warning(f"[FERRY] private: every cut at or below {cut} would carry a private turn's "
+                    f"tool_use into the stored prefix; nothing curated this cycle")
+        return floor
+
     def _orphaned_tool_uses(self, messages: list, cut: int):
         """tool_use blocks the FIRST KEPT message still needs, verbatim.
 
@@ -771,7 +793,7 @@ class RollingCompressor:
 
     def compress(self, messages: list, auth_headers: dict, real_token_count: int = None,
                  observed_floor: int = None,
-                 payload: dict = None, pinned: dict = None) -> list:
+                 payload: dict = None, pinned: dict = None, private: dict = None) -> list:
         """Compress messages using rolling summarization (synchronous).
 
         Returns the compressed message list, or None when there is nothing
@@ -946,6 +968,15 @@ class RollingCompressor:
                      f"({'backward: keeps MORE' if keep_from_idx < _pre_safe else 'forward: keeps LESS'}); "
                      f"start_idx={start_idx} (prefix messages are unevictable)")
 
+        # PRIVATE (ferry-tags §6.6, stage 2b). A repaired boundary carries tool_use blocks
+        # VERBATIM from the last evicted assistant turn into the ack, i.e. into the stored
+        # prefix. If that turn is private (or privacy is unknown: "all", fail closed) its
+        # text would live in the prefix, so the cut walks back to one that carries nothing
+        # private (keeps MORE). None -> exactly the old cut.
+        if private and CURATION_MODE == "ferry" and (private.get("all") or private.get("idx")):
+            keep_from_idx = self._private_cut(messages, keep_from_idx, start_idx,
+                                              bool(private.get("all")), set(private.get("idx") or ()))
+
         if keep_from_idx <= start_idx:
             log.info("Not enough old messages to compress, passing through")
             return None
@@ -961,6 +992,7 @@ class RollingCompressor:
                 self._curation_producer = FerryCurationProducer()
             existing_payload = (self._extract_summary(messages)
                                 if has_existing_summary else "")
+            _pkw = {"private": private} if private else {}
             new_summary = self._curation_producer.produce(
                 messages, start_idx, keep_from_idx, existing_payload,
                 # The REAL upstream token count that tripped the trigger —
@@ -968,7 +1000,7 @@ class RollingCompressor:
                 # without it a curation row has no x on the token curve, so
                 # the cliff floats free of the climb that caused it. None
                 # when upstream never told us: blank, never a guess.
-                real_tokens=real_token_count or None)
+                real_tokens=real_token_count or None, **_pkw)
             if not new_summary:
                 log.info("Nothing to curate")
                 return None
