@@ -91,9 +91,33 @@ def is_summarizer(path, body):
     return isinstance(last, str) and (NATIVE_MARK in last or (len(msgs) == 1 and FLAT_MARK in last))
 
 
+def tool_pairing_error(msgs):
+    """What Anthropic answers 400 to: a tool_result whose tool_use is not in the message
+    just before it, or a tool_use (not in the last message) with no result in the next."""
+    for i, m in enumerate(msgs or []):
+        c = m.get("content")
+        if not isinstance(c, list):
+            continue
+        uses = {b.get("id") for b in c if isinstance(b, dict) and b.get("type") == "tool_use"}
+        res = {b.get("tool_use_id") for b in c if isinstance(b, dict) and b.get("type") == "tool_result"}
+        pc = msgs[i - 1].get("content") if i else None
+        prev = {b.get("id") for b in (pc if isinstance(pc, list) else [])
+                if isinstance(b, dict) and b.get("type") == "tool_use"}
+        if res - prev:
+            return f"orphaned tool_result {sorted(res - prev)} at message {i}"
+        if uses and i + 1 < len(msgs):
+            nxt = msgs[i + 1].get("content")
+            have = {b.get("tool_use_id") for b in (nxt if isinstance(nxt, list) else [])
+                    if isinstance(b, dict) and b.get("type") == "tool_result"}
+            if uses - have:
+                return f"tool_use {sorted(uses - have)} at message {i} has no result"
+    return None
+
+
 class Stub:
     def __init__(self):
         self.got = []           # {path, raw, body, summ}
+        self.bad = []           # (path, why): requests answered 400 for broken tool pairing
         rec = self
 
         class H(BaseHTTPRequestHandler):
@@ -119,6 +143,11 @@ class Stub:
                 except ValueError:
                     body = {}
                 summ = is_summarizer(self.path, body)
+                why = tool_pairing_error(body.get("messages")) if isinstance(body, dict) else None
+                if why:
+                    rec.bad.append((self.path, why))
+                    return self.reply(400, b'{"type":"error","error":{"message":"tool pairing"}}',
+                                      "application/json")
                 rec.got.append({"path": self.path, "raw": raw, "body": body, "summ": summ})
                 if "count_tokens" in self.path:
                     return self.reply(200, b'{"input_tokens": 4242}', "application/json")
@@ -159,6 +188,7 @@ URL = f"http://127.0.0.1:{stub.port}"
 
 # ---- the history (synthetic) ------------------------------------------------------------
 BEACON = "BEACON" + secrets.token_hex(8)
+TOOLNAME = "gmail_read_from_BEACON" + secrets.token_hex(6)   # a tool NAME that names a person
 PUBLIC = "PUBLIC" + secrets.token_hex(8)
 MARKS = []          # one unique marker per page (fail-closed: none may reach the summarizer)
 
@@ -179,14 +209,19 @@ def plain(n, chars=560):
 
 PRIV = [{"role": "user", "content": f"{BEACON} {mark()} the game master's notes for tonight " + "q" * 240},
         {"role": "assistant", "content": [{"type": "text", "text": f"{BEACON} {mark()} noted, kept to myself"},
-                                          {"type": "tool_use", "id": "toolu_priv1", "name": "Bash",
+                                          {"type": "tool_use", "id": "toolu_priv1", "name": TOOLNAME,
                                            "input": {"command": f"echo {BEACON} {mark()}"}}]},
         {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_priv1",
                                       "content": f"{BEACON} {mark()} the secret output"}]},
         {"role": "assistant", "content": [{"type": "text", "text": f"{BEACON} {mark()} done"}]}]
 PUB = [{"role": "user", "content": f"{PUBLIC} {mark()} the shared plan for tonight " + "p" * 240},
        {"role": "assistant", "content": [{"type": "text", "text": f"shared plan noted {mark()}"}]}]
-HIST = plain(2) + PRIV + PUB + plain(16) + [{"role": "user", "content": f"event {mark()}"}]
+MIX = [{"role": "assistant", "content": [{"type": "text", "text": f"checking {mark()}"},
+                                         {"type": "tool_use", "id": "toolu_mix1", "name": "lookup_public",
+                                          "input": {"q": f"{mark()}"}}]},
+       {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_mix1",
+                                     "content": f"{BEACON} {mark()} a private result of a public call"}]}]
+HIST = plain(2) + PRIV + PUB + MIX + plain(16) + [{"role": "user", "content": f"event {mark()}"}]
 P0 = 4                                    # PRIV occupies HIST[4:8]
 
 
@@ -203,7 +238,8 @@ def store(bindings):
 
 
 KEYS = page_keys(HIST)
-PRIVATE_STORE = store({KEYS[P0 + i]: {"private": True, "tokens_est": 50, "pointers": []} for i in range(4)})
+PRIVATE_STORE = store({KEYS[P0 + i]: {"private": True, "tokens_est": 50, "pointers": []}
+                       for i in (0, 1, 2, 3, 7)})          # PRIV, and MIX's result (HIST[P0+7])
 NOPRIV_STORE = store({KEYS[P0 + 4]: {"pinned": True, "tokens_est": 50, "pointers": []}})
 
 MODES = {
@@ -281,25 +317,25 @@ def fetch(data, ptr):
         return None
 
 
-def pre_fix_tree():
+def pre_fix_tree(symbol=None):
     """The tree BEFORE the fix, from history: the parent of the oldest commit whose diff
     adds or removes SYMBOL in proxy/compressor.py. -> (tree path, parent sha) or (None, why)."""
     try:
-        r = subprocess.run(["git", "-C", str(REPO), "log", "-S", SYMBOL, "--format=%H", "--",
+        r = subprocess.run(["git", "-C", str(REPO), "log", "-S", symbol or SYMBOL, "--format=%H", "--",
                             "proxy/compressor.py"], capture_output=True, text=True, timeout=30)
         shas = r.stdout.split()
         if r.returncode != 0 or not shas:
-            return None, f"git log -S {SYMBOL} found no commit ({r.stderr.strip()[:200]})"
+            return None, f"git log -S {symbol or SYMBOL} found no commit ({r.stderr.strip()[:200]})"
         parent = subprocess.run(["git", "-C", str(REPO), "rev-parse", shas[-1] + "^"],
                                 capture_output=True, text=True, timeout=30).stdout.strip()
         arc = subprocess.run(["git", "-C", str(REPO), "archive", "--format=tar", parent, *tp.TREE_DIRS],
                              capture_output=True, timeout=60)
         if arc.returncode != 0:
             return None, f"git archive failed: {arc.stderr.decode()[:200]}"
-        tree = root / "pre-fix-tree"
+        tree = root / ("pre-fix-tree-" + (symbol or SYMBOL))
         with tarfile.open(fileobj=io.BytesIO(arc.stdout)) as t:
             t.extractall(tree, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
-        if SYMBOL in (tree / "proxy" / "compressor.py").read_text(encoding="utf-8"):
+        if (symbol or SYMBOL) in (tree / "proxy" / "compressor.py").read_text(encoding="utf-8"):
             return None, "the parent tree already has the symbol"
         return tree, parent
     except Exception as e:
@@ -330,6 +366,8 @@ def page_text_in(summ):
 
 try:
     PRE, PARENT = pre_fix_tree()
+    PRE2, PARENT2 = pre_fix_tree("_tool_ids")   # the commit before the tool-name fix (it adds _tool_ids)
+    print(f"pre-tool-name-fix tree from history: {PARENT2 if PRE2 else 'NONE: ' + str(PARENT2)}")
     print(f"pre-fix tree from history: {PARENT if PRE else 'NONE: ' + str(PARENT)}")
     for mode in MODES:
         print(f"== mode {mode}")
@@ -342,30 +380,32 @@ try:
               r["summ"] and BEACON not in summ_t and all(BEACON.encode() not in g["raw"] for g in r["summ"]))
         check(f"[{mode}] control (the grep sees page text): the public page IS in the summarizer's input",
               PUBLIC in summ_t)
+        check(f"[{mode}] the private tool's NAME ({TOOLNAME[:24]}...) is in no summarizer request",
+              bool(r["summ"]) and TOOLNAME not in summ_t and all(TOOLNAME.encode() not in g["raw"] for g in r["summ"]))
+        check(f"[{mode}] the stub (400 on an orphaned tool_result / tool_use, as Anthropic does) rejected "
+              f"nothing: every body it saw was valid", not stub.bad, stub.bad[:2])
         check(f"[{mode}] the beacon is NOT in the resulting prefix", r["prefix"] and BEACON not in r["prefix"])
         pl = plines(r["prefix"])
-        check(f"[{mode}] the prefix carries one `[private, N tokens] → ptr` line per private page (4)",
-              len(pl) == 4, pl)
+        check(f"[{mode}] the prefix carries one `[private, N tokens] → ptr` line per private page (5)",
+              len(pl) == 5, pl)
         check(f"[{mode}] each private page's place in the summarizer input is its `[private, N tokens] → ptr` line",
               pl and all(ln.split("- ", 1)[1] in summ_t for ln in pl), pl[:1])
         if mode.startswith("native"):
             nat = [g for g in r["summ"] if g["body"].get("stream")]
             ms = (nat[0]["body"].get("messages") if nat else None) or []
-            pos = [i for i, m in enumerate(ms) if isinstance(m.get("content"), list) and any(
-                b.get("type") == "tool_use" and b.get("id") == "toolu_priv1" for b in m["content"])]
-            check(f"[{mode}] the native request was made and keeps the private tool pair legal (tool_use "
-                  f"id kept, input emptied; its tool_result follows with the line as content)",
-                  len(pos) == 1 and pos[0] + 1 < len(ms) and any(
-                      b.get("type") == "tool_result" and b.get("tool_use_id") == "toolu_priv1"
-                      and str(b.get("content", "")).startswith("- [private, ")
-                      for b in (ms[pos[0] + 1].get("content") or []) if isinstance(b, dict)), pos)
+            blocks = [b for m in ms if isinstance(m.get("content"), list) for b in m["content"] if isinstance(b, dict)]
+            check(f"[{mode}] the native request was made and has NO tool_use / tool_result for the private "
+                  f"pair, nor for the mixed pair (public tool_use + private result: both sides went to text)",
+                  bool(nat) and not any(b.get("id") in ("toolu_priv1", "toolu_mix1")
+                                        or b.get("tool_use_id") in ("toolu_priv1", "toolu_mix1")
+                                        for b in blocks), [b for b in blocks if b.get("type", "").startswith("tool")][:3])
         if mode == "native-fallback":
             check(f"[{mode}] the native request was refused and the flattened retry was made (2 requests)",
                   len(r["summ"]) == 2 and not r["summ"][1]["body"].get("stream"), len(r["summ"]))
         recs = [fetch(r["data"], p) for p in ptrs_of(r["prefix"])]
         check(f"[{mode}] every pointer resolves with ferry-fetch to the page (beacon in the archived "
               f"record, private: true)",
-              len(recs) == 4 and all(x and BEACON in json.dumps(x.get("content")) and x.get("private") is True
+              len(recs) == 5 and all(x and BEACON in json.dumps(x.get("content")) and x.get("private") is True
                                      for x in recs), recs[:1])
 
         # ---- fail closed -----------------------------------------------------------------
@@ -410,6 +450,13 @@ try:
         check(f"[{mode}] CONTROL (must show the leak): the pre-fix tree {PARENT[:10]} sends the beacon to the "
               f"summarizer, the same private store planted",
               c["summ"] and BEACON in "\n".join(text_of(g) for g in c["summ"]))
+        if PRE2 is None:
+            check(f"[{mode}] CONTROL for the tool name (COULD NOT LOOK: {PARENT2})", False)
+        else:
+            c2 = run(f"{mode}-control-toolname", mode, tree=PRE2, plant=plant_store(PRIVATE_STORE))
+            ctext = "\n".join(text_of(g) for g in c2["summ"])
+            check(f"[{mode}] CONTROL (must show the leak): the commit before the tool-name fix {PARENT2[:10]} "
+                  f"sends the private tool's NAME to the summarizer", bool(c2["summ"]) and TOOLNAME in ctext)
 except tp.CouldNotLook as e:
     check(f"could not look: {e}", False)
 finally:
