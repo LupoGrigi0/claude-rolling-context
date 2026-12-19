@@ -31,6 +31,18 @@ Card rows, in the order the stage brief lists them (30-STAGE-1-BRIEF.md):
          same block at the proxy: /health 200, config-error, alarm, body == raw
          control: a planted ferry_config with no validation installs the bad block
 
+Added 2026-12-19 (the card's UNBUILT clauses for T6, T8, T35; one block, "T6 + T35 + T8"):
+  T6     a front-truncated resend is FULL + history-rewrite, rules act, not locked
+         (control: the head verdict dropped); the tail-truncated resend is a plain FULL
+         with NO row: printed as a FINDING against the card's wording
+  T35    Zara's 730-message non-streamed background call interleaved with main, both
+         orders (control: owner = session); a same-session subagent WITH an agent id and
+         main's own tool set (control: agent id left out of the owner); the owner LRU
+         holds 8 and main, owner of the latest FULL request, is never evicted (controls:
+         the bound lifted in-process; an MRU eviction)
+  T8(a)  a 529 marks nothing and the 200 after it marks once (control: the status gate
+         dropped). The wire half (529, a dropped stream) is tests/test_tags_t8.py.
+
 In-process where the claim is the module's (proxy/ferry_tags.py driven directly,
 the hashes from pagekey as server.py computes them); a REAL proxy process where
 the claim is about the wire or the process (what the stub upstream received, the
@@ -382,6 +394,238 @@ try:
     d, w = turn(tc, compact, session=S)
     check("CONTROL (must fail the claim): the relative heuristic reads the n=11 post-compact request as SHORT, "
           "nothing removed, no reset", d.shape == "SHORT" and w is None and not d.reset, (d.shape, w, d.reset))
+
+    # =========================================================================================
+    print("T6 + T35 + T8, added 2026-12-19 (the card's UNBUILT clauses, in-process)")
+    # =========================================================================================
+    def turn_x(t, messages, *, session, agent=None, tools=TOOLS_MAIN, stream=True, status=200):
+        """turn() with the streaming flag free (a background call is not streamed)."""
+        hashes = hash_messages(messages)
+        headers = {"x-claude-code-session-id": session}
+        if agent:
+            headers["x-claude-code-agent-id"] = agent
+        pl = dict(payload(messages, tools), stream=stream)
+        d = t.classify(messages, hashes, "/v1/messages?beta=true", headers, pl)
+        wire = t.resolve(d, messages, lambda w: w) if d.live else None
+        t.mark_seen(d, status)
+        return d, wire
+
+    def rows_of_kind(t):
+        return len(receipts(t, "history-reset")), len(receipts(t, "history-rewrite"))
+
+    # ---- T6: a TRUNCATED resend (front-truncated: messages[0] is a different page) ------------------
+    print("T6 truncated resend: FULL + history-rewrite, rules act on that request, the owner is not locked")
+    t, data, rows, alarms = make("t6-trunc")
+    S = "sess-6t"
+    full = slab(597) + ring_group("r1") + ring_group("r2") + event("go")      # 1,199
+    turn(t, full, session=S)
+    own = main_owner(t, S)
+    trunc = full[40:]                                                         # n = 1,159 >= 0.5 x 1,199
+    d, w = turn(t, trunc, session=S)
+    check("truncated resend (the first 40 pages dropped, n=1,159): FULL, history-rewrite (not reset), one receipt "
+          "and one tag row, the ring still removed on that very request",
+          d.shape == "FULL" and d.rewrite and not d.reset and rows_of_kind(t) == (0, 1)
+          and len(rows.tags("history-rewrite")) == 1 and w is not None and len(w) == len(trunc) - 2,
+          (d.shape, d.rewrite, d.reset, rows_of_kind(t), w and len(w)))
+    d, w = turn(t, trunc[:-1] + [{"role": "assistant", "content": [{"type": "text", "text": "k"}]}] + event("again"),
+                session=S)
+    check("after the truncated resend the owner is NOT locked: the next request is plain FULL, no new row, last_full_n "
+          "re-adopted", d.shape == "FULL" and not d.rewrite and not d.reset and rows_of_kind(t) == (0, 1)
+          and t.state["ledger"][own]["last_full_n"] == len(trunc) + 1, (d.shape, rows_of_kind(t)))
+    # The TAIL-truncated resend (the same messages[0], later turns dropped: a rewind). Design §3.2
+    # detects a rewrite only by a changed messages[0], so this is a plain FULL with NO row. Asserted
+    # as what it is (FULL, rules act, not locked); the card's "truncated resend is history-rewrite"
+    # does not hold for this shape: reported as a finding, not tested as a pass.
+    t2, _, rows2, _ = make("t6-tailtrunc")
+    turn(t2, full, session=S)
+    tail = full[:899] + event("rewound")
+    d, w = turn(t2, tail, session=S)
+    check("tail-truncated resend (same head, n=900): FULL, rules act, not locked (no reset)",
+          d.shape == "FULL" and not d.reset and t2.state["ledger"][main_owner(t2, S)]["last_full_n"] == 900,
+          (d.shape, d.reset))
+    print(f"  FINDING (card T6 wording): the tail-truncated resend wrote history-rewrite rows = "
+          f"{len(rows2.tags('history-rewrite'))} (the card says a truncated resend is FULL WITH history-rewrite; "
+          f"the design detects a rewrite only by a changed messages[0])")
+
+    class NoRewriteTags(ft.Tags):                # PLANTED: the head comparison's verdict dropped
+        def _classify(self, d, messages, hashes, path, headers, payload):
+            d = super()._classify(d, messages, hashes, path, headers, payload)
+            d.rewrite = d.reset = False
+            return d
+
+    tc, _, rc, _ = make("t6-trunc-ctl", NoRewriteTags)
+    turn(tc, full, session=S)
+    d, _ = turn(tc, trunc, session=S)
+    check("CONTROL (must fail the claim): with the head verdict dropped the truncated resend writes NO history-rewrite",
+          not d.rewrite and rows_of_kind(tc) == (0, 0) and not rc.tags("history-rewrite"), rows_of_kind(tc))
+
+    # ---- T35: Zara's 730-message background call, both orders ----------------------------------------
+    print("T35 background call: a same-session 730-message non-streamed side call interleaved with main, both orders")
+    t, data, rows, alarms = make("t35-bg")
+    S = "sess-35bg"
+    main_hist = slab(600)                                                     # 1,200 messages, opus/187t/s
+    bg = ([{"role": "user", "content": "background task: summarise the session so far"}]
+          + slab(364, "bg") + event("bg go"))                                 # 730 messages, its own head
+    seq = []
+    m_n = 0
+
+    def main_turn(k):
+        h = main_hist + [m for j in range(k) for m in (event(f"hb {j}")[0],
+                                                      {"role": "assistant", "content": [{"type": "text", "text": f"ok {j}"}]})]
+        return turn_x(t, h + event(f"hb {k}"), session=S)
+
+    d, _ = main_turn(0)
+    own = main_owner(t, S)
+    head0 = t.state["ledger"][own]["head"]
+    bg_own = t.owner_key(S, None, t.f3_key("claude-opus-5-5", 0, False))
+    main_untouched = True
+    for k, order in enumerate(("bg-first", "main-first", "bg-first")):
+        before = counts(t, own)
+        if order == "bg-first":
+            turn_x(t, bg, session=S, tools=[], stream=False)
+            main_untouched &= counts(t, own) == before
+            main_turn(k + 1)
+        else:
+            main_turn(k + 1)
+            before = counts(t, own)
+            turn_x(t, bg, session=S, tools=[], stream=False)
+            main_untouched &= counts(t, own) == before
+    led = t.state["ledger"]
+    check("730-message background call x3, both orders: zero history-reset / history-rewrite receipts",
+          len(bg) == 730 and rows_of_kind(t) == (0, 0), (len(bg), rows_of_kind(t)))
+    check("main's head is constant and its last_full_n is main's own latest request (1,207), not the background call's",
+          led[own]["head"] == head0 and led[own]["last_full_n"] == 1207, (led[own]["last_full_n"],))
+    check("the background call is its OWN owner (session|-|opus/0t/n) with its own head; 2 owners in the sidecar",
+          bg_own in led and led[bg_own]["head"] == hash_messages(bg)[0] and len(led) == 2, list(led))
+    check("main's ledger is untouched by every background call, and none of the background pages is in it",
+          main_untouched and not (set(hash_messages(bg)) - set(hash_messages(main_hist))) & set(led[own]["counts"]),
+          main_untouched)
+
+    class SessionOnlyTags2(ft.Tags):
+        @staticmethod
+        def owner_key(session, agent, f3):
+            return session or "-"
+
+    tc, _, _, _ = make("t35-bg-ctl", SessionOnlyTags2)
+    turn_x(tc, main_hist + event("hb 0"), session=S)
+    turn_x(tc, bg, session=S, tools=[], stream=False)
+    turn_x(tc, main_hist + event("hb 0"), session=S)
+    check("CONTROL (must fail the claim): owner = session alone: the background call and main rewrite each other's head",
+          sum(rows_of_kind(tc)) >= 2, rows_of_kind(tc))
+
+    # ---- T35: a same-session subagent WITH an agent id, identical tool set -----------------------------
+    print("T35 agent id: a same-session subagent with x-claude-code-agent-id and main's own tool set is its own owner")
+    t, data, rows, alarms = make("t35-agent")
+    S = "sess-35a"
+    turn_x(t, main_hist + event("hb 0"), session=S)
+    own = main_owner(t, S)
+    head0 = t.state["ledger"][own]["head"]
+    sub = slab(4, "sub") + event("sub q")                                     # 9 messages, FULL
+    before = counts(t, own)
+    turn_x(t, sub, session=S, agent="agent-sub-1")
+    turn_x(t, main_hist + event("hb 0") + [{"role": "assistant", "content": [{"type": "text", "text": "k"}]}]
+           + event("hb 1"), session=S)
+    turn_x(t, sub + [{"role": "assistant", "content": [{"type": "text", "text": "k"}]}] + event("sub q2"),
+           session=S, agent="agent-sub-1")
+    led = t.state["ledger"]
+    sub_own = t.owner_key(S, "agent-sub-1", t.f3_key("claude-opus-5-5", len(TOOLS_MAIN), True))
+    check("same session, same model, same 187 tools, streaming, agent id set: two owners, zero reset/rewrite, "
+          "main's head constant, the subagent's pages not in main's ledger",
+          sub_own in led and own in led and len(led) == 2 and rows_of_kind(t) == (0, 0) and led[own]["head"] == head0
+          and not set(hash_messages(sub)) & set(led[own]["counts"]),
+          (list(led), rows_of_kind(t)))
+
+    class NoAgentTags(ft.Tags):                  # PLANTED: the agent id left out of the owner
+        @staticmethod
+        def owner_key(session, agent, f3):
+            return ft.Tags.owner_key(session, None, f3)
+
+    tc, _, _, _ = make("t35-agent-ctl", NoAgentTags)
+    turn_x(tc, main_hist + event("hb 0"), session=S)
+    turn_x(tc, sub, session=S, agent="agent-sub-1")
+    check("CONTROL (must fail the claim): with the agent id left out the subagent resets main's head",
+          receipts(tc, "history-reset"), rows_of_kind(tc))
+
+    # ---- T35: the owner LRU holds 8; main, owner of the latest FULL request, is never evicted ------------
+    print("T35 owner LRU: 8 owners kept; main, the owner of the most recent FULL request, survives every eviction")
+
+    def lru_run(cls, name, n_new=12):
+        tl, _, _, _ = make(name, cls)
+        Sm = "sess-lru-main"
+        small = slab(3, "m") + event("m")
+        turn_x(tl, small, session=Sm)
+        mo = main_owner(tl, Sm)
+        sizes, main_present, first_gone = [], True, None
+        for i in range(n_new):
+            turn_x(tl, slab(3, f"o{i}") + event(f"o{i}"), session=f"sess-lru-{i}")     # a new owner arrives
+            led_ = tl.state["ledger"]
+            sizes.append(len(led_))
+            main_present &= mo in led_
+            if first_gone is None and tl.owner_key("sess-lru-0", None, tl.f3_key("claude-opus-5-5", len(TOOLS_MAIN), True)) not in led_:
+                first_gone = i
+            turn_x(tl, small[:-1] + [{"role": "assistant", "content": [{"type": "text", "text": f"k{i}"}]}]
+                   + event(f"m{i}"), session=Sm)                                     # main: the most recent FULL again
+            main_present &= mo in tl.state["ledger"]
+        return sizes, main_present, first_gone
+
+    sizes, main_present, first_gone = lru_run(ft.Tags, "t35-lru")
+    check("12 new owners, main FULL between each: the ledger never holds more than 8 owners (OWNERS_MAX)",
+          ft.OWNERS_MAX == 8 and max(sizes) == 8, sizes)
+    check("main is present after every eviction; the evicted one is the least recently used (the first new owner "
+          "goes when the 9th owner arrives)", main_present and first_gone == 7, (main_present, first_gone))
+    saved_max = ft.OWNERS_MAX
+    ft.OWNERS_MAX = 100                          # PLANTED in-process: the bound lifted (the module file untouched)
+    try:
+        sizes_c, _, _ = lru_run(ft.Tags, "t35-lru-ctl-bound")
+    finally:
+        ft.OWNERS_MAX = saved_max
+    check("CONTROL (must fail the claim): with the bound lifted the ledger grows past 8 (13 owners)",
+          max(sizes_c) == 13, sizes_c)
+
+    class MRUEvictTags(ft.Tags):                 # PLANTED: evict the most recently used other owner
+        def _owner_rec(self, owner, create):
+            led_ = self.state["ledger"]
+            if owner in led_ or not create:
+                return super()._owner_rec(owner, create)
+            rec = {"head": None, "last_full_n": 0, "next_ord": 1, "counts": {}}
+            led_[owner] = rec
+            while len(led_) > ft.OWNERS_MAX:
+                del led_[[k for k in led_ if k != owner][-1]]
+            return rec
+
+    _, main_c, _ = lru_run(MRUEvictTags, "t35-lru-ctl-mru")
+    check("CONTROL (must fail the claim): an eviction that takes the most recently used owner evicts main",
+          not main_c, main_c)
+    # Observation, stated: eviction is plain LRU, so a burst of 8 NEW owners with no main request in
+    # between does evict main (it is then no longer the owner of the most recent FULL request). The
+    # design calls that loss conservative (everything reads new on main's next FULL request).
+
+    # ---- T8(a), in-process half: seen only on a 200 ----------------------------------------------------
+    print("T8(a) in-process: a non-200 marks nothing; the 200 after it marks exactly once")
+    t, data, rows, alarms = make("t8-status")
+    S = "sess-8s"
+    h8 = slab(3) + ring_group("n1") + ring_group("n2") + event("go")
+    own = main_owner(t, S)
+    d, _ = turn_x(t, h8, session=S, status=529)
+    k8 = t.state["kinds"].get("doorbell-ring", {})
+    check("status 529: nothing marked SEEN: no ledger for the owner, the ring kind's count 0 and fired[] empty "
+          "(the overlay's discard record is resolve's, written before the forward; mark_seen wrote nothing)",
+          not counts(t, own) and k8.get("count", 0) == 0 and not k8.get("fired") and own not in t.state["ledger"],
+          (counts(t, own), k8))
+    d, _ = turn_x(t, h8, session=S, status=200)
+    c8 = counts(t, own)
+    check("then 200: every page's hash exactly at its occurrence count (one seen mark, not two), ring count 2",
+          c8 and all(v == hash_messages(h8).count(k) for k, v in c8.items())
+          and t.state["kinds"].get("doorbell-ring", {}).get("count") == 2, (c8, t.state["kinds"]))
+
+    class MarkAnyStatusTags(ft.Tags):             # PLANTED: the status gate dropped
+        def mark_seen(self, d, status):
+            return super().mark_seen(d, 200)
+
+    tc, dc, _, _ = make("t8-status-ctl", MarkAnyStatusTags)
+    turn_x(tc, h8, session=S, status=529)
+    check("CONTROL (must fail the claim): with the status gate dropped the 529 marks the event seen",
+          bool(counts(tc, main_owner(tc, S))), counts(tc, main_owner(tc, S)))
 
     # =========================================================================================
     print("T7(a): a count_tokens probe marks nothing and removes nothing; the next turn still fires")
