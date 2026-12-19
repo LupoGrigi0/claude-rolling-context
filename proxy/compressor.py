@@ -806,19 +806,48 @@ class RollingCompressor:
         # landed the pin's size above plan (80k/60k, pin 19,165 -> 79,376 on a
         # 75,000 ceiling). None / empty -> exactly the old arithmetic.
         self.planned_pinned = 0
+        self.released_map_in = []
         _pin_idx = set((pinned or {}).get("idx") or ())
         _pin_extra = int((pinned or {}).get("extra_chars") or 0)
+        # THE OVERLAY (ferry-tags §3.9 item 1, stage 3). `hidden_idx`: pages of
+        # `messages` the wire does NOT carry (a ka-thunked / yeeted set's withheld
+        # members, removed discard instances): they cost nothing on the wire, so
+        # neither the ruler nor the keep walk counts them. `mapped_in`: re-thunked
+        # members re-inserted after the ack, [(label, chars)] oldest first; their
+        # chars are inside extra_chars (unevictable like the pins) and they are the
+        # FIRST thing released when the plan cannot reach target with them counted
+        # (lossless: they are archived). Absent -> exactly the 2a arithmetic.
+        _hid_idx = set((pinned or {}).get("hidden_idx") or ())
+        _map_in = [(lbl, int(c)) for (lbl, c) in ((pinned or {}).get("mapped_in") or [])]
         if real_token_count and real_token_count > 0:
             msg_chars = self._count_chars(messages)
             _pin_chars = _pin_extra + self._count_chars(
                 [messages[i] for i in sorted(_pin_idx) if 0 <= i < len(messages)])
+            _hid_chars = self._count_chars(
+                [messages[i] for i in sorted(_hid_idx) if 0 <= i < len(messages)]) if _hid_idx else 0
             # The wire carries the re-inserted pins: they are in the usage total,
-            # so they belong in the character ruler too (§3.9 msg_chars_wire).
-            msg_chars_wire = msg_chars + _pin_extra
+            # so they belong in the character ruler too (§3.9 msg_chars_wire);
+            # hidden pages are not on the wire, so they leave it.
+            msg_chars_wire = msg_chars - _hid_chars + _pin_extra
             msg_tokens, unevictable, _split_src = measured_split(
                 real_token_count, msg_chars_wire, payload, observed_floor)
             pinned_tokens = (int(msg_tokens * _pin_chars / msg_chars_wire)
                              if _pin_chars and msg_chars_wire else 0)
+            # Mapped-in members are released (oldest first) while the plan, with
+            # them counted, cannot keep even MIN_KEEP_RATIO of the rest under target.
+            if _map_in:
+                _ratio = msg_tokens / msg_chars_wire if msg_chars_wire else 0
+                while _map_in and (unevictable + pinned_tokens
+                                   + int(max(1, msg_tokens - pinned_tokens) * MIN_KEEP_RATIO)
+                                   > self.target_tokens):
+                    lbl, c = _map_in.pop(0)
+                    t = int(c * _ratio)
+                    pinned_tokens = max(0, pinned_tokens - t)
+                    msg_tokens = max(1, msg_tokens - t)
+                    self.released_map_in.append(lbl)
+                if self.released_map_in:
+                    log.info(f"[PLAN] released {len(self.released_map_in)} mapped-in group(s) "
+                             f"back to pointers before evicting any raw page (lossless)")
             self.planned_pinned = pinned_tokens
             if pinned_tokens:
                 log.info(f"[PLAN] pinned ~{pinned_tokens:,} tokens ({_pin_chars:,} chars, "
@@ -905,7 +934,7 @@ class RollingCompressor:
             keep_ratio = 0.5
             log.info(f"Keep ratio: {keep_ratio:.1%} (fallback, no real token count)")
 
-        keep_from_idx = self._find_keep_index(messages, keep_ratio, skip=_pin_idx)
+        keep_from_idx = self._find_keep_index(messages, keep_ratio, skip=(_pin_idx | _hid_idx))
 
         # WHY THE TARGET IS MISSED, INSTRUMENTED RATHER THAN ARGUED (§21.4).
         # Observed 2026-08-26: keep_ratio is a steady ~66% (evict ~34%, ~51k
@@ -961,6 +990,14 @@ class RollingCompressor:
                 self._curation_producer = FerryCurationProducer()
             existing_payload = (self._extract_summary(messages)
                                 if has_existing_summary else "")
+            # Tags (§3.9 item 2): page-key dedupe and the pending set lines, only
+            # when the tags layer handed them over; otherwise the call is unchanged.
+            _pkw = {}
+            if (pinned or {}).get("pointer_of"):
+                _pmap = pinned["pointer_of"]
+                _pkw["pointer_of"] = lambda t: _pmap.get(id(t))
+            if (pinned or {}).get("pending_slugs"):
+                _pkw["pending_slugs"] = list(pinned["pending_slugs"])
             new_summary = self._curation_producer.produce(
                 messages, start_idx, keep_from_idx, existing_payload,
                 # The REAL upstream token count that tripped the trigger —
@@ -968,7 +1005,7 @@ class RollingCompressor:
                 # without it a curation row has no x on the token curve, so
                 # the cliff floats free of the climb that caused it. None
                 # when upstream never told us: blank, never a guess.
-                real_tokens=real_token_count or None)
+                real_tokens=real_token_count or None, **_pkw)
             if not new_summary:
                 log.info("Nothing to curate")
                 return None

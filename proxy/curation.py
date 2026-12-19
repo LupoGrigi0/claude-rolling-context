@@ -27,6 +27,7 @@ import logging
 import os
 import re
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -43,6 +44,16 @@ except ImportError:  # pragma: no cover — defensive
         return None
 
 GIST_CHARS = 80
+
+# ONE lock over every archive append and its `.batches` ledger write (ferry-tags
+# design §3.9, card T18; Crossing §14.4): the curation thread and the tags layer's
+# ka-thunk / yeet / kind-example writes all go through it, so the trailing-batch
+# idempotency comparison in `_archive_turns` never sees another writer's batch land
+# between its read of the ledger and its own append. Re-entrant: a writer that
+# already holds it may call `_archive_turns`. `ARCHIVE_LOCK_HELD` counts holders at
+# the append and at the ledger write (a reviewer's T18 instrument; never > 1).
+ARCHIVE_LOCK = threading.RLock()
+ARCHIVE_LOCK_STATS = {"max_inside": 0, "inside": 0}
 CARRY_HEADER = "=== CARRY (verbatim, append-only — never summarized) ==="
 INDEX_HEADER = "=== ARCHIVED TURNS (verbatim at pointers; fetch to recall in full) ==="
 SLUG_PREFIX = "- ["
@@ -243,6 +254,58 @@ class FerryCurationProducer:
             return None
 
     def _archive_turns(self, turns):
+        """Append evicted turns verbatim (media externalized), under ARCHIVE_LOCK.
+        See `_archive_turns_locked`."""
+        with ARCHIVE_LOCK:
+            ARCHIVE_LOCK_STATS["inside"] += 1
+            ARCHIVE_LOCK_STATS["max_inside"] = max(ARCHIVE_LOCK_STATS["max_inside"],
+                                                   ARCHIVE_LOCK_STATS["inside"])
+            try:
+                return self._archive_turns_locked(turns)
+            finally:
+                ARCHIVE_LOCK_STATS["inside"] -= 1
+
+    def archive_with_dedupe(self, turns, pointer_of):
+        """Page-key dedupe (ferry-tags design §3.9 item 2; card T18, T34b). For each
+        turn `pointer_of(turn)` says what the tags layer already knows about it:
+          * a str  -> the page already holds a pointer (a ka-thunked / yeeted set
+                      member): NOT rewritten; its slug carries that pointer;
+          * a tuple whose first item is "discard" -> a page of a declared discard
+                      kind: NOT archived, NO slug (design §6.2: the archive holds
+                      the kind's bytes once, in its `example`);
+          * None   -> archived as today.
+        Only the records actually written form the batch (and its `.batches`
+        entry). -> (fname, first, last, batch_chars, ptrs, discarded): ptrs[i] is
+        turn i's pointer (None for a discarded page); `discarded` lists the
+        pointer_of values of the discarded turns, in order; first/last are None
+        when nothing was written."""
+        decided = []
+        for t in turns:
+            try:
+                v = pointer_of(t)
+            except Exception:
+                v = None
+            decided.append(v)
+        fresh = [t for t, v in zip(turns, decided) if v is None]
+        if fresh:
+            fname, first, last, batch_chars = self._archive_turns(fresh)
+        else:
+            fname = f"archive_{time.strftime('%Y%m%d', time.gmtime())}.jsonl"
+            first = last = None
+            batch_chars = 0
+        ptrs, discarded, k = [], [], 0
+        for v in decided:
+            if v is None:
+                ptrs.append(f"{fname}#L{first + k}")
+                k += 1
+            elif isinstance(v, str):
+                ptrs.append(v)
+            else:
+                ptrs.append(None)
+                discarded.append(v)
+        return fname, first, last, batch_chars, ptrs, discarded
+
+    def _archive_turns_locked(self, turns):
         """Append evicted turns verbatim (media externalized). Returns
         (filename, first_line, last_line, batch_chars) — lines 1-based,
         inclusive; batch_chars is what we actually wrote for this batch
@@ -379,6 +442,18 @@ class FerryCurationProducer:
                 f"→ {fname}#L{first_line + i}")
         return lines
 
+    def _slugs_at(self, turns, ptrs):
+        """One slug per turn that has a pointer (per-record pointers, §3.9): a page
+        that already held one emits THAT pointer; a discarded page (None) emits
+        nothing."""
+        lines = []
+        for t, ptr in zip(turns, ptrs):
+            if ptr is None:
+                continue
+            gist = self._gist(t.get("content", ""))
+            lines.append(f"{SLUG_PREFIX}{t.get('role', '?')}] {gist} → {ptr}")
+        return lines
+
     # ── carry render (identity verbatim, from the block log) ───────────
     def _carry_failed(self, why):
         """Record + log a carry that did not render. Never raises: a dead
@@ -433,7 +508,7 @@ class FerryCurationProducer:
 
     # ── the producer ───────────────────────────────────────────────────
     def produce(self, messages, start_idx, keep_from_idx, existing_payload="",
-                real_tokens=None):
+                real_tokens=None, pointer_of=None, pending_slugs=None):
         """Evict messages[start_idx:keep_from_idx]; return the curated
         payload TEXT (caller wraps it in the marker envelope). Prior
         pointer-index lines from existing_payload are carried forward
@@ -451,8 +526,22 @@ class FerryCurationProducer:
         if not evicted:
             return existing_payload or ""
 
-        fname, first, last, batch_chars = self._archive_turns(evicted)
-        new_slugs = self._slugs(evicted, fname, first)
+        # Tags (design §3.9): `pointer_of` dedupes by page (existing pointers reused,
+        # discard kinds skipped) and `pending_slugs` (the set lines ka-thunk / yeet
+        # left) enter the index here. Neither given -> exactly the old path.
+        self.last_dedupe = None
+        if pointer_of is None and not pending_slugs:
+            fname, first, last, batch_chars = self._archive_turns(evicted)
+            new_slugs = self._slugs(evicted, fname, first)
+        else:
+            fname, first, last, batch_chars, ptrs, discarded = (
+                self.archive_with_dedupe(evicted, pointer_of or (lambda _t: None)))
+            written = 0 if first is None else last - first + 1
+            new_slugs = self._slugs_at(evicted, ptrs) + list(pending_slugs or [])
+            self.last_dedupe = {"written": written,
+                                "reused": sum(1 for p in ptrs if p is not None) - written,
+                                "discarded": discarded,
+                                "pending_slugs": list(pending_slugs or [])}
 
         prior_slugs = [ln for ln in (existing_payload or "").splitlines()
                        if ln.startswith(SLUG_PREFIX)]
@@ -477,7 +566,9 @@ class FerryCurationProducer:
         log.info(
             f"Ferry curation: archived {len(evicted)} turns -> {fname}"
             f"#L{first}-L{last}; index {len(prior_slugs)}+{len(new_slugs)} "
-            f"slugs; payload {len(payload):,} chars (no LLM call)")
+            f"slugs; payload {len(payload):,} chars (no LLM call)"
+            + (f"; dedupe: {self.last_dedupe['written']} written, {self.last_dedupe['reused']} "
+               f"reused, {len(self.last_dedupe['discarded'])} discarded" if self.last_dedupe else ""))
         self._record_metrics(evicted, batch_chars, carry, fname, first, last,
                              real_tokens=real_tokens)
         return payload
@@ -518,7 +609,10 @@ class FerryCurationProducer:
             lines, size = (self._archive_totals.totals()
                            if self._archive_totals else (None, None))
             writer.row("archive_write", cycle=cycle, archive_lines=lines,
-                       archive_bytes=size, note=f"{fname}#L{first}-L{last}")
+                       archive_bytes=size,
+                       note=(f"{fname}#L{first}-L{last}" if first is not None
+                             else "nothing written: every evicted page already held a pointer "
+                                  "or was a discard kind (tags dedupe)"))
         except Exception as e:
             log.warning(f"[FERRY] metrics: curation rows not written ({e})")
 
