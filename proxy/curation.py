@@ -356,7 +356,9 @@ class FerryCurationProducer:
                 if private and private[k]:
                     # The ONE additive key (design §5): role+content only feed the
                     # batch digest, so the ledger and every reader are undisturbed.
-                    rec["private"] = True
+                    # true, or "unknown" (a fail-closed cycle: privacy was not known;
+                    # every reader treats "unknown" as private, review F11).
+                    rec["private"] = private[k]
                 line = json.dumps(rec, ensure_ascii=False) + "\n"
                 batch_chars += len(line)
                 f.write(line)
@@ -509,7 +511,9 @@ class FerryCurationProducer:
         private (ferry-tags stage 2b, §6.6): None, or {"all": bool, "idx": [indices
         into `messages`], "ptrs": {pointer: tokens}} from the tags module. A private
         evicted turn is archived with `"private": true` and indexed as `[private, N
-        tokens] → ptr`; "all" (the fail-closed decision) treats every evicted turn so;
+        tokens] → ptr`; "all" (the fail-closed decision) treats every evicted turn so,
+        its record marked `"private": "unknown"` unless the page is in "idx" (it is not
+        KNOWN private, only not known public: review F11; readers treat both as private);
         a PRIOR line whose pointer is in "ptrs" (late private, U4) loses its gist."""
         self.last_batch = None
         evicted = messages[start_idx:keep_from_idx]
@@ -518,7 +522,8 @@ class FerryCurationProducer:
         pflags, pptrs = None, {}
         if private:
             _all, _idx = bool(private.get("all")), set(private.get("idx") or ())
-            pflags = [_all or (start_idx + i) in _idx for i in range(len(evicted))]
+            pflags = [True if (start_idx + i) in _idx else ("unknown" if _all else False)
+                      for i in range(len(evicted))]
             pptrs = dict(private.get("ptrs") or {})
 
         fname, first, last, batch_chars = (self._archive_turns(evicted, private=pflags)

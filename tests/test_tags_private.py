@@ -67,6 +67,8 @@ before its fix (FERRY_PRIVATE_ONLY=<section> runs one section against any tree):
        window; the proxy stopped before any restore: the bad file is untouched. control
        (planted): the guard removed -> overwritten. (2) _key_out: a rule fire (`kept`) on a
        private page says key=private. control (planted): it returns the key -> the hash is there.
+  unknown F11: a fail-closed cycle archives its records "private": "unknown" (not true); the
+       store-evidence reader and the leak scanner treat "unknown" as private.
 
 A REAL proxy (python3 server.py) for every claim, against a recording stub upstream (port
 0); the wire evidence is what the stub received. Synthetic text only. Private temp dirs,
@@ -247,7 +249,7 @@ def leaks(data, needle, require_private_flag):
                     rest = {k: v for k, v in r.items() if k != "content"}
                     if needle in json.dumps(rest):
                         out.append((str(p), "outside content"))
-                    elif require_private_flag and r.get("private") is not True:
+                    elif require_private_flag and r.get("private") not in (True, "unknown"):  # "unknown" reads as private (F11)
                         out.append((str(p), "record without private: true"))
             else:
                 out.append((str(p.relative_to(data)), "not the archive"))
@@ -1351,6 +1353,47 @@ try:
         rkp = keyout_run("keyout-plant", tree_ko)
         check("CONTROL (must FAIL _key_out): planted to return the key, the row carries the private page's key",
               not prob and any(h in n for n in rkp.get("kept", []) for h in hashes_), (prob, rkp))
+
+    if want("unknown"):
+        # =========================================================================================
+        print("F11 a fail-closed cycle marks its records \"private\": \"unknown\", not true; readers treat it as private")
+        # =========================================================================================
+        def records(data):
+            out = []
+            for b in archive_bytes(data).values():
+                for ln in b.decode("utf-8").split("\n"):
+                    if ln.strip():
+                        out.append(json.loads(ln))
+            return out
+
+        data = root / "unk" / "ferry-data"
+        px = start("unk", data=data)
+        S = "sess-unk"
+        tp.send(px.port, payload(HIST), session=S)
+        queue(REPO, data, "add", "private", "--grep", "PRIVSEL")
+        tp.send(px.port, payload(HIST), session=S)
+        (data / "tags.json").write_text("{bad store", encoding="utf-8")
+        cu = curate(px, HIST, S)
+        px.stop()
+        recs = records(data)
+        flags = [r.get("private") for r in recs]
+        check("a fail-closed cycle (store unreadable): every record of its batch says \"private\": \"unknown\" "
+              "(privacy not known), none says true -- the known-private pages included, since the store that "
+              "knew them could not be read",
+              cu and recs and all(f == "unknown" for f in flags), (cu, flags))
+        for f in ("tags.json", "tags.receipts.jsonl", "proxy-state.json"):
+            if (data / f).exists():
+                (data / f).unlink()
+        px2 = start("unk-2", data=data)
+        h = tp.health(px2.port)
+        px2.stop()
+        al = h.get("alarm") or {}
+        check("the store-evidence reader counts an \"unknown\" record as private: tags.json, receipts and "
+              "proxy-state.json deleted -> tag-store-missing naming the archive",
+              h["tags"].get("state") == "unreadable" and al.get("alarm") == "tag-store-missing"
+              and "archive/" in str(al.get("reason")), (h["tags"].get("state"), al))
+        check("the test's leak scanner (require private) accepts \"unknown\" records: no leak reported",
+              not leaks(data, BEACON, True), leaks(data, BEACON, True)[:2])
 finally:
     teardown()
 
