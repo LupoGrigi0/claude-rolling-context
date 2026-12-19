@@ -447,7 +447,7 @@ def _tags_landing_deferred(tdec, total_input, model=None):
     return True
 
 
-def _thrash_maybe_clear(total_input, log):
+def _thrash_maybe_clear(total_input, log, withheld_est=0):
     """End a lockout when the situation has genuinely changed.
 
     TWO exits, and the second one exists because the first DEADLOCKS.
@@ -462,16 +462,22 @@ def _thrash_maybe_clear(total_input, log):
     had a test suite that never asked whether the exit was reachable.
 
     Exit 1: context below target -- a genuinely fresh, small conversation.
+            `withheld_est` (pages a ka-thunked set keeps off the wire, ferry-tags
+            §4 H6) is counted back in: a wire made small by a withheld set is not
+            a small conversation.
     Exit 2: context has grown well ABOVE the floor we locked out at, which means
             there is substantial NEW evictable material that did not exist when
             we gave up. Worth one more attempt. This makes the lockout a rate
-            limiter rather than an absolute stop.
+            limiter rather than an absolute stop. Measured on the wire as is, the
+            same number the floor was measured on; never blocked by a withheld
+            set (review F1, 2026-12-19: blocking it reintroduced the deadlock).
     """
     if not _convergence["locked_out"]:
         return
-    if total_input < TARGET_TOKENS:
-        log.info(f"[FERRY] context is {total_input:,}, below target "
-                 f"{TARGET_TOKENS:,} -- clearing thrash lockout")
+    if total_input + max(0, int(withheld_est or 0)) < TARGET_TOKENS:
+        log.info(f"[FERRY] context is {total_input:,}"
+                 + (f" (+{int(withheld_est):,} withheld)" if withheld_est else "")
+                 + f", below target {TARGET_TOKENS:,} -- clearing thrash lockout")
         _convergence["locked_out"] = False
         if _alarm and _alarm.get("kind") == "thrash":
             _clear_alarm()
@@ -2318,9 +2324,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
             # below target the situation has changed -- a new session, a
             # smaller tool set -- and holding the old verdict would keep Ferry
             # switched off on stale evidence.
-            if total_input and not (_tdec is not None and _tdec.live and _tagger is not None
-                                    and _tdec.withheld_est > _tagger.overlay_tolerance):
-                _thrash_maybe_clear(total_input, log)
+            # A withheld set (ferry-tags §4 H6) makes the WIRE smaller than the
+            # conversation: exit 1 counts it back in; exit 2 never waits on it (review
+            # F1: guarding both exits on it deadlocked the lockout, 2026-08-26 again).
+            if total_input:
+                _thrash_maybe_clear(total_input, log,
+                                    withheld_est=(_tdec.withheld_est if _tdec is not None and _tdec.live
+                                                  and _tagger is not None else 0))
 
             # Trigger compression based on token count. The minimum message
             # count keeps us from "compressing" sessions whose bulk is the

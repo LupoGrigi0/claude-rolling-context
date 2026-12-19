@@ -124,6 +124,22 @@ srv._thrash_maybe_clear(40000, log)
 check("a context genuinely below target clears it (new session, smaller tools)",
       srv._convergence["locked_out"], False)
 
+# Review F1 (ferry-tags stage 3): a withheld set makes the WIRE smaller than the
+# conversation. Exit 1 counts it back in; exit 2 is measured on the wire as is.
+reset(target=100000)
+for _ in range(3): land(140000)
+srv._thrash_maybe_clear(40000, log, withheld_est=70000)
+check("exit 1 counts the withheld set back in: 40k on the wire + 70k withheld is not below target",
+      srv._convergence["locked_out"], True)
+srv._thrash_maybe_clear(40000, log, withheld_est=50000)
+check("exit 1: 40k + 50k withheld IS below target: clears",
+      srv._convergence["locked_out"], False)
+reset(target=100000)
+for _ in range(3): land(140000)
+srv._thrash_maybe_clear(165000, log, withheld_est=70000)
+check("exit 2 is never blocked by a withheld set: at retry_at it unlocks",
+      srv._convergence["locked_out"], False)
+
 reset(target=100000)
 srv._thrash_maybe_clear(999999, log)
 check("clearing does nothing when not locked out",
