@@ -840,6 +840,13 @@ class CompressionStore:
     def compressions(self):
         return self._compressions
 
+    def any_alive(self):
+        """True while any entry's curation thread is alive, read UNDER the store's lock
+        (review F7: H8's curation_busy iterated the list bare while curation and the
+        request threads add and remove entries)."""
+        with self._lock:
+            return any(e["thread"] is not None and e["thread"].is_alive() for e in self._compressions)
+
 
 # Ferry: persist proxy state only in curation mode (default mode stays
 # in-memory-only, byte-identical to upstream). Path derives from FERRY_DATA.
@@ -1175,9 +1182,7 @@ if (ferry_tags is not None and _ferry_curation and _tags_err is None
                                   clear_alarm=_clear_alarm,
                                   alarm_kind=lambda: (_alarm or {}).get("kind"),
                                   # stage 3 (§4 H8): set ops wait while a curation thread lives
-                                  curation_busy=lambda: any(
-                                      e["thread"] is not None and e["thread"].is_alive()
-                                      for e in store.compressions))
+                                  curation_busy=lambda: store.any_alive())
         _tags["state"] = "on"
         _tags["sidecar"] = _tagger.path
     except Exception as _e:
