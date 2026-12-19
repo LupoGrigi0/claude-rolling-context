@@ -61,6 +61,12 @@ before its fix (FERRY_PRIVATE_ONLY=<section> runs one section against any tree):
        says a store existed; the alarm's step is `ferry_tag.py reset --confirm`, which refuses
        without --confirm and on a readable store, and otherwise writes an empty store the
        running proxy adopts.
+  guards F9: controls for code that had none. (1) persist()'s store_bad guard: a request that
+       classified before the store went bad persists after a concurrent one saw it bad (a
+       planted 3 s hold between classify and consume opens that window); an op queued in the
+       window; the proxy stopped before any restore: the bad file is untouched. control
+       (planted): the guard removed -> overwritten. (2) _key_out: a rule fire (`kept`) on a
+       private page says key=private. control (planted): it returns the key -> the hash is there.
 
 A REAL proxy (python3 server.py) for every claim, against a recording stub upstream (port
 0); the wire evidence is what the stub received. Synthetic text only. Private temp dirs,
@@ -1238,6 +1244,103 @@ try:
         check("reset --confirm on a READABLE store: refused (exit 2), the store untouched",
               rc2 == 2 and "readable" in out2 and side(data).get("written") == st.get("written"), (rc2, out2))
         kept["px"].stop()
+
+    if want("guards"):
+        # =========================================================================================
+        print("F9 controls: the persist() store_bad guard; _key_out on a rule fire")
+        # =========================================================================================
+        # (1) The guard only matters for a request that classified BEFORE the store went bad and
+        # persists AFTER a concurrent request saw it bad (every other write sits behind a null
+        # decision). A planted hold (3 s, while $FERRY_DATA/HOLD exists) between H1 and the
+        # spool consume opens that window in both runs; the control also plants the guard out.
+        import threading
+        HOLD = ("        if _tdec is not None and _tdec.live:\n            _tagger.consume(_tdec, payload)\n",
+                "        if _tdec is not None and _tdec.live:\n"
+                "            if os.path.exists(os.path.join(_ferry_data, 'HOLD')):\n"
+                "                time.sleep(3)  # PLANTED: hold between classify and consume\n"
+                "            _tagger.consume(_tdec, payload)\n")
+        NO_GUARD = ("        if self.store_bad:\n            return False\n        if not self._dirty and not force:",
+                    "        if False:  # PLANTED: no store_bad guard\n            return False\n"
+                    "        if not self._dirty and not force:")
+
+        def guard_run(name, tree):
+            px = start(name, tree)
+            S = f"sess-{name}"
+            data = px.data
+            tp.send(px.port, payload(HIST), session=S)
+            (data / "HOLD").write_text("1", encoding="utf-8")
+            ta = threading.Thread(target=lambda: tp.send(px.port, payload(nxt(HIST, "a")), session=S))
+            ta.start()                                         # A: classified with the store good, held
+            time.sleep(0.8)
+            f = data / "tags.json"
+            f.write_text("{bad store", encoding="utf-8")       # the store goes bad
+            bad = sha(f)
+            (data / "HOLD").unlink()
+            rc, oid = queue(tree, data, "pin", "--grep", "PUBSEL")   # an op queued in the bad window
+            tp.send(px.port, payload(nxt(HIST, "b")), session=S)    # B: sees it bad (store_bad set)
+            hb = tp.health(px.port)["tags"].get("state")
+            ta.join(timeout=30)                                # A consumes the op and tries to persist
+            px.stop()                                          # stopped BEFORE anything is restored
+            return {"rc": rc, "hb": hb, "same": sha(f) == bad, "now": f.read_text(encoding="utf-8")[:60]}
+
+        tree_g, prob = tp.plant_tree(root, "plant-hold", {"proxy/server.py": [HOLD]})
+        rg = guard_run("guard", tree_g)
+        check("store_bad guard: a request classified before the store went bad persists after B saw it bad: "
+              "the bad file is NOT overwritten from memory (proxy stopped before any restore)",
+              not prob and rg["rc"] == 0 and rg["hb"] == "unreadable" and rg["same"], (prob, rg))
+        tree_gn, prob = tp.plant_tree(root, "plant-hold-noguard", {"proxy/server.py": [HOLD],
+                                                                   "proxy/ferry_tags.py": [NO_GUARD]})
+        rgn = guard_run("guard-plant", tree_gn)
+        check("CONTROL (must FAIL the guard): with the guard planted out the same sequence writes memory over "
+              "the evidence", not prob and rgn["hb"] == "unreadable" and not rgn["same"], (prob, rgn))
+
+        # (2) _key_out: a rule fire (the found-mail keepalive: a `kept` row) on a PRIVATE page names
+        # it "private", never by its page key (a hash of its text). In-process, the tree under test
+        # imported first so the shared fixtures bind to it.
+        KEYOUT_SCRIPT = textwrap.dedent(r'''
+            import json, sys
+            tree, repo, data = sys.argv[1], sys.argv[2], sys.argv[3]
+            sys.path.insert(0, tree + "/proxy")
+            import ferry_tags
+            sys.path.insert(1, repo + "/tests")
+            import _tags_fixtures as fx
+            assert fx.ft is ferry_tags
+            t, _d, rows, _a = fx.make(data, "keyout")
+            ka = fx.keepalive_found_mail_group()
+            msgs = fx.slab(3) + ka + fx.event("go")
+            keys = ferry_tags.Tags.page_keys_of(fx.hash_messages(msgs))
+            priv = keys[3:3 + len(ka)]
+            for k in priv:
+                t.state.setdefault("bindings", {})[k] = {"tags": ["private"], "private": True, "pointers": [],
+                                                         "tokens_est": 1, "pointer": None}
+            d, _w = fx.turn(t, msgs)
+            print(json.dumps({"kept": [r.get("note") for r in rows.tags("kept")], "priv": priv,
+                              "dkept": [key for _k, key, _why in d.kept]}))
+        ''')
+
+        def keyout_run(name, tree):
+            d = root / name
+            d.mkdir(parents=True)
+            r = subprocess.run([sys.executable, "-c", KEYOUT_SCRIPT, str(tree), str(REPO), str(d)],
+                               capture_output=True, text=True, timeout=120, cwd=str(d))
+            try:
+                return json.loads(r.stdout.strip().splitlines()[-1])
+            except Exception:
+                return {"error": (r.stdout[-300:], r.stderr[-800:])}
+
+        rk = keyout_run("keyout", REPO)
+        hashes_ = [k.split(".")[0] for k in rk.get("priv", [])]
+        check("_key_out: a `kept: keepalive-check found something` row for the PRIVATE group says key=private "
+              "and carries no private page key (nor its hash)",
+              rk.get("kept") and any("key=private" in n for n in rk["kept"])
+              and not any(h in n for n in rk["kept"] for h in hashes_) and set(rk.get("dkept", [])) & set(rk["priv"]),
+              rk)
+        tree_ko, prob = tp.plant_tree(root, "plant-keyout", {"proxy/ferry_tags.py": [(
+            '        return "private" if b and b.get("private") else key',
+            "        return key  # PLANTED: the page key, private or not")]})
+        rkp = keyout_run("keyout-plant", tree_ko)
+        check("CONTROL (must FAIL _key_out): planted to return the key, the row carries the private page's key",
+              not prob and any(h in n for n in rkp.get("kept", []) for h in hashes_), (prob, rkp))
 finally:
     teardown()
 
