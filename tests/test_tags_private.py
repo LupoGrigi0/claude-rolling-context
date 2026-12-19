@@ -51,6 +51,8 @@ before its fix (FERRY_PRIVATE_ONLY=<section> runs one section against any tree):
   media F5: late private (default and --now) on a page carrying an inline image (with
        cache_control): both pages located (receipt gist_lines 2), 0 beacon lines after the
        stated point, the receipt's gist_lines_removed 2.
+  u2028 F6: a record holding U+2028/U+2029/U+0085 archived before the private pages: late
+       private (both points) still rewrites them; the leak scanner reads records whole.
 
 A REAL proxy (python3 server.py) for every claim, against a recording stub upstream (port
 0); the wire evidence is what the stub received. Synthetic text only. Private temp dirs,
@@ -220,7 +222,7 @@ def leaks(data, needle, require_private_flag):
             if needle.encode() not in b:
                 continue
             if p.parent.name == "archive" and fn.startswith("archive_") and fn.endswith(".jsonl"):
-                for ln in b.decode("utf-8").splitlines():
+                for ln in b.decode("utf-8").split("\n"):
                     if needle not in ln:
                         continue
                     try:
@@ -997,6 +999,55 @@ try:
             last = r["receipts"][-1] if r["receipts"] else {}
             check(f"[{lab}] the receipt counts what was rewritten: gist_lines_removed 2, prefix_changes 1",
                   last.get("gist_lines_removed") == 2 and last.get("prefix_changes") == 1, r["receipts"])
+
+    if want("u2028"):
+        # =========================================================================================
+        print("F6 an archive record holding U+2028 / U+2029 / U+0085 never shifts the line numbers")
+        # =========================================================================================
+        # json.dumps(ensure_ascii=False) writes those three characters raw; str.splitlines()
+        # breaks a line at each of them, so every record after one is read at the wrong number.
+        SEP = [{"role": "user", "content": "pasted from a web page: second line third\x85fourth " + "z" * 200},
+               {"role": "assistant", "content": [{"type": "text", "text": "got it"}]}]
+        HIST_U = plain(1, "a") + SEP + PRIV + PUB + plain(16, "b") + [{"role": "user", "content": "event"}]
+        for now in (False, True):
+            lab = "--now" if now else "default"
+            r = late_run(f"u2028-{'now' if now else 'def'}", HIST_U, now)
+            check(f"[{lab}] setup: the private pages were gisted first, after a record holding the separators",
+                  r["c1"] and r["before"] == 2, r["before"])
+            check(f"[{lab}] both private pages located at their real line numbers (receipt gist_lines 2), and "
+                  f"after the stated point 0 beacon lines on the wire and none in proxy-state.json",
+                  r["r1"].get("gist_lines") == 2 and (now or r.get("c2")) and r["after"] == 0 and r["state"] == 0,
+                  (r["r1"].get("gist_lines"), r["after"], r["state"]))
+        # The test's own leak scanner reads the archive the same way (a private page holding a
+        # separator must not read as an unparseable fragment, i.e. a false leak).
+        PRIV_U = [{"role": "user", "content": f"{BEACON} notes line two PRIVSEL " + "q" * 240},
+                  {"role": "assistant", "content": [{"type": "text", "text": f"{BEACON} kept to myself"}]}]
+        HIST_PU = plain(2, "a") + PRIV_U + PUB + plain(16, "b") + [{"role": "user", "content": "event"}]
+        px = start("u2028-scan")
+        S = "sess-u2028-scan"
+        tp.send(px.port, payload(HIST_PU), session=S)
+        queue(REPO, px.data, "add", "private", "--grep", "PRIVSEL")
+        tp.send(px.port, payload(HIST_PU), session=S)
+        cu = curate(px, HIST_PU, S)
+        lk = leaks(px.data, BEACON, True)
+        arch = b"".join(archive_bytes(px.data).values()).decode("utf-8")
+        px.stop()
+        rec_lines = [ln for ln in arch.split("\n") if BEACON in ln]
+        check("the leak scanner reads the private records whole: 2 records, each private: true, no false leak",
+              cu and len(rec_lines) == 2 and all(json.loads(ln).get("private") is True for ln in rec_lines)
+              and not lk, (cu, len(rec_lines), lk))
+        def _parses(ln):
+            try:
+                json.loads(ln)
+                return True
+            except ValueError:
+                return False
+
+        n_nl = len([ln for ln in arch.split("\n") if ln])
+        n_sl = [ln for ln in arch.splitlines() if ln]
+        check("CONTROL (what F6 removes): str.splitlines() cuts the same archive into MORE lines than it has "
+              "records, pieces that do not parse (every later record read at the wrong number)",
+              len(n_sl) > n_nl and sum(not _parses(ln) for ln in n_sl) >= 2, (len(n_sl), n_nl))
 finally:
     teardown()
 

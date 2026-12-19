@@ -1340,7 +1340,7 @@ class Tags:
         prefix's slugs point at whose {role, content} equal the pages, consecutively.
         Read-only over the archive; bounded by the lines the prefix names."""
         cands = []
-        for line in (summary or "").splitlines():
+        for line in (summary or "").split("\n"):
             m = SLUG_PTR_RE.search(line)
             if m:
                 first = int(m.group("first"))
@@ -1355,7 +1355,7 @@ class Tags:
             if fname not in cache:
                 try:
                     with open(os.path.join(self.archive_dir, fname), encoding="utf-8") as f:
-                        cache[fname] = f.read().splitlines()
+                        cache[fname] = f.read().split("\n")  # never splitlines(): U+2028 (F6)
                 except OSError:
                     cache[fname] = []
             lines = cache[fname]
@@ -2257,7 +2257,7 @@ class Tags:
         """-> [(file, line)] for every per-turn slug line that CARRIES A GIST in `text`
         (one pointer, not `[private, ...]`, not an `[archived] N turns` range)."""
         out = []
-        for ln in (text or "").splitlines():
+        for ln in (text or "").split("\n"):
             if not ln.startswith("- [") or ln.startswith(PRIVATE_SLUG_LEAD) or ln.startswith("- [archived]"):
                 continue
             m = SLUG_PTR_RE.search(ln)
@@ -2275,7 +2275,7 @@ class Tags:
             if fname not in cache:
                 try:
                     with open(os.path.join(self.archive_dir, fname), encoding="utf-8") as f:
-                        cache[fname] = f.read().splitlines()
+                        cache[fname] = f.read().split("\n")  # never splitlines(): U+2028 (F6)
                 except OSError:
                     cache[fname] = []
             lines = cache[fname]
