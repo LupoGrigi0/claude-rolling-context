@@ -115,6 +115,45 @@ try:
     m.stop()
 
     # =====================================================================================
+    print("Y2 a page already archived by one set is not archived again by the next (review F7)")
+    # =====================================================================================
+    # yeet the groups, re-thunk them back in place, yeet another group (a batch between), yeet
+    # the first ones AGAIN: the third anonymous set
+    # holds no pointers of its own, but set A's pointers name the very same pages (same page
+    # keys = same content), so ka-thunk reuses them: no second archive copy.
+    m = Mind(root, "y2", BLOCK, rec, PROCS, trigger=TRIG, target=TARG)
+    Y2G = [yeet_group(10 + i, f"Y2NONCE{i}") for i in range(2)]
+    m.hist = work(4, "y2a")
+    for g in Y2G:
+        m.hist += g
+    m.hist += yeet_group(20, "Y2OTHER") + work(3, "y2b") + [user("go")]
+    m.send()
+    o1, _ = m.queue("yeet", "--grep", "Y2NONCE")
+    m.send()
+    set_a = m.status(o1)[1].get("set")
+    o2, _ = m.queue("re-thunk", set_a)
+    m.send()
+    back = all(contains(rec.last["messages"], f"Y2NONCE{i}") for i in range(2))
+    ob, _ = m.queue("yeet", "--grep", "Y2OTHER")             # another batch lands between: the trailing-
+    m.send()                                               # batch idempotency cannot heal a re-archive
+    o3, _ = m.queue("yeet", "--grep", "Y2NONCE")
+    w = m.send()
+    st3 = m.status(o3)
+    side = m.side()
+    ga = [g.get("pointers") for g in side["sets"][set_a]["groups"].values()]
+    gb = [g.get("pointers") for g in side["sets"][st3[1].get("set")]["groups"].values()] if st3[1].get("set") in \
+        (side.get("sets") or {}) else []
+    check("Y2 setup: yeet, re-thunk (the pages back on the wire), another yeet, yeet the pages again: all applied; "
+          "the last yeet withheld the pages again",
+          m.status(o1)[0] == 0 and m.status(o2)[0] == 0 and back and m.status(ob)[0] == 0 and st3[0] == 0
+          and not any(contains(w, f"Y2NONCE{i}") for i in range(2)), (set_a, back, st3[0]))
+    check("Y2: each page is in the archive exactly ONCE (the second set reused the first one's pointers)",
+          all(m.archive_hits(f"Y2NONCE{i}") == 1 for i in range(2)) and gb == ga and all(ga),
+          ([m.archive_hits(f"Y2NONCE{i}") for i in range(2)], gb == ga))
+    check("Y2: the second receipt wrote no batch", st3[1].get("batch") is None, st3[1].get("batch"))
+    m.stop()
+
+    # =====================================================================================
     print("L1 --last N: the mind's last turn, stamped with the view; a moved history fails closed")
     # =====================================================================================
     GUIDE = [user("read the pilots guide"),

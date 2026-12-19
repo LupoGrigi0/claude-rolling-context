@@ -2830,6 +2830,23 @@ class Tags:
                 out.append(f"{name}: {est} vs {headroom}")
         return out
 
+    def _known_pointers(self):
+        """{page key: archive pointer} over EVERY set's groups and every pinned binding
+        (review F7): a page key is its content, so a pointer one set (or a pin) already
+        holds names the very bytes another set's ka-thunk would write again. Caller holds
+        the lock."""
+        out = {}
+        for b_key, b in (self.state.get("bindings") or {}).items():
+            if isinstance(b, dict) and b.get("pointer") and "#L" in str(b["pointer"]) \
+                    and "-L" not in str(b["pointer"]).split("#L", 1)[1]:
+                out[b_key] = b["pointer"]
+        for st in (self.state.get("sets") or {}).values():
+            for g in (st.get("groups") or {}).values():
+                for k, ptr in zip(g.get("keys") or [], g.get("pointers") or []):
+                    if ptr:
+                        out[k] = ptr
+        return out
+
     def _archive_groups(self, d, todo):
         """Archive-first (§6.1, §6.5): the RAW pages of `todo` [(s, e, g)] in ONE batch
         through curation's archiver (one lock, media externalised, trailing-batch
@@ -2879,9 +2896,15 @@ class Tags:
             return r
         pos = self._pos(d)
         ov = self.state.get("overlay_view") or {}
-        todo, unplaced, again = [], 0, 0
+        known = self._known_pointers()
+        todo, unplaced, again, reused = [], 0, 0, 0
         for gid, g in groups.items():
             if g.get("pointers") and len(g["pointers"]) == len(g["keys"]) and all(g["pointers"]):
+                continue
+            have = [known.get(k) for k in g.get("keys") or []]
+            if have and all(have):
+                g["pointers"] = have                      # another set (or a pin) archived these pages
+                reused += 1
                 continue
             loc = self._locate(pos, g.get("keys"))
             if loc is None:
@@ -2926,7 +2949,8 @@ class Tags:
                  pinned_left_resident=left_pinned, pointers=st.get("pointers", [])[-FP_MAX:],
                  batch=batch, private_n=private_n, landed="withheld (wire-only)",
                  note=("; ".join(x for x in (f"{unplaced} group(s) not in this history" if unplaced else "",
-                                             f"{again} archived again (curation's slug not found)" if again else "")
+                                             f"{again} archived again (curation's slug not found)" if again else "",
+                                             f"{reused} group(s) reuse pointers another set holds" if reused else "")
                                  if x) or None),
                  transcript_note=f"wire-only; Claude Code still holds {d.n} messages",
                  applied_ts=d.ts, applied_at_ord=d.n)
