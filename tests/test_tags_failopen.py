@@ -21,6 +21,11 @@ IN-PROCESS (the module driven directly, test_tags_core's harness):
   control). Loaded from the planted tree by importlib: the illegal plan ships a wire,
   discard rows are written, no alarm.
 
+  Added 2026-12-19 (card T5's UNBUILT clauses): a hidden-final-turn plan and an
+  all-but-one plan, each planted in a COPY of ferry_tags.py's plan site (importlib-loaded):
+  refused with `the final turn would change` / `1 messages would remain`. CONTROL for
+  each: the same plan + the refusal block removed ships the illegal wire.
+
 REAL PROXY (the wire = what the stub upstream received):
   * plant A: ferry_tags.py's plan also drops the assistant tool_use page of a tool
     group (`drop.add(<its index>)`) -- an orphaned tool_result. The proxy still answers
@@ -168,6 +173,61 @@ try:
               f"({RAW_N - 4 - 1} messages), writes 2 discard rows and raises NO alarm",
               wirec is not None and len(wirec) == RAW_N - 5 and len(rowsc.tags("discard")) == 2 and not overlay_alarms(alarmsc),
               (wirec and len(wirec), len(rowsc.tags("discard")), alarmsc.raised))
+
+    # =========================================================================================
+    print("IN-PROCESS: a hidden final turn and a <2-message overlay are refused too (card T5)")
+    # =========================================================================================
+    # The module's own plan never drops the trailing event or all but one page, so the plan is
+    # made WRONG in a planted COPY of ferry_tags.py (loaded by importlib; the module under test
+    # is never edited): the drop set also takes the final turn, or every page but the last.
+    # Each plant is paired with its control: the same wrong plan + the refusal block removed
+    # (NO_REFUSAL above) ships the illegal wire, so each check below can fail.
+    T5_SITE = ('        if not drop:\n'
+               '            return None\n'
+               '        wire = [m for k, m in enumerate(current_messages) if k not in drop]\n')
+    T5_PLANS = {
+        "final": ("the final turn would change",
+                  '        drop.add(len(current_messages) - 1)  # PLANTED: the plan hides the final turn\n'),
+        "one": ("1 messages would remain",
+                '        drop.update(range(len(current_messages) - 1))  # PLANTED: all but the last page\n'),
+    }
+
+    def t5_load(name, edits):
+        tree, probs = px.plant_tree(root, name, {"proxy/ferry_tags.py": edits})
+        if probs:
+            return None, probs
+        spec = importlib.util.spec_from_file_location(f"ferry_tags_{name.replace('-', '_')}",
+                                                      tree / "proxy" / "ferry_tags.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod, []
+
+    for label, (why, line) in T5_PLANS.items():
+        bad = T5_SITE.replace("        wire = [m for", line + "        wire = [m for")
+        mod, probs = t5_load(f"plant-t5-{label}", [(T5_SITE, bad)])
+        check(f"T5 {label} setup: the plan site occurs exactly once in ferry_tags.py (the plant took)", not probs, probs)
+        if mod is None:
+            continue
+        tp_, _, rows_p, alarms_p = make(root, f"ip-t5-{label}", cls=mod.Tags)
+        dp, wirep = turn(tp_, HIST)
+        oa_p = overlay_alarms(alarms_p)
+        check(f"T5 {label}: the wrong plan is REFUSED: resolve returns None (the un-overlaid {RAW_N} ship), "
+              f"one alarm `tags: overlay refused: {why}`, kind tags-overlay, no discard row, no kind example",
+              wirep is None and len(oa_p) == 1 and oa_p[0][0] == f"tags: overlay refused: {why}"
+              and oa_p[0][1].get("kind") == "tags-overlay" and not rows_p.tags("discard")
+              and kind_rec(tp_).get("example") is None,
+              (wirep and len(wirep), alarms_p.raised, len(rows_p.tags("discard"))))
+        cmod, probs = t5_load(f"plant-t5-{label}-norefuse", [(T5_SITE, bad), (REFUSAL, NO_REFUSAL)])
+        check(f"T5 {label} control setup: plan site + refusal block each occur exactly once", not probs, probs)
+        if cmod is None:
+            continue
+        tcx, _, rows_c, alarms_c = make(root, f"ip-t5-{label}-ctl", cls=cmod.Tags)
+        dcx, wirec = turn(tcx, HIST)
+        shipped_bad = (wirec is not None and (wirec[-1] is not HIST[-1] if label == "final" else len(wirec) < 2))
+        check(f"CONTROL (must fail the claim): with the refusal gone the {label} plan SHIPS "
+              + ("a wire whose last page is not the final turn" if label == "final" else "a 1-message wire")
+              + ", no `overlay refused` alarm",
+              shipped_bad and not overlay_alarms(alarms_c), (wirec and len(wirec), alarms_c.raised))
 
     # =========================================================================================
     print("REAL PROXY: the stub's record, the alarm row, /health, status.json")
