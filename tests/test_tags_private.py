@@ -101,6 +101,11 @@ before its fix (FERRY_PRIVATE_ONLY=<section> runs one section against any tree):
        the raw history still forwarded. CONTROL from HISTORY (the parent of the commit that
        brought RECURATE_DROPPED into ferry_tags.py, git log -S; HEAD while uncommitted): the
        pre-fix tree resends the beacon in the stored ack after the late private.
+       Review fixes (focused review of 59eff57), each with a control from HISTORY (the parent of
+       the fix commit, git log -S):
+       F1  F13 never resends a matched prefix whose ack carries a now-private tool_use: a size-400,
+           a non-size 400 and the minimal path (minimal 400, raw retry 400) right after the op ->
+           the beacon is in no injected prefix of any body the stub received.
   ongrep the reviewer's on_grep.py (tags on: it found no leak): every file the proxy writes is
        grepped -- FERRY_DATA, debug.log, proxy.log, home; the private keys' hashes only in
        tags.json and proxy-state.json. control (planted): the decision ignored -> found.
@@ -1891,6 +1896,119 @@ try:
               and all(rc_in_prefix(w_) for (w_, _h) in rb["w_pending"]) and BEACON in rb["state_end"],
               (pb, None if rb is None else ([rc_in_prefix(w_) for (w_, _h) in rb["w_pending"]],
                                             BEACON in rb["state_end"])))
+
+        # ---- review F1: F13 never resends a matched prefix whose ack carries a private tool_use ----
+        def rc_promoted(name, tree, lead, res, block=None, pl=payload, pre=None):
+            """The recurate setup up to C1 PROMOTED with the beacon-bearing tool_use in its ack.
+            `pre(px, S, H0)`: run after the first request (e.g. tag a working set). -> (px, S, H2)
+            or (px, S, None) when the setup did not come up."""
+            px = start(name, tree, block=block)
+            S = f"sess-{name}"
+            H0 = lead + [START] + run_pages(0, 20, res)
+            tp.send(px.port, pl(H0), session=S)
+            if pre is not None:
+                pre(px, S, H0)
+            ready0 = rc_log(name, "Compression ready")
+            if lead:
+                FLAG["over"] = True
+                try:
+                    b0 = n_curations(px.data)
+                    tp.send(px.port, pl(H0), session=S)
+                    tp.wait_until(lambda: n_curations(px.data) > b0, timeout=60)
+                finally:
+                    FLAG["over"] = False
+                tp.wait_until(lambda: rc_log(name, "Compression ready") > ready0, timeout=30)
+            H1 = H0 + run_pages(20, 40, res)
+            ready1 = rc_log(name, "Compression ready")
+            FLAG["over"] = True
+            try:
+                b1 = n_curations(px.data)
+                tp.send(px.port, pl(H1), session=S)
+                tp.wait_until(lambda: n_curations(px.data) > b1, timeout=60)
+            finally:
+                FLAG["over"] = False
+            tp.wait_until(lambda: rc_log(name, "Compression ready") > ready1, timeout=30)
+            H2 = H1 + [{"role": "assistant", "content": [{"type": "text", "text": "the task is done"}]},
+                       {"role": "user", "content": "next rc"}]
+            tp.send(px.port, pl(H2), session=S)
+            return px, S, (H2 if rc_in_prefix(rec.last["messages"]) else None)
+
+        BIG400 = json.dumps({"type": "error", "error": {"type": "invalid_request_error",
+                             "message": "prompt is too long: 250000 tokens > 200000 maximum"}}).encode()
+        ODD400 = json.dumps({"type": "error", "error": {"type": "invalid_request_error",
+                             "message": "messages: synthetic malformed request"}}).encode()
+
+        def rc_f13(name, tree, statuses, minimal=False):
+            """C1 promoted; the late private op; the very next request answered by `statuses`
+            (400s): -> every body the stub received for that request (and the next one)."""
+            if minimal:
+                import _tags_min as TM                       # the stage-4 keepalive rule, minimal
+                blk = dict(BLOCK, rules=[TM.KEEP, TM.HB], set_op_max_per_window=50)
+                pl = TM.fx.payload
+                lead = TM.GUIDE + LEAD
+
+                def pre(px, S, H0):
+                    queue(tree, px.data, "add", "for:heartbeat", "--grep", "PILOTS-GUIDE")
+                    tp.send(px.port, pl(H0), session=S)
+            else:
+                blk, pl, lead, pre = None, payload, LEAD, None
+            px, S, H2 = rc_promoted(name, tree, lead, 300, block=blk, pl=pl, pre=pre)
+            out = {"setup": H2 is not None}
+            if H2 is None:
+                px.stop()
+                return out
+            _rc, out["oid"] = queue(tree, px.data, "add", "private", "--grep", "PRIVSEL")
+            H3 = H2 + [{"role": "assistant", "content": [{"type": "text", "text": "r 1"}]},
+                       (TM.u(TM.KA) if minimal else {"role": "user", "content": "next 1"})]
+            g0 = len(rec.got)
+            rec.statuses.extend(statuses)
+            try:
+                tp.send(px.port, pl(H3), session=S)
+            except Exception as e:                           # a 400 relayed to the client is allowed
+                out["client_error"] = type(e).__name__
+            del rec.statuses[:]
+            time.sleep(0.5)
+            H4 = nxt(H3, "2")
+            try:
+                tp.send(px.port, pl(H4), session=S)
+            except Exception as e:
+                out["client_error2"] = type(e).__name__
+            out["bodies"] = [g["messages"] for g in rec.got[g0:] if "count_tokens" not in g["path"]]
+            out["first_raw"] = bool(out["bodies"]) and out["bodies"][0] == json.loads(json.dumps(H3))
+            out["first_min"] = (minimal and bool(out["bodies"])
+                                and out["bodies"][0][0] == json.loads(json.dumps(TM.GUIDE[0])))
+            out["state_end"] = state_text(px.data)
+            px.stop()
+            return out
+
+        def no_beacon_prefix(o):
+            return o.get("setup") and len(o.get("bodies") or []) >= 2 and not any(rc_in_prefix(b) for b in o["bodies"])
+
+        f_big = rc_f13("rc-f13-size", tree_rh, [(400, BIG400)])
+        check("F1: a size-400 right after the op: the raw history 400'd and F13 ran; the beacon is in NO injected "
+              "prefix of any body the stub received (F13 did not resend the stored ack; it curated instead)",
+              f_big.get("first_raw") and no_beacon_prefix(f_big),
+              (f_big.get("setup"), f_big.get("first_raw"), [rc_in_prefix(b) for b in f_big.get("bodies") or []]))
+        f_odd = rc_f13("rc-f13-odd", tree_rh, [(400, ODD400)])
+        check("F1: a NON-size 400 right after the op: the beacon is in no injected prefix of any body",
+              f_odd.get("first_raw") and no_beacon_prefix(f_odd),
+              (f_odd.get("setup"), f_odd.get("first_raw"), [rc_in_prefix(b) for b in f_odd.get("bodies") or []]))
+        f_min = rc_f13("rc-f13-min", tree_rh, [(400, ODD400), (400, BIG400)], minimal=True)
+        check("F1: the MINIMAL path: the minimal body 400'd, its raw retry 400'd, F13 ran; the beacon is in no "
+              "injected prefix of any body",
+              f_min.get("first_min") and len(f_min.get("bodies") or []) >= 3 and no_beacon_prefix(f_min),
+              (f_min.get("setup"), f_min.get("first_min"), [rc_in_prefix(b) for b in f_min.get("bodies") or []]))
+        tree_f1, sha_f1 = tp.history_tree_before(root, "rc-f13-before", "F13 will not resend the matched prefix",
+                                                 "proxy/server.py")
+        pf1 = apply_plant(tree_f1, "proxy/curation.py", *HOLD) if tree_f1 else sha_f1
+        for _nm, _st, _mn in (("size", [(400, BIG400)], False), ("odd", [(400, ODD400)], False),
+                              ("min", [(400, ODD400), (400, BIG400)], True)):
+            fb = rc_f13(f"rc-f13-ctl-{_nm}", tree_f1, _st, minimal=_mn) if tree_f1 and not pf1 else {}
+            check(f"CONTROL from HISTORY (must FAIL F1, {_nm}): the tree before the F1 fix ({str(sha_f1)[:10]}, the "
+                  f"parent of the commit git log -S names) resends the stored ack on F13's retry (the beacon in an "
+                  f"injected prefix)",
+                  bool(fb.get("setup")) and any(rc_in_prefix(b) for b in fb.get("bodies") or []),
+                  (pf1, fb.get("setup"), [rc_in_prefix(b) for b in fb.get("bodies") or []]))
 
     if want("ongrep"):
         # =========================================================================================

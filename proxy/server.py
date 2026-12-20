@@ -1249,6 +1249,19 @@ def _stored_ack_ids():
     return out
 
 
+def _private_ack_ids(prefix):
+    """private-recurate: the tool_use ids `prefix`'s ack carries verbatim that belong to a page
+    that is private NOW. Empty: tags off, no prefix, or a clean ack. A failure reads as carrying
+    (fail closed: a prefix whose privacy is unknown is not resent). Never raises."""
+    if _tagger is None or not prefix:
+        return set()
+    try:
+        return set(_ack_tool_ids(prefix)) & _tagger.private_tool_ids()
+    except Exception as e:
+        log.error(f"[TAGS] private ack check failed (read as carrying): {type(e).__name__}: {e}")
+        return {"<unknown>"}
+
+
 def _recurate_after_promotion(entry):
     """private-recurate: a curation was just promoted (the gate passed it, so its own ack carries no
     private tool_use). Every OTHER stored prefix whose ack does is REMOVED, never edited (an edit
@@ -2198,7 +2211,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         if (_tagger is not None and match is not None and match.get("prefix") is not None
                 and match_end > 0):
             try:
-                _rc_ids = set(_ack_tool_ids(match["prefix"])) & _tagger.private_tool_ids()
+                _rc_ids = _private_ack_ids(match["prefix"])
                 if _rc_ids:
                     _rc_why = _tagger.recurate_guard(len(raw_body))
                     _tagger.recurate_seen(_tdec, _rc_ids, _rc_why)
@@ -2387,7 +2400,18 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     # history, i.e. Zara's deadlock again.
                     store.persist()
                 _m0, _end0 = store.find_match(msg_hashes, messages)
-                if _m0 is not None and _end0 > 0 and _m0.get("prefix") is not None:
+                # PRIVATE-RECURATE (review F1): a matched prefix whose ack carries a tool_use of a
+                # page that is private NOW is never resent, whatever the 400 was (the request path
+                # dropped it, or kept it under the guard). Fall through to the emergency curation:
+                # it applies the private cut, and its promotion removes that stale prefix.
+                _rc_f13 = (_private_ack_ids(_m0["prefix"])
+                           if _m0 is not None and _m0.get("prefix") is not None else set())
+                if _rc_f13:
+                    log.warning(f"[TAGS] private-recurate: F13 will not resend the matched prefix (its ack "
+                                f"carries {len(_rc_f13)} private tool_use block(s)); curating the raw "
+                                f"history instead")
+                if (_m0 is not None and _end0 > 0 and _m0.get("prefix") is not None
+                        and not _rc_f13):
                     _r0 = _validate_tool_pairs(_m0["prefix"] + messages[_end0:])
                     if compressor._count_chars(_r0) < msg_chars:
                         retry = _r0
@@ -2408,6 +2432,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         _convergence["awaiting"] = True
                         _hysteresis_note_cycle(est, time.monotonic())
                         m2, end2 = store.find_match(msg_hashes, messages)
+                        if m2 is not None and end2 > 0 and _private_ack_ids(m2.get("prefix")):
+                            log.warning("[TAGS] private-recurate: F13's match after the emergency "
+                                        "curation still carries a private tool_use; not resent")
+                            m2 = None
                         if m2 is not None and end2 > 0:
                             for msg in m2["prefix"]:
                                 c = msg.get("content", "")
