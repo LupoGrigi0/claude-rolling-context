@@ -124,6 +124,9 @@ before its fix (FERRY_PRIVATE_ONLY=<section> runs one section against any tree):
            receipt says the matched prefix was clean.
        F6  the forced-attempt count and the discard/strike counter are persisted in tags.json:
            after kill -9 mid-re-curation the restart still shows discards 1, attempts 1.
+       F7  the description is corrected to what the code is: ONE global pending window (ids = the
+           union of the private ids seen in matched acks; drop/keep decided per request), stated
+           in /health.tags.recurate.scope.
   ongrep the reviewer's on_grep.py (tags on: it found no leak): every file the proxy writes is
        grepped -- FERRY_DATA, debug.log, proxy.log, home; the private keys' hashes only in
        tags.json and proxy-state.json. control (planted): the decision ignored -> found.
@@ -1843,6 +1846,13 @@ try:
               (r["state"], r["leaks"][:2], r["pairs"]))
         landed_r = [x for x in r["receipts"] if str(x.get("recurate", "")).startswith("re-curation landed (done ")]
         hl = r["health"].get("tags") or {}
+        RSCOPE = ("global: one window for the proxy; ids = the union of the private tool_use ids seen in "
+                  "matched acks; drop/keep is decided per request on its matched prefix; closes when no "
+                  "stored prefix carries any private tool_use")
+        check("F7: the pending window says what it is: /health.tags.recurate.scope names ONE global window (the "
+              "union of the private ids seen in matched acks; drop/keep per request), while it is pending",
+              ((r["health_pending"].get("tags") or {}).get("recurate") or {}).get("scope") == RSCOPE,
+              ((r["health_pending"].get("tags") or {}).get("recurate")))
         check("a receipt says the re-curation landed (1 stored prefix removed, never edited); /health.tags.recurate "
               "is closed",
               len(landed_r) == 1 and landed_r[0].get("stored_prefixes_removed") == 1 and hl.get("recurate") is None,
@@ -2111,6 +2121,7 @@ try:
                 out["raw_toks"] = len(json.dumps(payload(H3))) // 4
                 out["receipt"] = ([x for x in receipts(px.data) if x.get("op_id") == oid
                                    and x.get("outcome") == "applied" and x.get("applied_ts")] or [{}])[0]
+                out["health_recurate"] = (tp.health(px.port).get("tags") or {}).get("recurate")
             px.stop()
             return out
 
@@ -2297,6 +2308,15 @@ try:
               k6.get("setup") and k6.get("before_kill") == (1, 1) and k6.get("after_restart") != (1, 1)
               and (k6.get("after_restart") or (None,))[0] == 0,
               (pf6, k6.get("setup"), k6.get("before_kill"), k6.get("after_restart")))
+
+        # ---- review F7: the control for the stated scope, from HISTORY ----
+        tree_f7, sha_f7 = tp.history_tree_before(root, "rc-f7-before", "RECURATE_SCOPE", "proxy/ferry_tags.py")
+        pf7 = apply_plant(tree_f7, "proxy/curation.py", *HOLD) if tree_f7 else sha_f7
+        k7 = rc_op("rc-f7-ctl", tree_f7) if tree_f7 and not pf7 else {}
+        check(f"CONTROL from HISTORY (must FAIL F7): the tree before the F7 fix ({str(sha_f7)[:10]}) states no scope for "
+              f"the pending window (the receipt and /health say nothing of it being one global union)",
+              k7.get("setup") and "scope" not in (k7.get("health_recurate") or {"scope": 1}),
+              (pf7, k7.get("setup"), k7.get("health_recurate")))
 
     if want("ongrep"):
         # =========================================================================================

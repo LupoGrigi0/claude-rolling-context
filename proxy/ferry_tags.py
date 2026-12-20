@@ -200,6 +200,16 @@ DISCARD_STRIKES = 3
 #   4. every forced re-curation counts toward DISCARD_ALARM_KIND's counter (a forced one's own
 #      promotion does not reset it), and none is forced at DISCARD_STRIKES: a stream of late
 #      privates cannot loop curation.
+# WHAT "PENDING" IS (review F7: the description said per matched prefix; the code is, and
+# stays, ONE GLOBAL window): `state["recurate"]` is a single record for the whole proxy --
+# `ids` the UNION of the private tool_use ids seen in any matched ack, `ops` every op that
+# opened or fed it, `mode` the window the LAST such request got, `attempts` the forced
+# re-curations. It closes (RECURATE_LANDED) only when NO stored prefix's ack carries any private
+# tool_use. What is decided per request is the drop/keep itself: that request's matched prefix
+# (server.py: its ack against the current private ids) and the guard on its own raw body.
+RECURATE_SCOPE = ("global: one window for the proxy; ids = the union of the private tool_use ids seen in "
+                  "matched acks; drop/keep is decided per request on its matched prefix; closes when no "
+                  "stored prefix carries any private tool_use")
 RECURATE_DROPPED = "private from {ts}; prefix dropped until the re-curation lands"
 RECURATE_KEPT = ("pending re-curation; the stored ack still carries it until the next curation lands "
                  "(at most one cycle + landing timeout)")
@@ -1109,9 +1119,11 @@ class Tags:
         self._in_flight = curation_in_flight or (lambda: False)
         # `_discards` (consecutive promotion-gate discards + forced re-curations) lives in tags.json
         # (`state["discards"]`, review F6): a crash-restart loop must not reset the strikes.
-        # private-recurate: `stored_acks()` -> the tool_use ids every PROMOTED stored prefix's
-        # ack carries verbatim (server.py's store, read-only). A forced re-curation in flight
-        # is process state only (a restart never leaves one "in flight" forever).
+        # private-recurate: `stored_acks()` -> the UNION of the tool_use ids every PROMOTED stored
+        # prefix's ack carries verbatim (server.py's store, read-only; the fallback when no
+        # recurate_prune is given). The pending window is ONE global record (RECURATE_SCOPE). A
+        # forced re-curation in flight is process state only (a restart never leaves one "in
+        # flight" forever).
         self._stored_acks = stored_acks or (lambda: set())
         # review F5: `recurate_prune(hashes, messages, private_ids)` -> (the private ids the
         # prefix THIS request matches carries, how many OTHER stored prefixes carrying private
@@ -3645,7 +3657,8 @@ class Tags:
         """In `_op_private` (lock held), review F5. Every stored prefix this request does NOT
         match whose ack carries a private tool_use is REMOVED (never edited: it is dead, or a
         prefix of another history that would resend it). Only the MATCHED prefix opens the
-        window: its ack carries a private tool_use -> the re-curation is pending from now; else
+        window: its ack carries a private tool_use -> the ONE global window (RECURATE_SCOPE) is
+        pending from now, these ids joining its union; else
         no re-curation is forced. The op's receipt says what this request actually sends
         (`recurate`: the dropped raw history, the kept prefix, the clean matched prefix, or the
         raw history when nothing matched). A stored-prefix read failure is logged, never fatal:
@@ -3693,13 +3706,15 @@ class Tags:
                              f"{'prefix KEPT: ' + why if why else 'the prefix is dropped until it lands'}")
 
     def recurate_pending(self):
+        """The ONE global window is open (RECURATE_SCOPE): not per prefix, not per stream."""
         with self.lock:
             return bool(self.state.get("recurate"))
 
     def recurate_seen(self, d, ids, why):
-        """A request whose matched prefix's ack carries private tool_use `ids`: the state is
-        opened if it is not (a restart, a store read that failed at the op), and a mode change
-        (dropped <-> kept) gets a receipt per op stating the window. -> the wording. Never raises."""
+        """A request whose matched prefix's ack carries private tool_use `ids`: the ONE global
+        state (RECURATE_SCOPE) is opened if it is not (a restart, a store read that failed at the
+        op), `ids` joins its union, and a mode change (dropped <-> kept, the last request's
+        window) gets a receipt per op stating the window. -> the wording. Never raises."""
         try:
             results = []
             with self.lock:
@@ -3815,7 +3830,7 @@ class Tags:
                 return None
             return {"from": st.get("from"), "mode": st.get("mode"), "attempts": st.get("attempts"),
                     "impossible": bool(st.get("impossible")), "in_flight": self._recurate_flight,
-                    "ack_blocks": len(st.get("ids") or [])}
+                    "ack_blocks": len(st.get("ids") or []), "scope": RECURATE_SCOPE}
 
     def suspend_alarms(self, d):
         """Under the kill switch (review S1). The decision is null, so no pin rides the
