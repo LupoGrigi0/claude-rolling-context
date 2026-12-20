@@ -234,6 +234,20 @@ the mind's own words. That report is the evidence.
 
 ---
 
+## 6b. Turn off Claude Code's own compaction, and keep transcripts
+
+Ferry curates first (its trigger is below Claude Code's ~933k native compaction on a
+1M window), but if Ferry is ever locked out or under-counts, Claude Code's own
+compaction takes over, and it is lossy. In the mind's `settings.json`, top level:
+
+    "autoCompactEnabled": false,
+    "cleanupPeriodDays": 36500
+
+`autoCompactEnabled` is the real key (the `/config` toggle writes it; `autoCompact`
+does nothing); `DISABLE_AUTO_COMPACT=1` in the env is its per-session twin.
+`cleanupPeriodDays` defaults to 30, after which Claude Code deletes old transcripts,
+and those are the mind's history (Hark, T41, 2026-12-20).
+
 ## 7. The watchdog — do not skip it
 
 Without it, a Ferry that dies sits dead until a human notices. Zara's stopped cleanly
