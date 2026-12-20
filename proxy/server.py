@@ -1791,14 +1791,16 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
             _tagger.recurate_failed(False, f"the forced re-curation failed: {type(e).__name__}")
 
 
-def _start_recurate(messages, msg_hashes, payload, auth_headers, total_input, raw_len, wire_len):
+def _start_recurate(messages, msg_hashes, payload, auth_headers, total_input, raw_len, wire_len, ids):
     """The forced re-curation (private-recurate): the raw history and the privacy decision on it,
     marked `recurate` for the compressor (no cap: its private cut and normal planning decide the
     cut; impossible only when no legal cut carries no private tool_use; review F3). `before` = the
     first raw turn carrying a private tool_use a promoted stored ack holds (the log only). Its
     token count is the wire's scaled to the raw body (the wire may have carried the kept prefix).
-    The entry is marked `recurate` (its promotion does not reset the starvation counter)."""
-    ids = _tagger.private_tool_ids() & _stored_ack_ids()
+    The entry is marked `recurate` (its promotion does not reset the starvation counter).
+    `ids`: the private tool_use ids THIS request's matched prefix carries (review F4: only the
+    stream that carries them starts it; the caller checked it is a main turn-path request)."""
+    ids = set(ids or ()) & _tagger.private_tool_ids() & _stored_ack_ids()
     if not ids:
         _tagger.recurate_landed(0)          # nothing stored carries it any more: the window is closed
         return
@@ -2222,11 +2224,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # stored ack is never edited). Until the forced re-curation lands this request ships the RAW
         # history (no prefix: the stored ack is not resent) -- unless the raw body would exceed the
         # provider window, then the prefix is KEPT and the receipt says so (ferry_tags RECURATE_*).
+        _rc_carry = set()      # the private tool_use ids this request's matched prefix carries (F4)
         if (_tagger is not None and match is not None and match.get("prefix") is not None
                 and match_end > 0):
             try:
                 _rc_ids = _private_ack_ids(match["prefix"])
                 if _rc_ids:
+                    _rc_carry = set(_rc_ids)
                     _rc_why = _tagger.recurate_guard(len(raw_body))
                     _tagger.recurate_seen(_tdec, _rc_ids, _rc_why)
                     if _rc_why is None:
@@ -2879,18 +2883,27 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
             # PRIVATE-RECURATE: a late private whose tool_use a promoted stored ack carries FORCES a
             # re-curation of the RAW history (the client's own `messages`, as F13's emergency one;
-            # compressor `private["recurate"]`: normal planning walked back by the private cut,
-            # no cap of its own, review F3). Not gated on the
-            # trigger, the hysteresis gate or the lockout (it is not a convergence cycle); it is
-            # gated on no curation alive, the failure cooldown, and ferry_tags.recurate_due (none
-            # in flight, not found impossible, the starvation counter below its strikes).
+            # compressor `private["recurate"]`: normal planning walked back by the private cut).
+            # Not gated on the trigger, the hysteresis gate or the lockout (it is not a convergence
+            # cycle); it is gated on no curation alive, the failure cooldown, and
+            # ferry_tags.recurate_due (none in flight, not found impossible, the starvation counter
+            # below its strikes). Review F4: it starts ONLY on the stream that carries the private
+            # ids -- a MAIN turn-path request (not count_tokens, not a subagent) whose matched
+            # prefix carries them -- never on another history (a subagent's curation would land
+            # nothing for main, and its promotion would remove main's prefix).
             if (_tagger is not None and not disabled and not _is_min and total_input > 0
                     and len(messages) >= 6 and _tagger.recurate_due() and not store.any_alive()):
-                if time.time() - _compression_failed_at < FAILURE_COOLDOWN:
+                _rc_main = (_is_turn_path(self.path)
+                            and not (self.headers.get("x-claude-code-agent-id") or ""))
+                if not (_rc_main and _rc_carry):
+                    log.info(f"[TAGS] private-recurate: not started on this request "
+                             f"({'not a main turn-path request' if not _rc_main else 'its matched prefix carries no private tool_use'}"
+                             f"): it waits for the stream that carries it")
+                elif time.time() - _compression_failed_at < FAILURE_COOLDOWN:
                     log.info("[TAGS] private-recurate: held by the failure cooldown")
                 else:
                     _start_recurate(messages, msg_hashes, payload, auth_headers, total_input,
-                                    len(raw_body), len(body))
+                                    len(raw_body), len(body), _rc_carry)
 
             # The one remaining SILENT way past the trigger (production, Zara,
             # 2026-11-26: 802k, no curation, no log line, no gate row). Every

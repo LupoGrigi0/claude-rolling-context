@@ -115,6 +115,9 @@ before its fix (FERRY_PRIVATE_ONLY=<section> runs one section against any tree):
            impossible case (a private run from the first page closing on the op's own request)
            alarms, and on it the private cut is what holds (planted out with the gate behind it
            -> the beacon lands in a stored prefix).
+       F4  the forced re-curation starts only on a MAIN turn-path request whose matched prefix
+           carries the private ids: after kill -9 mid-window a subagent request first starts and
+           lands nothing and removes nothing; main's next request does.
   ongrep the reviewer's on_grep.py (tags on: it found no leak): every file the proxy writes is
        grepped -- FERRY_DATA, debug.log, proxy.log, home; the private keys' hashes only in
        tags.json and proxy-state.json. control (planted): the decision ignored -> found.
@@ -2131,6 +2134,86 @@ try:
               o_c.get("setup") and o_c.get("raw")
               and str((o_c.get("receipt") or {}).get("recurate", "")).startswith("private from "),
               (pf2, o_c.get("setup"), o_c.get("raw"), o_c.get("receipt")))
+
+        # ---- review F4 (and F6): kill -9 mid-window, then a SUBAGENT request first ----
+        import signal as _signal
+
+        def rc_kill(name, tree):
+            """C1 promoted; the op; the forced re-curation held in flight; kill -9; a restart; four
+            SUBAGENT requests first, then main's next ones. -> evidence."""
+            px, S, H2 = rc_promoted(name, tree, LEAD, 300)
+            out = {"setup": H2 is not None}
+            if H2 is None:
+                px.stop()
+                return out
+            data = px.data
+            _rc, oid = queue(tree, data, "add", "private", "--grep", "PRIVSEL")
+            (data / "SLOW").write_text("1", encoding="utf-8")
+            H3 = nxt(H2, "1")
+            tp.send(px.port, payload(H3), session=S)
+            out["held"] = tp.wait_until(lambda: (data / "IN_PRODUCE").exists(), timeout=20)
+            hk = tp.health(px.port).get("tags") or {}
+            out["before_kill"] = (hk.get("discards"), (hk.get("recurate") or {}).get("attempts"))
+            px.proc.send_signal(_signal.SIGKILL)
+            px.proc.wait()
+            for f in ("SLOW", "IN_PRODUCE"):
+                if (data / f).exists():
+                    (data / f).unlink()
+            nb = name + "-b"
+            px2 = start(nb, tree, data=data)
+            hr = tp.health(px2.port).get("tags") or {}
+            out["after_restart"] = (hr.get("discards"), (hr.get("recurate") or {}).get("attempts"))
+            out["state_restart"] = BEACON in state_text(data)
+            sub, subh = plain(5, "sub"), {"x-claude-code-agent-id": "agent-sub-1"}
+            for i in range(4):                                 # the subagent comes first
+                hs = sub + [{"role": "user", "content": f"sub {i}"}]
+                sub = hs + [{"role": "assistant", "content": [{"type": "text", "text": f"sa {i}"}]}]
+                tp.send(px2.port, payload(hs), session=S, extra_headers=subh)
+            time.sleep(1.5)
+            out["sub_forced"] = rc_log(nb, "private-recurate: forcing a re-curation")
+            out["sub_refused"] = rc_log(nb, "private-recurate: not started on this request")
+            out["sub_landed"] = [x for x in receipts(data) if x.get("op_id") == oid
+                                 and str(x.get("recurate", "")).startswith("re-curation landed")]
+            out["sub_state"] = BEACON in state_text(data)       # main's prefix C1 still stored
+            out["sub_open"] = (tp.health(px2.port).get("tags") or {}).get("recurate") is not None
+            ready = rc_log(nb, "Compression ready")
+            H4 = nxt(H3, "2")
+            tp.send(px2.port, payload(H4), session=S)           # main: its matched prefix carries it
+            out["main_raw"] = rec.last["messages"] == json.loads(json.dumps(H4))
+            out["main_landed"] = tp.wait_until(lambda: rc_log(nb, "Compression ready") > ready, timeout=30)
+            time.sleep(0.3)
+            H5 = nxt(H4, "3")
+            tp.send(px2.port, payload(H5), session=S)
+            out["w5"] = rec.last["messages"]
+            out["landed"] = [x for x in receipts(data) if x.get("op_id") == oid
+                             and str(x.get("recurate", "")).startswith("re-curation landed")]
+            out["state_end"] = state_text(data)
+            out["main_forced"] = rc_log(nb, "private-recurate: forcing a re-curation") - out["sub_forced"]
+            px2.stop()
+            return out
+
+        k = rc_kill("rc-kill", tree_rh)
+        check("F4 setup: the forced re-curation was held in flight and the proxy killed -9; after the restart the "
+              "window is still open and main's stored prefix (its ack carries the beacon) is still stored",
+              k.get("setup") and k.get("held") and k.get("state_restart"), (k.get("setup"), k.get("held")))
+        check("F4: four SUBAGENT requests first: no forced re-curation starts (each one refused, logged), none "
+              "lands, the window stays open and main's prefix is not removed",
+              k.get("sub_forced") == 0 and (k.get("sub_refused") or 0) >= 1 and not k.get("sub_landed")
+              and k.get("sub_state") and k.get("sub_open"),
+              (k.get("sub_forced"), k.get("sub_refused"), k.get("sub_landed"), k.get("sub_state"), k.get("sub_open")))
+        check("F4: main's next request (its matched prefix carries the private tool_use) ships raw and starts the "
+              "forced re-curation; it lands: a landed receipt, the beacon in no injected prefix and not in "
+              "proxy-state.json",
+              k.get("main_raw") and k.get("main_forced") == 1 and k.get("main_landed") and len(k.get("landed") or []) == 1
+              and not rc_in_prefix(k.get("w5") or []) and BEACON not in (k.get("state_end") or BEACON),
+              (k.get("main_raw"), k.get("main_forced"), k.get("main_landed"), k.get("landed")))
+        tree_f4, sha_f4 = tp.history_tree_before(root, "rc-f4-before", "it waits for the stream that carries it",
+                                                 "proxy/server.py")
+        pf4 = apply_plant(tree_f4, "proxy/curation.py", *HOLD) if tree_f4 else sha_f4
+        kc = rc_kill("rc-kill-ctl", tree_f4) if tree_f4 and not pf4 else {}
+        check(f"CONTROL from HISTORY (must FAIL F4): the tree before the F4 fix ({str(sha_f4)[:10]}) starts the forced "
+              f"re-curation on the SUBAGENT's history",
+              kc.get("setup") and (kc.get("sub_forced") or 0) >= 1, (pf4, kc.get("setup"), kc.get("sub_forced")))
 
     if want("ongrep"):
         # =========================================================================================
