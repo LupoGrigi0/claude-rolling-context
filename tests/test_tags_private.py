@@ -106,6 +106,9 @@ before its fix (FERRY_PRIVATE_ONLY=<section> runs one section against any tree):
        F1  F13 never resends a matched prefix whose ack carries a now-private tool_use: a size-400,
            a non-size 400 and the minimal path (minimal 400, raw retry 400) right after the op ->
            the beacon is in no injected prefix of any body the stub received.
+       F2  the guard's ruler is min(trigger x 1.2, window x 0.9) when FERRY_WINDOW is set (else
+           trigger x 1.2), named in the receipt (`guard_ruler`): a raw body between the two is
+           KEPT with a window, dropped without one.
   ongrep the reviewer's on_grep.py (tags on: it found no leak): every file the proxy writes is
        grepped -- FERRY_DATA, debug.log, proxy.log, home; the private keys' hashes only in
        tags.json and proxy-state.json. control (planted): the decision ignored -> found.
@@ -220,9 +223,9 @@ BLOCK = {"enabled": True, "kill_switch": KS, "capacity_margin_tokens": 1000, "al
 ENV = {"ROLLING_CONTEXT_MIN_INTERVAL": "0", "ROLLING_CONTEXT_MAX_CYCLES": "50", "FERRY_INDEX_DETAIL_LINES": "5000"}
 
 
-def start(name, tree=REPO, block=None, data=None):
+def start(name, tree=REPO, block=None, data=None, env=None):
     return tp.start_proxy(root, name, block or BLOCK, rec.port, PROCS, tree=tree, trigger=TRIG, target=TARG,
-                          extra_env=ENV, data=data)
+                          extra_env=dict(ENV, **(env or {})), data=data)
 
 
 def n_curations(data):
@@ -1860,8 +1863,8 @@ try:
 
         # ---- planted controls: each piece removed in a COPY of the tree ----
         tree_ng_, prob = tp.plant_tree(root, "plant-rc-noguard", {"proxy/curation.py": [HOLD], "proxy/ferry_tags.py": [(
-            "        if self.trigger and isinstance(raw_bytes, int) and",
-            "        if False and self.trigger and isinstance(raw_bytes, int) and")]})   # PLANTED: no guard
+            "        if tok and isinstance(raw_bytes, int) and raw_bytes // 4 > tok:",
+            "        if False and tok and isinstance(raw_bytes, int) and raw_bytes // 4 > tok:")]})  # PLANTED: no guard
         rgn = rc_run("rc-noguard", tree_ng_, LEAD, 1300)
         rcgn = [x for x in rgn["receipts1"] if x.get("outcome") == "applied" and x.get("applied_ts")]
         check("CONTROL (must FAIL GUARD): the size guard planted out -> the oversized raw body is forwarded (no "
@@ -1898,11 +1901,11 @@ try:
                                             BEACON in rb["state_end"])))
 
         # ---- review F1: F13 never resends a matched prefix whose ack carries a private tool_use ----
-        def rc_promoted(name, tree, lead, res, block=None, pl=payload, pre=None):
+        def rc_promoted(name, tree, lead, res, block=None, pl=payload, pre=None, env=None):
             """The recurate setup up to C1 PROMOTED with the beacon-bearing tool_use in its ack.
             `pre(px, S, H0)`: run after the first request (e.g. tag a working set). -> (px, S, H2)
             or (px, S, None) when the setup did not come up."""
-            px = start(name, tree, block=block)
+            px = start(name, tree, block=block, env=env)
             S = f"sess-{name}"
             H0 = lead + [START] + run_pages(0, 20, res)
             tp.send(px.port, pl(H0), session=S)
@@ -2009,6 +2012,50 @@ try:
                   f"injected prefix)",
                   bool(fb.get("setup")) and any(rc_in_prefix(b) for b in fb.get("bodies") or []),
                   (pf1, fb.get("setup"), [rc_in_prefix(b) for b in fb.get("bodies") or []]))
+
+        # ---- review F2: the guard measures the provider window when Ferry knows it ----
+        def rc_op(name, tree, env=None):
+            """C1 promoted; the late private op consumed on H3. -> the op request's body and receipt."""
+            px, S, H2 = rc_promoted(name, tree, LEAD, 300, env=env)
+            out = {"setup": H2 is not None}
+            if H2 is not None:
+                _rc, oid = queue(tree, px.data, "add", "private", "--grep", "PRIVSEL")
+                H3 = nxt(H2, "1")
+                tp.send(px.port, payload(H3), session=S)
+                out["body"] = rec.last["messages"]
+                out["raw"] = out["body"] == json.loads(json.dumps(H3))
+                out["raw_toks"] = len(json.dumps(payload(H3))) // 4
+                out["receipt"] = ([x for x in receipts(px.data) if x.get("op_id") == oid
+                                   and x.get("outcome") == "applied" and x.get("applied_ts")] or [{}])[0]
+            px.stop()
+            return out
+
+        WIN = {"FERRY_WINDOW": "6000"}
+        o_w = rc_op("rc-f2-win", tree_rh, WIN)
+        rw = o_w.get("receipt") or {}
+        check(f"F2: FERRY_WINDOW=6000 (x 0.9 = 5400 < trigger {TRIG} x 1.2): a raw body of ~{o_w.get('raw_toks')} "
+              f"tokens (between the two) is measured against the WINDOW -> the prefix is KEPT, the receipt says the "
+              f"kept window and names the ruler (min(trigger x 1.2, window x 0.9) = 5400, the window)",
+              o_w.get("setup") and 5400 < (o_w.get("raw_toks") or 0) <= TRIG * 1.2 and not o_w.get("raw")
+              and bool(summary_of(o_w.get("body") or [])) and rw.get("recurate") == RKEPT
+              and "window 6000 x 0.9" in str(rw.get("guard_ruler")) and "= 5400 tokens" in str(rw.get("guard_ruler"))
+              and "window" in str(rw.get("prefix_kept")), (o_w.get("raw_toks"), o_w.get("raw"), rw))
+        o_n = rc_op("rc-f2-nowin", tree_rh)
+        rn = o_n.get("receipt") or {}
+        check("F2: no FERRY_WINDOW: the same body is measured against trigger x 1.2 -> dropped (raw forwarded), the "
+              "receipt names that ruler and says the window is not known",
+              o_n.get("setup") and o_n.get("raw") and str(rn.get("recurate", "")).startswith("private from ")
+              and "trigger 10000 x 1.2 = 12000 tokens" in str(rn.get("guard_ruler"))
+              and "not known" in str(rn.get("guard_ruler")), (o_n.get("raw"), rn))
+        tree_f2, sha_f2 = tp.history_tree_before(root, "rc-f2-before", "RECURATE_WINDOW_FACTOR", "proxy/ferry_tags.py")
+        pf2 = apply_plant(tree_f2, "proxy/curation.py", *HOLD) if tree_f2 else sha_f2
+        o_c = rc_op("rc-f2-ctl", tree_f2, WIN) if tree_f2 and not pf2 else {}
+        check(f"CONTROL from HISTORY (must FAIL F2): the tree before the F2 fix ({str(sha_f2)[:10]}) measures the "
+              f"trigger only: with FERRY_WINDOW=6000 the ~{o_c.get('raw_toks')}-token raw body (above the window x 0.9) "
+              f"is forwarded raw, and the receipt claims the dropped window",
+              o_c.get("setup") and o_c.get("raw")
+              and str((o_c.get("receipt") or {}).get("recurate", "")).startswith("private from "),
+              (pf2, o_c.get("setup"), o_c.get("raw"), o_c.get("receipt")))
 
     if want("ongrep"):
         # =========================================================================================

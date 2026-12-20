@@ -190,8 +190,10 @@ DISCARD_STRIKES = 3
 #      existing curation machinery; compressor's `private["before"]` cap);
 #   2. while that is pending, a request whose matched prefix carries such an ack ships the RAW
 #      history (the prefix is dropped), unless the raw body would exceed the provider window
-#      (raw chars/4 > trigger x RECURATE_GUARD_FACTOR, or the raw-size alarm is up): then the
-#      prefix is KEPT and the receipt states that window honestly (RECURATE_KEPT);
+#      (raw chars/4 > the ruler: min(trigger x RECURATE_GUARD_FACTOR, window x
+#      RECURATE_WINDOW_FACTOR) when FERRY_WINDOW is known, else trigger x 1.2; or the raw-size
+#      alarm is up): then the prefix is KEPT and the receipt states that window honestly
+#      (RECURATE_KEPT); every such receipt names the ruler (`guard_ruler`);
 #   3. a re-curation that cannot cut before the private turn (it sits inside the floor) raises
 #      RECURATE_IMPOSSIBLE_KIND once and is never retried in a loop;
 #   4. every forced re-curation counts toward DISCARD_ALARM_KIND's counter (a forced one's own
@@ -203,6 +205,9 @@ RECURATE_KEPT = ("pending re-curation; the stored ack still carries it until the
 RECURATE_LANDED = "re-curation landed (done {ts}): no stored prefix carries it"
 RECURATE_IMPOSSIBLE_KIND = "private-recurate-impossible"
 RECURATE_GUARD_FACTOR = 1.2
+# Review F2: the guard's ruler is the PROVIDER window when Ferry knows it (FERRY_WINDOW):
+# min(trigger x RECURATE_GUARD_FACTOR, window x RECURATE_WINDOW_FACTOR); else trigger x 1.2.
+RECURATE_WINDOW_FACTOR = 0.9
 TRANSCRIPT_NOTE = ("the page is still in Claude Code's local history (its transcript); Ferry never edits "
                    "the transcript")
 
@@ -999,7 +1004,7 @@ class Tags:
                  is_turn_path=None, api_form=None, chassis=None, flush_seconds=None,
                  trigger=None, target=None, clear_alarm=None, alarm_kind=None,
                  curation_busy=None, prefix_text=None, scrub_prefixes=None,
-                 curation_in_flight=None, is_main=None, stored_acks=None):
+                 curation_in_flight=None, is_main=None, stored_acks=None, window=None):
         self.block = dict(block or {})
         self.data_dir = data_dir
         self.path = os.path.join(data_dir, "tags.json")
@@ -1056,6 +1061,9 @@ class Tags:
         self.spool_path = os.path.join(data_dir, SPOOL_NAME)
         self.receipts_path = os.path.join(data_dir, RECEIPTS_NAME)
         self.trigger, self.target = trigger, target
+        # The provider's context window in tokens, when Ferry knows it (FERRY_WINDOW; review F2):
+        # private-recurate's raw-body guard measures against it, not only against the trigger.
+        self.window = window if isinstance(window, int) and window > 0 else None
         if isinstance(self.block.get("pin_budget_tokens"), int):
             self.pin_budget, self.pin_set_by = self.block["pin_budget_tokens"], "preferences.json ferry.tags"
         elif trigger:
@@ -3560,18 +3568,39 @@ class Tags:
             self._log("error", f"[TAGS] private tool ids unreadable: {type(e).__name__}: {e}")
             return set()
 
+    def recurate_ruler(self):
+        """The guard's ruler (review F2) -> (tokens or None, how it was set). The provider window
+        when Ferry knows it (FERRY_WINDOW): min(trigger x 1.2, window x 0.9); else trigger x 1.2."""
+        cands = []
+        if self.trigger:
+            cands.append((int(self.trigger * RECURATE_GUARD_FACTOR),
+                          f"trigger {self.trigger} x {RECURATE_GUARD_FACTOR}"))
+        if self.window:
+            cands.append((int(self.window * RECURATE_WINDOW_FACTOR),
+                          f"window {self.window} x {RECURATE_WINDOW_FACTOR} (FERRY_WINDOW)"))
+        if not cands:
+            return None, "no ruler: neither a trigger nor a window is known"
+        tok, how = min(cands)
+        if len(cands) > 1:
+            how = f"min({cands[0][1]}, {cands[1][1]}) = {tok} tokens: {how}"
+        else:
+            how = f"{how} = {tok} tokens (the provider window is not known: FERRY_WINDOW unset)"
+        return tok, how
+
     def recurate_guard(self, raw_bytes):
         """Hark's guard. -> None: drop the prefix (ship the raw history); else WHY the prefix is
         kept: the raw-size alarm is up, or the raw body (chars/4, the client's whole request:
-        system, tools and messages) exceeds trigger x RECURATE_GUARD_FACTOR."""
+        system, tools and messages) exceeds the ruler (recurate_ruler: the provider window when
+        known, review F2)."""
         try:
             kind = self._alarm_kind()
         except Exception:
             kind = None
         if kind == "raw-size":
             return "the raw-size alarm is up"
-        if self.trigger and isinstance(raw_bytes, int) and raw_bytes // 4 > self.trigger * RECURATE_GUARD_FACTOR:
-            return (f"raw ~{raw_bytes // 4} tokens (chars/4) > trigger {self.trigger} x {RECURATE_GUARD_FACTOR}: "
+        tok, how = self.recurate_ruler()
+        if tok and isinstance(raw_bytes, int) and raw_bytes // 4 > tok:
+            return (f"raw ~{raw_bytes // 4} tokens (chars/4) > {how}: "
                     f"the raw body would exceed the provider window")
         return None
 
@@ -3604,6 +3633,7 @@ class Tags:
         st["ids"] = sorted(set(st["ids"]) | set(carried))
         st["mode"] = "kept" if why else "dropped"
         r["recurate"] = self._recurate_wording(st)
+        r["guard_ruler"] = self.recurate_ruler()[1]
         r["stored_ack_blocks"] = len(carried)
         if why:
             r["prefix_kept"] = why
@@ -3640,6 +3670,7 @@ class Tags:
                     ts = _now()
                     results = [{"ts": ts, "op_id": o, "op": "add", "tag": "private", "outcome": "applied",
                                 "provenance": "auto", "by": "ferry", "recurate": self._recurate_wording(st),
+                                "guard_ruler": self.recurate_ruler()[1],
                                 **({"prefix_kept": why} if why else {})} for o in st.get("ops") or []]
                     self._append_receipts(results)
                     self._dirty = True

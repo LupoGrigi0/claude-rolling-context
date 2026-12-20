@@ -928,6 +928,18 @@ def _metrics_off_reason():
 # set FERRY_WINDOW to record it (blank otherwise — a guessed window would
 # turn every "% of context used" chart into fiction).
 _window = os.environ.get("FERRY_WINDOW") or None
+
+
+def _window_tokens(w):
+    """FERRY_WINDOW as tokens (a number, or a k/m suffix: 200k, 1m), else None (unknown)."""
+    try:
+        t = str(w or "").strip().lower().replace("_", "").replace(",", "")
+        mult = 1000 if t.endswith("k") else 1000000 if t.endswith("m") else 1
+        t = t[:-1] if mult > 1 else t
+        n = int(float(t) * mult) if t else 0
+        return n if n > 0 else None
+    except (TypeError, ValueError):
+        return None
 DEBUG_ENDPOINTS = os.environ.get("FERRY_DEBUG_ENDPOINTS") == "1"
 
 # ---------------------------------------------------------------------------
@@ -1348,6 +1360,8 @@ if (ferry_tags is not None and _ferry_curation and _tags_err is None
                                   curation_in_flight=lambda: store.any_in_flight(),
                                   # private-recurate: the ids a promoted stored ack carries
                                   stored_acks=_stored_ack_ids,
+                                  # its raw-body guard measures the provider window when known (F2)
+                                  window=_window_tokens(_window),
                                   # stage 4 (§3.8): minimal is `main` only, by F3's own read-only rule
                                   is_main=lambda path, agent, n, s, sess:
                                       _is_main_request(path, agent or "", n, s, sess))
