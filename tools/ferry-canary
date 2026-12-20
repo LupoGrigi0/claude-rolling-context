@@ -220,8 +220,14 @@ def main():
     if status >= 500:
         done(UPSTREAM_DOWN, f"proxy on port {port} is healthy; upstream answered HTTP "
                             f"{status} -- not Ferry; wait, do not restart")
+    # The probe carries NO credentials (it spends nothing and never touches the
+    # login), so 401 is the normal answer for every healthy mind. "Answered" means
+    # REACHABLE through this proxy; an expired login is not visible from here
+    # (Hark, 2026-12-20). An authenticated check is Forge's credential sentinel.
+    login = (" (expected: the probe carries no credentials; login NOT checked)"
+             if status in (401, 403) else "")
     done(OK, f"port {port} is this mind's proxy ({want_data}), no thrash "
-             f"lockout, upstream answered HTTP {status}")
+             f"lockout, upstream reachable: HTTP {status}{login}")
 
 
 if __name__ == "__main__":
