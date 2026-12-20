@@ -35,6 +35,17 @@ from urllib.parse import urlparse
 
 import endpoints
 import switch
+
+# TEST HOOK ONLY (Hark, 2026-12-20; the RSS-growth hunt): with BOTH FERRY_TEST_HOOKS=1 and
+# FERRY_TRACEMALLOC=1 the proxy traces allocations (25 frames) and GET /health?test=tracemalloc
+# reports the top sites and the diff against the first call. Without both, nothing is imported,
+# started or answered differently.
+_TRACEMALLOC_ON = (os.environ.get("FERRY_TEST_HOOKS") == "1"
+                   and os.environ.get("FERRY_TRACEMALLOC") == "1")
+_tracemalloc_first = None
+if _TRACEMALLOC_ON:
+    import tracemalloc
+    tracemalloc.start(25)
 try:
     # Instrumentation, never a dependency: the proxy must still start (and in
     # default upstream mode behave byte-identically) if metrics.py is absent.
@@ -1933,6 +1944,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         normalized_path = parsed.path
         if normalized_path == "/health":
+            if _TRACEMALLOC_ON and parsed.query == "test=tracemalloc":
+                self._handle_tracemalloc()
+                return
             self._handle_health()
         elif normalized_path == "/debug/compressions":
             # Returns the full curated prefix (carry + verbatim gists). A loopback
@@ -2039,6 +2053,40 @@ class ProxyHandler(BaseHTTPRequestHandler):
             "stored_compressions": len(store.compressions),
             "enabled": not switch.is_disabled(),
         }
+        body = json.dumps(data).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _handle_tracemalloc(self):
+        """Test hook only (FERRY_TEST_HOOKS=1 + FERRY_TRACEMALLOC=1): the top 40 allocation
+        sites by size now, and the top 40 growing sites against the FIRST call's snapshot."""
+        import tracemalloc
+        global _tracemalloc_first
+        snap = tracemalloc.take_snapshot().filter_traces((
+            tracemalloc.Filter(False, tracemalloc.__file__),
+            tracemalloc.Filter(False, "<frozen importlib._bootstrap>"),))
+        first = _tracemalloc_first is None
+        if first:
+            _tracemalloc_first = snap
+
+        def site(stat):
+            return {"size_kb": round(stat.size / 1024, 1), "count": stat.count,
+                    "trace": [f"{f.filename}:{f.lineno}" for f in stat.traceback][-6:]}
+
+        def dsite(stat):
+            return {"size_diff_kb": round(stat.size_diff / 1024, 1), "count_diff": stat.count_diff,
+                    "size_kb": round(stat.size / 1024, 1),
+                    "trace": [f"{f.filename}:{f.lineno}" for f in stat.traceback][-6:]}
+        cur, peak = tracemalloc.get_traced_memory()
+        data = {"traced_kb": round(cur / 1024, 1), "peak_kb": round(peak / 1024, 1),
+                "first_call": first,
+                "top": [site(x) for x in snap.statistics("traceback")[:40]],
+                "top_lineno": [site(x) for x in snap.statistics("lineno")[:40]],
+                "diff": [dsite(x) for x in snap.compare_to(_tracemalloc_first, "traceback")[:40]],
+                "diff_lineno": [dsite(x) for x in snap.compare_to(_tracemalloc_first, "lineno")[:40]]}
         body = json.dumps(data).encode()
         self.send_response(200)
         self.send_header("content-type", "application/json")
