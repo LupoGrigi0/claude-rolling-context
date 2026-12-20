@@ -204,6 +204,12 @@ RECURATE_DROPPED = "private from {ts}; prefix dropped until the re-curation land
 RECURATE_KEPT = ("pending re-curation; the stored ack still carries it until the next curation lands "
                  "(at most one cycle + landing timeout)")
 RECURATE_LANDED = "re-curation landed (done {ts}): no stored prefix carries it"
+# Review F5: the op's receipt says what THIS request actually sends when its matched prefix
+# carries none of it (no window opens, no re-curation is forced; a dead older prefix whose ack
+# carries it is removed, never edited).
+RECURATE_CLEAN = ("the matched prefix was clean (its ack carries no private tool_use): it is sent; no "
+                  "re-curation forced")
+RECURATE_NOMATCH = "no stored prefix matched: the raw history is sent; no re-curation forced"
 RECURATE_IMPOSSIBLE_KIND = "private-recurate-impossible"
 RECURATE_GUARD_FACTOR = 1.2
 # Review F2: the guard's ruler is the PROVIDER window when Ferry knows it (FERRY_WINDOW):
@@ -1005,7 +1011,8 @@ class Tags:
                  is_turn_path=None, api_form=None, chassis=None, flush_seconds=None,
                  trigger=None, target=None, clear_alarm=None, alarm_kind=None,
                  curation_busy=None, prefix_text=None, scrub_prefixes=None,
-                 curation_in_flight=None, is_main=None, stored_acks=None, window=None):
+                 curation_in_flight=None, is_main=None, stored_acks=None, window=None,
+                 recurate_prune=None):
         self.block = dict(block or {})
         self.data_dir = data_dir
         self.path = os.path.join(data_dir, "tags.json")
@@ -1105,6 +1112,11 @@ class Tags:
         # ack carries verbatim (server.py's store, read-only). A forced re-curation in flight
         # is process state only (a restart never leaves one "in flight" forever).
         self._stored_acks = stored_acks or (lambda: set())
+        # review F5: `recurate_prune(hashes, messages, private_ids)` -> (the private ids the
+        # prefix THIS request matches carries, how many OTHER stored prefixes carrying private
+        # ids it removed (never edited), whether any prefix matched). None (an in-process
+        # harness): the matched prefix is approximated by every stored ack, nothing is removed.
+        self._recurate_prune = recurate_prune
         self._recurate_flight = False
         self.store_bad = None                             # None | ("unreadable"|"missing", reason)
         self._sig = None                                  # stat signature of the tags.json we hold
@@ -3610,18 +3622,35 @@ class Tags:
         return RECURATE_KEPT if st.get("mode") == "kept" else RECURATE_DROPPED.format(ts=st.get("from"))
 
     def _recurate_on_op(self, d, r, op_tids):
-        """In `_op_private` (lock held): a page of this op whose tool_use a PROMOTED stored ack
-        carries -> the re-curation is pending from now; the op's receipt says which window
-        applies (`recurate`). A stored-prefix read failure is logged, never fatal: the per-request
-        check (recurate_seen) sees the same ack and opens the state then."""
+        """In `_op_private` (lock held), review F5. Every stored prefix this request does NOT
+        match whose ack carries a private tool_use is REMOVED (never edited: it is dead, or a
+        prefix of another history that would resend it). Only the MATCHED prefix opens the
+        window: its ack carries a private tool_use -> the re-curation is pending from now; else
+        no re-curation is forced. The op's receipt says what this request actually sends
+        (`recurate`: the dropped raw history, the kept prefix, the clean matched prefix, or the
+        raw history when nothing matched). A stored-prefix read failure is logged, never fatal:
+        the per-request check (recurate_seen) sees the same ack and opens the state then."""
         if not op_tids:
             return
+        priv = {t for b in (self.state.get("bindings") or {}).values() if b.get("private")
+                for t in (b.get("tool_use_ids") or [])} | set(op_tids)
         try:
-            carried = sorted(set(op_tids) & set(self._stored_acks() or ()))
+            if self._recurate_prune is not None:
+                matched, removed, had = self._recurate_prune(d.hashes, d.messages, priv)
+            else:
+                matched, removed, had = set(op_tids) & set(self._stored_acks() or ()), 0, True
         except Exception as e:
-            self._log("error", f"[TAGS] stored acks unreadable for late private: {type(e).__name__}: {e}")
+            self._log("error", f"[TAGS] stored prefixes unreadable for late private: {type(e).__name__}: {e}")
             return
+        if removed:
+            r["stored_prefixes_removed"] = removed
+            self._log("warning", f"[TAGS] private: {removed} stored prefix(es) this request does not match, "
+                                 f"whose ack carries a private tool_use, removed (never edited)")
+        carried = sorted(set(matched or ()))
         if not carried:
+            if removed:
+                r["recurate"] = RECURATE_CLEAN if had else RECURATE_NOMATCH
+                self._dirty = True
             return
         raw_bytes = d.raw_bytes if isinstance(d.raw_bytes, int) else len(json.dumps(d.messages or []))
         why = self.recurate_guard(raw_bytes)

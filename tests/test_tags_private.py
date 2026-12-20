@@ -118,6 +118,10 @@ before its fix (FERRY_PRIVATE_ONLY=<section> runs one section against any tree):
        F4  the forced re-curation starts only on a MAIN turn-path request whose matched prefix
            carries the private ids: after kill -9 mid-window a subagent request first starts and
            lands nothing and removes nothing; main's next request does.
+       F5  at op time a non-matched stored prefix whose ack carries a private tool_use is removed
+           (never edited) and only the MATCHED prefix opens the window; the receipt says what was
+           sent: C1 carries it, a newer clean C2 is the match -> nothing forced, C1 removed, the
+           receipt says the matched prefix was clean.
   ongrep the reviewer's on_grep.py (tags on: it found no leak): every file the proxy writes is
        grepped -- FERRY_DATA, debug.log, proxy.log, home; the private keys' hashes only in
        tags.json and proxy-state.json. control (planted): the decision ignored -> found.
@@ -2214,6 +2218,68 @@ try:
         check(f"CONTROL from HISTORY (must FAIL F4): the tree before the F4 fix ({str(sha_f4)[:10]}) starts the forced "
               f"re-curation on the SUBAGENT's history",
               kc.get("setup") and (kc.get("sub_forced") or 0) >= 1, (pf4, kc.get("setup"), kc.get("sub_forced")))
+
+        # ---- review F5: a dead older prefix forces nothing; it is removed at op time ----
+        RCLEAN = ("the matched prefix was clean (its ack carries no private tool_use): it is sent; no "
+                  "re-curation forced")
+
+        def rc_dead(name, tree):
+            """C1 promoted (its ack carries the beacon); a newer CLEAN curation C2 promoted and
+            matched; then the late private op. -> evidence."""
+            px, S, H2 = rc_promoted(name, tree, LEAD, 300)
+            out = {"setup": H2 is not None}
+            if H2 is None:
+                px.stop()
+                return out
+            data = px.data
+            Hc = H2 + [{"role": "assistant", "content": [{"type": "text", "text": "ok next"}]}] + plain(12, "post") \
+                + [{"role": "user", "content": "more"}]
+            ready = rc_log(name, "Compression ready")
+            out["c2"] = curate(px, Hc, S) and tp.wait_until(lambda: rc_log(name, "Compression ready") > ready, 30)
+            Hd = nxt(Hc, "c2")
+            tp.send(px.port, payload(Hd), session=S)           # promotes C2 (the newer, furthest match)
+            wd = rec.last["messages"]
+            out["c2_clean"] = bool(summary_of(wd)) and not rc_in_prefix(wd) and isinstance(wd[1].get("content"), str)
+            out["state_c1"] = BEACON in state_text(data)        # the dead C1 is still stored
+            _rc, oid = queue(tree, data, "add", "private", "--grep", "PRIVSEL")
+            He = nxt(Hd, "e")
+            tp.send(px.port, payload(He), session=S)           # consumes the op
+            out["we"] = rec.last["messages"]
+            out["state_op"] = BEACON in state_text(data)
+            time.sleep(1.5)
+            Hf = nxt(He, "f")
+            tp.send(px.port, payload(Hf), session=S)
+            out["wf"] = rec.last["messages"]
+            out["forced"] = rc_log(name, "private-recurate: forcing a re-curation")
+            out["receipt"] = ([x for x in receipts(data) if x.get("op_id") == oid
+                               and x.get("outcome") == "applied" and x.get("applied_ts")] or [{}])[0]
+            out["open"] = (tp.health(px.port).get("tags") or {}).get("recurate")
+            px.stop()
+            return out
+
+        dd = rc_dead("rc-dead", tree_rh)
+        rd = dd.get("receipt") or {}
+        check("F5 setup: C1 (its ack carries the beacon) promoted, then a newer clean curation C2 promoted and "
+              "matched; C1 still stored", dd.get("setup") and dd.get("c2") and dd.get("c2_clean") and dd.get("state_c1"),
+              (dd.get("setup"), dd.get("c2"), dd.get("c2_clean"), dd.get("state_c1")))
+        check("F5: the late private with C2 the match: no re-curation forced, no window opened, C1 removed at op "
+              "time (the beacon leaves proxy-state.json), the receipt says the matched prefix was clean and was "
+              "sent (C2's prefix on the op's own request and the next)",
+              dd.get("forced") == 0 and dd.get("open") is None and not dd.get("state_op")
+              and rd.get("recurate") == RCLEAN and rd.get("stored_prefixes_removed") == 1
+              and bool(summary_of(dd.get("we") or [])) and not rc_in_prefix(dd.get("we") or [])
+              and bool(summary_of(dd.get("wf") or [])) and not rc_in_prefix(dd.get("wf") or []),
+              (dd.get("forced"), dd.get("open"), dd.get("state_op"), rd.get("recurate"), rd.get("stored_prefixes_removed")))
+        tree_f5, sha_f5 = tp.history_tree_before(root, "rc-f5-before", "RECURATE_CLEAN", "proxy/ferry_tags.py")
+        pf5 = apply_plant(tree_f5, "proxy/curation.py", *HOLD) if tree_f5 else sha_f5
+        dc = rc_dead("rc-dead-ctl", tree_f5) if tree_f5 and not pf5 else {}
+        rdc = dc.get("receipt") or {}
+        check(f"CONTROL from HISTORY (must FAIL F5): the tree before the F5 fix ({str(sha_f5)[:10]}) opens the window "
+              f"on the dead C1: the receipt claims the prefix was dropped while C2's prefix was sent, C1 stays in "
+              f"proxy-state.json",
+              dc.get("setup") and str(rdc.get("recurate", "")).startswith("private from ")
+              and bool(summary_of(dc.get("we") or [])) and dc.get("state_op"),
+              (pf5, dc.get("setup"), rdc.get("recurate"), dc.get("state_op"), dc.get("forced")))
 
     if want("ongrep"):
         # =========================================================================================

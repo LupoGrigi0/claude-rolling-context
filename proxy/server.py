@@ -1274,6 +1274,34 @@ def _private_ack_ids(prefix):
         return {"<unknown>"}
 
 
+def _recurate_prune(msg_hashes, messages, priv):
+    """private-recurate at op time (review F5): -> (the private ids the prefix THIS request
+    matches carries, how many OTHER stored prefixes whose ack carries one of `priv` were removed,
+    whether a prefix matched). A non-matched carrying prefix is removed, never edited: it is dead
+    (a newer one replaced its hashes) or another history's, and its stored ack must not be
+    resent; the matched one is left to the window (dropped or kept until the re-curation lands)."""
+    priv = set(priv or ())
+    m, end = store.find_match(msg_hashes, messages)
+    m = m if (m is not None and end > 0 and m.get("prefix") is not None) else None
+    matched = (set(_ack_tool_ids(m["prefix"])) & priv) if m is not None else set()
+    removed = 0
+    if priv:
+        with store._lock:
+            keep = []
+            for e in store._compressions:
+                if (e is not m and e.get("prefix") is not None
+                        and set(_ack_tool_ids(e.get("prefix"))) & priv):
+                    removed += 1
+                else:
+                    keep.append(e)
+            store._compressions = keep
+    if removed:
+        store.persist()
+        log.warning(f"[TAGS] private-recurate: {removed} stored prefix(es) not matched by this request, whose "
+                    f"ack carries a private tool_use, removed at op time (never edited)")
+    return matched, removed, m is not None
+
+
 def _recurate_after_promotion(entry):
     """private-recurate: a curation was just promoted (the gate passed it, so its own ack carries no
     private tool_use). Every OTHER stored prefix whose ack does is REMOVED, never edited (an edit
@@ -1360,6 +1388,8 @@ if (ferry_tags is not None and _ferry_curation and _tags_err is None
                                   curation_in_flight=lambda: store.any_in_flight(),
                                   # private-recurate: the ids a promoted stored ack carries
                                   stored_acks=_stored_ack_ids,
+                                  # at op time: non-matched carrying prefixes removed (F5)
+                                  recurate_prune=_recurate_prune,
                                   # its raw-body guard measures the provider window when known (F2)
                                   window=_window_tokens(_window),
                                   # stage 4 (§3.8): minimal is `main` only, by F3's own read-only rule
