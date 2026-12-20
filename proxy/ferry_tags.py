@@ -186,15 +186,16 @@ DISCARD_STRIKES = 3
 # made private AFTER a curation was promoted, whose tool_use that curation carried VERBATIM into
 # its stored ack: the index lines are scrubbed, but a stored ack is NEVER edited (editing breaks
 # tool pairing or thinking signatures). Instead:
-#   1. it FORCES A RE-CURATION of the raw history whose cut lies before the private turn (the
-#      existing curation machinery; compressor's `private["before"]` cap);
+#   1. it FORCES A RE-CURATION of the raw history (the existing curation machinery, marked
+#      `private["recurate"]`): its cut is normal planning's, walked back by the private cut so the
+#      new ack carries no private tool_use (no cap of its own; review F3);
 #   2. while that is pending, a request whose matched prefix carries such an ack ships the RAW
 #      history (the prefix is dropped), unless the raw body would exceed the provider window
 #      (raw chars/4 > the ruler: min(trigger x RECURATE_GUARD_FACTOR, window x
 #      RECURATE_WINDOW_FACTOR) when FERRY_WINDOW is known, else trigger x 1.2; or the raw-size
 #      alarm is up): then the prefix is KEPT and the receipt states that window honestly
 #      (RECURATE_KEPT); every such receipt names the ruler (`guard_ruler`);
-#   3. a re-curation that cannot cut before the private turn (it sits inside the floor) raises
+#   3. a re-curation for which no legal cut carries no private tool_use raises
 #      RECURATE_IMPOSSIBLE_KIND once and is never retried in a loop;
 #   4. every forced re-curation counts toward DISCARD_ALARM_KIND's counter (a forced one's own
 #      promotion does not reset it), and none is forced at DISCARD_STRIKES: a stream of late
@@ -3699,8 +3700,9 @@ class Tags:
             self._discards += 1
             n = self._discards
             self._dirty = True
-        self._log("warning", f"[TAGS] private-recurate: forcing a re-curation of the raw history, cut before "
-                             f"message {before} (attempt {st.get('attempts')}; consecutive {n})")
+        self._log("warning", f"[TAGS] private-recurate: forcing a re-curation of the raw history (the first "
+                             f"private turn a stored ack carries: message {before}; attempt "
+                             f"{st.get('attempts')}; consecutive {n})")
         self._row("gate", f"private-recurate: forced re-curation; consecutive={n}")
         if n >= DISCARD_STRIKES and self._alarm_kind() != DISCARD_ALARM_KIND:
             self._alarm(f"tags: {n} consecutive curations discarded or forced (late private): curation is starving",
@@ -3709,9 +3711,9 @@ class Tags:
                              "re-curation is forced until a normal curation is promoted")
 
     def recurate_failed(self, impossible=False, why=""):
-        """The forced re-curation did not land. `impossible` (no cut before the private turn above
-        the floor): RECURATE_IMPOSSIBLE_KIND, once, and never retried; else it may be forced again
-        (each attempt counts toward the starvation counter)."""
+        """The forced re-curation did not land. `impossible` (no legal cut above the floor carries
+        no private tool_use): RECURATE_IMPOSSIBLE_KIND, once, and never retried; else it may be
+        forced again (each attempt counts toward the starvation counter)."""
         with self.lock:
             self._recurate_flight = False
             st = self.state.get("recurate")
@@ -3729,9 +3731,9 @@ class Tags:
         if first:
             self._alarm("tags: a late private cannot be re-curated out of the stored ack",
                         kind=RECURATE_IMPOSSIBLE_KIND, reason=why,
-                        step="the private turn sits inside the floor: no cut before it is legal. The prefix "
-                             "stays dropped while the raw history fits (else kept, receipted); the next "
-                             "normal curation that lands clears this")
+                        step="every legal cut of the raw history carries a private tool_use (an unbroken "
+                             "private tool run). The prefix stays dropped while the raw history fits (else "
+                             "kept, receipted); the next normal curation that lands clears this")
 
     def recurate_landed(self, removed=0):
         """A promoted curation's ack carries no private tool_use, and every stored prefix that did is

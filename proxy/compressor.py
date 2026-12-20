@@ -493,12 +493,13 @@ class RollingCompressor:
                     f"tool_use into the stored prefix; nothing curated this cycle")
         return floor
 
-    def _cut_at_or_below(self, messages: list, cap: int, floor: int, every: bool, idx: set) -> int:
-        """The nearest cut c in (floor, cap] where messages[c:] is a legal start: intact (a plain
-        user turn after a turn with no tool_use), or repairable with a tool_use that is NOT from a
-        private turn (messages[c-1] not in `idx`; `every`: privacy unknown, none is). `floor` when
-        there is none (private-recurate)."""
-        for c in range(min(cap, len(messages) - 1), floor, -1):
+    def _first_clean_cut(self, messages: list, floor: int, every: bool, idx: set) -> int:
+        """private-recurate (review F3): the lowest cut c in (floor, len - 1) where messages[c:] is
+        a legal start that carries no private tool_use: intact (a plain user turn after a turn with
+        no tool_use), or repairable with a tool_use NOT from a private turn (messages[c-1] not in
+        `idx`; `every`: privacy unknown, none is). `floor` when there is none: then, and only then,
+        a forced re-curation is impossible."""
+        for c in range(floor + 1, len(messages) - 1):
             m = messages[c]
             if (m.get("role") == "user" and not self._has_tool_result(m)
                     and not self._has_tool_use(messages[c - 1])):
@@ -912,7 +913,7 @@ class RollingCompressor:
         worth compressing (callers must not build a compression entry then).
         `self.last_batch`: the archive batch this call wrote (ferry mode), else None."""
         self.last_batch = None
-        self.recurate_impossible = False   # private-recurate: no cut before the private turn exists
+        self.recurate_impossible = False   # private-recurate: no legal cut carries no private tool_use
         # THE DENOMINATOR BUG (found 2026-08-26 by instrumenting rather than
         # guessing; DESIGN-REV2 §23).
         #
@@ -1121,30 +1122,25 @@ class RollingCompressor:
             keep_from_idx = self._private_cut(messages, keep_from_idx, start_idx,
                                               bool(private.get("all")), set(private.get("idx") or ()))
 
-        # PRIVATE-RECURATE (ferry-tags, late private after promotion). `private["before"]`: the
-        # index of a private turn whose tool_use a PROMOTED stored ack carries verbatim. A stored
-        # ack is never edited; this forced re-curation of the raw history must cut BEFORE that
-        # turn (it stays in the kept tail, the new ack carries nothing private). The plan's cut is
-        # capped there (and taken there when the plan would evict nothing: the context may be
-        # under target), then walked down to the nearest intact or non-private repairable
-        # boundary. None above the floor -> `recurate_impossible` (the caller alarms, once).
-        _before = (private or {}).get("before")
-        if isinstance(_before, int):
-            # The plan's own cut when it lies before the turn; the turn itself when the plan's cut
-            # is after it, or the plan evicts nothing (keep_ratio 1.0: a forced re-curation may run
-            # under target, where only _safe_cut's forward search would have produced a cut).
-            _cap = (_before if (keep_from_idx <= start_idx or keep_from_idx > _before or keep_ratio >= 1.0)
-                    else keep_from_idx)
-            _c = self._cut_at_or_below(messages, _cap, start_idx, bool((private or {}).get("all")),
-                                       set((private or {}).get("idx") or ()))
+        # PRIVATE-RECURATE (ferry-tags, late private after promotion; review F3). `private["recurate"]`:
+        # this is the FORCED re-curation of the raw history after a page whose tool_use a promoted
+        # stored ack carries was made private. It needs no cap of its own: _private_cut above
+        # already walks a cut that would carry a private turn's tool_use back to one that carries
+        # none, and normal planning decides the rest (a forward legal cut that carries no private
+        # tool_use is fine; a cap re-inflated the prefix and made a curable case "impossible").
+        # When planning leaves nothing (it found no cut, or every cut at or below it carries a
+        # private tool_use), the lowest clean cut above the floor is taken; none anywhere ->
+        # `recurate_impossible` (the caller alarms, once, and never retries).
+        if (private or {}).get("recurate") and keep_from_idx <= start_idx:
+            _c = self._first_clean_cut(messages, start_idx, bool(private.get("all")),
+                                       set(private.get("idx") or ()))
             if _c <= start_idx:
                 self.recurate_impossible = True
-                log.warning(f"[FERRY] private-recurate: no cut at or below {_cap} (before the private turn "
-                            f"at {_before}) above the floor {start_idx}; nothing curated")
+                log.warning(f"[FERRY] private-recurate: no legal cut above the floor {start_idx} carries no "
+                            f"private tool_use ({len(messages)} messages); nothing curated")
                 return None
-            if _c != keep_from_idx:
-                log.info(f"[CUTDIAG] private-recurate: cut {keep_from_idx} -> {_c} (before the private "
-                         f"turn at {_before})")
+            log.info(f"[CUTDIAG] private-recurate: planning left no cut; the lowest clean cut is {_c} "
+                     f"(keeps LESS than planned, carries nothing private)")
             keep_from_idx = _c
 
         if keep_from_idx <= start_idx:

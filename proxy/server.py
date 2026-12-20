@@ -961,8 +961,8 @@ _alarm = None
 # switch is on; it outlives a 200 too, and check_starvation restores or clears it.
 # "private-discard-starvation" (private-ack-scrub): 3 consecutive pending curations discarded
 # by the promotion gate; a 200 is no evidence curation works again, a promotion clears it.
-# "private-recurate-impossible" (private-recurate): a late private's turn sits inside the floor,
-# no re-curation can cut before it; a 200 changes nothing, a clean curation landing clears it.
+# "private-recurate-impossible" (private-recurate): no legal cut of the raw history carries no
+# private tool_use; a 200 changes nothing, a clean curation landing clears it.
 _PERSISTENT_ALARMS = ("thrash", "raw-size", "pin-starvation", "pin-starvation-suspended",
                       "private-discard-starvation", "private-recurate-impossible")
 _last_session = None   # the main session last seen (not subagents)
@@ -1696,7 +1696,7 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
             store.remove(entry)
             if entry.get("recurate") and _tagger is not None:
                 _imp = bool(getattr(compressor, "recurate_impossible", False))
-                _tagger.recurate_failed(_imp, "no cut before the private turn above the floor" if _imp
+                _tagger.recurate_failed(_imp, "no legal cut above the floor carries no private tool_use" if _imp
                                         else "the forced re-curation found nothing to curate")
             return
         # Stage 3 of ferry-tags (§3.9): the pending set lines entered the index, the
@@ -1792,8 +1792,10 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
 
 
 def _start_recurate(messages, msg_hashes, payload, auth_headers, total_input, raw_len, wire_len):
-    """The forced re-curation (private-recurate): the raw history, the privacy decision on it,
-    `before` = the first raw turn carrying a private tool_use a promoted stored ack holds. Its
+    """The forced re-curation (private-recurate): the raw history and the privacy decision on it,
+    marked `recurate` for the compressor (no cap: its private cut and normal planning decide the
+    cut; impossible only when no legal cut carries no private tool_use; review F3). `before` = the
+    first raw turn carrying a private tool_use a promoted stored ack holds (the log only). Its
     token count is the wire's scaled to the raw body (the wire may have carried the kept prefix).
     The entry is marked `recurate` (its promotion does not reset the starvation counter)."""
     ids = _tagger.private_tool_ids() & _stored_ack_ids()
@@ -1803,9 +1805,7 @@ def _start_recurate(messages, msg_hashes, payload, auth_headers, total_input, ra
     before = next((i for i, m in enumerate(messages) if isinstance(m.get("content"), list)
                    and any(isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id") in ids
                            for b in m["content"])), None)
-    priv = _curation_private(messages, msg_hashes, messages)
-    if before is not None:
-        priv = dict(priv or {}, before=before)
+    priv = dict(_curation_private(messages, msg_hashes, messages) or {}, recurate=True)
     est = int(total_input * raw_len / wire_len) if wire_len else total_input
     kw = {"real_token_count": est, "payload": dict(payload, messages=messages), "private": priv,
           "page_keys": _tagger.keys_for(messages, msg_hashes, messages)}
@@ -2878,8 +2878,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     t.start()
 
             # PRIVATE-RECURATE: a late private whose tool_use a promoted stored ack carries FORCES a
-            # re-curation of the RAW history (the client's own `messages`, as F13's emergency one),
-            # capped before the private turn (compressor `private["before"]`). Not gated on the
+            # re-curation of the RAW history (the client's own `messages`, as F13's emergency one;
+            # compressor `private["recurate"]`: normal planning walked back by the private cut,
+            # no cap of its own, review F3). Not gated on the
             # trigger, the hysteresis gate or the lockout (it is not a convergence cycle); it is
             # gated on no curation alive, the failure cooldown, and ferry_tags.recurate_due (none
             # in flight, not found impossible, the starvation counter below its strikes).

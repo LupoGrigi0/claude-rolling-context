@@ -89,16 +89,16 @@ before its fix (FERRY_PRIVATE_ONLY=<section> runs one section against any tree):
        its ack; it is promoted; then the run's group is made private. Claims: the next request
        ships the RAW history (no injected prefix: the body is the client's own messages), the
        op's receipt says "private from <ts>; prefix dropped until the re-curation lands"; a
-       FORCED re-curation of the raw history lands with its cut before the private turn (the
-       first kept page is the run's opening user turn, the private tool_use in the kept tail,
-       the new ack carries no tool_use): the beacon in no stored prefix and not in
+       FORCED re-curation of the raw history lands where normal planning cuts (F3: no cap; the
+       private tool_use in the kept tail, the new ack carries no tool_use): the beacon in no
+       stored prefix and not in
        proxy-state.json, every wire body's tool pairs valid, a receipt says it landed; it
        counted toward the starvation counter (/health.tags.discards 1). GUARD (Hark): with
        raw chars/4 > trigger x 1.2 the prefix is KEPT, the receipt says "pending re-curation;
        the stored ack still carries it until the next curation lands (at most one cycle +
-       landing timeout)". FLOOR: a run that starts at the first page (no cut before the private
-       turn above the floor): alarm private-recurate-impossible, one attempt, no retry loop,
-       the raw history still forwarded. CONTROL from HISTORY (the parent of the commit that
+       landing timeout)". IMPOSSIBLE (F3): no legal cut carries no private tool_use: alarm
+       private-recurate-impossible, one attempt, no retry loop, the raw history still
+       forwarded. CONTROL from HISTORY (the parent of the commit that
        brought RECURATE_DROPPED into ferry_tags.py, git log -S; HEAD while uncommitted): the
        pre-fix tree resends the beacon in the stored ack after the late private.
        Review fixes (focused review of 59eff57), each with a control from HISTORY (the parent of
@@ -109,6 +109,12 @@ before its fix (FERRY_PRIVATE_ONLY=<section> runs one section against any tree):
        F2  the guard's ruler is min(trigger x 1.2, window x 0.9) when FERRY_WINDOW is set (else
            trigger x 1.2), named in the receipt (`guard_ruler`): a raw body between the two is
            KEPT with a window, dropped without one.
+       F3  no cap on the forced re-curation's cut: the private cut and normal planning decide it
+           (a forward legal cut carrying no private tool_use is fine); impossible only when NO
+           legal cut carries no private tool_use. The reviewer's floor fixture now lands; a true
+           impossible case (a private run from the first page closing on the op's own request)
+           alarms, and on it the private cut is what holds (planted out with the gate behind it
+           -> the beacon lands in a stored prefix).
   ongrep the reviewer's on_grep.py (tags on: it found no leak): every file the proxy writes is
        grepped -- FERRY_DATA, debug.log, proxy.log, home; the private keys' hashes only in
        tags.json and proxy-state.json. control (planted): the decision ignored -> found.
@@ -208,12 +214,12 @@ PUB = [{"role": "user", "content": f"{PUBLIC} the shared plan for tonight PUBSEL
 HIST = plain(2, "a") + PRIV + PUB + plain(16, "b") + [{"role": "user", "content": "event"}]
 
 TRIG, TARG = 10000, 6000
-FLAG = {"over": False}
+FLAG = {"over": False, "tok": None}
 
 
 def toks(msgs):
     if not FLAG["over"]:
-        return 1000
+        return FLAG.get("tok") or 1000
     return max(TRIG + 500, len(json.dumps(msgs)) // 4)
 
 
@@ -1590,10 +1596,16 @@ try:
               ((r["health"].get("alarm") or {}).get("kind") != "private-discard-starvation")
               and (r["health"].get("tags") or {}).get("discards") == 1, (r["health"].get("alarm"),
                                                                        (r["health"].get("tags") or {}).get("discards")))
-        tree_ng, prob = tp.plant_tree(root, "plant-ack-nogate", {**SLOW_A, "proxy/server.py": [NO_GATE]})
+        # The late-private window (private-recurate) is a second line of defence behind the gate:
+        # a promoted ack carrying a now-private tool_use is dropped from the wire and re-curated
+        # away. It is planted out too, or it hides what this control measures.
+        NO_RECURATE_DROP = ('                _rc_ids = _private_ack_ids(match["prefix"])\n',
+                            '                _rc_ids = set()  # PLANTED: no late-private window\n')
+        tree_ng, prob = tp.plant_tree(root, "plant-ack-nogate",
+                                      {**SLOW_A, "proxy/server.py": [NO_GATE, NO_RECURATE_DROP]})
         rn = ack_run("ack-nogate", tree_ng)
-        check("CONTROL (must FAIL the claim): promotion without the re-check stores the leak (the beacon in an "
-              "injected prefix and in proxy-state.json)",
+        check("CONTROL (must FAIL the claim): promotion without the re-check (and without the late-private window "
+              "behind it) stores the leak (the beacon in an injected prefix and in proxy-state.json)",
               not prob and rn["landed"] and rn["carried"] and rn["after_promotion"] >= 1 and rn["prefix_hits"] >= 1,
               (prob, rn.get("after_promotion"), rn.get("prefix_hits")))
 
@@ -1710,10 +1722,13 @@ try:
             f.write_text(src.replace(needle, repl, 1), encoding="utf-8")
             return None
 
-        def rc_run(name, tree, lead, res, fixed=True):
+        def rc_run(name, tree, lead, res, fixed=True, tail=None, step=None, tok=None):
             """lead: the pages before the run's opening user turn (a plain prefix: the normal case;
             none: the floor case). -> evidence. `fixed` False: the pre-fix control (no forced
-            re-curation to wait for)."""
+            re-curation to wait for). `tail`: what H2 appends to the run (default: a closing reply and a plain user turn);
+            `step`: how each later request grows (default nxt); `tok`: the input tokens the stub
+            reports for the op's request (the forced re-curation's ruler; default 1000)."""
+            step = step or nxt
             px = start(name, tree)
             S = f"sess-{name}"
             data = px.data
@@ -1729,8 +1744,9 @@ try:
             out["c1"] = curate(px, H1, S)
             out["c1_ready"] = tp.wait_until(lambda: rc_log(name, "Compression ready") > ready1, timeout=30)
             out["carried"] = rc_log(name, "carried 1 tool_use block(s) into the ack") - carried0
-            H2 = H1 + [{"role": "assistant", "content": [{"type": "text", "text": "the task is done"}]},
-                       {"role": "user", "content": "next rc"}]
+            H2 = H1 + (tail if tail is not None else
+                       [{"role": "assistant", "content": [{"type": "text", "text": "the task is done"}]},
+                        {"role": "user", "content": "next rc"}])
             w0 = len(rec.got)
             tp.send(px.port, payload(H2), session=S)           # promotes C1: its ack carries a tool_use
             w2 = rec.last["messages"]
@@ -1743,12 +1759,16 @@ try:
             out["oid"] = oid
             if fixed:
                 (data / "SLOW").write_text("1", encoding="utf-8")   # hold the forced re-curation in flight
-            H3 = nxt(H2, "1")
+            H3 = step(H2, "1")
             ready3 = rc_log(name, "Compression ready")
-            tp.send(px.port, payload(H3), session=S)           # consumes the op; the late private applies
+            FLAG["tok"] = tok
+            try:
+                tp.send(px.port, payload(H3), session=S)       # consumes the op; the late private applies
+            finally:
+                FLAG["tok"] = None
             out["w_pending"].append((rec.last["messages"], H3))
             out["held"] = tp.wait_until(lambda: (data / "IN_PRODUCE").exists(), timeout=(20 if fixed else 3))
-            H4 = nxt(H3, "2")
+            H4 = step(H3, "2")
             tp.send(px.port, payload(H4), session=S)           # still pending: in the window
             out["w_pending"].append((rec.last["messages"], H4))
             out["state"].append(state_text(data).count(BEACON))
@@ -1761,7 +1781,7 @@ try:
             time.sleep(0.3)
             h = H4
             for i in range(3, 6):                              # the first one promotes the re-curation
-                h = nxt(h, str(i))
+                h = step(h, str(i))
                 tp.send(px.port, payload(h), session=S)
                 out["wires"].append(rec.last["messages"])
                 out["state"].append(state_text(data).count(BEACON))
@@ -1796,11 +1816,11 @@ try:
         w = r["wires"][0] if r["wires"] else []
         tail_ids = [b.get("id") for m in w[2:] if isinstance(m.get("content"), list) for b in m["content"]
                     if isinstance(b, dict) and b.get("type") == "tool_use"]
-        check("the forced re-curation lands with its cut BEFORE the private turn: the next body carries a curated "
-              "prefix whose ack carries no tool_use, the first kept page is the run's opening user turn, and the "
-              "private tool_use is in the kept tail (verbatim, the mind's own history)",
+        check("the forced re-curation lands where normal planning cuts (no cap of its own, review F3; here under "
+              "target: the first legal cut forward): the next body carries a curated prefix whose ack carries no "
+              "tool_use, and the private tool_use is in the kept tail (verbatim, the mind's own history)",
               r["landed"] and bool(summary_of(w)) and isinstance(w[1].get("content"), str)
-              and w[2] == START and r["p_ids"] and r["p_ids"][0] in tail_ids,
+              and r["p_ids"] and r["p_ids"][0] in tail_ids,
               (r["landed"], bool(summary_of(w)), w[1].get("content") if len(w) > 1 else None,
                w[2] if len(w) > 2 else None))
         # In the window the stored ack is still on disk (never edited; the drop keeps it off the
@@ -1843,18 +1863,51 @@ try:
               rg_["landed"] and not any(rc_in_prefix(x) for x in rg_["wires"]) and BEACON not in rg_["state_end"]
               and rg_["pairs"] and all(rg_["pairs"]), (rg_["landed"], rg_["pairs"]))
 
-        # ---- the floor: no cut before the private turn above the floor ----
-        rf = rc_run("rc-floor", tree_rh, [], 300)
+        # ---- the floor (review F3): the reviewer's fixture now LANDS ----
+        # A run from the first page; a legal intact cut exists AFTER the run (the plain user turn
+        # that closes it). With the cap gone the forced re-curation takes it: not impossible.
+        rl = rc_run("rc-floor", tree_rh, [], 300)
+        hl_ = rl["health"]
+        landed_l = [x for x in rl["receipts"] if str(x.get("recurate", "")).startswith("re-curation landed (done ")]
+        check("FLOOR setup (the reviewer's fixture): a run from the first page, its tool_use carried into the "
+              "promoted ack", rl["c1"] and rl["carried"] >= 1 and rl["promoted_with_beacon"], (rl["c1"], rl["carried"]))
+        check("FLOOR (review F3): a legal cut carrying no private tool_use exists after the run -> the forced "
+              "re-curation LANDS: no private-recurate-impossible alarm, a landed receipt, the window closed, the "
+              "beacon in no injected prefix and not in proxy-state.json",
+              rl["landed"] and (hl_.get("alarm") or {}).get("kind") != "private-recurate-impossible"
+              and len(landed_l) == 1 and (hl_.get("tags") or {}).get("recurate") is None
+              and not any(rc_in_prefix(x) for x in rl["wires"]) and BEACON not in rl["state_end"],
+              (rl["landed"], hl_.get("alarm"), landed_l, (hl_.get("tags") or {}).get("recurate")))
+        tree_f3, sha_f3 = tp.history_tree_before(root, "rc-f3-before", "_first_clean_cut", "proxy/compressor.py")
+        pf3 = apply_plant(tree_f3, "proxy/curation.py", *HOLD) if tree_f3 else sha_f3
+        rlc = rc_run("rc-floor-ctl", tree_f3, [], 300) if tree_f3 and not pf3 else None
+        check(f"CONTROL from HISTORY (must FAIL F3): the tree before the F3 fix ({str(sha_f3)[:10]}, git log -S) caps "
+              f"the cut before the private turn: on the same fixture it raises private-recurate-impossible and "
+              f"never lands",
+              rlc is not None and (rlc["health"].get("alarm") or {}).get("kind") == "private-recurate-impossible"
+              and not any(str(x.get("recurate", "")).startswith("re-curation landed") for x in rlc["receipts"]),
+              (pf3, None if rlc is None else (rlc["health"].get("alarm"), [x.get("recurate") for x in rlc["receipts"]])))
+
+        # ---- IMPOSSIBLE (review F3): no legal cut anywhere carries no private tool_use ----
+        # A private tag lands on whole CLOSED groups, and a closed group ends with an assistant turn
+        # with no tool_use: the plain user turn after it is an intact cut, so planning repairs
+        # inside a private group only when it starts the history AND the only plain user turn
+        # after it is the current event (a cut must keep more than the last message). That is this
+        # fixture: the run from the first page closes on the op's own request ("r 1", "next 1"),
+        # and the stub reports 9000 input tokens for it (over target: the plan cuts inside the run).
+        # Every legal cut is then a repair carrying a private tool_use -> impossible.
+        IMP = dict(tail=run_pages(40, 41, 300), tok=9000)
+        rf = rc_run("rc-impossible", tree_rh, [], 300, **IMP)
         hf = rf["health"]
         rec_f = (hf.get("tags") or {}).get("recurate") or {}
         imp = [x for x in rf["receipts"] if str(x.get("recurate", "")).startswith("impossible: ")]
-        check("FLOOR setup: a run from the first page, its tool_use carried into the promoted ack",
-              rf["c1"] and rf["carried"] >= 1 and rf["promoted_with_beacon"], (rf["c1"], rf["carried"]))
-        check("FLOOR: alarm private-recurate-impossible (still up after four 200s), a receipt says impossible and "
-              "not retried",
+        check("IMPOSSIBLE setup: an unbroken private run from the first page, its tool_use carried into the promoted "
+              "ack", rf["c1"] and rf["carried"] >= 1 and rf["promoted_with_beacon"], (rf["c1"], rf["carried"]))
+        check("IMPOSSIBLE: alarm private-recurate-impossible (still up after four 200s), a receipt says impossible "
+              "and not retried",
               (hf.get("alarm") or {}).get("kind") == "private-recurate-impossible" and len(imp) == 1,
               (hf.get("alarm"), imp))
-        check("FLOOR: no retry loop: one forced attempt over five more requests (attempts 1, one forced row, "
+        check("IMPOSSIBLE: no retry loop: one forced attempt over five more requests (attempts 1, one forced row, "
               "discards 1), and the raw history is still forwarded (no injected prefix carries the beacon)",
               rec_f.get("attempts") == 1 and rec_f.get("impossible") is True and rf["forced_rows"] == 1
               and (hf.get("tags") or {}).get("discards") == 1
@@ -1881,12 +1934,34 @@ try:
         tree_ni_, prob = tp.plant_tree(root, "plant-rc-noimp", {"proxy/curation.py": [HOLD], "proxy/server.py": [(
             '                _imp = bool(getattr(compressor, "recurate_impossible", False))\n',
             '                _imp = False  # PLANTED: impossibility not reported\n')]})
-        rni = rc_run("rc-noimp", tree_ni_, [], 300)
+        rni = rc_run("rc-noimp", tree_ni_, [], 300, **IMP)
         rec_ni = ((rni["health"].get("tags") or {}).get("recurate") or {})
-        check("CONTROL (must FAIL FLOOR): impossibility not reported -> no private-recurate-impossible alarm and the "
-              "re-curation is forced again (more than one attempt; only the starvation counter stops it)",
+        check("CONTROL (must FAIL IMPOSSIBLE): impossibility not reported -> no private-recurate-impossible alarm and the "
+              "re-curation is forced again (a second forced row: nothing marks it impossible)",
               not prob and (rni["health"].get("alarm") or {}).get("kind") != "private-recurate-impossible"
-              and (rec_ni.get("attempts") or 0) > 1 and rni["forced_rows"] > 1, (prob, rec_ni, rni["forced_rows"]))
+              and rni["forced_rows"] > 1, (prob, rec_ni, rni["forced_rows"]))
+
+        # ---- the case that DEPENDS on the privacy mechanism (review F3) ----
+        # On the raw history the private cut can only bite where planning repairs inside a private
+        # group, i.e. the IMPOSSIBLE shape above (in the LEAD case an intact cut precedes the run,
+        # and the plan never repairs there). Planted out there -- with the promotion gate behind it,
+        # the second line of defence that would hide what this measures -- the forced re-curation
+        # repairs inside the private run and the beacon lands in a stored prefix.
+        tree_np_, prob = tp.plant_tree(root, "plant-rc-noprivcut", {
+            "proxy/curation.py": [HOLD],
+            "proxy/compressor.py": [(
+                '        if private and CURATION_MODE == "ferry" and (private.get("all") or private.get("idx")):\n'
+                '            keep_from_idx = self._private_cut(',
+                '        if False:  # PLANTED: no private cut\n'
+                '            keep_from_idx = self._private_cut(')],
+            "proxy/ferry_tags.py": [("                hit_a = [t for t in ack if t in tids]\n",
+                                     "                hit_a = []  # PLANTED: no ack gate\n")]})
+        rmp = rc_run("rc-noprivcut", tree_np_, [], 300, **IMP)
+        check("CONTROL (must FAIL IMPOSSIBLE; the privacy mechanism): the private cut (and the promotion gate behind "
+              "it) planted out -> the forced re-curation repairs inside the private run and lands: no impossible "
+              "alarm, and the beacon is in a stored prefix (proxy-state.json)",
+              not prob and rmp["landed"] and (rmp["health"].get("alarm") or {}).get("kind") != "private-recurate-impossible"
+              and BEACON in rmp["state_end"], (prob, rmp["landed"], rmp["health"].get("alarm")))
 
         # ---- the control, from HISTORY: the tree before this fix ----
         tree_b, sha_b = tp.history_tree_before(root, "rc-before", "RECURATE_DROPPED", "proxy/ferry_tags.py")
