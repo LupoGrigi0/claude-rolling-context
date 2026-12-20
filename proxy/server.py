@@ -2007,6 +2007,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
             if _TRACEMALLOC_ON and parsed.query == "test=tracemalloc":
                 self._handle_tracemalloc()
                 return
+            if (os.environ.get("FERRY_TEST_HOOKS") == "1"
+                    and parsed.query in ("test=malloc", "test=malloc_trim")):
+                self._handle_malloc(parsed.query == "test=malloc_trim")
+                return
             self._handle_health()
         elif normalized_path == "/debug/compressions":
             # Returns the full curated prefix (carry + verbatim gists). A loopback
@@ -2113,6 +2117,46 @@ class ProxyHandler(BaseHTTPRequestHandler):
             "stored_compressions": len(store.compressions),
             "enabled": not switch.is_disabled(),
         }
+        body = json.dumps(data).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _handle_malloc(self, trim):
+        """Test hook only (FERRY_TEST_HOOKS=1): VmRSS and glibc's mallinfo2 (bytes the allocator
+        holds in use vs free inside its arenas); `trim` calls malloc_trim(0) and reports VmRSS
+        after it. Tells a live-object leak (in use grows) from allocator retention (free grows)."""
+        import ctypes
+
+        def rss():
+            try:
+                with open(f"/proc/{os.getpid()}/status") as f:
+                    return int(f.read().split("VmRSS:")[1].split()[0])
+            except Exception:
+                return None
+
+        class MI2(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_size_t) for n in ("arena", "ordblks", "smblks", "hblks", "hblkhd",
+                        "usmblks", "fsmblks", "uordblks", "fordblks", "keepcost")]
+        data = {"rss_kb": rss(), "threads": threading.active_count()}
+        try:
+            libc = ctypes.CDLL("libc.so.6")
+            libc.mallinfo2.restype = MI2
+            mi = libc.mallinfo2()
+            data["mallinfo2_kb"] = {n: getattr(mi, n) // 1024 for n, _ in MI2._fields_}
+            if trim:
+                libc.malloc_trim(0)
+                data["rss_after_trim_kb"] = rss()
+        except Exception as e:
+            data["error"] = f"{type(e).__name__}: {e}"
+        try:
+            import tracemalloc
+            if tracemalloc.is_tracing():
+                data["traced_kb"] = tracemalloc.get_traced_memory()[0] // 1024
+        except Exception:
+            pass
         body = json.dumps(data).encode()
         self.send_response(200)
         self.send_header("content-type", "application/json")
