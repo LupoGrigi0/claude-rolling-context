@@ -122,6 +122,8 @@ before its fix (FERRY_PRIVATE_ONLY=<section> runs one section against any tree):
            (never edited) and only the MATCHED prefix opens the window; the receipt says what was
            sent: C1 carries it, a newer clean C2 is the match -> nothing forced, C1 removed, the
            receipt says the matched prefix was clean.
+       F6  the forced-attempt count and the discard/strike counter are persisted in tags.json:
+           after kill -9 mid-re-curation the restart still shows discards 1, attempts 1.
   ongrep the reviewer's on_grep.py (tags on: it found no leak): every file the proxy writes is
        grepped -- FERRY_DATA, debug.log, proxy.log, home; the private keys' hashes only in
        tags.json and proxy-state.json. control (planted): the decision ignored -> found.
@@ -2280,6 +2282,21 @@ try:
               dc.get("setup") and str(rdc.get("recurate", "")).startswith("private from ")
               and bool(summary_of(dc.get("we") or [])) and dc.get("state_op"),
               (pf5, dc.get("setup"), rdc.get("recurate"), dc.get("state_op"), dc.get("forced")))
+
+        # ---- review F6: the forced-attempt count and the strike counter survive a crash ----
+        check("F6: kill -9 with the forced re-curation in flight (discards 1, attempts 1): after the restart "
+              "/health.tags.discards is still 1 and the window's attempts still 1 (both persisted in tags.json, "
+              "so a crash-restart loop cannot reset the strikes)",
+              k.get("before_kill") == (1, 1) and k.get("after_restart") == (1, 1),
+              (k.get("before_kill"), k.get("after_restart")))
+        tree_f6, sha_f6 = tp.history_tree_before(root, "rc-f6-before", "def _discards(self)", "proxy/ferry_tags.py")
+        pf6 = apply_plant(tree_f6, "proxy/curation.py", *HOLD) if tree_f6 else sha_f6
+        k6 = rc_kill("rc-kill-f6ctl", tree_f6) if tree_f6 and not pf6 else {}
+        check(f"CONTROL from HISTORY (must FAIL F6): the tree before the F6 fix ({str(sha_f6)[:10]}) restarts with the "
+              f"strike counter (and the attempt) reset",
+              k6.get("setup") and k6.get("before_kill") == (1, 1) and k6.get("after_restart") != (1, 1)
+              and (k6.get("after_restart") or (None,))[0] == 0,
+              (pf6, k6.get("setup"), k6.get("before_kill"), k6.get("after_restart")))
 
     if want("ongrep"):
         # =========================================================================================

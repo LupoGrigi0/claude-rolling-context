@@ -1107,7 +1107,8 @@ class Tags:
         # prefix): a late-private op applied then cannot see the gist that curation is about
         # to write; reconcile_curation rewrites it when it lands (review F3/F4).
         self._in_flight = curation_in_flight or (lambda: False)
-        self._discards = 0                                # consecutive promotion-gate discards
+        # `_discards` (consecutive promotion-gate discards + forced re-curations) lives in tags.json
+        # (`state["discards"]`, review F6): a crash-restart loop must not reset the strikes.
         # private-recurate: `stored_acks()` -> the tool_use ids every PROMOTED stored prefix's
         # ack carries verbatim (server.py's store, read-only). A forced re-curation in flight
         # is process state only (a restart never leaves one "in flight" forever).
@@ -1122,6 +1123,24 @@ class Tags:
         self._sig = None                                  # stat signature of the tags.json we hold
         self._store_alarm_at = 0.0
         self.state = self._load()
+
+    @property
+    def _discards(self):
+        """The starvation counter, PERSISTED in tags.json (`discards`; review F6): consecutive
+        promotion-gate discards plus forced re-curations. Survives a restart, so a crash-restart
+        loop cannot reset the strikes. Never raises."""
+        st = getattr(self, "state", None)
+        try:
+            return int((st or {}).get("discards") or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    @_discards.setter
+    def _discards(self, n):
+        st = getattr(self, "state", None)
+        if isinstance(st, dict):
+            st["discards"] = int(n)
+            self._dirty = True
 
     # -- logging / rows --------------------------------------------------------
     def _log(self, level, msg):
@@ -3565,6 +3584,7 @@ class Tags:
             return None
         if self._discards:
             n, self._discards = self._discards, 0
+            self.persist(force=True)                      # the counter is durable (F6)
             self._log("info", f"[TAGS] a curation was promoted after {n} consecutive discard(s)")
             if self._alarm_kind() == DISCARD_ALARM_KIND:
                 self._clear_alarm()
@@ -3729,6 +3749,8 @@ class Tags:
             self._discards += 1
             n = self._discards
             self._dirty = True
+            # Durable NOW (review F6): the attempt and the strike survive a crash mid-re-curation.
+            self.persist(force=True)
         self._log("warning", f"[TAGS] private-recurate: forcing a re-curation of the raw history (the first "
                              f"private turn a stored ack carries: message {before}; attempt "
                              f"{st.get('attempts')}; consecutive {n})")
