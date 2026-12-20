@@ -2812,7 +2812,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         # Proxy/converter: usage in message_delta.usage (e.g. CodeGate)
                         elif evt_type == "message_delta":
                             usage = data.get("usage", {})
-                            tokens = int(usage.get("input_tokens") or 0)
+                            # The SAME sum as message_start: OpenRouter puts its only usage here,
+                            # and counting input_tokens alone recorded the UNCACHED part (Hark,
+                            # or-01, 2026-12-20: ctx 2,302 with cache_read 15,104 -> a cached
+                            # conversation looked tiny and would never reach the trigger).
+                            tokens = int((usage.get("input_tokens") or 0)
+                                         + (usage.get("cache_creation_input_tokens") or 0)
+                                         + (usage.get("cache_read_input_tokens") or 0))
                             if tokens > 0 and tokens > total_input:
                                 total_input = tokens
                                 log.info(f"[MSG] Input tokens from message_delta: {total_input:,}")
