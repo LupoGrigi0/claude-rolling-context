@@ -692,6 +692,25 @@ def _session_disabled(messages: list):
     return None
 
 
+# THE STORE IS BOUNDED (Hark, 2026-12-20; Forge's 4-hour rig: RSS 46 -> 264 MB, linear).
+# Every curation adds one entry and nothing ever removed a resolved one, so a long-lived proxy
+# kept every prefix it ever made (~55 KB each) plus, until the same fix, the evicted turns.
+# find_match only ever picks the chain ending FURTHEST into the request, so an older entry is
+# used only by a history that lacks every newer chain (a rewind, an edit, a fork from an older
+# point). The bound keeps the most recently MATCHED (or made) entries; an entry still being
+# made (no prefix yet) or whose curation thread is alive is never evicted. A history that would
+# have matched an evicted entry now gets no match: it is sent raw and curated afresh -- the same
+# path as a proxy whose proxy-state.json was lost. 256 entries is three times the 82 Crossing
+# measured on ferry (2026-09-02). ROLLING_CONTEXT_MAX_STORED overrides it.
+MAX_STORED_COMPRESSIONS = max(1, int(os.environ.get("ROLLING_CONTEXT_MAX_STORED") or "256"))
+
+
+def _debug_view(messages):
+    """The part of each message find_match's mismatch DEBUG line prints, nothing more."""
+    return [{"role": m.get("role"), "content": str(m.get("content", ""))[:500]}
+            for m in messages if isinstance(m, dict)]
+
+
 class CompressionStore:
     """Content-based compression tracking. No sessions, no fingerprints, no keys.
 
@@ -700,10 +719,13 @@ class CompressionStore:
     match a stored compression, replaces them with the prefix.
     """
 
-    def __init__(self, persist_path=None):
+    def __init__(self, persist_path=None, max_entries=None):
         self._lock = threading.Lock()
         self._persist_lock = threading.Lock()   # persist(): snapshot + write, one at a time (F7)
         self._compressions = []  # list of compression entries
+        self.max_entries = max_entries or MAX_STORED_COMPRESSIONS
+        self._use = 0            # recency clock: add() and every find_match win stamp `_used`
+        self.evicted = 0         # entries removed by the bound (the FERRY_TEST_HOOKS /health reports it)
         # Ferry: restart-safety. Without this, a proxy restart forgets the
         # match table, so the next request ships the client's FULL history
         # (over budget) and re-curates from scratch — re-archiving turns and
@@ -727,7 +749,11 @@ class CompressionStore:
                     "original_hashes": e["original_hashes"],
                     "prefix": e["prefix"],
                     "pending": None, "pending_hashes": None, "thread": None,
+                    "_used": len(self._compressions),
                 })
+        self._use = len(self._compressions)
+        if len(self._compressions) > self.max_entries:
+            self.prune()
         if self._compressions:
             log.info(f"[FERRY] restored {len(self._compressions)} compression(s) "
                      f"from {self._persist_path}")
@@ -825,7 +851,7 @@ class CompressionStore:
                         stored_msg = entry["_debug_messages"][idx] if idx < len(entry["_debug_messages"]) else None
                         incoming_msg = messages[idx] if idx < len(messages) else None
                         if stored_msg and incoming_msg:
-                            s_content = str(stored_msg.get("content", ""))[:500]
+                            s_content = stored_msg.get("content", "")[:500]
                             i_content = str(incoming_msg.get("content", ""))[:500]
                             # Same reasoning as above, and worse: this one
                             # attaches up to 1,000 chars of conversation to each
@@ -836,7 +862,34 @@ class CompressionStore:
                                 f"  STORED:   {s_content}\n"
                                 f"  INCOMING: {i_content}"
                             )
+            if best is not None:
+                self._use += 1
+                best["_used"] = self._use
             return best, best_end
+
+    def prune(self) -> int:
+        """Hold the store at `max_entries`: evict the least recently used RESOLVED entries
+        (a prefix, no live thread, no pending result). -> how many were evicted. The caller
+        persists. Never evicts the entry the latest request matched or the newest one made."""
+        with self._lock:
+            over = len(self._compressions) - self.max_entries
+            if over <= 0:
+                return 0
+
+            def evictable(e):
+                t = e.get("thread")
+                return (e.get("prefix") is not None and e.get("pending") is None
+                        and not (t is not None and t.is_alive()))
+            cands = sorted((e for e in self._compressions if evictable(e)),
+                           key=lambda e: e.get("_used", 0))[:over]
+            gone = {id(e) for e in cands}
+            if gone:
+                self._compressions = [e for e in self._compressions if id(e) not in gone]
+                self.evicted += len(gone)
+        if gone:
+            log.info(f"[FERRY] store bound: evicted {len(gone)} least recently matched "
+                     f"compression(s); {len(self._compressions)} kept (max {self.max_entries})")
+        return len(gone)
 
     def add(self) -> dict:
         entry = {
@@ -847,7 +900,10 @@ class CompressionStore:
             "thread": None,          # background compression thread
         }
         with self._lock:
+            self._use += 1
+            entry["_used"] = self._use
             self._compressions.append(entry)
+        self.prune()      # the bound (the next persist writes it; a restart re-applies it at load)
         return entry
 
     def remove(self, entry: dict):
@@ -1788,7 +1844,11 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
                 lines, entries = n + sl, (1 if n else 0) + se
             entry["pending"] = prefix
             entry["pending_hashes"] = key_hashes
-            entry["_debug_messages"] = summarized[start:]  # for mismatch debugging
+            # For mismatch debugging: ONLY what find_match's DEBUG line reads (role and the
+            # first 500 chars of str(content)). Holding the message dicts themselves kept every
+            # curation's evicted turns alive for the life of the process (~90 KB per stored
+            # compression, the largest growing site under tracemalloc; Hark, 2026-12-20).
+            entry["_debug_messages"] = _debug_view(summarized[start:])
             return lines, entries
 
         # LATE PRIVATE (ferry-tags §6.6, U4) and the END-OF-CURATION RECONCILE (review F3/F4):
@@ -2143,6 +2203,15 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 data["test_archive_lock"] = dict(_cur_mod.ARCHIVE_LOCK_STATS)
             except Exception:
                 data["test_archive_lock"] = None
+            # tests/test_rss_bound.py's instrument: the store's bound, what it evicted, and
+            # how much message text the stored entries still hold for mismatch debugging.
+            with store._lock:
+                _ents = list(store._compressions)
+            data["test_store"] = {
+                "entries": len(_ents), "max": store.max_entries, "evicted": store.evicted,
+                "debug_msgs": sum(len(e.get("_debug_messages") or []) for e in _ents),
+                "debug_chars": sum(len(str(m.get("content", ""))) for e in _ents
+                                   for m in (e.get("_debug_messages") or []))}
         body = json.dumps(data).encode()
         self.send_response(200)
         self.send_header("content-type", "application/json")

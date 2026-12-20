@@ -82,7 +82,9 @@ def msg(role, text):
 
 def build_store(n_stale, with_current=True):
     """A store shaped like production: many stale chains, at most one live."""
-    store = srv.CompressionStore()
+    # Sized to hold every chain this suite builds: the store's bound (MAX_STORED_COMPRESSIONS,
+    # tests/test_rss_bound.py) is not what this suite measures, the LEVEL of each negative is.
+    store = srv.CompressionStore(max_entries=n_stale + 1)
     for i in range(n_stale):
         e = store.add()
         # A chain that cannot appear in the request -- exactly the production
