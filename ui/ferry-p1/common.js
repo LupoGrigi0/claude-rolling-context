@@ -1552,10 +1552,13 @@ export function faviconURL(b) {
   return "data:image/svg+xml," + encodeURIComponent(svg);
 }
 /**
- * ferryStatus(meta) -> {level, color, word, sentence}. ONE rule for the title-bar dot and the Ferry tab's
+ * ferryStatus(meta) -> {level, color, word, title, sentence}. ONE rule for the title-bar dot and the Ferry tab's
  * big light. level: "ok" (green) | "held" (amber: disabled, a non-ok status, a curation_mode other than
- * "ferry", or no Ferry row for > 10 min)
- * | "down" (red: /health unreachable or erroring, or curation LOCKED OUT) | "unknown" (grey: could not look).
+ * "ferry", no Ferry row for > 10 min, or no answer within the probe's timeout)
+ * | "down" (red: /health answered but erroring, curation LOCKED OUT, or nothing answering on a port this mind's
+ * own requests go through) | "unknown" (grey: could not look, or nothing on a port this mind does not route through).
+ * A refused connection is "Down" ONLY when sources.health.route says this mind's requests go through that port:
+ * otherwise nothing is broken for this mind, and the page says what it saw ("Not running" / "Could not look").
  * It names the condition and its duration; it never prescribes a remedy (it cannot tell which applies).
  * meta: the /api/v1/meta body, or null when /meta itself failed.
  */
@@ -1565,7 +1568,7 @@ export function ferryStatus(meta, now = Date.now() / 1000) {
   const h = pick(meta, "sources.health");
   if (!h) return mk("unknown", "could not look", "Could not look: this server does not report Ferry's /health.");
   if (h.state === "not_configured") return mk("unknown", "could not look", "Could not look: this server was started without a Ferry port (--ferry-port, or ferry.port in ~/preferences.json).");
-  if (h.state !== "ok") return mk("down", "down", `Ferry's /health is ${h.state === "unreachable" ? "not answering" : h.state}${h.error ? " (" + h.error + ")" : ""}.`);
+  if (h.state !== "ok") return unreachableStatus(h, mk);
   const d = h.data || {};
   if (d.curation_locked_out === true) return mk("down", "locked out", `Curation is LOCKED OUT: Ferry passes requests through untouched.${d.lockout_note ? " " + d.lockout_note : ""}`);
   if (d.enabled === false) return mk("held", "held", "Held: Ferry is running but curation is disabled.");
@@ -1576,6 +1579,40 @@ export function ferryStatus(meta, now = Date.now() / 1000) {
   const mt = pick(meta, "sources.metrics.mtime");
   if (mt && now - mt > 600) return mk("held", "stale", `Stale: no new Ferry row for ${fmtDur(now - mt)}. A duration, not a diagnosis: no traffic and a stopped writer look the same.`);
   return mk("ok", "healthy", "Ferry is healthy and curating.");
+}
+/**
+ * Ferry's /health did not answer "ok". Answered-but-unhealthy (http_error, bad_json) is red. Not answering is
+ * red only when this mind's own requests go through that port (sources.health.route); a timeout is amber
+ * (a duration, not a diagnosis) unless the mind routes through it.
+ */
+function unreachableStatus(h, mk) {
+  const port = h.port ?? (String(h.url || "").match(/:(\d+)\//) || [])[1] ?? "?";
+  const via = pick(h, "route.routes_through_this_port");
+  if (h.state === "timeout") {
+    const s = `No answer from port ${port} within ${h.timeout_s ?? "?"} s.`;
+    if (via === true) return { ...mk("down", "no answer", `${s} This mind's requests go through it.`), title: "No answer" };
+    return { ...mk("held", "no answer", `${s} A duration, not a diagnosis.`), title: "No answer" };
+  }
+  if (h.state !== "unreachable")
+    return mk("down", "down", `Ferry's /health is ${h.state}${h.error ? " (" + h.error + ")" : ""}.`);
+  if (via === true)
+    return { ...mk("down", "down", `Ferry is not answering on port ${port}, and this mind's requests go through it.`), title: "Down" };
+  if (via === false) {
+    const bu = pick(h, "route.base_url");
+    const what = bu ? `ANTHROPIC_BASE_URL is ${bu}` : pick(h, "route.configured") === true ? "ANTHROPIC_BASE_URL is set to something else" : "ANTHROPIC_BASE_URL is not set";
+    return { ...mk("unknown", "not running", `Nothing is answering on port ${port}, and this mind's requests don't go through it (${what}).`), title: "Not running" };
+  }
+  return { ...mk("unknown", "could not look", `Nothing answered on port ${port}; could not tell whether this mind routes through it.`), title: "Could not look" };
+}
+/** The route sub-line: where this mind's requests go, from its own Claude Code settings (host:port only). */
+export function routeLine(meta) {
+  const r = pick(meta, "sources.health.route");
+  if (!r) return "route: not reported";
+  const src = r.source || "settings";
+  if (r.state !== "ok") return `route: could not read ${src} (${r.state || "unknown"})`;
+  if (r.configured === false) return `route: ANTHROPIC_BASE_URL not set in ${src}`;
+  const via = r.routes_through_this_port;
+  return `route: ANTHROPIC_BASE_URL ${r.base_url || "(not a readable URL)"} in ${src}, ${via === true ? "through this port" : via === false ? "not through this port" : "could not tell"}`;
 }
 /** The status / battery colours are tokens, so they follow the theme. */
 const STATUS_TOKENS = {

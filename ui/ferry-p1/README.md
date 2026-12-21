@@ -89,8 +89,11 @@ question-named tabs, "Who put it there", "Open on Events", "Show on chart", "Fol
 **Every tab (the shell, `common.js`)**
 - A title bar on every tab: the mind's own glyph on its colour and its name, a **baby battery** (context
   share of the declared window: calm below the target, amber past it, red past the trigger) with its
-  percentage, and a **Ferry status dot** (green healthy / amber held or stale / red down or locked out /
-  grey could not look). The browser tab's **favicon is the same battery**, redrawn on every reading.
+  percentage, and a **Ferry status dot** (green healthy / amber held, stale or no answer / red down or
+  locked out / grey not running or could not look). A refused connection is red **Down** only when this
+  mind's own requests go through that port (`env.ANTHROPIC_BASE_URL` in `--claude-settings`, default
+  `~/.claude/settings.json`, host:port only); otherwise it is grey **Not running**, or **Could not look**
+  when the settings cannot be read. The browser tab's **favicon is the same battery**, redrawn on every reading.
 - A **gear** opens settings: theme, Explain at start, line weight (normal / **chunky**, the default) and
   names (per browser; blank = the server's).
 - **Chunky** is one set of tokens (`weights()` and CSS `--w-*`): lines, marks, candles, seams and strips

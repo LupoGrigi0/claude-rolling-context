@@ -15,7 +15,7 @@ import { say, sayHTML, sayEl,
   esc, fmt, fmtK, fmtSigned, fmtDur, tUTC, shortModel, pick, arr, numHTML,
   TAG_OK, tagReq, FERRY_COLOR, ALARM_COLOR,
   createSVG, svgEl, scaleLinear, axisX, createTooltip, zoomPan, observeWidth,
-  weights, ferryStatus,
+  weights, ferryStatus, routeLine,
 } from "../common.js";
 
 export const id = "ferry";
@@ -220,13 +220,16 @@ export function mount(el, api) {
     const st = ferryStatus(S.meta, now);
     if (st.level === "ok") S.badSince = null;
     else if (!S.badSince || S.badSince.level !== st.level) S.badSince = { level: st.level, t: now };
-    const word = st.word === "stale" ? "Stale" : st.word === "locked out" ? "Locked out" : WORD[st.level];
+    const word = st.title || (st.word === "stale" ? "Stale" : st.word === "locked out" ? "Locked out" : WORD[st.level]);
     const h = pick(S.meta, "sources.health.data") || {};
     const lr = pick(S.series, "last_row");
     const sub = [];
     if (S.badSince) sub.push(S.badSince.t - S.openedAt < 30
       ? `${st.level === "unknown" ? "like this" : esc(st.word)} since this page opened (${tUTC(S.openedAt)}); it may have started earlier`
       : `first seen ${st.level === "unknown" ? "like this" : esc(st.word)} by this page at ${tUTC(S.badSince.t)}, ${fmtDur(now - S.badSince.t)} ago; it may have started earlier`);
+    const hp = pick(S.meta, "sources.health.port");
+    if (hp) sub.push(`port ${esc(hp)}`);
+    if (pick(S.meta, "sources.health.route")) sub.push(esc(routeLine(S.meta)));
     if (lr && lr.t) sub.push(`last Ferry row ${fmtDur(Math.max(0, now - lr.t))} ago`);
     else sub.push(`last Ferry row: ${S.seriesErr ? "could not read" : "none"}`);
     if (h.curation_mode !== undefined && h.curation_mode !== null) sub.push(`mode ${esc(h.curation_mode)}`);
@@ -282,7 +285,10 @@ export function mount(el, api) {
       t.push(tile("Locked out", d.curation_locked_out ? "YES" : d.curation_locked_out === false ? "no" : "—",
         d.curation_locked_out ? esc(d.lockout_note || "") : `stored compressions ${fmt(d.stored_compressions)}`, d.curation_locked_out ? "alarm" : ""));
     } else {
-      t.push(tile("Ferry /health", `<span style="color:${ALARM_COLOR}">${esc(h.state)}</span>`, `${esc(h.url || "")} ${h.error ? "(" + esc(h.error) + ")" : ""}. The page cannot tell why.`, "alarm"));
+      // red only when the shared rule says Down (it answered unhealthy, or this mind's own route is dead)
+      const down = ferryStatus(m).level === "down";
+      t.push(tile("Ferry /health", down ? `<span style="color:${ALARM_COLOR}">${esc(h.state)}</span>` : esc(h.state),
+        `${esc(h.url || "")} ${h.error ? "(" + esc(h.error) + ")" : ""}. ${esc(routeLine(m))}.`, down ? "alarm" : ""));
     }
     const lr = pick(s, "last_row");
     if (lr && lr.t) {

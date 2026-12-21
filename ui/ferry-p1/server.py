@@ -57,7 +57,7 @@ from urllib.parse import parse_qs, urlparse
 
 SCHEMA = "ferry-p1.v2"           # v0.2 endpoints (meta, series, witness): unchanged shape
 SCHEMA3 = "ferry-observatory.v3"  # v0.3 endpoints (events, event, window, archive, voice)
-SERVER_VERSION = "0.6.2"
+SERVER_VERSION = "0.6.3"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # The metrics.csv contract this UI was written against (proxy/metrics.py).
@@ -3602,6 +3602,8 @@ def build_voice(tev, msrc):
 
 # ---------------------------------------------------------------- /health
 
+HEALTH_TIMEOUT_S = 2
+
 class Health:
     def __init__(self, port):
         self.port = port
@@ -3617,9 +3619,9 @@ class Health:
                 # No --ferry-port and no ~/preferences.json ferry.port: we could not look.
                 return {"state": "not_configured", "fetched_at": time.time()}
             url = "http://127.0.0.1:%d/health" % self.port
-            v = {"url": url, "fetched_at": time.time()}
+            v = {"url": url, "port": self.port, "fetched_at": time.time()}
             try:
-                with urllib.request.urlopen(url, timeout=2) as r:
+                with urllib.request.urlopen(url, timeout=HEALTH_TIMEOUT_S) as r:
                     body = r.read(65536)
                     v["http_status"] = r.status
                 try:
@@ -3632,10 +3634,96 @@ class Health:
                 v["state"] = "http_error"
                 v["http_status"] = e.code
             except (urllib.error.URLError, OSError) as e:
-                v["state"] = "unreachable"
-                v["error"] = type(getattr(e, "reason", e)).__name__
+                why = getattr(e, "reason", e)
+                if isinstance(why, TimeoutError) or isinstance(e, TimeoutError):
+                    # nothing came back within HEALTH_TIMEOUT_S: a duration, not a diagnosis (a hung proxy and a
+                    # slow one look the same)
+                    v["state"] = "timeout"
+                    v["timeout_s"] = HEALTH_TIMEOUT_S
+                else:
+                    v["state"] = "unreachable"
+                v["error"] = type(why).__name__
             self._val, self._at = v, time.time()
             return v
+
+
+_LOCAL_HOSTS = {"localhost", "localhost.localdomain", "0.0.0.0", "::"}
+
+
+def base_url_hostport(url):
+    """ANTHROPIC_BASE_URL -> (host, port, "host:port") or None. ONLY the host and the port ever leave this
+    function: no scheme, user, password, path, query or fragment (a key can live in any of those)."""
+    if not isinstance(url, str) or not url.strip():
+        return None
+    try:
+        u = urlparse(url.strip())
+        host, port = u.hostname, u.port
+    except ValueError:
+        return None
+    if not host or u.scheme not in ("http", "https"):
+        return None
+    if port is None:
+        port = 443 if u.scheme == "https" else 80
+    if not re.fullmatch(r"[A-Za-z0-9.\-:]+", host):
+        return None
+    return host, port, ("[%s]:%d" % (host, port) if ":" in host else "%s:%d" % (host, port))
+
+
+def _is_local_host(host):
+    if host.lower() in _LOCAL_HOSTS:
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def claude_route(settings_path, ferry_port):
+    """Does this mind's own traffic go through the Ferry port this page probes? Read-only, from the mind's
+    Claude Code settings (env.ANTHROPIC_BASE_URL). Nothing else from the file is ever reported.
+    routes_through_this_port: True (loopback host, same port) | False (not set, or another port) |
+    None (could not tell: file absent/unreadable/invalid, an unparseable URL, a non-loopback host on the same
+    port, or no Ferry port to compare with)."""
+    out = {"source": os.path.basename(settings_path or "") or None, "state": None, "configured": None,
+           "base_url": None, "routes_through_this_port": None}
+    if not settings_path:
+        out["state"] = "not_configured"
+        return out
+    try:
+        raw = read_prefs(settings_path, 1 << 20)
+    except FileNotFoundError:
+        out["state"] = "absent"
+        return out
+    except OSError:
+        out["state"] = "unreadable"
+        return out
+    try:
+        d = json.loads(raw)
+        env_ = d.get("env") if isinstance(d, dict) else None
+        if env_ is not None and not isinstance(env_, dict):
+            raise ValueError
+    except ValueError:
+        out["state"] = "invalid"
+        return out
+    out["state"] = "ok"
+    val = (env_ or {}).get("ANTHROPIC_BASE_URL")
+    if val is None or val == "":
+        out["configured"] = False
+        out["routes_through_this_port"] = False
+        return out
+    out["configured"] = True
+    hp = base_url_hostport(val)
+    if hp is None:
+        return out                      # set, but not a URL this page can read: could not tell
+    host, port, out["base_url"] = hp
+    if not ferry_port:
+        return out
+    if port != ferry_port:
+        out["routes_through_this_port"] = False
+    elif _is_local_host(host):
+        out["routes_through_this_port"] = True
+    # same port on a non-loopback host: may or may not be this machine's Ferry -> could not tell (None)
+    return out
 
 
 def ferry_port_from_prefs(path=None):
@@ -3764,7 +3852,7 @@ def build_meta(cfg, msrc, wsrc, health, tev=None):
         "sources": {
             "metrics": {k: m.get(k) for k in ("state", "path", "bytes", "mtime", "torn_last_line", "error")},
             "transcript": {"configured": bool(cfg.transcript)},
-            "health": h,
+            "health": dict(h, route=claude_route(getattr(cfg, "claude_settings", None), cfg.ferry_port)),
         },
         "declared": {
             "window": cfg.window,
@@ -4000,6 +4088,11 @@ def main(argv=None):
     ap.add_argument("--preferences", default=env("FERRY_UI_PREFERENCES", os.path.expanduser("~/preferences.json")),
                     help="the mind's own preferences.json, whose \"observatory\" block declares private and safe paths "
                          "(env FERRY_UI_PREFERENCES; default ~/preferences.json; absent = show)")
+    ap.add_argument("--claude-settings", default=env("FERRY_UI_CLAUDE_SETTINGS",
+                                                     os.path.expanduser("~/.claude/settings.json")),
+                    help="the mind's own Claude Code settings; ONLY env.ANTHROPIC_BASE_URL is read (host:port), to "
+                         "tell whether this mind's requests go through the Ferry port (env FERRY_UI_CLAUDE_SETTINGS; "
+                         "default ~/.claude/settings.json; absent = could not tell)")
     ap.add_argument("--privacy-required", action="store_true",
                     default=(env("FERRY_UI_PRIVACY_REQUIRED") or "").strip().lower() not in ("", "0", "false", "no"),
                     help="this mind declared privacy: a preferences.json or \"observatory\" block that is missing, "
