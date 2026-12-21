@@ -759,6 +759,7 @@ live_env.update(
     HOME=str(live / "home"), USERPROFILE=str(live / "home"),
     ROLLING_CONTEXT_PORT=str(proxy_port),
     ROLLING_CONTEXT_UPSTREAM=f"http://127.0.0.1:{mock_port}",
+    FERRY_ALLOW_CLAUDE_MODELS="1",           # the model-leak guard is tests/test_model_leak.py's
     ROLLING_CONTEXT_TRIGGER="100000000",     # nothing may compress here
     ROLLING_CONTEXT_CURATION="ferry",
     FERRY_DATA=str(live / "data"),

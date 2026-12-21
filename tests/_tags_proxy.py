@@ -224,7 +224,7 @@ class Proxy:
 
 
 def start_proxy(root, name, block, upstream_port, procs, tree=REPO, data=None,
-                trigger=800000, target=600000, extra_env=None):
+                trigger=800000, target=600000, extra_env=None, allow_claude_models=True):
     """A real proxy from `tree`/proxy/server.py. -> Proxy. Raises CouldNotLook."""
     root = Path(root)
     data = Path(data) if data else root / name / "ferry-data"
@@ -244,6 +244,11 @@ def start_proxy(root, name, block, upstream_port, procs, tree=REPO, data=None,
                ROLLING_CONTEXT_LOG=str(root / name / "debug.log"), ROLLING_CONTEXT_HOME=str(rch))
     if block is not None:
         env["FERRY_TAGS_JSON"] = json.dumps(block)
+    # The suites using this helper send claude-* models to a loopback (non-Anthropic) stub; the core
+    # model-leak guard would row and alarm on them. They declare the opt-out; only
+    # tests/test_model_leak.py passes allow_claude_models=False.
+    if allow_claude_models:
+        env["FERRY_ALLOW_CLAUDE_MODELS"] = "1"
     env.update(extra_env or {})          # e.g. ROLLING_CONTEXT_MIN_INTERVAL for a multi-cycle suite
     logf = open(root / name / "proxy.log", "a")
     p = subprocess.Popen([sys.executable, "server.py"], cwd=str(Path(tree) / "proxy"), env=env,

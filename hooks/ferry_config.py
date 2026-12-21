@@ -82,6 +82,9 @@ FIELDS = {
     # FERRY_CONFIG_ERROR: a budget is not a secret the proxy cannot run without,
     # and a mind must never meet a dead port over it (card T31).
     "tags": "FERRY_TAGS_JSON",
+    # true = this mind deliberately sends claude-* models through a non-Anthropic
+    # upstream: silences the model-leak guard (alarm and rows). Carried as "1" / "".
+    "allow_claude_models": "FERRY_ALLOW_CLAUDE_MODELS",
 }
 # ferry.tags fields that must be a positive whole number when present (design
 # v1 §9). Stage 0 read the first two (the raw-size alarm's limit and its re-arm
@@ -655,6 +658,9 @@ def resolve():
             # has: a block that is not an object still reaches the proxy, which
             # reports config-error rather than pretending there was none.
             vals[key] = "" if pv is None else json.dumps(pv, sort_keys=True, separators=(",", ":"))
+            continue
+        if key == "allow_claude_models":
+            vals[key] = "1" if pv is True else ""
             continue
         vals[key] = str(pv) if pv not in (None, "") else DEFAULTS.get(key, "")
     return vals

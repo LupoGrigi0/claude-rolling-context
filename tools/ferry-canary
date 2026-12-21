@@ -184,6 +184,12 @@ def main():
     elif isinstance(_al, dict) and str(_al.get("kind") or "").startswith("tags-"):
         warn(str(_al.get("kind")), f"{_al.get('alarm') or _al.get('kind')}"
                               f"{'; ' + str(_al['reason']) if _al.get('reason') else ''}")
+    # model-leak (Crossing's guard): a claude-* model going through a non-Anthropic upstream
+    # costs money but breaks nothing; a human pins the aliases. A WARNING, never a FAIL.
+    if isinstance(_al, dict) and _al.get("kind") == "model-leak":
+        warn("model-leak", f"{_al.get('model')} on the {_al.get('stream')} stream through a "
+                           f"non-Anthropic upstream -- pin the model aliases or declare "
+                           f"ferry.allow_claude_models (RUNBOOK section 6)")
     # Up and forwarding is not enough: a proxy NOT in ferry mode SUMMARISES the
     # mind's oldest turns -- a paraphrase. First production install, 2026-11-16:
     # nothing could tell which mode a live proxy was in.

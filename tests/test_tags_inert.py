@@ -216,6 +216,10 @@ def start(side, block=None, must=True):
                ROLLING_CONTEXT_TRIGGER="800000", ROLLING_CONTEXT_TARGET="600000",
                ROLLING_CONTEXT_UPSTREAM=f"http://127.0.0.1:{UP}", ROLLING_CONTEXT_LOG=str(data / "proxy.log"))
     env.pop("FERRY_TAGS_JSON", None)
+    # This suite measures the TAGS layer against a base tree. Its fixtures send claude-* models to a
+    # loopback (non-Anthropic) stub, which the core model-leak guard (tests/test_model_leak.py) rows
+    # and alarms on; both sides declare the opt-out so the compared event sequences stay the tags layer's.
+    env["FERRY_ALLOW_CLAUDE_MODELS"] = "1"
     if block is not None:
         env["FERRY_TAGS_JSON"] = json.dumps(block)
     p = subprocess.Popen([sys.executable, str(TREE / "proxy" / "server.py")], env=env, cwd=str(TREE),

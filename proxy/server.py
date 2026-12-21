@@ -1031,7 +1031,8 @@ _alarm = None
 # "private-recurate-impossible" (private-recurate): no legal cut of the raw history carries no
 # private tool_use; a 200 changes nothing, a clean curation landing clears it.
 _PERSISTENT_ALARMS = ("thrash", "raw-size", "pin-starvation", "pin-starvation-suspended",
-                      "private-discard-starvation", "private-recurate-impossible")
+                      "private-discard-starvation", "private-recurate-impossible",
+                      "model-leak")
 _last_session = None   # the main session last seen (not subagents)
 # An alarm written while this proxy was NOT running (ferry_config's DEAF, a
 # previous process's F13) is adopted at start, so the next successful turn
@@ -1260,6 +1261,56 @@ def _check_raw_size(raw_chars):
             _clear_alarm()
     except Exception as e:
         log.error(f"[FERRY] raw-size check failed: {e}")
+# MODEL-LEAK GUARD (Crossing's spec, Hark 2026-12-21). On a NON-Anthropic upstream
+# (OpenRouter, xAI, OpenAI) Claude Code's background calls use the `haiku` alias, and any
+# alias left unpinned (haiku/sonnet/opus/subagent) sends a real claude-* model THROUGH the
+# provider at Anthropic prices (seen on two OpenRouter fixtures, 12-20). This is an
+# instrument, never a gate: the request goes upstream UNCHANGED. Each leaking request writes
+# one metrics row (event alarm, note "model-leak request: model=..; stream=..") and the first
+# raises ONE alarm of kind model-leak; the alarm clears after MODEL_LEAK_CLEAN_N consecutive
+# requests whose model is not claude-*. Core, not tags: it runs with tags off and on.
+# Opt-out: ferry.allow_claude_models true in preferences.json (env FERRY_ALLOW_CLAUDE_MODELS,
+# carried by hooks/ferry_config.py) silences the alarm and the rows. On an Anthropic upstream
+# it never fires.
+# N = 20: Claude Code issues a side call around every main turn, so 20 requests is about ten
+# turns -- long enough that a leak recurring every few turns would have shown again (a
+# smaller N flickers), short enough to clear within one working session once fixed.
+MODEL_LEAK_CLEAN_N = 20
+_ALLOW_CLAUDE_MODELS = (os.environ.get("FERRY_ALLOW_CLAUDE_MODELS") or "").strip().lower() in (
+    "1", "true", "yes", "on")
+_model_leak_clean = 0
+
+
+def _check_model_leak(model, agent_id, n_tools, streaming, session_id):
+    """Row + alarm for a claude-* model on a non-Anthropic upstream; count clean
+    requests toward clearing it. Never raises, never touches the request."""
+    global _model_leak_clean
+    try:
+        if _ALLOW_CLAUDE_MODELS or endpoints.is_anthropic(UPSTREAM_URL):
+            return
+        m = str(model or "").lower()
+        if not (m.startswith("claude-") or m.startswith("anthropic/claude")):
+            _model_leak_clean += 1
+            if (_alarm or {}).get("kind") == "model-leak" and _model_leak_clean >= MODEL_LEAK_CLEAN_N:
+                _clear_alarm()
+            return
+        _model_leak_clean = 0
+        stream, _ = classify_stream(agent_id, n_tools, streaming, session_id, model)
+        stream = "agent" if stream.startswith("agent:") else stream
+        if _metrics:
+            _metrics.row("alarm", session=session_id, model=model, window=_window,
+                         note=f"model-leak request: model={model}; stream={stream}")
+        # One alarm slot: never overwrite another kind; raised at the next leak once free.
+        if _alarm is None:
+            _raise_alarm("model-leak", kind="model-leak", model=model, stream=stream,
+                         step="pin ANTHROPIC_DEFAULT_HAIKU_MODEL / _SONNET_MODEL / _OPUS_MODEL and "
+                              "CLAUDE_CODE_SUBAGENT_MODEL, or declare ferry.allow_claude_models "
+                              "(RUNBOOK section 6)")
+    except Exception as e:
+        log.error(f"[FERRY] model-leak check failed: {e}")
+
+
+# ---------------------------------------------------------------------------
 # FERRY TAGS, STAGE 1: THE MODULE (design §3.1, §4). Imported the way metrics
 # is; constructed ONLY when the block is present, valid and `enabled`, in ferry
 # mode; every call site below is guarded, so with no block, enabled:false or a
@@ -2327,6 +2378,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
         if _is_main_request(self.path, self.headers.get("x-claude-code-agent-id") or "",
                             len(payload.get("tools") or []), is_streaming, session_id):
             _check_raw_size(raw_chars)      # an instrument on the RAW size; changes nothing
+        _check_model_leak(model, self.headers.get("x-claude-code-agent-id") or "",
+                          len(payload.get("tools") or []), is_streaming, session_id)
 
         log.info(
             f"[MSG] model={model} stream={is_streaming} "

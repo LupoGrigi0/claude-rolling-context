@@ -157,7 +157,7 @@ data = work / "data"
 # alarm path is exercised. Section H below proves the default is off.
 os.environ["FERRY_TAGS_JSON"] = json.dumps({"raw_size_alarm_chars": 2000000})
 os.environ.update(home_env(work), FERRY_DATA=str(data), ROLLING_CONTEXT_CURATION="ferry",
-                  ROLLING_CONTEXT_PORT="15799", ROLLING_CONTEXT_UPSTREAM=f"http://127.0.0.1:{up.server_port}",
+                  ROLLING_CONTEXT_PORT="15799", ROLLING_CONTEXT_UPSTREAM=f"http://127.0.0.1:{up.server_port}", FERRY_ALLOW_CLAUDE_MODELS="1",
                   ROLLING_CONTEXT_TRIGGER="800000", ROLLING_CONTEXT_TARGET="600000",
                   ROLLING_CONTEXT_LOG=str(work / "debug.log"))
 sys.path.insert(0, str(REPO / "proxy"))
