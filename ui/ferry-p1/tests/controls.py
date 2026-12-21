@@ -72,6 +72,11 @@ DESCRIPTION = {
     "T3": "\"felt it\" back to the first main-chain reading below target",
     "T4": "jumps next to a model change not detected",
     "TA": "Events derives its own attribution (pre-fix rule: any unused curation at or before the drop)",
+    # reachability (2026-12-21): "Down" only when this mind's own route is dead
+    "R1": "ferryStatus back to the old rule: any /health state other than \"ok\" is red \"Down\"",
+    "R2": "the route is never found to go through this port (routes_through_this_port forced false)",
+    "R3": "an unreadable settings file is read as \"not routed\" (null becomes false)",
+    "R4": "base_url reported as the raw ANTHROPIC_BASE_URL (userinfo, path, query, fragment)",
 }
 # extra controls: (control id, the row module it must make FAIL)
 EXTRA = [("O4-D1", "test_O04_private"), ("O10-hatch", "test_O10_blank_estimate"),
@@ -430,6 +435,36 @@ def apply(row, server):
         server.curation_relief = cr
     elif row == "T4":
         server.MODEL_JUMP_FRACTION = 1e9
+    elif row == "R1":
+        _ui_copy(server, lambda d: _sub(
+            os.path.join(d, "common.js"), '  if (h.state !== "ok") return unreachableStatus(h, mk);\n',
+            '  if (h.state !== "ok") return mk("down", "down", `Ferry\'s /health is ${h.state === "unreachable" ? '
+            '"not answering" : h.state}${h.error ? " (" + h.error + ")" : ""}.`);\n'))
+    elif row == "R2":
+        orig = server.claude_route
+
+        def cr(*a, **k):
+            out = orig(*a, **k)
+            if out.get("routes_through_this_port") is True:
+                out["routes_through_this_port"] = False
+            return out
+        server.claude_route = cr
+    elif row == "R3":
+        orig = server.claude_route
+
+        def cr(*a, **k):
+            out = orig(*a, **k)
+            if out.get("routes_through_this_port") is None:
+                out["routes_through_this_port"] = False
+            return out
+        server.claude_route = cr
+    elif row == "R4":
+        orig = server.base_url_hostport
+
+        def bh(url):
+            out = orig(url)
+            return None if out is None else (out[0], out[1], url)
+        server.base_url_hostport = bh
     elif row == "TA":
         orig = server._build_events_core
 

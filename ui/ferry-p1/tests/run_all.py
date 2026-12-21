@@ -56,6 +56,11 @@ ROWS = [
     ("T3", "test_T3_above_target", "A curation landing above target is felt, with its distance from target"),
     ("T4", "test_T4_model_jump", "A jump next to a model change is labelled \"tokenizer may count differently\""),
     ("TA", "test_TA_agree", "Witness kind == Events kind for every shrink"),
+    # reachability (2026-12-21): a refused connection is "Down" only when this mind's own route goes through it
+    ("R1", "test_R1_not_running", "Refused + not routed through the port: grey \"Not running\", never red"),
+    ("R2", "test_R2_down", "Refused + this mind routes through the port: red \"Down\""),
+    ("R3", "test_R3_could_not_look", "Settings unreadable: grey \"Could not look\", never red, never green"),
+    ("R4", "test_R4_route_only", "The route field is host:port only; no other settings content is ever served"),
 ]
 SUITES = [("identity", "test_identity"), ("main chain", "test_main_chain"),
           ("windows D.2", "test_D2_windows")]
@@ -112,7 +117,7 @@ def main():
     out = {"row": {}, "suite": {}, "control": {}}
     for (kind, rid, mod, _), r in res.items():
         out[kind][rid] = r
-    print("Context Observatory proof pass (v1 rows O1..O16, v2 privacy rows P1..P6, shrink rows T1..T4 + TA); %s" % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    print("Context Observatory proof pass (v1 rows O1..O16, v2 privacy rows P1..P6, shrink rows T1..T4 + TA, reach rows R1..R4); %s" % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     print()
     for rid, mod, claim in rows:
         r = out["row"][rid]
