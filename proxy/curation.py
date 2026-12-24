@@ -541,18 +541,40 @@ class FerryCurationProducer:
 
     # ── slugs (deterministic scaffolding + verbatim gist) ──────────────
     @staticmethod
+    def _strip_reminders(text):
+        """Drop leading harness boilerplate: Claude Code prepends <system-reminder>
+        blocks to user turns, so a naive first-80-chars gist captures boilerplate
+        instead of the human's words. (Found live: the planted beacon code sat past
+        a system-reminder prefix — first ferry crossing, 2026-08-11.)"""
+        while text.lstrip().startswith("<system-reminder>"):
+            end = text.find("</system-reminder>")
+            if end == -1:
+                break
+            text = text[end + len("</system-reminder>"):]
+        return text
+
+    @staticmethod
     def _gist(content):
         """First GIST_CHARS of the first text in the turn — a contiguous
-        verbatim prefix (legal selection), never a paraphrase."""
+        verbatim prefix (legal selection), never a paraphrase.
+
+        A text block that is ONLY reminders is skipped and the next block is read:
+        Claude Code sends each reminder as its own block ahead of what the human
+        typed, and stopping at the first block left the human's turn with a blank
+        gist, i.e. an address with nothing to say why anyone would fetch it (Hark,
+        2026-12-24: a mind asked for a fact from its first turn could not find it)."""
+        strip = FerryCurationProducer._strip_reminders
+        text = ""
         if isinstance(content, str):
-            text = content
+            text = strip(content)
         elif isinstance(content, list):
-            text = ""
             for block in content:
                 if isinstance(block, dict):
                     if block.get("type") == "text" and block.get("text"):
-                        text = block["text"]
-                        break
+                        text = strip(block["text"])
+                        if text.strip():
+                            break
+                        continue
                     if block.get("type") == "tool_use":
                         text = f"[tool_use: {block.get('name', '?')}]"
                         break
@@ -567,18 +589,6 @@ class FerryCurationProducer:
                     if block.get("type") in ("image", "ferry_blob"):
                         text = "[image]"
                         break
-        else:
-            text = ""
-        # Skip harness boilerplate: Claude Code prepends <system-reminder>
-        # blocks to user turns, so a naive first-80-chars gist captures
-        # boilerplate instead of the human's words. (Found live: the
-        # planted beacon code sat past a system-reminder prefix — first
-        # ferry crossing, 2026-08-11.)
-        while text.lstrip().startswith("<system-reminder>"):
-            end = text.find("</system-reminder>")
-            if end == -1:
-                break
-            text = text[end + len("</system-reminder>"):]
         gist = " ".join(text.split())  # collapse newlines for a one-line slug
         return gist[:GIST_CHARS]
 
