@@ -1427,8 +1427,10 @@ class Tags:
             n_private = sum(1 for b in (self.state.get("bindings") or {}).values() if b.get("private"))
             owners = len(self.state.get("ledger", {}))
             kinds = {k: v.get("count", 0) for k, v in self.state.get("kinds", {}).items()}
-            pinned = self._pinned_est()
+            pinned = self._pinned_est()                   # the live session's (fix 2)
+            pinned_total = self._pinned_total()           # every pin, across sessions
             n_pins = len(self.state.get("pins") or {})
+            n_live = len(self._pins_live())
             sets = {n: self._set_counts(st_) for n, st_ in (self.state.get("sets") or {}).items()}
             prio = sum(int(g.get("tokens_est") or 0) for g in (self.state.get("priority") or {}).values())
             held = len(self.state.get("held_ops") or [])
@@ -1439,7 +1441,8 @@ class Tags:
         return {"state": st, "switch_path": self.kill_switch, "sidecar": self.path,
                 "rules": list(self.rules), "rule_detail": detail, "owners": owners, "kinds": kinds,
                 "pinned_est": pinned, "pin_budget": self.pin_budget, "target": self.target,
-                "set_by": self.pin_set_by, "pins": n_pins, "spool": self.spool_path,
+                "set_by": self.pin_set_by, "pins": n_pins, "pinned_total": pinned_total,
+                "pins_live": n_live, "spool": self.spool_path,
                 "spool_trust": self.spool_trust(), "sets": sets, "priority_est": prio,
                 "priority_budget": self.priority_budget, "held_ops": held, "private": n_private,
                 "discards": self._discards, "recurate": self._recurate_health(),
@@ -2580,7 +2583,7 @@ class Tags:
             self._row("error", f"tags: spool consume failed: {type(e).__name__}", session=d.session)
             out = None
         self._note_view(d)
-        self.check_starvation(payload, "pin time (consume step)")
+        self.check_starvation(payload, "pin time (consume step)", d)
         return out
 
     def _note_view(self, d):
@@ -2614,6 +2617,7 @@ class Tags:
                 while len(views) > VIEWS_MAX:
                     del views[next(iter(views))]
                 self.state["view"] = dict(rec)
+                self._quota()                             # `ferry_tag.py quota` reads THIS history's number
                 self._dirty = True
                 self.persist(force=True)
         except Exception as e:
@@ -2695,8 +2699,9 @@ class Tags:
         Durability order unchanged: persist the sidecar and append the receipts FIRST,
         then remove `.consuming`. A kill before the removal leaves `.consuming`; the next
         consume decides it first (applied_ops / the terminal receipts make each a no-op)."""
+        self._cur_keys = list(d.keys or [])              # what pinned_est counts in (fix 2)
         consuming = self.spool_path + ".consuming"
-        self._stage3_pre(d, payload)                      # auto-tag open sets; ops held for a curation
+        self._stage3_pre(d, payload)                     # auto-tag open sets; ops held for a curation
         with self.lock:
             if os.path.lexists(consuming):                # a previous consume did not finish
                 return self._consume_path(d, payload, consuming)
@@ -3163,12 +3168,14 @@ class Tags:
         est = {(s, e): sum(page_chars(raw[i]) for i in range(s, e)) // 4 for (s, e) in new}
         new_est = sum(est.values())
         pinned_est = self._pinned_est()
+        # pinned_est counts the pins resolving in THIS history (pin-rollout fix 2): a pin from
+        # another conversation cannot ride this request, so it does not spend its budget.
         r.update(groups=len(new), n=sum(e - s for (s, e) in new), tokens_est=new_est,
-                 pinned_est=pinned_est, pin_budget=self.pin_budget)
+                 pinned_est=pinned_est, pinned_total=self._pinned_total(), pin_budget=self.pin_budget)
         if new and (self.pin_budget is None or pinned_est + new_est > self.pin_budget):
             r["outcome"] = "refused:budget"
-            r["why"] = (f"pinned {pinned_est} + new {new_est} > cap {self.pin_budget} est "
-                        f"({self.pin_set_by})")
+            r["why"] = (f"pinned {pinned_est} (resolving in this history) + new {new_est} > cap "
+                        f"{self.pin_budget} est ({self.pin_set_by})")
             self._alarm("tags: pin refused: budget", kind="tags-pin-budget", op_id=r["op_id"],
                         pinned_est=pinned_est, new_est=new_est, pin_budget=self.pin_budget,
                         step="unpin something (ferry_tag.py ls; ferry_tag.py unpin --ord A-B) or pin less")
@@ -3978,14 +3985,16 @@ class Tags:
             self._log("error", f"[TAGS] curation pins failed: {type(e).__name__}: {e}")
             return None
 
-    def check_starvation(self, payload, where):
-        """pinned_est + floor_est >= target - margin raises `pin_starvation` (§6.4, T13):
+    def check_starvation(self, payload, where, d=None):
+        """pinned_est + floor_est >= target - margin raises `pin_starvation` (§6.4, T13);
+        pinned_est is the pins resolving in `d`'s history when given, else the live one's (fix 2):
         at pin time (every consume step) and at every curation plan. floor_est is the
         frame (system + tools, chars/4). Re-raised at most once per alarm_rearm_seconds
         while it holds; cleared when it no longer does. Never raises. -> True if starved."""
         try:
+            keys = d.keys if (d is not None and getattr(d, "live", False) and d.keys) else None
             with self.lock:
-                pinned = self._pinned_est()
+                pinned = self._pinned_est(keys)           # the pins resolving in THIS history (fix 2)
             kind = self._alarm_kind()
             held = kind in (STARVATION_KIND, STARVATION_SUSPENDED)
             if not pinned or not self.target:
@@ -4013,7 +4022,34 @@ class Tags:
             return False
 
     # -- quota ------------------------------------------------------------------------
-    def _pinned_est(self):
+    def _live_keys(self):
+        """The page keys of the request pinned_est is counted for: the live FULL main-owner
+        request being decided (set at the consume step), else the most recently recorded
+        view (after a restart, for /health). [] when nothing is known."""
+        if self._cur_keys is not None:
+            return self._cur_keys
+        v = self.state.get("view") or {}
+        return v.get("keys") if isinstance(v.get("keys"), list) else []
+
+    def _pins_live(self, keys=None):
+        """-> {gid: pin} for the pins whose pages RESOLVE in this history (pin-rollout fix 2):
+        every page key present, contiguous, in order (`_locate`, the test the re-insertion
+        uses). A pin from another conversation is kept (pins persist: a mind's identity pages
+        are pinned once and re-bind by page key when a history resends them) but its pages
+        cannot ride this request: the overlay re-inserts only RAW pages of this very request
+        (§3.6, §6.4; nothing is fetched from the archive for a pin), so it costs this request
+        nothing and is not counted against its budget."""
+        pos = {k: i for i, k in enumerate(self._live_keys() if keys is None else keys)}
+        return {g: p for g, p in (self.state.get("pins") or {}).items() if self._locate(pos, p.get("keys"))}
+
+    def _pinned_est(self, keys=None):
+        """pinned_est for ONE request: the pins resolving in its history (`_pins_live`).
+        The budget (§6.4), the starvation check, the capacity guard and the re-thunk
+        headroom all count this, never the store's total (`_pinned_total`)."""
+        return sum(int(p.get("tokens_est") or 0) for p in self._pins_live(keys).values())
+
+    def _pinned_total(self):
+        """Every pin in the store, across sessions (/health.tags.pinned_total)."""
         return sum(int(p.get("tokens_est") or 0) for p in (self.state.get("pins") or {}).values())
 
     def _pinned_keys(self):
@@ -4021,7 +4057,8 @@ class Tags:
 
     def _quota(self):
         q = self.state.setdefault("quota", {})
-        q.update(pin_budget_tokens=self.pin_budget, pinned_est=self._pinned_est(), set_by=self.pin_set_by)
+        q.update(pin_budget_tokens=self.pin_budget, pinned_est=self._pinned_est(),
+                 pinned_total=self._pinned_total(), set_by=self.pin_set_by)
 
     # =====================================================================================
     # STAGE 3 (design §3.9, §6.1, §6.3, §6.5, §8; card T15-T19, T36, T37, U2, T34b)
@@ -4040,6 +4077,7 @@ class Tags:
     # =====================================================================================
     _frame_now = 0
     _cur_op = None
+    _cur_keys = None          # the page keys of the live request pinned_est counts in (fix 2)
 
     def _busy(self):
         try:

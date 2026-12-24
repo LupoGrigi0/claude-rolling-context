@@ -425,8 +425,12 @@ def quota(ddir):
     q = st.get("quota") or {}
     pinned = q.get("pinned_est", 0)
     budget = q.get("pin_budget_tokens")
-    print(f"pinned {pinned:,} / cap {budget if budget is None else format(budget, ',')} (est); "
-          f"pins {len(st.get('pins') or {})}; set by: {q.get('set_by') or 'not yet written by the proxy'}")
+    total = q.get("pinned_total", pinned)
+    # pinned counts the pins resolving in the live session's history (they spend its cap);
+    # the total is every pin in the store, across sessions (pin-rollout fix 2).
+    print(f"pinned {pinned:,} / cap {budget if budget is None else format(budget, ',')} (est, this session); "
+          f"pinned_total {total:,} across sessions; pins {len(st.get('pins') or {})}; "
+          f"set by: {q.get('set_by') or 'not yet written by the proxy'}")
     sys.exit(0)
 
 

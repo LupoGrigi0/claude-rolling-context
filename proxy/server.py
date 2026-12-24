@@ -3098,7 +3098,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     # alarm, never a gate -- curation proceeds as before. Never raises.
                     _pinned_arg = None
                     if _tdec is not None and _tdec.live:
-                        _tagger.check_starvation(payload, "curation plan")
+                        _tagger.check_starvation(payload, "curation plan", _tdec)
                         # The plan counts the pins (§3.9; review M1): pinned pages are
                         # on the wire after this curation whichever side of the cut
                         # they fall, so compress() must not plan to evict them.

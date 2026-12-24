@@ -476,7 +476,7 @@ try:
     check("S5a: the curation plan raised pin-starvation itself (where=curation plan)",
           r5a["kind"] == "pin-starvation" and r5a["where"] == "curation plan", r5a)
     tree_5a, prob = tp.plant_tree(root, "plant-s5a", {"proxy/server.py": [(
-        '                        _tagger.check_starvation(payload, "curation plan")\n',
+        '                        _tagger.check_starvation(payload, "curation plan", _tdec)\n',
         '                        pass  # PLANTED: no starvation check at the curation plan\n')]})
     r5ap = s5a_run("s5a-plant", tree_5a)
     check("CONTROL (must FAIL S5a): with the plan's check planted out nothing is raised",
