@@ -17,6 +17,15 @@ fail them (review F6; card T18, T19; design §3.9).
       (FERRY_TEST_HOOKS=1) reads max_inside == 1, and the ka-thunk's batch and the
       curation's batch do not interleave (each resolves to its own pages).
       control: ARCHIVE_LOCK planted to a no-op -> max_inside == 2.
+      The LEDGER half (T18 "one lock covers all of _archive_turns including the .batches
+      write"): both runs' tree is instrumented at the ledger write to record whether the
+      WRITING thread owns ARCHIVE_LOCK there; both writers' ledger entries were written
+      owned. control: a lock that excludes the ledger write (released for it, taken again
+      after) -> the entries are written unowned and a second writer gets inside. The tags
+      layer's own archive writer (a kind's example) is checked the same way in process.
+
+  P2  (a FINDING, printed, not counted) T19 with the hidden set SWEPT into the prefix: each swept
+      member adds a slug line the plan does not count; planned vs measured is printed.
 
   R1  the curation thread is in its store entry before it runs (review F7): H8's busy check
       sees a curation from its first instruction (FERRY_TEST_HOOKS logs it; 5 of 5).
@@ -134,10 +143,58 @@ try:
           not prob and oc["cur"] and not p1_claim(oc), (prob, oc["planned"], oc["landing"]))
 
     # =====================================================================================
+    print("P2 the plan's ruler when the hidden set is SWEPT into the prefix (T19; a finding, not counted)")
+    # =====================================================================================
+    P2_HID = [table_group(1100 + i, beacon=f"P2HID{i:03d}X", chars=200) for i in range(150)]
+
+    def p2_run(name, tree=REPO):
+        m = Mind(root, name, BLOCK, rec, PROCS, tree=tree, trigger=TRIG, target=TARG)
+        FLAG["over"] = False
+        m.hist = work(3, "q0")
+        for g in P2_HID:
+            m.hist += g
+        m.hist += work(3, "q1") + [user("go")]
+        m.send()
+        o_add, _ = m.queue("add", "hid2", "--grep", "P2HID")
+        m.send()
+        o_kt, _ = m.queue("ka-thunk", "hid2")
+        m.send()
+        m.hist += [asst("ok")] + work(600, "q2") + [user("over the trigger")]
+        m.send()                                          # honest > trigger (~185k est + ...): or FLAG
+        if not tp.wait_until(lambda: m.curations() >= 1, timeout=5):
+            FLAG["over"] = True
+            m.send()
+        cur = tp.wait_until(lambda: m.curations() >= 1, timeout=90)
+        FLAG["over"] = False
+        m.hist += [asst("r"), user("landed")]
+        w = m.send()
+        plans = [r["note"] for r in m.rows("plan")]
+        planned = int(plans[-1].split("planned_landing=")[1].split(";")[0]) if plans else None
+        s = summary_of(w)
+        slugs = [ln for ln in s.splitlines() if "P2HID" in ln or "table read 11" in ln or "table read 12" in ln
+                 or "the party learns" in ln or "reading the table" in ln or "[tool_use: Read]" in ln]
+        o = {"st": (m.status(o_add)[0], m.status(o_kt)[0], cur), "planned": planned, "landing": honest(w),
+             "slugs": len(slugs), "slug_est": sum(len(x) + 1 for x in slugs) // 4, "index_lines": s.count("→ archive_")}
+        m.stop()
+        return o
+
+    o = p2_run("p2")
+    check("P2 setup: the 600-page set was added and ka-thunked; one curation swept it into the prefix",
+          o["st"] == (0, 0, True) and o["slugs"] >= 400, o)
+    check.finding(f"T19 with a hidden set SWEPT into the prefix: planned_landing ({o['planned']}) within 10% of the measured "
+                  f"landing ({o['landing']})", p1_claim(o),
+                  f"{(o['landing'] or 0) - (o['planned'] or 0):+} est over plan; the prefix carries {o['slugs']} slug lines "
+                  f"of its members, ~{o['slug_est']} est, of {o['index_lines']} index lines")
+
+    # =====================================================================================
     print("A1 ARCHIVE_LOCK: a ka-thunk's archive write meets a live curation's; one holder at a time (T18)")
     # =====================================================================================
     CUR_SLOW = 2.0
     KT = [table_group(900 + i, beacon=f"A1KT{i:02d}X", chars=200) for i in range(20)]
+    # At the ledger write: does the thread that writes the entry own ARCHIVE_LOCK? (all three runs)
+    LEDGER = '            with open(ledger, "a", encoding="utf-8") as f:\n'
+    PROBE = ('                with open(f"{ledger}.probe", "a", encoding="utf-8") as _pf:  # INSTRUMENT\n'
+             '                    _pf.write(f"{ARCHIVE_LOCK._is_owned()} {ARCHIVE_LOCK_STATS[\'inside\']}\\n")\n')
     BUSY_OFF = ("        if verb in SET_MOVE_VERBS and self._busy():",
                 "        if False:  # PLANTED (both runs): H8 off, so a ka-thunk can meet a live curation")
 
@@ -169,6 +226,11 @@ try:
         tp.wait_until(lambda: (tp.health(m.px.port).get("test_archive_lock") or {}).get("inside") == 0, timeout=20)
         stats = tp.health(m.px.port).get("test_archive_lock") or {}
         kst = m.status(o_kt)
+        probe = [f for f in (m.data / "archive").glob("*.batches.probe")]
+        entries = [ln.split() for f in probe for ln in f.read_text(encoding="utf-8").splitlines()]
+        for f in probe:
+            f.unlink()                                    # not an archive file: gone before the reconcile
+        n_ledger = sum(len(f.read_text(encoding="utf-8").splitlines()) for f in (m.data / "archive").glob("*.batches"))
         side = m.side()
         grp = list(((side.get("sets") or {}).get("kt") or {}).get("groups", {}).values())
         # every set group's pointers resolve, page by page, to that group (the batches did not interleave)
@@ -179,11 +241,12 @@ try:
         ok_groups = sum(1 for kg in KT if kg in fetched)
         o = {"open": m.status(o_open)[0], "close": m.status(o_close)[0], "inside": inside, "cur": cur,
              "stats": stats, "kt": kst, "ok_groups": ok_groups, "all_resolve": all(f is not None for f in fetched),
-             "reconcile": m.reconcile()}
+             "reconcile": m.reconcile(), "entries": entries, "n_ledger": n_ledger}
         m.stop()
         return o
 
-    tree, prob = tp.plant_tree(root, "plant-a1", {"proxy/ferry_tags.py": [BUSY_OFF]})
+    tree, prob = tp.plant_tree(root, "plant-a1", {"proxy/ferry_tags.py": [BUSY_OFF],
+                                                  "proxy/curation.py": [(LEDGER, LEDGER + PROBE)]})
     o = a1_run("a1", tree)
     check("A1 setup: set open / close applied; the curation was INSIDE the archive lock when the ka-thunk request "
           "went out; the curation finished and the ka-thunk applied (status 0)",
@@ -195,6 +258,53 @@ try:
           "groups found whole); tools/reconcile-archive.py is clean (no interleaved batch)",
           o["ok_groups"] == len(KT) and o["all_resolve"] and o["reconcile"][0] == 0,
           (o["ok_groups"], o["all_resolve"], o["reconcile"]))
+    check(f"T18 A1 ledger: every `.batches` entry ({o['n_ledger']}: the curation's and the ka-thunk's) was written by a "
+          f"thread that OWNED ARCHIVE_LOCK, alone inside it ({o['entries']})",
+          o["n_ledger"] >= 2 and len(o["entries"]) == o["n_ledger"] and all(e == ["True", "1"] for e in o["entries"]),
+          (o["n_ledger"], o["entries"]))
+    tree, prob = tp.plant_tree(root, "plant-a1-ledger-out", {
+        "proxy/ferry_tags.py": [BUSY_OFF],
+        "proxy/curation.py": [
+            ("ARCHIVE_LOCK = threading.RLock()\n",
+             "ARCHIVE_LOCK = threading.RLock()\n\n\nclass _LedgerOutside:  # PLANTED: the lock excludes the ledger write\n"
+             "    def __enter__(self):\n        ARCHIVE_LOCK.release()\n        time.sleep(1.0)\n\n"
+             "    def __exit__(self, *a):\n        ARCHIVE_LOCK.acquire()\n"),
+            (LEDGER, LEDGER.replace("with open(", "with _LedgerOutside(), open(") + PROBE)]})
+    oc = a1_run("a1-ledger-out", tree)
+    check("CONTROL (must FAIL T18 A1 ledger): with a lock that excludes the ledger write the entries are written by a "
+          f"thread that does not own it ({oc['entries']}), and the second writer got inside meanwhile "
+          f"({oc['stats']})", not prob and oc["inside"] and oc["entries"]
+          and all(e[0] == "False" for e in oc["entries"]) and oc["stats"].get("max_inside") == 2,
+          (prob, oc["entries"], oc["stats"]))
+
+    def example_owned(patch_lock):
+        """The tags layer's own writer (a kind's verbatim example): [(suffix, owned)] of its appends."""
+        import curation as cur
+        import ferry_tags as ft
+        seen, d_ = [], root / ("example" + ("-nolock" if patch_lock else ""))
+        d_.mkdir()
+        t_ = ft.Tags(dict(BLOCK), str(d_), flush_seconds=0)
+
+        def spy(path, mode="r", *a, **k):
+            if mode == "a":
+                seen.append((str(path).rsplit(".", 1)[1], cur.ARCHIVE_LOCK._is_owned()))
+            return open(path, mode, *a, **k)
+        saved, ft.open = ft._archive_lock, spy
+        if patch_lock:
+            ft._archive_lock = lambda: None
+        try:
+            ptr = t_._archive_records([user("ring"), asst("noted")], "doorbell-ring")
+        finally:
+            ft._archive_lock = saved
+            del ft.open
+        return ptr, seen
+
+    ptr, seen = example_owned(False)
+    check(f"T18 ledger: the kind example's writer holds the same ARCHIVE_LOCK for the archive append AND its `.batches` "
+          f"entry ({seen})", bool(ptr) and seen == [("jsonl", True), ("batches", True)], (ptr, seen))
+    ptr, seen = example_owned(True)
+    check("CONTROL (must FAIL it): without the lock both appends are unowned", bool(ptr)
+          and seen == [("jsonl", False), ("batches", False)], (ptr, seen))
     tree, prob = tp.plant_tree(root, "plant-a1-nolock", {
         "proxy/ferry_tags.py": [BUSY_OFF],
         "proxy/curation.py": [("ARCHIVE_LOCK = threading.RLock()",

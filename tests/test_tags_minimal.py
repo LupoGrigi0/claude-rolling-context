@@ -21,6 +21,11 @@ keepalive.last). The working set is tagged with `ferry_tag.py add for:heartbeat 
         a private page tagged for:heartbeat is excluded, an untagged pinned group is excluded;
         the row is stream main:minimal:heartbeat; no landing, no trigger, no `<6` gate row;
         ws_oversize falls back to FULL with a tag row; a non-main owner is never minimal.
+        A tagged group CURATION ALREADY SWEPT (behind the prefix, a pointer in the index) still rides
+        the minimal body, byte-identical to its archive record: it is taken from the raw history the
+        client resends, by page key. CONTROL: a plant that skips groups behind the prefix ships FULL.
+        (Re-reading it from the ARCHIVE, for a history that no longer carries it, is not built: a
+        printed FINDING; that request goes out FULL with a `ws: page unavailable` row.)
         CONTROLS: the tree BEFORE stage 4 (from history: the parent of the commit that introduced
         `_minimal`, via git log -S) sends the whole history; a plant that drops the private
         exclusion puts the private page on the minimal body.
@@ -39,6 +44,8 @@ keepalive.last). The working set is tagged with `ferry_tag.py add for:heartbeat 
         body + the alarm. CONTROLS: plants without each retry.
   U3    the main chain's (context_tokens, tokens_in) series is identical with and without the
         interleaved minimal heartbeats. CONTROL: a plant without the `|minimal` stream suffix.
+        The key itself: metrics.py is instrumented (in a copy) to write each delta-chain key it is
+        handed; a heartbeat's is `<the main rows' key>|minimal:heartbeat`, exactly.
   T7(b) a count_tokens probe of the heartbeat's history first: the turn after it is still minimal.
   T8(b) three byte-identical keepalives: three minimal requests (occurrence-counted ledger).
   Kill switch mid-stretch: the next request is FULL; after it lifts the loop does not re-enter
@@ -486,6 +493,71 @@ try:
           [r.get("note") for r in min_rows(mo)][-2:])
     mo.stop()
 
+    # ---- T9: a working-set group that curation already swept into the prefix -------------------
+    print("T9: a tagged group already curated away still rides the minimal body verbatim")
+    OVER = {"on": False}
+    rec9 = tp.Recorder(tokens_for_body=lambda ms: max(200500, honest(ms)) if OVER["on"] else honest(ms))
+
+    def swept_run(name, tree=REPO, compacted=False):
+        """GUIDE is tagged, a curation sweeps it behind the prefix, then a keepalive. compacted: then the
+        client's history LOSES the page (a /compact) and another keepalive follows."""
+        ms_ = Mind(root, name, block(), rec9, PROCS, tree=tree, trigger=200000, target=60000)
+        ms_.hist = work(2, "c0", 600) + GUIDE + work(230, "c1") + [u("tag it")]
+        send(ms_)
+        oid = ms_.queue("add", "for:heartbeat", "--grep", "PILOTS-GUIDE")[0]
+        send(ms_)
+        OVER["on"] = True
+        send(ms_)
+        cur = tp.wait_until(lambda: ms_.curations() >= 1, timeout=90)
+        OVER["on"] = False
+        ms_.hist += [a("r"), u("landed")]
+        _pl, got, _ = send(ms_)
+        grp = next(iter((ms_.side()["sets"].get("for:heartbeat") or {}).get("groups", {}).values()), {})
+        o = {"tag": ms_.status(oid)[0], "cur": cur, "wire_has": any("PILOTS-GUIDE" in json.dumps(x)
+                                                                   for x in got[-1]["messages"][1:]),
+             "ptrs": grp.get("pointers") or [], "members": set((ms_.side()["sets"]["for:heartbeat"]["members"]).values())}
+        o["archive"] = [(ms_.fetch(p) or [None])[0] for p in o["ptrs"]]
+        ms_.hist += [a("ok"), u(KA)]
+        _pl, got, _ = send(ms_)
+        o["hb"], o["stream"] = got[-1]["messages"], req_rows(ms_)[-1].get("stream")
+        if compacted:
+            ms_.hist = [u("This session is being continued from a previous conversation."), a("ok")] \
+                + work(4, "after-compact", 600) + [u("on we go")]
+            send(ms_)
+            ms_.hist += [a("ok"), u(KA)]
+            _pl, got, _ = send(ms_)
+            o["hb2"], o["hist2"] = got[-1]["messages"], json.loads(json.dumps(ms_.hist))
+            o["row2"] = (min_rows(ms_)[-1].get("note") or "") if min_rows(ms_) else ""
+        ms_.stop()
+        return o
+
+    o9 = swept_run("m-swept", compacted=True)
+    check("T9 swept setup: the tag applied, a curation ran, the group is behind the prefix (state `archived`, off the "
+          "main wire) with one archive pointer per page", o9["tag"] == 0 and o9["cur"] and not o9["wire_has"]
+          and o9["members"] == {"archived"} and len(o9["ptrs"]) == 2, {k: o9[k] for k in ("tag", "cur", "wire_has",
+                                                                                         "members", "ptrs")})
+    check("T9: the keepalive after it is MINIMAL and carries the already-curated group: 3 messages, GUIDE + the event",
+          o9["hb"] == json.loads(json.dumps(GUIDE + [u(KA)])) and o9["stream"] == "main:minimal:heartbeat",
+          (len(o9["hb"]), o9["stream"]))
+    check("T9: verbatim: those pages equal their ARCHIVE records, byte for byte (bin/ferry-fetch on their pointers)",
+          o9["archive"] == o9["hb"][:2] and None not in o9["archive"], o9["archive"])
+    check("T9: a history that no longer carries the page (a /compact) sends the keepalive FULL, whole, with a row `ws: "
+          "page unavailable` (never a partial working set)", o9["hb2"] == o9["hist2"]
+          and "ws: page unavailable" in o9["row2"], (len(o9["hb2"]), len(o9["hist2"]), o9["row2"]))
+    check.finding("T9 `re-read verbatim from the archive by pointer`: after a /compact the page is still in the archive "
+                  "under its pointer; the keepalive would be minimal with GUIDE read back from there",
+                  o9["hb2"][:2] == json.loads(json.dumps(GUIDE)), f"FULL, {len(o9['hb2'])} messages")
+    WS = "                if s >= gs:\n                    continue\n                if closed.get(s) != e"
+    wtree, problems = tp.plant_tree(root, "plant-ws-swept", {"proxy/ferry_tags.py": [(WS, WS.replace(
+        "if s >= gs:", "if s >= gs or s < int((self.state.get('overlay_view') or {}).get('evicted') or 0):  # PLANTED"))]})
+    check("control setup: the working-set site occurs exactly once in ferry_tags.py", not problems, problems)
+    if not problems:
+        oc9 = swept_run("m-swept-plant", wtree)
+        check("CONTROL (must fail the claim): with groups behind the prefix skipped the curated-away group is not on the "
+              "heartbeat's working set (the keepalive is not the 3-message body)",
+              oc9["cur"] and oc9["hb"] != json.loads(json.dumps(GUIDE + [u(KA)])), len(oc9["hb"]))
+    rec9.server.shutdown()
+
     # ---- CONTROL: the tree before stage 4, from history -----------------------------------
     print("CONTROL (T9): the tree BEFORE stage 4, taken from history")
     htree, hsha = history_tree("before-stage4")
@@ -725,6 +797,39 @@ try:
         c_rows, _ = u3_run("u3-control", True, utree)
         check("CONTROL (must fail the claim): without the |minimal suffix the minimal requests ARE main-chain "
               "readings: the main series differs", c_rows != without_rows, (c_rows, without_rows))
+
+    # The exact spelling of the stream KEY (Zara G2): what metrics' delta chain is keyed on. The key is
+    # not a CSV column, so a copy of metrics.py writes each one it is handed beside metrics.csv.
+    CHAIN = '                    self._apply_delta(fields, (session or "") + "|" + (stream_key or ""))\n'
+    PROBE = CHAIN + ('                    with open(self.path + ".keys", "a", encoding="utf-8") as _kf:  # INSTRUMENT\n'
+                     '                        _kf.write(f"{fields.get(\'stream\')}\\t{session}\\t{stream_key}\\n")\n')
+
+    def key_run(name, edits):
+        """-> [(stream, session, stream_key)] of every request row, in order; or None (a plant missed)."""
+        ktree, probs = tp.plant_tree(root, name, dict(edits, **{"proxy/metrics.py": [(CHAIN, PROBE)]}))
+        if probs:
+            return None, probs
+        mk_ = Mind(root, name + "-m", block(), rec, PROCS, tree=ktree)
+        setup_mind(mk_, "sess-key")
+        mk_.hist += [u(KA)]
+        send(mk_, "sess-key")
+        mk_.stop()
+        f = mk_.data / "metrics.csv.keys"
+        return [tuple(ln.split("\t")) for ln in f.read_text(encoding="utf-8").splitlines()] if f.exists() else [], []
+
+    def key_claim(rows_):
+        mains = {k for (s, _sess, k) in rows_ if s == "main"}
+        hb = [k for (s, _sess, k) in rows_ if s == "main:minimal:heartbeat"]
+        return len(mains) == 1 and len(hb) == 1 and bool(next(iter(mains))) and hb[0] == next(iter(mains)) + "|minimal:heartbeat"
+
+    krows, probs = key_run("probe-key", {})
+    check("U3: the heartbeat's stream_key is EXACTLY `<the main rows' F3 key>|minimal:heartbeat` as metrics' delta chain "
+          f"receives it ({krows[-1][2] if krows else None!r})", not probs and krows and key_claim(krows), (probs, krows))
+    crows, probs = key_run("probe-key-plant", {"proxy/ferry_tags.py": [(
+        SUFFIX, '        return f"main:minimal:{r}", f"{stream_key}:minimal:{r}"  # PLANTED: another spelling\n')]})
+    check("CONTROL (must fail the claim): `<key>:minimal:<rule>` (one character off, the stream value unchanged) is caught "
+          "by the same comparison", not probs and crows and not key_claim(crows)
+          and crows[-1][0] == "main:minimal:heartbeat", (probs, crows and crows[-1]))
 
     # =========================================================================================
     print("T39: heartbeat cache math on a fake longest-common-prefix cache with a TTL (Hark's model, NOT the API)")

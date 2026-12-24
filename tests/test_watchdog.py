@@ -6,6 +6,7 @@ alerts instead of sending them. Stops only PIDs it saw.
 """
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -19,6 +20,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _isolate import home_env  # noqa: E402
+from _tags_proxy import finding  # noqa: E402
 
 if not hasattr(os, "getuid"):
     print("SKIP(env): bash watchdog + cron")
@@ -208,6 +210,72 @@ try:
     env.pop("FERRY_DISK_TEST_DF")
     code, out = wd()
     check("real df: the run logs a free-space line (the history exists)", "disk free=" in out, out[-200:])
+    # --- RAW-SIZE (card T43): the alarm is about Claude Code's transcript, which no restart
+    # shrinks. A real breach on this very proxy (limit 1,000 chars), then the watchdog, twice.
+    import urllib.request
+    pj = home / "preferences.json"
+    conf_ = json.loads(pj.read_text(encoding="utf-8"))
+    conf_["ferry"]["tags"] = {"raw_size_alarm_chars": 1000}
+    pj.write_text(json.dumps(conf_), encoding="utf-8")
+    subprocess.run(["bash", str(REPO / "bin" / "ferry-restart")], env=env, capture_output=True, text=True, timeout=180)
+    raw_pid = holder()
+    alerts.unlink(missing_ok=True)
+    body_ = json.dumps({"model": "claude-opus-5-5", "max_tokens": 8, "stream": True,
+                        "tools": [{"name": f"t{i}", "description": "d", "input_schema": {"type": "object"}}
+                                  for i in range(40)],
+                        "messages": [{"role": "user", "content": "raw " + "x" * 5000}]}).encode()
+
+    def raw_alarm():
+        """One main-shaped request over the limit (the stub answers 401), then /health.alarm.kind."""
+        try:
+            urllib.request.urlopen(urllib.request.Request(
+                f"http://127.0.0.1:{port}/v1/messages", data=body_, method="POST",
+                headers={"Content-Type": "application/json", "x-api-key": "t",
+                         "X-Claude-Code-Session-Id": "sess-raw"}), timeout=60).read()
+        except Exception:
+            pass
+        h_ = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=10).read())
+        return (h_.get("alarm") or {}).get("kind")
+
+    k1 = raw_alarm()
+    c1, o1 = wd()
+    p1 = holder()
+    k2 = raw_alarm()
+    c2, o2 = wd()
+    n_alerts = alerts.read_text().count("TO=") if alerts.exists() else 0
+    check("T43 setup: the restarted proxy raises the raw-size alarm on a body over its limit, and still holds it at the "
+          "second run", raw_pid is not None and k1 == "raw-size" and k2 == "raw-size", (raw_pid, k1, k2))
+    check("T43: with /health.alarm.kind == raw-size the watchdog takes NO restart action, twice: exit 0, the same pid, no "
+          "`restarting` line", (c1, c2) == (0, 0) and p1 == raw_pid and holder() == raw_pid
+          and "restarting" not in o1 + o2, (c1, c2, raw_pid, holder(), (o1 + o2)[-300:]))
+    finding("T43: the watchdog sends ONE human alert naming raw-size per rearm window (two runs, one alert)",
+            n_alerts == 1 and "raw-size" in alerts.read_text(), f"{n_alerts} alert(s) in two runs")
+    alerts.unlink(missing_ok=True)
+    # CONTROL (must fail the claim): a watchdog whose canary fails on ANY alarm restarts over it.
+    ctl = root / "any-alarm"
+    for d_ in ("proxy", "hooks", "core", "bin", "tools", "docs"):
+        shutil.copytree(REPO / d_, ctl / d_, ignore=shutil.ignore_patterns("__pycache__"))
+    fc = ctl / "tools" / "ferry-canary"
+    src_ = fc.read_text(encoding="utf-8")
+    fc.write_text("#!/usr/bin/env python3\nimport json, os, sys, urllib.request\n"
+                  "h = json.loads(urllib.request.urlopen('http://127.0.0.1:' + os.environ['ROLLING_CONTEXT_PORT']"
+                  " + '/health', timeout=10).read())\n"
+                  "print('PLANTED canary: alarm', h.get('alarm'))\nsys.exit(1 if h.get('alarm') else 0)\n",
+                  encoding="utf-8")
+    before_ctl = LOG.read_text() if LOG.exists() else ""
+    raw_alarm()
+    subprocess.run(["bash", str(ctl / "tools" / "ferry-watchdog")], env=env, capture_output=True, text=True, timeout=240)
+    ctl_out = LOG.read_text()[len(before_ctl):] if LOG.exists() else ""
+    check("CONTROL (must fail T43): with a canary that exits 1 on ANY alarm the watchdog restarts the healthy proxy over "
+          "raw-size", len(src_) > 1000 and "restarting because the canary said" in ctl_out and holder() != raw_pid,
+          ctl_out[-300:])
+    # back to this repo's proxy, no raw-size limit, no alert left behind
+    conf_["ferry"].pop("tags")
+    pj.write_text(json.dumps(conf_), encoding="utf-8")
+    subprocess.run(["bash", str(REPO / "bin" / "ferry-restart")], env=env, capture_output=True, text=True, timeout=180)
+    alerts.unlink(missing_ok=True)
+    before = holder()
+    check("T43 cleanup: this repo's proxy serves again for the sections below", before is not None)
     stub.shutdown(); stub.server_close()
     _c = subprocess.run([sys.executable, str(REPO / "tools" / "ferry-canary")], env=env,
                         capture_output=True, text=True, timeout=120)

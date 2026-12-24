@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""Every tag-driven change of the main chain is ATTRIBUTABLE from metrics.csv alone (card U2, Zara
+G2), and the cache break of a set op starts at its first hidden page (card T16, Lupo e).
+
+One mind, one real proxy, no kill switch, an honest upstream (input = chars/4 of what it received)
+with a longest-common-prefix prompt cache, so nothing moves but the conversation and the tags
+layer. The run: turns, a ka-thunk, a yeet, an in-place re-thunk, a curation crossing the trigger
+by honest growth (a pin rides after the ack), a budgeted map-in re-thunk, turns.
+
+  A  attribute(rows), written here from the CSV alone: for every pair of consecutive main
+     request rows, the move of context_tokens beyond the client's own growth (raw_chars / 4) must
+     have a `tag` row whose applied_ts IS that request row's ts_iso, or be the landing of a
+     curation (a curation row, then the first `injected` row). ZERO moves are unexplained over
+     the whole run; the ka-thunk's shrink reads `ka-thunk`, the yeet's reads `yeet`, the
+     re-thunks' jumps read `re-thunk`.
+  O  applied_at_ord on the LIVE rows: the ka-thunk's, the yeet's and the re-thunks' tag rows name
+     the page count of the request they took effect on, and applied_ts names that very row.
+  E  withheld_est / mapped_in_est are the measured move, within 10% (ka-thunk, yeet, map-in).
+     FINDING (printed, not counted): an IN-PLACE re-thunk's row carries no est at all.
+  K  FINDING (printed, not counted): the kill switch's lift and return move the main chain too and
+     leave no row that says so.
+  C  T16's cache clause: the wire before and after the ka-thunk agree up to the first hidden
+     member's position, where the re-bill starts; the request row's cache_read= falls to it.
+     FINDING (printed, not counted): receipts carry no cache_read_before / cache_read_after.
+  CONTROLS (must fail A): the same rows with the yeet row's applied_ts dropped leave exactly one
+     unexplained move; a real proxy whose request rows do not take the decision's ts_iso leaves
+     every tag-driven move unexplained.
+
+Private temp root, removed at exit unless a check failed. Hark, 2026-12-24.
+"""
+import json
+import re
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tests"))
+import _tags_proxy as tp  # noqa: E402
+from _tags_s3 import Mind, Checker, work, table_group, user, asst, honest, find_run  # noqa: E402
+
+check = Checker()
+root = Path(tempfile.mkdtemp(prefix="ferry-tags-attr-"))
+PROCS = []
+KS = root / "fleet" / "tags-kill-switch"
+KS.parent.mkdir(parents=True)
+BLOCK = {"enabled": True, "kill_switch": str(KS), "capacity_margin_tokens": 1000, "set_op_max_per_window": 50}
+TRIG, TARG = 60000, 42000
+LAST = {"body": ""}
+
+
+def lcp(x, y):
+    lo, hi = 0, min(len(x), len(y))
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if x[:mid] == y[:mid]:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
+def events(parsed, _path):
+    """An honest upstream with a prefix cache: total = chars/4; the part shared with the previous
+    request's body is cache_read, the rest input."""
+    msgs = parsed.get("messages") or []
+    body = json.dumps(parsed.get("tools")) + json.dumps(parsed.get("system")) + json.dumps(msgs)
+    total = honest(msgs)
+    read = min(total, int(total * lcp(body, LAST["body"]) / max(len(body), 1)))
+    LAST["body"] = body
+    return [{"type": "message_start", "message": {"id": "m", "type": "message", "role": "assistant", "model": "m",
+             "content": [], "usage": {"input_tokens": total - read, "output_tokens": 1, "cache_read_input_tokens": read}}},
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 2}},
+            {"type": "message_stop"}]
+
+
+rec = tp.Recorder(events_for=events)
+SETG = [table_group(100 + i, beacon=f"ATTRSET{i:02d}X", chars=600) for i in range(24)]
+YEETG = [table_group(200 + i, beacon=f"ATTRYEET{i}X", chars=3000) for i in range(4)]
+PIN = table_group(300, beacon="ATTRPIN", chars=2400)
+
+
+def field(note, k):
+    m = re.search(r"(?:^|; |, )" + re.escape(k) + r"=([^;,]*)", note or "")
+    return m.group(1).strip() if m else None
+
+
+def num(v):
+    return int(v) if v is not None and re.fullmatch(r"-?\d+", v) else None
+
+
+def attribute(rows):
+    """From the CSV rows alone: [(row index, move beyond the client's growth, label or None)] for
+    every consecutive pair of main request rows that moved by more than the tolerance."""
+    out, prev, curated = [], None, False
+    for i, r in enumerate(rows):
+        if r["event"] == "curation":
+            curated = True
+        if r["event"] != "request" or r.get("stream") != "main" or not r["context_tokens"]:
+            continue
+        ctx, raw = int(r["context_tokens"]), num(field(r["note"], "raw_chars")) or 0
+        if prev is not None:
+            growth = (raw - prev[1]) / 4
+            move = ctx - prev[0] - growth
+            if abs(move) > 150 + 0.1 * abs(growth):
+                ops = [field(t["note"], "op") for t in rows if t["event"] == "tag"
+                       and field(t["note"], "applied_ts") == r["ts_iso"] and "outcome=applied" in t["note"]]
+                label = next((o for o in ("ka-thunk", "yeet", "re-thunk") if o in ops), ops[0] if ops else None)
+                if curated and "injected" in tp.marks(r):
+                    label, curated = "curation" if label is None else label, False
+                out.append((i, int(move), label))
+        if "injected" in tp.marks(r):
+            curated = False
+        prev = (ctx, raw)
+    return out
+
+
+def run(name, tree=REPO):
+    m = Mind(root, name, BLOCK, rec, PROCS, tree=tree, trigger=TRIG, target=TARG)
+    LAST["body"] = ""
+    o = {"ops": {}, "m": m}
+
+    def turn(tag, n=1):
+        m.hist += [asst(f"ok {tag}")] + work(n, tag, 600) + [user(f"go {tag}")]
+        w = m.send()
+        tp.wait_until(lambda: len(m.rows("request")) == len([g for g in rec.got[base:] if "count_tokens" not in g["path"]]))
+        return w
+    base = len(rec.got)
+
+    def op(key, *args):
+        """Queue it, then the request it takes effect on (identical history: the move is the op's alone)."""
+        w0 = rec.last["messages"]
+        oid, _ = m.queue(*args)
+        w = m.send()
+        rc, r = m.status(oid)
+        o["ops"][key] = {"rc": rc, "r": r, "n": len(m.hist), "w0": w0, "w": w}
+        return r
+    m.hist = work(12, "at0", 600)
+    for g in SETG + YEETG:
+        m.hist += g
+    m.hist += PIN + work(4, "at1", 600) + [user("start")]
+    m.send()
+    turn("a")
+    op("add", "add", "lore", "--grep", "ATTRSET")
+    op("pin", "pin", "--grep", "ATTRPIN")
+    op("ka-thunk", "ka-thunk", "lore")
+    turn("b")
+    r = op("yeet", "yeet", "--grep", "ATTRYEET")
+    turn("c")
+    op("in-place", "re-thunk", r.get("set") or "none")
+    turn("d")
+    for i in range(60):                                   # honest growth over the trigger
+        if m.curations():
+            break
+        turn(f"e{i}", 8)
+        tp.wait_until(lambda: m.curations() >= 1, timeout=1.5 if honest(rec.last["messages"]) > TRIG else 0)
+    turn("f")
+    turn("g")
+    op("map-in", "re-thunk", "lore", "--budget", "3k")
+    turn("h")
+    o["rows"] = m.rows()
+    n0 = len(o["rows"])
+    KS.touch()
+    m.send()
+    KS.unlink()
+    m.send()
+    tp.wait_until(lambda: len(m.rows("request")) >= sum(1 for r_ in o["rows"] if r_["event"] == "request") + 2)
+    o["rows_ks"], o["n0"] = m.rows(), n0
+    m.stop()
+    return o
+
+
+def request_at(rows, ts):
+    return next((r for r in rows if r["event"] == "request" and r["ts_iso"] == ts), None)
+
+
+def applied_row(rows, op_id):
+    return next((r for r in rows if r["event"] == "tag" and field(r["note"], "op_id") == op_id
+                 and "outcome=applied" in r["note"]), {})
+
+
+try:
+    o = run("attr")
+    rows, ops = o["rows"], o["ops"]
+    check("setup: every op applied (status 0); exactly one curation crossed the trigger by honest growth and landed",
+          all(v["rc"] == 0 for v in ops.values()) and sum(1 for r in rows if r["event"] == "curation") == 1
+          and any("injected" in tp.marks(r) for r in rows if r["event"] == "request"),
+          {k: (v["rc"], v["r"].get("outcome")) for k, v in ops.items()})
+
+    print("O applied_at_ord and applied_ts on the live tag rows")
+    for k in ("ka-thunk", "yeet", "in-place", "map-in"):
+        t = applied_row(rows, ops[k]["r"].get("op_id"))
+        rq = request_at(rows, field(t.get("note"), "applied_ts"))
+        check(f"U2 {k}: its LIVE tag row carries applied_at_ord={ops[k]['n']} (the page count of the request it took "
+              f"effect on), and applied_ts is that request row's ts_iso",
+              num(field(t.get("note"), "applied_at_ord")) == ops[k]["n"] and rq is not None, t.get("note", "")[:300])
+
+    print("A every move of the main chain has a name")
+    moves = attribute(rows)
+    lab = [x[2] for x in moves]
+    print("  moves: " + ", ".join(f"{mv:+,} {lb}" for _i, mv, lb in moves))
+    check(f"U2: NOTHING is unexplained: every move of the main chain beyond the client's own growth ({len(moves)} over "
+          f"{sum(1 for r in rows if r['event'] == 'request')} requests) has a tag row with that request's ts_iso, or is "
+          "the curation's landing", len(moves) >= 5 and None not in lab, moves)
+    by = {}
+    for i, mv, lb in moves:
+        by.setdefault(lb, []).append(mv)
+    check("U2: the ka-thunk's shrink reads `ka-thunk`; the YEET'S SHRINK reads `yeet`; the re-thunks' jumps read "
+          "`re-thunk`; the landing reads `curation` (or a tag op applied with it)",
+          len(by.get("ka-thunk") or []) == 1 and by["ka-thunk"][0] < 0 and len(by.get("yeet") or []) == 1
+          and by["yeet"][0] < 0 and len(by.get("re-thunk") or []) == 2 and all(v > 0 for v in by["re-thunk"]), by)
+
+    print("E the est on the row is the measured move")
+    for k, f_, sign in (("ka-thunk", "withheld_est", -1), ("yeet", "withheld_est", -1), ("map-in", "mapped_in_est", 1)):
+        t = applied_row(rows, ops[k]["r"].get("op_id"))
+        est = num(field(t.get("note"), f_)) or 0
+        i = next((j for j, r in enumerate(rows) if r["event"] == "request"
+                  and r["ts_iso"] == field(t.get("note"), "applied_ts")), None)
+        mv = next((x[1] for x in moves if x[0] == i), 0)
+        check(f"U2 {k}: {f_}={est} is within 10% of the measured move ({mv:+,})",
+              est > 500 and abs(sign * est - mv) <= 0.10 * abs(mv), (est, mv))
+    t = applied_row(rows, ops["in-place"]["r"].get("op_id"))
+    ts = field(t.get("note"), "applied_ts")
+    mv = next((x[1] for x in moves if rows[x[0]]["ts_iso"] == ts), None)
+    check.finding(f"U2 an IN-PLACE re-thunk's row carries the est of its jump ({mv:+,} measured)",
+                  mv is not None and abs((num(field(t.get("note"), "mapped_in_est")) or 0) - mv) <= 0.10 * abs(mv),
+                  f"mapped_in_est={field(t.get('note'), 'mapped_in_est')}, withheld_est={field(t.get('note'), 'withheld_est')}")
+    ksm = [x for x in attribute(o["rows_ks"]) if x[0] >= o["n0"]]
+    check.finding(f"U2 the kill switch's own moves are attributed too (lift and return: "
+                  f"{', '.join(f'{x[1]:+,}' for x in ksm)})", len(ksm) == 2 and all(x[2] for x in ksm), ksm)
+
+    print("C the cache break starts at the first hidden member (T16)")
+    w0, w = ops["ka-thunk"]["w0"], ops["ka-thunk"]["w"]
+    first = find_run(w0, SETG[0])
+    diff = next((i for i in range(min(len(w0), len(w))) if w0[i] != w[i]), None)
+    req = [r for r in rows if r["event"] == "request"]
+    t = applied_row(rows, ops["ka-thunk"]["r"].get("op_id"))
+    ik = next((i for i, r in enumerate(req) if r["ts_iso"] == field(t.get("note"), "applied_ts")), 0)
+    before, after = (num(field(req[i]["note"], "cache_read")) or 0 for i in (ik - 1, ik))
+    ctx0 = int(req[ik - 1]["context_tokens"])
+    print(f"  cache_read before {before:,} (of {ctx0:,}), after {after:,}")
+    check(f"T16: the wire before and after the ka-thunk agree up to page {first}, the first hidden member's position: the "
+          f"re-bill starts exactly there", first is not None and diff == first, (first, diff))
+    kept = honest(w0[:first])
+    check(f"T16: the request row measures it: cache_read falls from the whole body ({before:,} of {ctx0:,}) to the frame + "
+          f"the {first} pages before it (~{kept:,})", before >= 0.95 * ctx0 and abs(after - kept) <= 0.10 * kept,
+          (before, after, kept))
+    kr = ops["ka-thunk"]["r"]
+    check.finding(f"T16 the ka-thunk's receipt carries the MEASURED cache_read_before ({before}) and cache_read_after ({after})",
+                  kr.get("cache_read_before") == before and kr.get("cache_read_after") == after,
+                  {k: kr.get(k, "<absent>") for k in ("cache_read_before", "cache_read_after")})
+
+    print("CONTROLS (each must FAIL A)")
+    ty = applied_row(rows, ops["yeet"]["r"].get("op_id"))
+    cut = [dict(r, note=re.sub(r"applied_ts=[^;]*; ", "", r["note"])) if r is ty else r for r in rows]
+    bad = [x for x in attribute(cut) if x[2] is None]
+    check("CONTROL (must fail the claim): the same rows with applied_ts dropped from the yeet's row leave exactly ONE "
+          "unexplained shrink, the yeet's", len(bad) == 1 and bad[0][1] == by["yeet"][0], bad)
+    tree, prob = tp.plant_tree(root, "plant-ts", {"proxy/server.py": [(
+        '                        _tkw["ts_iso"] = _tdec.ts\n',
+        '                        pass  # PLANTED: the row keeps its own time, not the decision\'s\n')]})
+    oc = run("attr-plant", tree)
+    cm = attribute(oc["rows"])
+    check("CONTROL (must fail the claim): on a proxy whose request rows do not take the decision's ts_iso the ka-thunk's, "
+          "the yeet's and the re-thunks' moves are all unexplained", not prob
+          and sum(1 for x in cm if x[2] is None) >= 4 and not any(x[2] in ("ka-thunk", "yeet", "re-thunk") for x in cm),
+          (prob, cm))
+finally:
+    tp.stop_all(PROCS)
+    if check.failed:
+        print(f"(kept {root} for inspection: {check.failed} failed)")
+    else:
+        shutil.rmtree(root, ignore_errors=True)
+
+print(f"\n{check.passed} passed, {check.failed} failed")
+sys.exit(1 if check.failed else 0)

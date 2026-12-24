@@ -28,6 +28,11 @@ So a file is GREEN here only if ALL of:
   * N > 0                  <-- zero checks executed is NO VERDICT, not a pass
 Anything else is FAIL or NO-VERDICT, and both are non-zero overall.
 
+WHAT IS COLLECTED (card T25): tests/test_*.py AND core/test_*.py. The core suites (carrystore,
+fetch, invariant) sat outside the glob until 2026-12-24, so nobody's green ever included them.
+tests/test_run_all_collects.py asserts the list, and that a suite which cannot START (a syntax
+error, a failing import) reads as not GREEN.
+
 ALLOW-LIST, deliberately empty: a suite permitted to run zero checks must be
 named HERE, in the runner, by a human. An empty list means no exemptions exist
 today -- and an exemption cannot be granted by the suite itself.
@@ -159,10 +164,19 @@ def run(path):
                 f"PARTIAL: {ENV_BOUND_PARTIAL[path.name]} ({partial})")
     return ("GREEN", p, f, "")
 
+def collect(repo=REPO):
+    """Every suite this runner runs: tests/test_*.py, then core/test_*.py."""
+    repo = Path(repo)
+    return sorted((repo / "tests").glob("test_*.py")) + sorted((repo / "core").glob("test_*.py"))
+
+def label(f):
+    """A tests/ suite by its name (the allow-lists are keyed on it); a core/ one as core/<name>."""
+    return f.name if f.parent.name == "tests" else f"{f.parent.name}/{f.name}"
+
 def main(argv):
     if "--self-test" in argv:
         return self_test()
-    files = sorted(f for f in TESTS.glob("test_*.py"))
+    files = collect()
     if not files:
         print("NO-VERDICT: found no test_*.py at all -- refusing to report green")
         return 2
@@ -174,12 +188,12 @@ def main(argv):
         v, p, fl, detail = run(f)
         tot_p += p; tot_f += fl
         if v == "SKIP":
-            skipped.append((f.name, detail))
+            skipped.append((label(f), detail))
         elif detail.startswith("PARTIAL:"):
-            partials.append((f.name, detail))
+            partials.append((label(f), detail))
         elif v != "GREEN":
-            bad.append((f.name, v, detail))
-        print(f"  {v:<10} {f.name:<42} {p} passed, {fl} failed"
+            bad.append((label(f), v, detail))
+        print(f"  {v:<10} {label(f):<42} {p} passed, {fl} failed"
               + (f"   <- {detail}" if detail else ""))
     print()
     # Report the alarming numerator over the measured denominator -- never either alone.
@@ -200,7 +214,7 @@ def main(argv):
 def self_test():
     """F14's control: a FORCED no-verdict must make this runner FAIL.
 
-    A runner that has never returned non-zero is not a runner. Three planted
+    A runner that has never returned non-zero is not a runner. Planted
     cases, each a way a suite can look green while proving nothing.
     """
     import tempfile, os
@@ -208,6 +222,9 @@ def self_test():
         "test_zz_zero_checks.py":  "print('0 passed, 0 failed')\n",            # nothing ran
         "test_zz_no_summary.py":   "print('all good!')\n",                      # no summary line
         "test_zz_real_failure.py": "print('3 passed, 1 failed')\nimport sys; sys.exit(1)\n",
+        # Card T25: a suite that cannot START. No line of it runs, so it says nothing at all.
+        "test_zz_syntax_error.py": "def broken(:\n    pass\nprint('5 passed, 0 failed')\n",
+        "test_zz_import_error.py": "import no_such_module_zz\nprint('5 passed, 0 failed')\n",
         # The ALLOW-LIST's own control: a suite that announces a skip while absent from
         # ENV_BOUND must FAIL. Without this case the allow-list is an unverified claim,
         # and an unverified allow-list is exactly how twenty skip sites read as green.

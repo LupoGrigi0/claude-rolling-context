@@ -312,3 +312,15 @@ def wait_until(pred, timeout=15):
 
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def finding(desc, cond, ctx=None):
+    """A card clause the product does NOT meet yet, written as the check that would prove it:
+    evaluated and PRINTED on every run, never counted (it is the card's finding, not this
+    suite's pass or failure). When the product changes the line says HOLDS NOW: move the
+    condition into the suite's counted checks then. -> bool(cond)."""
+    if cond:
+        print(f"  FINDING HOLDS NOW (not counted; move it into the checks): {desc}")
+    else:
+        print(f"  FINDING NOT PROVEN (not counted): {desc}" + (f"  ({str(ctx)[:600]})" if ctx is not None else ""))
+    return bool(cond)
