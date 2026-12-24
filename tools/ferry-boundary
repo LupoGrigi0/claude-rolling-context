@@ -66,6 +66,43 @@ ap.add_argument("--ferry-data", required=True)
 ap.add_argument("--write", action="store_true")
 a = ap.parse_args()
 
+def holders(jsonl):
+    """Live evidence the session is RUNNING (Forge: a complete last line proves
+    nothing). Claude Code's own record ~/.claude/sessions/<pid>.json names the
+    session id and pid; /proc fds catch a process holding the file open."""
+    found = []
+    sid = os.path.basename(jsonl)[:-len(".jsonl")]
+    claude_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(jsonl))))
+    for f in glob.glob(os.path.join(claude_dir, "sessions", "*.json")):
+        try:
+            d = json.load(open(f, encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        pid = d.get("pid")
+        if d.get("sessionId") == sid and isinstance(pid, int):
+            try:
+                os.kill(pid, 0)
+                found.append(f"Claude Code session record {f} names live pid {pid}")
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                found.append(f"Claude Code session record {f} names pid {pid} (alive, not ours)")
+    real = os.path.realpath(jsonl)
+    for fd in glob.glob("/proc/[0-9]*/fd/*"):
+        try:
+            if os.path.realpath(fd) == real:
+                found.append(f"pid {fd.split('/')[2]} has the transcript open")
+        except OSError:
+            continue
+    return found
+
+
+busy = holders(a.jsonl)
+if busy:
+    die("the session looks RUNNING -- stop it first: " + "; ".join(busy))
+if not os.path.isdir("/proc"):
+    print("note: no /proc here: only Claude Code's session records were checked for a live session")
+
 lines = [l for l in open(a.jsonl, encoding="utf-8") if l.strip()]
 recs, bad = [], 0
 for i, l in enumerate(lines):
@@ -167,6 +204,13 @@ boundary = dict(base, parentUuid=None, logicalParentUuid=last["uuid"], type="sys
                                                       "tailUuid": last["uuid"]}})
 summary = dict(base, parentUuid=b, type="user", isCompactSummary=True, isVisibleInTranscriptOnly=True,
                uuid=s, timestamp=now, message={"role": "user", "content": summary_text})
+# COPY FIRST (Forge): a wrong boundary is one `mv` away from undone.
+import shutil
+backup = f"{a.jsonl}.pre-boundary.{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+shutil.copy2(a.jsonl, backup)
+with open(backup, "rb") as bf:
+    os.fsync(bf.fileno())
+print(f"backup: {backup}   (undo: mv '{backup}' '{a.jsonl}')")
 with open(a.jsonl, "a", encoding="utf-8") as f:
     f.write(json.dumps(boundary) + "\n")
     f.write(json.dumps(summary) + "\n")

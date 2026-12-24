@@ -30,9 +30,9 @@ the wrong session (Hark, 2026-12-11).
     TOOL=<the mind's Ferry clone>/tools/ferry-boundary
 
 1. **Stop the mind's session** (land it / exit the attached console). Nothing may be
-   writing the transcript. The tool refuses a half-written last line, but it cannot
-   see another writer at the same moment.
-2. **Back up:** `cp -p "$J" "$J.pre-boundary-$(date -u +%Y%m%dT%H%MZ)"`
+   writing the transcript. The tool refuses if Claude Code's session record names a live
+   pid for it, if any process holds the file open, or if the last line is half-written.
+2. **Back up** (the tool also writes `<jsonl>.pre-boundary.<ts>` itself before appending, and prints the undo): `cp -p "$J" "$J.pre-boundary-$(date -u +%Y%m%dT%H%MZ)"`
 3. **Dry run:** `sudo -u $M python3 $TOOL --jsonl "$J" --ferry-data $H/ferry-data`
    Expect: `Ferry archive point: message N (of M); matches found: 1`, and the
    "drop" count = N+1, "keep verbatim" = M-N-1. **matches found must be 1.**

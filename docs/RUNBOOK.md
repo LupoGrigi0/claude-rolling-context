@@ -188,9 +188,11 @@ stays UP in every case.
 
 ## Switching a mind to a new model (Forge's wording, Hark's measurement, 2026-12-24)
 
-Before switching a mind to a new model: switch right after a curation, below ~500k
-context. Hark (12-24): 737k on Opus 5.5 became 1.098M on the first Opus 5.6 request
-(over the 1M window; Claude Code halted). Cause (Hark, reproduced with a stub): at a
+Don't change a long-lived mind's model until match-survives-model-switch ships. If you
+must, check raw_chars in the last request row of metrics.csv: above ~1.5M is a real
+risk, and a boundary (tools/ferry-boundary) or a fresh session is the only mitigation; a
+curation does not shorten the raw history. Hark (12-24): 737k on Opus 5.5 became
+1.098M on the first Opus 5.6 request (over the 1M window; Claude Code halted). Cause (Hark, reproduced with a stub): at a
 model change Claude Code strips the old model's thinking blocks from the history;
 Ferry's match hash includes them, so every assistant hash changes, the stored
 curation no longer matches, and the full raw history ships. Expect one full cache
