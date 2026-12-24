@@ -575,8 +575,11 @@ def kill_switch(args, ddir):
     print(f"kill switch: {path} ({source}; /health.tags.switch_path is what the proxy checks)")
     print(f"  state: {'STOPPED: tags are off for this mind at the next request' if on else 'ACTIVE: no file, tags as configured'}")
     if not os.path.isdir(d):
-        print(f"  directory {d}: MISSING (an override pointing at a missing directory): "
-              f"`kill-switch on` fails and the switch would do nothing; create the directory or fix the path")
+        if source.startswith("the default"):
+            print(f"  directory {d}: MISSING (this mind's Ferry has not started yet); `kill-switch on` creates it")
+        else:
+            print(f"  directory {d}: MISSING (an override pointing at a missing directory): "
+                  f"`kill-switch on` fails and the switch would do nothing; create the directory or fix the path")
     print("  this is THIS mind's switch only; to stop several minds, run `kill-switch on` once per mind")
     try:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
