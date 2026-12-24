@@ -38,6 +38,7 @@ only writer of both -- with ONE exception, the operator's `reset --confirm` belo
                      counted, nor a turn whose only tool calls were ferry_tag.py, nor one
                      already withheld; stamped like --ord, so a moved history fails closed)
       provenance := [--proposed-by NAME] [--agreed-with NAME] [--via cli|chat|hacs:<id>]
+      --owner OWNER  stamp --ord/--last from that owner's recorded view (default: this session's)
       --data DIR overrides $FERRY_DATA (else ~/ferry-data, as the proxy resolves it)
 
 Exit codes, two tables because the transport is asynchronous (§10):
@@ -50,11 +51,19 @@ Exit codes, two tables because the transport is asynchronous (§10):
 Provenance is DECLARED, never verified: `--proposed-by lupo --via hacs:<id>` is what
 the mind says happened, recorded as `declared:` in the receipt.
 
---ord counts pages of the history Ferry last recorded (tags.json `view`, the last
-full-history request): the op is stamped with that history's page count and the
-page keys at the range's ends, and the proxy fails it (failed:history-changed)
-rather than apply it to a history that no longer carries those pages there (a
-/compact rewrite, say). Every applied receipt lists the groups it landed on
+--ord counts pages of the history Ferry last recorded FOR THE SESSION THIS COMMAND
+RUNS IN (tags.json `views`, one per owner: session|agent|model..., the last
+full-history request of each): the op is stamped with that history's page count, the
+page keys at the range's ends and the owner, and the proxy fails it
+(failed:history-changed) rather than apply it to a history that no longer carries
+those pages there (a /compact rewrite, say), and applies it only at a request of
+that owner, or of the same session and agent under another model / tool count (any other
+stream leaves it queued: `pending-owner`). The session is
+CLAUDE_CODE_SESSION_ID (Claude Code sets it in the Bash tool's environment); when it
+is unset, or Ferry has recorded no history for that session yet, the CLI falls back
+to the most recent MAIN owner's view and SAYS SO, on stdout and in the receipt
+(`stamped_from`). `--owner OWNER` names the owner explicitly (an exact key from
+tags.json `views`). Every applied receipt lists the groups it landed on
 (`fp`: page key, role, pages, chars). --grep is resolved by content and needs no stamp.
 
 Stage 2a shipped pin / unpin / add / rm; stage 2b `add private` / `rm private` (a pin
@@ -208,42 +217,87 @@ def parse_set_op(verb, args):
     return op
 
 
-def stamp_ord(ddir, op):
-    """An --ord op is stamped with the history it was counted in (review M4): the
-    proxy's recorded view (tags.json `view`: the last full-history request's page
-    keys) gives the page count and the page keys at the range's start and end. At
-    consume the proxy applies the op only if that history still carries those pages
-    at those positions; otherwise failed:history-changed, nothing applied. Exit 2
-    when there is no view yet or the range runs past it (visible here)."""
+NOTES = []                              # lines printed after the `queued` line (a fallback)
+
+
+def pick_view(st, owner=None):
+    """-> (view, how): the recorded view (pin-rollout fix 1) an --ord / --last op is
+    counted in. tags.json keeps one view per owner (`views`, most recently noted last);
+    a store written before that has only the global `view`. In order:
+      --owner OWNER            that owner's view, exactly (exit 2 if none);
+      CLAUDE_CODE_SESSION_ID   the most recent view of THIS session (main first);
+      else                     the most recent MAIN owner's view, and `how` says so.
+    -> (None, why) when nothing is recorded."""
+    views = st.get("views") if isinstance(st.get("views"), dict) else {}
+    cands = [v for v in views.values() if isinstance(v, dict) and isinstance(v.get("keys"), list) and v["keys"]]
+    if not cands:
+        g = st.get("view") or {}
+        if isinstance(g.get("keys"), list) and g["keys"]:
+            cands = [g]
+    if not cands:
+        return None, "no full-history request since this store was made"
+    order = {id(v): i for i, v in enumerate(cands)}
+
+    def latest(vs):                                  # main first, then the most recently noted
+        return max(vs, key=lambda v: (bool(v.get("main", True)), order[id(v)]))
+
+    if owner:
+        mine = [v for v in cands if v.get("owner") == owner]
+        if not mine:
+            die(EXIT_MALFORMED, f"--owner {owner!r}: Ferry has recorded no history for that owner "
+                                f"(owners: {', '.join(str(v.get('owner')) for v in cands)})")
+        return mine[-1], "--owner"
+    sess = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+    if sess:
+        mine = [v for v in cands if v.get("session") == sess
+                or str(v.get("owner") or "").startswith(sess + "|")]
+        if mine:
+            return latest(mine), f"this session ({sess[:8]}, CLAUDE_CODE_SESSION_ID)"
+        return latest(cands), (f"most recent main owner: Ferry has recorded no history for this "
+                               f"session ({sess[:8]}) yet")
+    return latest(cands), "most recent main owner: CLAUDE_CODE_SESSION_ID unset, the CLI cannot tell its session"
+
+
+def stamp_ord(ddir, op, owner=None):
+    """An --ord / --last op is stamped with the history it was counted in (review M4):
+    the recorded view OF THE OWNER THIS COMMAND RUNS IN (pick_view) gives the page
+    count, the page keys at the range's start and end, and the owner. At consume the
+    proxy applies the op only at a request of that owner, and only if that history
+    still carries those pages at those positions; otherwise failed:history-changed,
+    nothing applied. Exit 2 when there is no view yet or the range runs past it
+    (visible here). A fallback (pick_view could not tell the session) is said on
+    stdout and recorded in the op (`expect.owner_from`, the receipt's `stamped_from`)."""
     sel = op.get("selector") or {}
-    if "last" in sel and "expect" not in op:
-        v = read_store(ddir).get("view") or {}
-        keys = v.get("keys") if isinstance(v.get("keys"), list) else None
-        if not keys:
-            die(EXIT_MALFORMED, "--last counts turns of a history Ferry has not recorded yet "
-                                "(no full-history request since this store was made); use --grep, or retry after one")
+    if ("last" not in sel and "ord" not in sel) or "expect" in op:
+        return op
+    what = "--last counts turns" if "last" in sel else "--ord counts pages"
+    v, how = pick_view(read_store(ddir), owner)
+    if v is None:
+        die(EXIT_MALFORMED, f"{what} of a history Ferry has not recorded yet ({how}); "
+                            f"use --grep, or retry after one")
+    keys = v["keys"]
+    if "last" in sel:
         op["expect"] = {"n": len(keys), "key": keys[0], "end_key": keys[-1]}
-        return op
-    if "ord" not in sel or "expect" in op:
-        return op
-    v = read_store(ddir).get("view") or {}
-    keys = v.get("keys") if isinstance(v.get("keys"), list) else None
-    if not keys:
-        die(EXIT_MALFORMED, "--ord counts pages of a history Ferry has not recorded yet "
-                            "(no full-history request since this store was made); use --grep, or retry after one")
-    a, _, b = str(sel["ord"]).partition("-")
-    a, b = int(a), int(b or a)
-    if b > len(keys):
-        die(EXIT_MALFORMED, f"--ord {sel['ord']} runs past the last recorded history ({len(keys)} pages)")
-    op["expect"] = {"n": len(keys), "key": keys[a - 1], "end_key": keys[b - 1]}
+    else:
+        a, _, b = str(sel["ord"]).partition("-")
+        a, b = int(a), int(b or a)
+        if b > len(keys):
+            die(EXIT_MALFORMED, f"--ord {sel['ord']} runs past the last recorded history ({len(keys)} pages)")
+        op["expect"] = {"n": len(keys), "key": keys[a - 1], "end_key": keys[b - 1]}
+    if v.get("owner"):
+        op["expect"]["owner"] = v["owner"]
+        op["expect"]["owner_from"] = how
+    if how.startswith("most recent"):
+        NOTES.append(f"note: counted in the history of {v.get('owner') or 'the last recorded owner'} "
+                     f"({how}); the receipt says so (stamped_from)")
     return op
 
 
-def queue(ddir, op):
+def queue(ddir, op, owner=None):
     """Append one line to the spool: O_APPEND + flock + fsync, 0600. -> op_id."""
     if not os.path.isdir(ddir):
         die(EXIT_UNWRITABLE, f"spool unwritable: no data dir {ddir} (is Ferry installed for this mind?)")
-    op = stamp_ord(ddir, op)
+    op = stamp_ord(ddir, op, owner)
     op_id = f"op-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{secrets.token_hex(4)}"
     line = dict(op_id=op_id, ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **op)
     path = os.path.join(ddir, SPOOL_NAME)
@@ -530,10 +584,19 @@ def main(argv):
         print(f"queued {op_id}: applies at your next full-history request; ferry_tag.py status {op_id} to confirm")
         return EXIT_QUEUED
     if verb in OP_VERBS:
+        owner = None
+        if "--owner" in args:
+            i = args.index("--owner")
+            if i + 1 >= len(args) or not args[i + 1]:
+                die(EXIT_MALFORMED, "--owner needs an owner key (tags.json `views`)")
+            owner = args[i + 1]
+            del args[i:i + 2]
         op = parse_op(verb, args)
         op.setdefault("via", "cli")
-        op_id = queue(ddir, op)
+        op_id = queue(ddir, op, owner)
         print(f"queued {op_id}: applies at your next full-history request; ferry_tag.py status {op_id} to confirm")
+        for n in NOTES:
+            print(n)
         return EXIT_QUEUED
     if verb == "status":
         if len(args) != 1:

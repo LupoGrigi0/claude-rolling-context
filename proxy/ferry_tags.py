@@ -140,6 +140,7 @@ DEFAULT_SET_OP_MAX = 6
 DEFAULT_SET_OP_WINDOW = 600
 DEFAULT_OVERLAY_TOLERANCE = 20000
 HELD_OPS_MAX = 200
+VIEWS_MAX = 16                           # recorded views, one per owner (LRU; pin-rollout fix 1)
 PENDING_SLUGS_MAX = 500
 PIN_CAP_FRACTION = 0.25                  # the pin cap defaults to 25% of trigger (Lupo c)
 DEFAULT_CAPACITY_MARGIN = 20000
@@ -2583,22 +2584,64 @@ class Tags:
         return out
 
     def _note_view(self, d):
-        """The VIEW (review M4): the page keys of the last live FULL main request, the
-        history `--ord` counts in. The CLI reads it at queue time and stamps an --ord op
-        with the history count and the page keys at its start and end; the consume step
-        refuses to apply the op to a history that no longer carries those pages
-        (failed:history-changed). Persisted when it changes, so the CLI reads the
-        history the mind was just shown, not one up to flush_seconds old. Never raises."""
+        """The VIEW (review M4): the page keys of a live FULL request of a non-agent owner,
+        the history `--ord` / `--last` count in. The CLI reads it at queue time and stamps
+        the op with the history count, the page keys at its start and end AND the owner
+        the view belongs to; the consume step refuses to apply the op to a history that
+        no longer carries those pages (failed:history-changed) and applies it only at a
+        request of THAT owner (pin-rollout fix 1). Persisted when it changes, so the CLI
+        reads the history the mind was just shown, not one up to flush_seconds old.
+
+        ONE VIEW PER OWNER (`views`, keyed by the ledger's owner key session|agent|f3,
+        LRU over VIEWS_MAX, most recently noted last). The store used to keep ONE global
+        view: a CLI in a second session stamped its op from the first session's history
+        ("history has 7 pages, the op was counted in 9", T23(b) shape 2). `view` is kept
+        as the most recent of them, for older CLIs and for /health. Never raises."""
         try:
             with self.lock:
-                v = self.state.get("view") or {}
-                if v.get("n") == d.n and v.get("keys") == d.keys:
+                views = self.state.get("views")
+                if not isinstance(views, dict):
+                    views = self.state["views"] = {}
+                v = views.get(d.owner) or {}
+                g = self.state.get("view") or {}
+                if (v.get("n") == d.n and v.get("keys") == d.keys and g.get("owner") == d.owner
+                        and next(reversed(views), None) == d.owner):
                     return
-                self.state["view"] = {"owner": d.owner, "n": d.n, "keys": list(d.keys or []), "ts": d.ts}
+                rec = {"owner": d.owner, "session": d.session or None, "main": bool(d.main),
+                       "n": d.n, "keys": list(d.keys or []), "ts": d.ts}
+                views.pop(d.owner, None)
+                views[d.owner] = rec                      # most recently noted last
+                while len(views) > VIEWS_MAX:
+                    del views[next(iter(views))]
+                self.state["view"] = dict(rec)
                 self._dirty = True
                 self.persist(force=True)
         except Exception as e:
             self._log("error", f"[TAGS] view not recorded: {type(e).__name__}: {e}")
+
+    @staticmethod
+    def _stamped_owner(op):
+        """The owner whose recorded view the CLI stamped this op from, or None (an
+        unstamped op, or one stamped by a CLI older than per-owner views)."""
+        ex = op.get("expect") if isinstance(op, dict) else None
+        o = ex.get("owner") if isinstance(ex, dict) else None
+        return o if isinstance(o, str) and o else None
+
+    @staticmethod
+    def _owner_matches(d, op):
+        """May this request decide `op`? Yes when the op is unstamped, or stamped from this
+        very owner. The owner key ends in the F3 shape (model / tool count / streaming), and a
+        live conversation changes it (a tool loaded, an MCP server up, /model): the SAME
+        session and agent under another shape decides it too, if its history still carries the
+        stamped pages, or if it is the main stream (so a /compact there still fails closed as
+        history-changed). Any other session, or a side call of this one with another
+        history, leaves it queued."""
+        so = Tags._stamped_owner(op)
+        if not so or so == d.owner:
+            return True
+        if not d.session or not so.startswith(f"{d.session}|{d.agent or '-'}|"):
+            return False
+        return bool(d.main) or Tags._history_changed(d, op) is None
 
     def _untrusted(self, st):
         """-> why the spool must not be read, or None. Not a regular file (a symlink, a
@@ -2826,7 +2869,8 @@ class Tags:
         bits = [r["outcome"]]
         for k in ("tag", "set", "target", "groups", "n", "tokens_est", "pinned_est", "pin_budget",
                   "restore_headroom_est", "would_not_fit", "pinned_left_resident", "skipped", "note",
-                  "by", "agreed", "via", "why", "private_n", "unpinned", "prefix_changes", "gist_removed_at"):
+                  "by", "agreed", "via", "why", "private_n", "unpinned", "prefix_changes", "gist_removed_at",
+                  "stamped_from"):
             v = r.get(k)
             if v is not None and v != []:
                 bits.append(f"{k}={v}")
@@ -2956,6 +3000,17 @@ class Tags:
         if verb not in OP_VERBS:
             r["outcome"] = f"failed:unknown-op ({verb!r}; this stage knows {', '.join(OP_VERBS)})"
             return r
+        stamped = self._stamped_owner(op)
+        if stamped:
+            how = (op.get("expect") or {}).get("owner_from")
+            r["stamped_from"] = f"{stamped}" + (f" ({how})" if how else "")
+            if not self._owner_matches(d, op):
+                # Pin-rollout fix 1: an op counted in one owner's history is applied only at
+                # a request of THAT owner, never against whichever stream consumes first.
+                # Held in the sidecar (held_ops) and decided at that owner's next request.
+                r.update(outcome="queued", note=f"pending-owner: counted in {stamped}'s history; "
+                                                f"applies at that owner's next full-history request")
+                return r
         self._frame_now = frame_est(payload)
         if verb in SET_MOVE_VERBS and self._busy():
             # A curation thread is alive (§4 H8, §8; card T18): the op waits in the
@@ -4265,6 +4320,9 @@ class Tags:
                     self.state["held_ops"] = []
                     applied_ops = self.state.setdefault("applied_ops", [])
                     for op in held:
+                        if not self._owner_matches(d, op):
+                            self.state["held_ops"].append(op)     # another owner's: not decided here
+                            continue
                         r = self._apply_op(d, op, payload)
                         results.append(r)
                         if r["outcome"] == "applied":
@@ -4272,7 +4330,7 @@ class Tags:
                             self._receipt(**{k: v for k, v in r.items() if k not in ("id", "ts")})
                         elif r["outcome"] == "queued":
                             self.state["held_ops"].append(op)
-                    changed = True
+                    changed = changed or bool(results)
                 if not changed:
                     return
                 self._quota()
