@@ -26,20 +26,18 @@ only writer of both -- with ONE exception, the operator's `reset --confirm` belo
                                                          beats the set, so there is no --except pinned)
     ferry_tag.py re-thunk NAME [--budget Nk]            in place, or mapped in after the ack, newest first
     ferry_tag.py status <op_id> | receipts [N] | quota | ls [--set NAME] | sets | health
-    ferry_tag.py kill-switch [status] [--path P]   the tags kill switch: its path, ON or off,
-                                      whether its DIRECTORY exists (on a fresh box /etc/ferry
-                                      does not: a plain `touch` fails and the switch does
-                                      nothing), and the commands that work:
-                                        no sudo, first (Ferry OFF for this user's proxy, tags
-                                        included; curation stops too):
-                                          python3 proxy/switch.py off --global   (on --global to undo)
-                                        every proxy on the box, tags only (Ferry never makes
-                                        the directory itself: it runs unprivileged):
-                                          sudo mkdir -p /etc/ferry && sudo touch /etc/ferry/tags-kill-switch
-                                          sudo rm /etc/ferry/tags-kill-switch     (tags back on)
-                                      The path is --path, else ~/preferences.json
-                                      ferry.tags.kill_switch, else /etc/ferry/tags-kill-switch;
-                                      /health.tags.switch_path is what the proxy checks.
+    ferry_tag.py kill-switch on|off|status [--path P]
+                                      the tags kill switch for THIS mind's own Ferry: a flag
+                                      file in its data dir (<data dir>/tags-kill-switch; created
+                                      0600), checked at the next request, no restart.
+                                        on      creates it: "tags are now STOPPED for this mind"
+                                        off     removes it: "tags are now ACTIVE for this mind"
+                                        status  (default, a read) its path, STOPPED or ACTIVE
+                                      Only this mind is affected; to stop several minds run it
+                                      once per mind. The path is --path, else ~/preferences.json
+                                      ferry.tags.kill_switch, else <data dir>/tags-kill-switch;
+                                      /health.tags.switch_path is what the proxy checks. (To stop
+                                      curation too, python3 proxy/switch.py off --global.)
     ferry_tag.py reset --confirm      OPERATOR: declare a fresh start of the tag store (design §8),
                                       only while tags.json is missing or unreadable (the
                                       `tags-store` alarm). Every binding, private ones included,
@@ -53,7 +51,7 @@ only writer of both -- with ONE exception, the operator's `reset --confirm` belo
                      already withheld; stamped like --ord, so a moved history fails closed)
       provenance := [--proposed-by NAME] [--agreed-with NAME] [--via cli|chat|hacs:<id>]
       --owner OWNER  stamp --ord/--last from that owner's recorded view (default: this session's)
-      --data DIR overrides $FERRY_DATA (else ~/ferry-data, as the proxy resolves it)
+      --data DIR overrides $FERRY_DATA (else preferences ferry.data_dir, else ~/ferry-data, as the proxy resolves it)
 
 Exit codes, two tables because the transport is asynchronous (§10):
   an op command   0 queued, 2 malformed (a selector the CLI can see is wrong:
@@ -126,7 +124,19 @@ def data_dir(argv):
         d = argv[i + 1]
         del argv[i:i + 2]
         return os.path.abspath(os.path.expanduser(d))
-    return os.environ.get("FERRY_DATA") or os.path.join(os.path.expanduser("~"), "ferry-data")
+    d = os.environ.get("FERRY_DATA") or _prefs_ferry().get("data_dir")
+    return os.path.expanduser(str(d)) if d else os.path.join(os.path.expanduser("~"), "ferry-data")
+
+
+def _prefs_ferry():
+    """~/preferences.json's "ferry" block ({} when absent or unreadable): the same file the
+    resolver reads, so the CLI, the resolver and the proxy agree on a custom data_dir."""
+    try:
+        with open(os.path.join(os.path.expanduser("~"), "preferences.json"), encoding="utf-8") as f:
+            b = (json.load(f) or {}).get("ferry")
+        return b if isinstance(b, dict) else {}
+    except (OSError, ValueError, AttributeError):
+        return {}
 
 
 def die(code, msg):
@@ -512,48 +522,62 @@ def health(ddir):
     sys.exit(0)
 
 
-DEFAULT_KILL_SWITCH = (os.path.join(os.environ.get("ProgramData") or r"C:\ProgramData", "ferry", "tags-kill-switch")
-                       if os.name == "nt" else "/etc/ferry/tags-kill-switch")   # == hooks/ferry_config's
-
-
-def kill_switch_path(args):
+def kill_switch_path(args, ddir):
     """-> (path, source): --path P, else ~/preferences.json ferry.tags.kill_switch (an
-    absolute path, as the proxy accepts it), else the documented default."""
+    absolute path, as the proxy accepts it), else `<data dir>/tags-kill-switch` (this
+    mind's own Ferry; the data dir resolved as the proxy does)."""
     if "--path" in args:
         i = args.index("--path")
         if i + 1 >= len(args) or not args[i + 1]:
             die(EXIT_MALFORMED, "--path needs the kill-switch file")
         return os.path.expanduser(args[i + 1]), "--path"
-    try:
-        with open(os.path.join(os.path.expanduser("~"), "preferences.json"), encoding="utf-8") as f:
-            ks = (((json.load(f) or {}).get("ferry") or {}).get("tags") or {}).get("kill_switch")
-        if isinstance(ks, str) and ks.strip() and os.path.isabs(os.path.expanduser(ks)):
-            return os.path.expanduser(ks), "~/preferences.json ferry.tags.kill_switch"
-    except (OSError, ValueError, AttributeError):
-        pass
-    return DEFAULT_KILL_SWITCH, "the documented default"
+    ks = ((_prefs_ferry().get("tags") or {}) if isinstance(_prefs_ferry().get("tags"), dict) else {}).get("kill_switch")
+    if isinstance(ks, str) and ks.strip() and os.path.isabs(os.path.expanduser(ks)):
+        return os.path.expanduser(ks), "~/preferences.json ferry.tags.kill_switch"
+    return os.path.join(ddir, "tags-kill-switch"), "the default, in this mind's data dir"
 
 
-def kill_switch(args):
-    """`kill-switch [status] [--path P]` (pin-rollout fix 3): a READ. Prints the switch's
-    path, whether it is ON, whether its directory exists, and the commands that work.
-    Never creates anything (the directory is root's to make). Exit 0."""
+def kill_switch(args, ddir):
+    """`kill-switch [on|off|status] [--path P]`: the tags kill switch of THIS mind's own Ferry.
+    `status` (default) is a READ; `on` creates the flag file (0600); `off` removes it. Exit 0."""
     args = list(args)
-    if args and args[0] == "status":
-        args.pop(0)
-    path, source = kill_switch_path(args)
+    action = "status"
+    if args and args[0] in ("on", "off", "status"):
+        action = args.pop(0)
+    path, source = kill_switch_path(args, ddir)
     if "--path" in args:
         i = args.index("--path")
         del args[i:i + 2]
     if args:
-        die(EXIT_MALFORMED, f"kill-switch takes `status` and `--path P`, not {' '.join(args)!r}")
+        die(EXIT_MALFORMED, f"kill-switch takes `on`, `off` or `status`, and `--path P`, not {' '.join(args)!r}")
     d = os.path.dirname(path)
+    if action == "on":
+        try:
+            if source.startswith("the default"):
+                os.makedirs(d, mode=0o700, exist_ok=True)        # this mind's own data dir
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+            os.close(fd)
+        except OSError as e:
+            die(EXIT_UNWRITABLE, f"cannot create the kill switch {path} ({e}); the directory {d} must exist")
+        print(f"tags are now STOPPED for this mind (kill switch {path}); effective at the next request")
+        print("  other minds' Ferries are not affected; run this once per mind to stop several")
+        sys.exit(0)
+    if action == "off":
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            die(EXIT_UNWRITABLE, f"cannot remove the kill switch {path} ({e})")
+        print(f"tags are now ACTIVE for this mind (kill switch {path} removed); effective at the next request")
+        sys.exit(0)
     on = os.path.exists(path)
-    d_ok = os.path.isdir(d)
     print(f"kill switch: {path} ({source}; /health.tags.switch_path is what the proxy checks)")
-    print(f"  state: {'ON: tags are off at the next request' if on else 'off (no file): tags as configured'}")
-    print(f"  directory {d}: " + ("exists" if d_ok else
-                                  "MISSING: a plain `touch` fails and the switch does nothing; create it first"))
+    print(f"  state: {'STOPPED: tags are off for this mind at the next request' if on else 'ACTIVE: no file, tags as configured'}")
+    if not os.path.isdir(d):
+        print(f"  directory {d}: MISSING (an override pointing at a missing directory): "
+              f"`kill-switch on` fails and the switch would do nothing; create the directory or fix the path")
+    print("  this is THIS mind's switch only; to stop several minds, run `kill-switch on` once per mind")
     try:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import switch as _sw
@@ -561,14 +585,8 @@ def kill_switch(args):
         sw_cmd = f"python3 {os.path.join(os.path.dirname(os.path.abspath(__file__)), 'switch.py')} off --global"
     except Exception:
         ferry_off, sw_cmd = None, "python3 proxy/switch.py off --global"
-    print(f"  no sudo, try first (this unix user's proxy, Ferry OFF, tags included; curation stops too): {sw_cmd}"
+    print(f"  to stop curation too (Ferry OFF for this user's proxy, tags included): {sw_cmd}"
           f"   [now: {'Ferry OFF' if ferry_off else 'Ferry on' if ferry_off is False else 'unknown'}]")
-    if os.name == "nt":
-        print(f"  every proxy on this box, tags only (an elevated prompt): mkdir \"{d}\" & type nul > \"{path}\"")
-        print(f"  tags back on: del \"{path}\"")
-    else:
-        print(f"  every proxy on this box, tags only: sudo mkdir -p {d} && sudo touch {path}")
-        print(f"  tags back on: sudo rm {path}")
     sys.exit(0)
 
 
@@ -697,7 +715,7 @@ def main(argv):
     if verb == "reset":
         reset(ddir, args)
     if verb == "kill-switch":
-        kill_switch(args)
+        kill_switch(args, ddir)
     die(EXIT_MALFORMED, f"unknown verb {verb!r} (ops: {', '.join(OP_VERBS)}; reads: {', '.join(READS)}; "
                         f"operator: {', '.join(ADMIN)})")
 

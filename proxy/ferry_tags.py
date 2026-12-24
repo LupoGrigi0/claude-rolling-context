@@ -96,9 +96,7 @@ OWNERS_MAX = 8
 RECEIPTS_MAX = 500
 FIRED_MAX = 1000
 LEFT_MAX = 5000                      # page keys per kind: discard row written, counted as a fire, counted, kept
-DEFAULT_KILL_SWITCH = (os.path.join(os.environ.get("ProgramData") or r"C:\ProgramData",
-                                    "ferry", "tags-kill-switch")
-                       if os.name == "nt" else "/etc/ferry/tags-kill-switch")
+KILL_SWITCH_NAME = "tags-kill-switch"      # the default kill switch lives in THIS mind's data dir
 FIXTURE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                            "tests", "fixtures", "tags")
 BUILTIN_KINDS = ("doorbell-ring", "chassis-canary", "chassis-launch", "keepalive-check")
@@ -1027,7 +1025,8 @@ class Tags:
         self.block = dict(block or {})
         self.data_dir = data_dir
         self.path = os.path.join(data_dir, "tags.json")
-        self.kill_switch = os.path.expanduser(self.block.get("kill_switch") or DEFAULT_KILL_SWITCH)
+        self.kill_switch = os.path.expanduser(self.block.get("kill_switch")
+                                           or os.path.join(data_dir, KILL_SWITCH_NAME))
         self.log = log
         self.metrics = metrics
         self._tag_row = tag_row
