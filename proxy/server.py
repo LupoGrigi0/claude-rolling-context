@@ -34,6 +34,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse
 
 import endpoints
+import lead_context
 import switch
 
 # TEST HOOK ONLY (Hark, 2026-12-20; the RSS-growth hunt): with BOTH FERRY_TEST_HOOKS=1 and
@@ -153,10 +154,14 @@ TARGET_TOKENS = int(os.environ.get("ROLLING_CONTEXT_TARGET") or "40000")
 # while moving almost nothing. 21 curations in two minutes, two turns evicted
 # each time, context pinned in the low 83,000s against a target of 12,000.
 #
-# The cause was an IRREDUCIBLE FLOOR: system prompt + MCP tool definitions +
-# CLAUDE.md came to ~83,000 tokens, none of which is a conversation turn, so
-# Ferry could not evict any of it. A target below the floor is unsatisfiable,
-# so every request re-triggered and evicted the only two turns available.
+# The cause was an IRREDUCIBLE FLOOR: system prompt + MCP tool definitions
+# came to ~83,000 tokens, none of which is a conversation turn, so
+# Ferry could not evict any of it. (CLAUDE.md was listed here until 2026-12-24.
+# It is NOT in the system prompt: Claude Code sends it at the head of messages[0],
+# an ordinary turn Ferry evicts. It is part of the floor only because Ferry carries
+# it in front of the injected prefix on every request: lead_context.py.)
+# A target below the floor is unsatisfiable, so every request re-triggered and
+# evicted the only two turns available.
 #
 # Lupo, shown the log, asked the right question: might it just be "doing the
 # right thing only really really fast"? That is what makes rate the wrong
@@ -413,8 +418,9 @@ def _thrash_note_landing(total_input, log, metrics, model=None, window=None):
         log.error(
             f"[FERRY] *** NOT CONVERGING -- CURATION DISABLED *** {THRASH_STRIKES} "
             f"consecutive cycles failed to reach target. The unevictable floor is "
-            f"at least {total_input:,} tokens (system prompt + tool definitions + "
-            f"CLAUDE.md are not conversation turns and cannot be evicted). "
+            f"at least {total_input:,} tokens (system prompt + tool definitions, "
+            f"which are not conversation turns, and the CLAUDE.md block carried from "
+            f"messages[0], which is sent every time). "
             f"Raise ROLLING_CONTEXT_TARGET above that floor and restart. "
             f"Serving requests untouched until then -- a Ferry that declines to "
             f"curate costs nothing; one that curates uselessly bills by the token "
@@ -1815,13 +1821,15 @@ _last_injection_ts = 0.0
 
 def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
                                real_token_count: int = None, payload: dict = None,
-                               pinned: dict = None, private: dict = None, page_keys: list = None):
+                               pinned: dict = None, private: dict = None, page_keys: list = None,
+                               lead: dict = None):
     """Compress messages. Key = hashes of messages that were summarized (not kept verbatim).
     `pinned` (ferry-tags §3.9): the pinned pages curation must count as unevictable;
     `private` (ferry-tags §6.6): the privacy decision (no gist for those pages);
     `page_keys` (tags on): the page key of each of `messages`, for the end-of-curation
     reconcile (review F3/F4). None when tags are off -> compress() is called exactly as
-    before and the entry lands exactly as before."""
+    before and the entry lands exactly as before.
+    `lead` (_lead_frame): the carried CLAUDE.md block(s), unevictable frame in the plan."""
     global _compression_failed_at
     if os.environ.get("FERRY_TEST_HOOKS") == "1":
         # review F7's instrument: is this thread already the entry's thread (so H8's
@@ -1835,6 +1843,8 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         _ckw = {"pinned": pinned} if pinned else {}
         if private:
             _ckw["private"] = private
+        if lead:
+            _ckw["lead"] = lead
         compressed = compressor.compress(messages, auth_headers,
                                          real_token_count=real_token_count,
                                          observed_floor=_observed["floor"],
@@ -1943,6 +1953,30 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
             _tagger.recurate_failed(False, f"the forced re-curation failed: {type(e).__name__}")
 
 
+def _carry_lead(payload, lead, head, raw_first):
+    """Put the CLAUDE.md block(s) of this request's own messages[0] in front of the injected
+    prefix, on the body about to ship (lead_context.place: a copy, never the stored prefix).
+    Called at every site that builds a body, BEFORE the non-Anthropic strip so that covers
+    the carried block too. WIRE ONLY: current_messages (the curation key, where the stored
+    index is read back from a STRING messages[0]) never holds it. -> chars added."""
+    wire, n = lead_context.place(payload.get("messages"), head, lead, raw_first)
+    if n:
+        payload["messages"] = wire
+        log.info(f"[MSG] CLAUDE.md carried from messages[0] ahead of the prefix ({n:,} chars)")
+    elif head is not None and not lead and _ferry_curation:
+        log.info("[MSG] nothing carried ahead of the prefix: no CLAUDE.md block recognised at the "
+                 "head of messages[0]")
+    return n
+
+
+def _lead_frame(lead, messages, to_curate, placed):
+    """What a curation plan must know about the carried block(s), or None: their chars, and
+    whether they still sit inside to_curate[0] (nothing curated yet) or only on the wire."""
+    if lead and to_curate and to_curate[0] is messages[0]:
+        return {"chars": lead_context.chars(lead), "resident": True}
+    return {"chars": placed, "resident": False} if placed else None
+
+
 def _start_recurate(messages, msg_hashes, payload, auth_headers, total_input, raw_len, wire_len, ids):
     """The forced re-curation (private-recurate): the raw history and the privacy decision on it,
     marked `recurate` for the compressor (no cap: its private cut and normal planning decide the
@@ -1963,6 +1997,9 @@ def _start_recurate(messages, msg_hashes, payload, auth_headers, total_input, ra
     est = int(total_input * raw_len / wire_len) if wire_len else total_input
     kw = {"real_token_count": est, "payload": dict(payload, messages=messages), "private": priv,
           "page_keys": _tagger.keys_for(messages, msg_hashes, messages)}
+    _lf = _lead_frame(lead_context.leading_context(messages), messages, messages, 0)
+    if _lf:
+        kw["lead"] = _lf
     entry = store.add()
     entry["recurate"] = True
     _tagger.recurate_started(before=before)
@@ -2462,6 +2499,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # exactly as it was.
         match, match_end = (None, -1) if disabled else store.find_match(msg_hashes, messages)
         injected = False
+        # CLAUDE.md lives at the head of messages[0], which curation evicts (lead_context.py).
+        # Read from THIS request, so a subagent carries its own. Ferry mode only.
+        _lead = lead_context.leading_context(messages) if _ferry_curation else []
+        _lead_head = None      # the injected prefix's first message, when the body starts with one
 
         # PRIVATE-RECURATE (Forge's stricter window, Hark's guard): the matched prefix's ack carries
         # a private page's tool_use verbatim (made private after that curation was promoted; a
@@ -2508,7 +2549,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
             merged = match["prefix"] + new_messages
             merged = _validate_tool_pairs(merged)
 
-            merged_chars = compressor._count_chars(merged)
+            _head = merged[0] if merged and merged[0] is match["prefix"][0] else None
+            merged_chars = (compressor._count_chars(merged)
+                            + lead_context.place(merged, _head, _lead, messages[0])[1])
             if merged_chars < msg_chars:
                 log.info(
                     f"[MSG] Injecting: {msg_chars:,} -> {merged_chars:,} chars "
@@ -2519,6 +2562,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 payload["messages"] = merged
                 msg_chars = merged_chars
                 injected = True
+                _lead_head = _head
                 global _last_injection_ts
                 _last_injection_ts = time.time()
             else:
@@ -2556,6 +2600,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
         _injected_raw = injected
         if _is_min:
             injected = False   # the minimal body carries no curated prefix (and lands nothing)
+        # After the overlay: its insertion indexes and identity checks see the uncarried list.
+        # A minimal body does not start with the prefix, so nothing is placed on it.
+        _plan_wire = payload.get("messages")
+        _lead_placed = _carry_lead(payload, _lead, None if _is_min else _lead_head,
+                                   messages[0] if messages else None)
+        if wire_chars is not None:
+            wire_chars += _lead_placed
 
         # NON-ANTHROPIC UPSTREAM (Lupo, via Forge 2026-12-10): Claude Code's
         # billing-header system block is for Anthropic only -- OpenRouter hands it
@@ -2605,8 +2656,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 _is_min = False
                 _overlaid = False
                 injected = _injected_raw
-                payload["messages"] = current_messages
+                payload["messages"] = _plan_wire = current_messages
                 wire_chars = None
+                _lead_placed = _carry_lead(payload, _lead, _lead_head, messages[0])
                 if not endpoints.is_anthropic(UPSTREAM_URL):
                     # Review S1: the strip ran on the MINIMAL body; the raw pages it never saw
                     # still carry Claude Code's cache_control. Run it on what ships now.
@@ -2675,8 +2727,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 if (_m0 is not None and _end0 > 0 and _m0.get("prefix") is not None
                         and not _rc_f13):
                     _r0 = _validate_tool_pairs(_m0["prefix"] + messages[_end0:])
-                    if compressor._count_chars(_r0) < msg_chars:
-                        retry = _r0
+                    _h0 = _r0[0] if _r0 and _r0[0] is _m0["prefix"][0] else None
+                    if (compressor._count_chars(_r0)
+                            + lead_context.place(_r0, _h0, _lead, messages[0])[1]) < msg_chars:
+                        retry, _lead_head = _r0, _h0
                         _convergence["awaiting"] = True   # a landing is now expected
                         _hysteresis_note_cycle(est, time.monotonic())
                 try:
@@ -2686,6 +2740,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     _f13_priv = _curation_private(messages, msg_hashes, messages)
                     _f13_kw = ({"page_keys": _tagger.keys_for(messages, msg_hashes, messages)}
                                if _tagger is not None else {})
+                    _f13_lead = _lead_frame(_lead, messages, messages, 0)
+                    if _f13_lead:
+                        _f13_kw["lead"] = _f13_lead
                     _do_background_compression(entry, messages, auth_headers,
                                                real_token_count=est, payload=payload,
                                                private=_f13_priv, **_f13_kw)
@@ -2706,9 +2763,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                         if isinstance(b, dict):
                                             b.pop("cache_control", None)
                             retry = _validate_tool_pairs(m2["prefix"] + messages[end2:])
-                            if compressor._count_chars(retry) >= msg_chars:
+                            _h2 = retry[0] if retry and retry[0] is m2["prefix"][0] else None
+                            if (compressor._count_chars(retry)
+                                    + lead_context.place(retry, _h2, _lead, messages[0])[1]) >= msg_chars:
                                 retry = None   # nothing evicted: not a size problem,
                                                # and an identical resend helps nobody
+                            else:
+                                _lead_head = _h2
                     else:
                         store.remove(entry)
                 except StopIteration:
@@ -2740,9 +2801,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     self.end_headers()
                     self.wfile.write(first_body)
                     return
-                payload["messages"] = retry
+                payload["messages"] = _plan_wire = retry
                 current_messages = retry
-                wire_chars = compressor._count_chars(retry)   # the retry is what ships now
+                # (the raw fallback may itself start with the prefix: _lead_head is still its head)
+                _lead_placed = _carry_lead(payload, _lead, _lead_head, messages[0])
+                wire_chars = compressor._count_chars(retry) + _lead_placed   # the retry is what ships now
                 if not _raw_fallback:
                     injected = True        # a curated prefix (the raw fallback is not one)
                 if not endpoints.is_anthropic(UPSTREAM_URL):
@@ -3103,13 +3166,16 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         # on the wire after this curation whichever side of the cut
                         # they fall, so compress() must not plan to evict them.
                         _pinned_arg = _tagger.curation_pins(_tdec, current_messages,
-                                                            payload.get("messages"),
+                                                            _plan_wire,
                                                             compressor._count_chars)
                     # The privacy decision (ferry-tags §6.6): fails closed inside. Not
                     # gated on a live decision: the kill switch never makes a gist appear.
                     _private_arg = _curation_private(messages, msg_hashes, current_messages)
                     _bg_kw = {"real_token_count": total_input, "payload": payload,
                               "pinned": _pinned_arg, "private": _private_arg}
+                    _lead_arg = _lead_frame(_lead, messages, current_messages, _lead_placed)
+                    if _lead_arg:
+                        _bg_kw["lead"] = _lead_arg
                     if _tagger is not None:
                         _bg_kw["page_keys"] = _tagger.keys_for(messages, msg_hashes, current_messages)
                     entry = store.add()

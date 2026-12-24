@@ -116,7 +116,8 @@ A tags problem (pin starvation, a tags state or alarm) is never one of these exi
 
 ## 4. Thrash lockout ("curation disabled")
 
-The unevictable floor (system prompt + tools + CLAUDE.md) is above `target`;
+The unevictable floor (system prompt + tools, plus the CLAUDE.md block Ferry
+carries in front of its prefix on every request) is above `target`;
 Ferry passes requests through untouched and clears itself when the context
 changes enough. Not an emergency. `grep -n "CURATION DISABLED" <debug log>`
 names the floor. Fix: raise `target` in the `ferry` block above it, then

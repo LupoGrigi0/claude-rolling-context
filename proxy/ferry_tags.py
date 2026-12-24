@@ -83,10 +83,12 @@ import time
 from collections import OrderedDict
 
 try:
+    import lead_context
     from pagekey import hash_messages, strip_volatile_tags
 except ImportError:                                   # imported from outside proxy/
     import sys
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import lead_context
     from pagekey import hash_messages, strip_volatile_tags
 
 SCHEMA = "ferry-tags/1"
@@ -244,10 +246,12 @@ def _flock(fd, on):
 
 
 def frame_est(payload):
-    """system + tools, chars/4: the frame no curation can evict (floor_est, §6.4)."""
+    """system + tools + the CLAUDE.md block at the head of messages[0] (evicted, then carried
+    on every request: lead_context.py), chars/4: the frame no curation can evict (floor_est,
+    §6.4)."""
     if not isinstance(payload, dict):
         return 0
-    chars = 0
+    chars = lead_context.chars(lead_context.leading_context(payload.get("messages")))
     system = payload.get("system")
     if isinstance(system, str):
         chars += len(system)
