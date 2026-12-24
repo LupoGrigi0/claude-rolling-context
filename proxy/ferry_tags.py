@@ -1438,7 +1438,11 @@ class Tags:
         detail = {name: {"wrapped": r.wrapped, "source_prefix": r.source_prefix, "reply_tools": r.reply_tools,
                          "tail_version": r.tail_version, "policy": r.policy}
                   for name, r in self.rules.items()}
-        return {"state": st, "switch_path": self.kill_switch, "sidecar": self.path,
+        try:
+            sw_dir = os.path.isdir(os.path.dirname(self.kill_switch))
+        except Exception:
+            sw_dir = False
+        return {"state": st, "switch_path": self.kill_switch, "switch_dir_exists": sw_dir, "sidecar": self.path,
                 "rules": list(self.rules), "rule_detail": detail, "owners": owners, "kinds": kinds,
                 "pinned_est": pinned, "pin_budget": self.pin_budget, "target": self.target,
                 "set_by": self.pin_set_by, "pins": n_pins, "pinned_total": pinned_total,

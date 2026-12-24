@@ -200,6 +200,10 @@ try:
     rec = tp.Recorder()
     UP = rec.port
     KS = str(root / "fleet" / "tags-kill-switch")
+    # The switch's directory exists, as on an armed box: with it missing the canary prints a
+    # `TAGS kill-switch-unarmed` warning (pin-rollout fix 3, tests/test_tags_kill_switch_dir.py),
+    # which T13's "no TAGS line" control would read as a tags problem.
+    (root / "fleet").mkdir(exist_ok=True)
 
     # =========================================================================================
     print("T12 pin + cap: refused BEFORE ANY WRITE past the budget (a real proxy, the CLI, status)")

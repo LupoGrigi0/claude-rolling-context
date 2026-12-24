@@ -1160,6 +1160,21 @@ def _tags_scaffold():
 
 
 _tags, _tags_err = _tags_scaffold()
+
+
+def _tags_health():
+    """/health "tags": the scaffold, overlaid by the module's live state when it runs, plus
+    `switch_dir_exists` read NOW (pin-rollout fix 3): on a fresh box /etc/ferry does not
+    exist, an operator's `touch /etc/ferry/tags-kill-switch` fails, and the kill switch
+    silently does nothing. Ferry never creates the directory (it runs unprivileged);
+    it says so, and ferry-canary prints a TAGS warning while tags are enabled."""
+    t = dict(_tags, **_tagger.health()) if _tagger is not None else dict(_tags)
+    sp = t.get("switch_path")
+    try:
+        t["switch_dir_exists"] = bool(sp) and os.path.isdir(os.path.dirname(sp))
+    except Exception:
+        t["switch_dir_exists"] = False
+    return t
 if _tags_err:
     try:
         _raise_alarm(f"tags config invalid: {_tags_err[0]}", kind="tags-config",
@@ -2288,7 +2303,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             # Ferry tags (design §9/§11 stage 0; card T29 scaffold): state
             # absent | off | scaffold | config-error, the kill-switch path this
             # proxy would check, the raw-size alarm limit. Read at import.
-            "tags": (dict(_tags, **_tagger.health()) if _tagger is not None else _tags),
+            "tags": _tags_health(),
         }
         if os.environ.get("FERRY_TEST_HOOKS") == "1":
             # card T18's instrument (review F6): how many archive writers were ever

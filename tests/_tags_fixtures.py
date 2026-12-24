@@ -224,6 +224,10 @@ class Alarms:
 
 
 def block_for(root, **extra):
+    # The switch's DIRECTORY exists, as on an armed box (pin-rollout fix 3): with it missing,
+    # ferry-canary prints `TAGS kill-switch-unarmed`, which suites asserting "no tags line"
+    # on a healthy layer would read as a tags problem. The switch FILE is never made here.
+    (Path(root) / "fleet").mkdir(parents=True, exist_ok=True)
     b = {"enabled": True, "kill_switch": str(Path(root) / "fleet" / "tags-kill-switch"),
          "rules": [{"name": "keepalive-check", "prompt": KEEPALIVE["prompt"]}]}
     b.update(extra)
