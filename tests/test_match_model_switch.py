@@ -614,18 +614,19 @@ try:
     t, _d, _r, _a = make(root, "rekey")
     t.state.pop("page_keys")
     t.state["bindings"] = {k: {"tags": ["private"], "private": True, "pointers": [f"p{i}"]} for i, k in enumerate(old_k)
-                           if i in (3, 5)}
+                           if i in (2, 3, 5)}
     t.state["pins"] = {old_k[0]: {"keys": old_k[0:2], "tokens_est": 1}}
     t.state["sets"] = {"s": {"groups": {old_k[4]: {"keys": old_k[4:6]}}, "members": {old_k[5]: "resident"}}}
+    t._note_older_keys(t.state)                          # what loading a store of an older Ferry does
     d = t.classify(msgs, pagekey.hash_messages(msgs), "/v1/messages", {}, payload(msgs))
     t.consume(d, payload(msgs))
     st = t.state
     check("re-key: the old `ok.1` (the reply without thinking) becomes `ok.2`, not the first reply's key",
-          {k for k, b in st["bindings"].items() if not b.get("alias_of")} == {new_k[3], new_k[5]}
+          {k for k, b in st["bindings"].items() if not b.get("alias_of")} == {new_k[2], new_k[3], new_k[5]}
           and st["bindings"][new_k[3]]["pointers"] == ["p3"], st["bindings"])
     check("... a private page with thinking stays bound under the old key as well, for a rollback; counted once",
           st["bindings"].get(old_k[5], {}).get("alias_of") == new_k[5] and st["bindings"][old_k[5]]["private"]
-          and t.health()["private"] == 2, st["bindings"])
+          and t.health()["private"] == 3, st["bindings"])
     check("... pins, set groups and member states moved with it",
           st["pins"][old_k[0]]["keys"] == new_k[0:2] and st["sets"]["s"]["groups"][old_k[4]]["keys"] == new_k[4:6]
           and st["sets"]["s"]["members"] == {new_k[5]: "resident"} and st["page_keys"] == pagekey.PAGE_KEY_VERSION)
@@ -659,7 +660,7 @@ try:
     check("... on the model it was tagged on it is done, and the receipt is plain",
           "unmatched_private" not in said[1] and "run it again" not in said[1]["note"]
           and not any(b.get("private") for b in t.state["bindings"].values()), (said[1], t.state["bindings"]))
-    # A history first seen long after the upgrade (`page_keys` is already 2): its keys move too.
+    # A history first seen long after the upgrade (`page_keys` is already today's): its keys move too.
     late_msgs = [user("another day"), asst(th(31), text("noted")), user("go")]
     lk, nk = pagekey.legacy_page_keys(late_msgs), pagekey.page_keys(late_msgs)
     t.state["bindings"][lk[1]] = {"tags": ["later"], "private": False, "pointer": None}

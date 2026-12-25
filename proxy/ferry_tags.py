@@ -84,14 +84,14 @@ from collections import OrderedDict
 
 try:
     import lead_context
-    from pagekey import (PAGE_KEY_VERSION, THINKING_TYPES, has_thinking, hash_messages, legacy_hashes,
-                         strip_volatile_tags)
+    from pagekey import (PAGE_KEY_VERSION, THINKING_TYPES, has_thinking, hash_message, hash_messages,
+                         legacy_hashes, strip_volatile_tags, v2_hashes)
 except ImportError:                                   # imported from outside proxy/
     import sys
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import lead_context
-    from pagekey import (PAGE_KEY_VERSION, THINKING_TYPES, has_thinking, hash_messages, legacy_hashes,
-                         strip_volatile_tags)
+    from pagekey import (PAGE_KEY_VERSION, THINKING_TYPES, has_thinking, hash_message, hash_messages,
+                         legacy_hashes, strip_volatile_tags, v2_hashes)
 
 SCHEMA = "ferry-tags/1"
 SHORT_FLOOR = 6                      # len(messages) < 6 is SHORT: deltas live here (§3.2)
@@ -154,6 +154,7 @@ REJECTED_NAME = "tags.ops.rejected"      # spool lines that are not ops, kept ve
 # Opening the spool never follows a symlink (a link to any same-uid 0600 file had its
 # target read and, in v1, truncated) and never blocks on a FIFO. 0 where unsupported.
 _O_SAFE = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+PAGE_KEY_RE = re.compile(r"[0-9a-f]{16}\.[0-9]+")
 TAG_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._@+-]{0,127}$")
 # A curated prefix's slug pointer (curation._SLUG_PTR, the same pattern): one per archived
 # record, ranges after compaction. Used to find where curation archived a pinned group.
@@ -993,7 +994,7 @@ class Decision:
                  "head", "reset", "rewrite", "last_full_n", "new_idx", "matches", "counted",
                  "kept", "would_match", "messages", "keys", "removed", "ts", "path",
                  "withheld_est", "mapped_in_est", "retained_est", "evicted", "thunked_est",
-                 "main", "minimal", "breakout", "raw_bytes", "legacy_keys")
+                 "main", "minimal", "breakout", "raw_bytes", "older_keys")
 
     def __init__(self, hashes, reason="null"):
         self.hashes = hashes
@@ -1012,7 +1013,7 @@ class Decision:
         self.would_match = False
         self.messages = None
         self.keys = None
-        self.legacy_keys = None  # the keys an older Ferry gave these pages, when any differs (thinking)
+        self.older_keys = []     # [(version, keys)] older Ferrys gave these pages; only lists that differ
         self.removed = []
         self.ts = None
         self.path = None
@@ -1234,6 +1235,7 @@ class Tags:
                 st = json.load(f)
             self._check_schema(st)
             st["config_hash"] = self.config_hash
+            self._note_older_keys(st)
             self._sig = self._stat_sig()
             return st
         except Exception as e:
@@ -1307,6 +1309,7 @@ class Tags:
         except ValueError as e:
             return ("unreadable", str(e))
         st["config_hash"] = self.config_hash
+        self._note_older_keys(st)
         self.state = st                                   # restored by an operator: authoritative
         self._sig = sig
         self._terminal = None
@@ -1556,6 +1559,17 @@ class Tags:
         return keys
 
     @staticmethod
+    def older_keys_of(messages, hashes):
+        """[(version, page keys)] as older Ferrys computed them, newest first; a version whose
+        keys are today's is left out."""
+        out = []
+        for version, of in ((2, v2_hashes), (1, legacy_hashes)):
+            hs = of(messages, hashes)
+            if hs is not hashes:
+                out.append((version, Tags.page_keys_of(hs)))
+        return out
+
+    @staticmethod
     def _hdr(headers, name):
         try:
             return headers.get(name) or ""
@@ -1589,19 +1603,15 @@ class Tags:
             last_full_n = rec["last_full_n"] if rec else 0
         d.shape = self._shape(d.n, last_full_n)
         d.keys = self.page_keys_of(hashes)
-        old = legacy_hashes(messages, hashes)             # `hashes` itself when no page carries thinking
-        if old is not hashes:
-            d.legacy_keys = self.page_keys_of(old)
-        occ, occ_old = {}, {}
-        for i, h in enumerate(hashes):
-            occ[h] = occ.get(h, 0) + 1
-            occ_old[old[i]] = occ_old.get(old[i], 0) + 1
-            if occ[h] > counts.get(h, 0) and occ_old[old[i]] > counts.get(old[i], 0):
+        d.older_keys = self.older_keys_of(messages, hashes)
+        lists = [d.keys] + [ks for _v, ks in d.older_keys]
+        for i in range(len(hashes)):                      # new: seen under none of its keys
+            if all(int(ks[i].partition(".")[2]) > counts.get(ks[i].partition(".")[0], 0) for ks in lists):
                 d.new_idx.append(i)
         d.last_full_n = last_full_n
         if d.shape == "FULL" and messages:
             d.head = hashes[0]
-            if head is not None and head != d.head:
+            if head is not None and head not in {ks[0].partition(".")[0] for ks in lists}:
                 if d.n >= 0.5 * last_full_n:
                     d.rewrite = True
                 else:
@@ -2623,70 +2633,182 @@ class Tags:
         self.check_starvation(payload, "pin time (consume step)", d)
         return out
 
-    # -- page keys an older Ferry wrote (2026-12-24: thinking left the hash) -------------
+    # -- page keys an older Ferry wrote (pagekey VERSIONS) -------------------------------
+    # The first three are read at every request; the rest only when an `unkeyed` key was placed.
+    KEYED = ("pins", "priority", "sets", "open_minimal", "minimal_labels", "kinds")
+
+    @classmethod
+    def _strings(cls, x):
+        """Every string in a section, dict keys included: the page keys are among them."""
+        if isinstance(x, str):
+            yield x
+        elif isinstance(x, dict):
+            for k, v in x.items():
+                yield k
+                yield from cls._strings(v)
+        elif isinstance(x, list):
+            for v in x:
+                yield from cls._strings(v)
+
+    @classmethod
+    def _note_older_keys(cls, st):
+        """A store an older Ferry wrote (last): every page key it holds goes on a list, `unkeyed`,
+        until a request shows which page it is. PER KEY, not one flag for the store: `<hash>.<n>`
+        cannot tell which numbering it is from, and the conversation that speaks first after an
+        upgrade is not the one the other keys belong to (their pins then vanished)."""
+        frm = int(st.get("page_keys") or 1)
+        if frm == PAGE_KEY_VERSION:
+            return
+        found = {k for k, b in (st.get("bindings") or {}).items() if not b.get("alias_of")}
+        for sec in cls.KEYED:
+            found.update(x for x in cls._strings(st.get(sec)) if PAGE_KEY_RE.fullmatch(x))
+        st.pop("unkeyed", None)
+        if found:
+            st["unkeyed"] = {"from": frm, "keys": sorted(found)}
+        st["page_keys"] = PAGE_KEY_VERSION
+
     def _rekey(self, d):
-        """A page that carries thinking had another key before 2026-12-24. Every place the
-        sidecar holds a key is moved to the page's key of today, at a request whose history
-        still carries the thinking that proves which page it is: pins, sets, priority, private
-        and produced-on bindings. A page with no thinking can need it too, once: its ordinal
-        counted other pages (`ok` with thinking and `ok` without were two hashes, now one), so
-        those move at the first full request only (`page_keys: 2` marks it done; later the old
-        and the new `<hash>.<n>` cannot be told apart). A group's first page is a user page:
-        its key, the group's id, never changed. Two bindings that meet are merged, private if
-        either is. Runs before the spool, so an op sees only today's keys. A private page keeps
-        its old key as well (_alias_private). Never raises."""
+        """Move the keys an older Ferry recorded to today's, at a request that proves which pages
+        they are. Runs before the spool, so an op sees only today's keys.
+
+        A reply that carries thinking: its version 1 key is unlike any other page's, so it is moved
+        whenever it is met. Every other key on the `unkeyed` list is moved only with its evidence
+        from THIS conversation: all pages of its group stand together here under the older keys, or
+        the record itself names this session (an open set's start and a kind's instances have only
+        their own key to go by). Then it leaves the list, moved or found to be today's.
+        A private page keeps its older keys as well (_alias_private). Never raises."""
         try:
             with self.lock:
-                first = self.state.get("page_keys") != PAGE_KEY_VERSION
-                moved = {o: k for m, o, k in zip(d.messages, d.legacy_keys or (), d.keys)
-                         if o != k and (first or has_thinking(m))}
-                if not first and not moved:
-                    return
-                n = self._rekey_state(moved) if moved else 0
+                moved, seen = {}, set()
+                for version, ks in d.older_keys:
+                    if version == 1:
+                        moved = {o: k for m, o, k in zip(d.messages, ks, d.keys) if o != k and has_thinking(m)}
+                pend = self.state.get("unkeyed") or {}
+                if pend.get("keys"):
+                    old = set(pend["keys"])
+                    by_thinking = old & set(moved)
+                    self._place_unkeyed(d, old, int(pend.get("from") or 1), moved, seen)
+                    seen |= by_thinking
+                self._place_after_rollback(d, set(pend.get("keys") or ()), moved)
+                moved = {o: k for o, k in moved.items() if o != k}
+                n = self._rekey_state(moved, self.KEYED if seen else self.KEYED[:3]) if moved else 0
+                if seen:
+                    pend["keys"] = sorted(set(pend["keys"]) - seen)
+                    if not pend["keys"]:
+                        self.state.pop("unkeyed", None)
                 kept = self._alias_private(d, range(len(d.keys)))
-                self.state["page_keys"] = PAGE_KEY_VERSION
-                if n or kept:
+                if n or kept or seen:
                     self._dirty = True
                     self.persist(force=True)
             if n:
-                self._log("info", f"[TAGS] {n} page key(s) from an older Ferry moved to today's (thinking-free)")
+                self._log("info", f"[TAGS] {n} page key(s) from an older Ferry moved to today's")
         except Exception as e:
             self._log("error", f"[TAGS] re-key failed: {type(e).__name__}: {e}")
             self._row("error", f"tags: re-key failed: {type(e).__name__}", session=d.session)
 
-    def _rekey_state(self, moved):
-        """-> how many recorded keys were renamed by `moved` (old -> new, all at once). Caller
-        holds the lock."""
-        st, n = self.state, 0
-
-        def renamed(keys):
-            nonlocal n
-            n += sum(1 for k in keys if k in moved)
-            return [moved.get(k, k) for k in keys]
-
+    def _keyed_groups(self):
+        """The key list of every recorded group: pins, priority, set members."""
+        st = self.state
         groups = list((st.get("pins") or {}).values()) + list((st.get("priority") or {}).values())
-        for s in (st.get("sets") or {}).values():
-            groups.extend((s.get("groups") or {}).values())
-            mem = s.get("members") or {}
-            if any(k in moved for k in mem):
-                s["members"] = {moved.get(k, k): v for k, v in mem.items()}
-        for g in groups:
-            g["keys"] = renamed(g.get("keys") or [])
-        for lists in ([st.get("minimal_labels") or {}]
-                      + [o for o in (st.get("open_minimal") or {}).values()]):
-            for name, v in lists.items():
-                if isinstance(v, list):
-                    lists[name] = renamed(v)
-        bindings = st.get("bindings") or {}
+        for x in (st.get("sets") or {}).values():
+            groups.extend((x.get("groups") or {}).values())
+        return [g.get("keys") or [] for g in groups]
+
+    def _place_after_rollback(self, d, unkeyed, moved):
+        """A Ferry of version 1 leaves `page_keys: 3` in the store, so a pin or set made under it
+        after a rollback is on no list at the next upgrade. It shows itself: a key whose HASH is
+        this page's older one and not today's. Its group is moved when it stands here whole. Not
+        when only the ordinal of another page of it differs: that key also names a page of today,
+        and moving it would take that page's marks along. Caller holds the lock."""
+        differ = {o for _v, ks in d.older_keys for o, k in zip(ks, d.keys)
+                  if o.partition(".")[0] != k.partition(".")[0]}
+        for ks in self._keyed_groups() if differ else ():
+            if differ.isdisjoint(ks) or not unkeyed.isdisjoint(ks):
+                continue
+            for _v, older in d.older_keys:
+                loc = self._locate({k: i for i, k in enumerate(older)}, ks)
+                now = d.keys[loc[0]:loc[1]] if loc else []
+                if now and all(o == k or o in differ for o, k in zip(ks, now)):
+                    moved.update(zip(ks, now))
+                    break
+
+    def _place_unkeyed(self, d, old, frm, moved, seen):
+        """Fill `moved` (old key -> today's) and `seen` for the keys in `old` this request places.
+        `frm`: the version that wrote the store. Caller holds the lock."""
+        st, raw = self.state, d.messages
+        older, lists = dict(d.older_keys), []
+        for v in (2, 1, PAGE_KEY_VERSION):                # today's last: written before a rollback
+            ks = older.get(v, d.keys)
+            if (v <= frm or v == PAGE_KEY_VERSION) and ks not in lists:
+                lists.append(ks)
+        at = [(ks, {k: i for i, k in enumerate(ks)}) for ks in lists]
+
+        def put(keys, now):
+            for o, k in zip(keys, now):
+                if o in old and o not in seen:
+                    seen.add(o)
+                    moved.setdefault(o, k)
+
+        for ks in self._keyed_groups():
+            if ks and old.issuperset(ks) and seen.isdisjoint(ks):
+                loc = next((p for p in (self._locate(pos, ks) for _l, pos in at) if p), None)
+                if loc:
+                    put(ks, d.keys[loc[0]:loc[1]])
+        bound = old & set(st.get("bindings") or {})       # tags and `private` go on whole groups
+        for (s, e) in segment(raw) if bound else ():
+            for ks, _pos in at:
+                if bound.issuperset(ks[s:e]):
+                    put(ks[s:e], d.keys[s:e])
+                    break
+        # Records that name this session, and the kinds this very request matched.
+        me, single = f"{d.session or '-'}|", set()
+        for sec in ("open_minimal", "minimal_labels"):
+            for owner, x in (st.get(sec) or {}).items():
+                if owner.startswith(me):
+                    single.update(self._strings(x))
+        single.update(x.get("open_from") for x in (st.get("sets") or {}).values() if x.get("open_from"))
+        now = {k: i for i, k in enumerate(d.keys)}
+        kinds = set(self._strings(st.get("kinds")))
+        for k in [m["key"] for m in d.matches] + [c[1] for c in d.counted] + [c[1] for c in d.kept]:
+            if k in now:
+                single.update(x for x in (ks[now[k]] for ks in lists) if x in kinds)
+        for k in (single & old) - seen:
+            i = next((pos[k] for _l, pos in at if k in pos), None)
+            if i is not None:
+                put([k], [d.keys[i]])
+
+    def _rekey_state(self, moved, sections):
+        """-> how many recorded keys were renamed by `moved` (old -> new, all at once) in the
+        bindings and `sections`. Caller holds the lock."""
+        st, bindings = self.state, self.state.get("bindings") or {}
         go = {k for k, b in bindings.items() if k in moved and not self._is_alias(b)}
-        if go:
-            out = {}
-            for k, b in bindings.items():
-                if k in go:
-                    k, b = moved[k], {x: v for x, v in b.items() if x != "alias_of"}
-                    n += 1
-                out[k] = self._merged_binding(out[k], b) if k in out else b
-            st["bindings"] = out
+        hit = {sec for sec in sections if any(x in moved for x in self._strings(st.get(sec)))}
+        if not go and not hit:
+            return 0
+        n = len(go)
+
+        def renamed(x):
+            nonlocal n
+            if isinstance(x, str):
+                n += x in moved
+                return moved.get(x, x)
+            if isinstance(x, list):
+                return [renamed(v) for v in x]
+            if isinstance(x, dict):
+                return {moved.get(k, k): renamed(v) for k, v in x.items()}
+            return x
+
+        for sec in hit:
+            st[sec] = renamed(st[sec])
+        out = {}
+        for k, b in bindings.items():
+            for ref in ("pin", "alias_of"):               # these name a page too
+                if b.get(ref) in moved:
+                    b = {**b, ref: moved[b[ref]]}
+            if k in go:
+                k, b = moved[k], {x: v for x, v in b.items() if x != "alias_of"}
+            out[k] = self._merged_binding(out[k], b) if k in out else b
+        st["bindings"] = out
         return n
 
     @staticmethod
@@ -2697,20 +2819,24 @@ class Tags:
 
     def _alias_private(self, d, idxs):
         """ROLLBACK (bin/ferry-restart rolls back by itself): an older Ferry looks a page up under
-        its thinking-inclusive key only, and would write the gist of a private reply. So a private
-        page that carries thinking is bound under both keys; the second says nothing but
-        `private`. A page without thinking has one hash in both; only its ordinal can differ, and
-        then the old key names another page here, so it gets none. -> how many were added: an
-        alias already there changes nothing. Caller holds the lock."""
+        the key it computes, and would write the gist of a private page it does not find. So a
+        private page is bound under every older key as well; those bindings say nothing but
+        `private`. Where only the ORDINAL differs the old key names another page of today, one in
+        the same words, so there is none. -> how many were added: an alias already there changes
+        nothing. Caller holds the lock."""
         bindings, n = self.state.get("bindings") or {}, 0
-        for i in idxs:
-            old = d.legacy_keys[i] if d.legacy_keys else d.keys[i]
-            b = bindings.get(d.keys[i])
-            if old == d.keys[i] or old in bindings or not b or not b.get("private") or not has_thinking(d.messages[i]):
+        for i in idxs if d.older_keys else ():
+            key = d.keys[i]
+            b = bindings.get(key)
+            if not b or not b.get("private"):
                 continue
-            bindings[old] = {"tags": ["private"], "pointer": None, "tokens_est": b.get("tokens_est"),
-                             "private": True, "pin_reason": None, "alias_of": d.keys[i]}
-            n += 1
+            for _version, ks in d.older_keys:
+                old = ks[i]
+                if old.partition(".")[0] == key.partition(".")[0] or old in bindings:
+                    continue
+                bindings[old] = {"tags": ["private"], "pointer": None, "tokens_est": b.get("tokens_est"),
+                                 "private": True, "pin_reason": None, "alias_of": key}
+                n += 1
         return n
 
     @staticmethod
@@ -2726,7 +2852,7 @@ class Tags:
     def _is_key(d, i, key):
         """Page i of this history is the page `key` named, by today's key or by an older
         Ferry's (an op queued just before the upgrade)."""
-        return d.keys[i] == key or bool(d.legacy_keys and d.legacy_keys[i] == key)
+        return d.keys[i] == key or any(ks[i] == key for _v, ks in d.older_keys)
 
     def _note_view(self, d):
         """The VIEW (review M4): the page keys of a live FULL request of a non-agent owner,
@@ -3484,7 +3610,7 @@ class Tags:
         # A reply tagged on another model, under a key made from thinking this history does not carry,
         # is not reachable from here: say so instead of a bare `applied`. (It may also belong to an
         # older conversation: the store cannot tell.)
-        here = {*(d.keys or ()), *(d.legacy_keys or ())}
+        here = {*(d.keys or ()), *(k for _v, ks in d.older_keys for k in ks)}
         left = sum(1 for k, b in bindings.items() if b.get("private") and not b.get("alias_of") and k not in here)
         if left:
             r["unmatched_private"] = left
@@ -3507,10 +3633,13 @@ class Tags:
         return out
 
     def _archive_matches(self, cands, page, cache):
-        """-> every 'archive_X.jsonl#Ln' among `cands` whose record {role, content} equals
-        `page`, both sides normalised as archived (inline media, cache_control: review F5).
-        Read-only over the archive."""
-        want = match_key(page.get("role"), page.get("content"))
+        """-> every 'archive_X.jsonl#Ln' among `cands` whose record is `page`: the same page hash,
+        with inline media as archived (review F5). The hash, not the bytes: the record may hold
+        thinking that Claude Code has stripped from the page since, or have another form (a list, a
+        string; a reminder block, should one ever be dropped), and its gist line must go all the same. Read-only over the archive."""
+        def of(m):
+            return hash_message({"role": m.get("role", ""), "content": archived_content(m.get("content", ""))})
+        want = of(page)
         out = []
         for (fname, n) in cands:
             if fname not in cache:
@@ -3526,7 +3655,7 @@ class Tags:
                 rec = json.loads(lines[n - 1])
             except ValueError:
                 continue
-            if match_key(rec.get("role"), rec.get("content")) == want:
+            if of(rec) == want:
                 out.append(f"{fname}#L{n}")
         return out
 
@@ -5335,11 +5464,11 @@ def private_decision(bindings, raw, hashes, current_messages):
     pointer to rewrite) or {"all": False, "idx": [...], "ptrs": {...}}. Raises on a hash
     count that does not match the request (the caller fails closed).
 
-    A page is private by its key or by the key an older Ferry gave it (thinking was in the hash
-    until 2026-12-24). And FAIL CLOSED: while some private key names no page of this request, it
-    may be a reply whose thinking Claude Code has since stripped, so every page of a group whose
-    first page is private is private too. `private` is put on whole closed groups and a group's
-    first page is a user page, whose key never changed, so that is the group the key belonged to."""
+    A page is private by its key or by a key an older Ferry gave it. And FAIL CLOSED: while some
+    private key names no page of this request, it may be a page Claude Code has changed since (its
+    thinking stripped; a reminder block dropped, which is unobserved) under a key made from what is gone. `private` is
+    put on whole closed groups, so every group with a private page in it is then private whole.
+    An alias (_alias_private) is for older Ferrys: it repeats a key that is here itself."""
     priv = {k for k, b in bindings.items() if isinstance(b, dict) and b.get("private")}
     if not priv:
         return None
@@ -5351,12 +5480,12 @@ def private_decision(bindings, raw, hashes, current_messages):
     keys = Tags.page_keys_of(hashes)
     if len(keys) != len(raw):
         raise ValueError(f"{len(keys)} hashes for {len(raw)} pages")
-    old = legacy_hashes(raw, hashes)
-    old_keys = Tags.page_keys_of(old) if old is not hashes else keys
-    hit = {i for i, k in enumerate(keys) if k in priv or old_keys[i] in priv}
-    if not {k for k in priv if not bindings[k].get("alias_of")} <= {*keys, *old_keys}:
+    own = {k for k in priv if not bindings[k].get("alias_of")}
+    lists = [keys] + [ks for _v, ks in Tags.older_keys_of(raw, hashes)]
+    hit = {i for ks in lists for i, k in enumerate(ks) if k in own}
+    if not own <= {k for ks in lists for k in ks}:
         for (s, e) in segment(raw):
-            if s in hit:
+            if not hit.isdisjoint(range(s, e)):
                 hit.update(range(s, e))
     ids = {id(raw[i]) for i in hit}
     idx = [i for i, m in enumerate(current_messages) if id(m) in ids]

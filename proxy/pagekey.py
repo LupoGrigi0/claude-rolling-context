@@ -32,6 +32,16 @@ where:
       which dropping thinking is enough. To other models it rewrites more (see
       OTHER MODELS below), and the keys of the rewritten pages change.
       A message that held only thinking hashes as an empty list, `[]`;
+    - a user or system message that is a single plain text block is that text, as
+      a string (version 3). THIS IS THE MEASURED REASON FOR VERSION 3: Claude Code
+      sends the newest message as a list (cache_control needs a block) and the
+      same message as a string on the next request, which renamed the page of the
+      message just typed;
+    - a text block that is ONLY such a tag (a reminder and nothing else) is left
+      out when other content remains (version 3). A PRECAUTION: Claude Code
+      dropping such a block from an old message is UNOBSERVED (as of 2026-12-25:
+      10 sessions, about 640 request pairs, 2.1.353 and 2.1.285). If it does, the
+      page keeps its name. When nothing else is left, one empty text block stays;
     - `<system-reminder>…</system-reminder>`, `<local-command-caveat>…</…>`,
       `<local-command-stdout>…</…>` and `<available-deferred-tools>…</…>`
       spans (non-greedy, DOTALL, closing tag required) are removed from string
@@ -48,28 +58,32 @@ where:
 
 The hash is truncated to 16 hex characters (64 bits).
 
-LEGACY HASHES. Until 2026-12-24 the hash covered thinking blocks, and every
-match table and tag store written before then holds hashes made that way. A
-change here is a change to every persisted match table, so the old hash stays
-computable: `legacy_hashes()` / `legacy_hash_message()`. The two differ ONLY
-for a message that carries a thinking block; for every other message they are
-the same value.
+VERSIONS. A change here is a change to every persisted match table and tag
+store, so the older hashes stay computable:
+    3  page_keys()         hash_messages()   now
+    2  page_keys_v2()      v2_hashes()       2026-12-24: a lone text block was a list,
+                                             reminder-only blocks left an empty block
+    1  legacy_page_keys()  legacy_hashes()   before: thinking blocks were hashed too
+For most messages all three are the same value. Stores written under 1 and 2 stay
+supported: their chains still match, and are converted when they do.
 
-READING KEYS FROM OUTSIDE (the Observatory). `PAGE_KEY_VERSION` is 2: keys as
-page_keys() makes them now. Version 1 is legacy_page_keys(). tags.json says
-`"page_keys": 2` once a Ferry of this version has re-keyed it, but it can hold
-version 1 keys after that: a page is re-keyed when a request carries it with its
-thinking, and a history not seen since the upgrade is still version 1. So for
-one full message list, look a recorded key up in page_keys(messages) first and
-then in legacy_page_keys(messages). Both are positional: index i of either list
-is message i.
+A message with NOTHING but reminders keeps an empty form, as in version 2, and is
+not dropped: every such message has one of BLANK_HASHES. They are still separate
+pages (the ordinal), but they say nothing about which conversation this is, so a
+chain of turns may not be recognised by them (server._anchored).
+
+READING KEYS FROM OUTSIDE (the Observatory). For one full message list, look a
+recorded key up in page_keys(messages) first, then page_keys_v2(messages), then
+legacy_page_keys(messages). All are positional: index i of each list is message i.
+`"page_keys": 3` in tags.json does not mean every key is version 3: a history not
+seen since an upgrade keeps its older keys, listed under `unkeyed`.
 
 OTHER MODELS (measured 2026-12-25; not handled, a decision for Crossing). To
 sonnet-5 the `system` message at index 1 is reworded. To haiku-4-5, sonnet-4-6
 and opus-4-6 every `system` message is folded away and messages[0] goes from 3
 blocks to 9. A hash of a CANONICAL form (system messages skipped, a str as one
 text block, text trimmed, empty blocks dropped, neighbours of one role joined)
-would match across those, but then one canonical message is no longer one raw
+would match across those (version 3 does the str part and no more), but then one canonical message is no longer one raw
 message, and everything here assumes it is. It would need a raw-position map:
 for each canonical message the span of raw messages it came from, on both sides.
 The end of a match must be translated through it and must fall on a raw message
@@ -81,12 +95,12 @@ too short, and a turn is sent twice, or the tail starts with a tool_result whose
 tool_use is behind the prefix, and server._validate_tool_pairs then drops
 everything before it, the prefix included. For tags, a private page joined to its
 neighbour is no longer a page of its own: undecidable must mean private. And two
-histories that differ only in system messages would become one. It is version 3
-of the key, with version 2 as another legacy form to match and convert.
+histories that differ only in system messages would become one. It would be one
+more version of the key, with this one as another older form to convert.
 
 Test vectors: tests/fixtures/pagekey_vectors.json, recorded from master
-2091138 before this module existed (the thinking vectors were added with the
-change above; no older vector carried a thinking block, so none changed);
+2091138 before this module existed, with `hashes_v2` / `keys_v2` and
+`legacy_hashes` / `legacy_keys` beside the current ones;
 tests/test_pagekey.py checks every vector
 through BOTH entry points and proves a planted change to the normaliser fails
 them.
@@ -95,11 +109,14 @@ import hashlib
 import json
 import re
 
-PAGE_KEY_VERSION = 2          # 1: thinking blocks in the hash (until 2026-12-24); 2: not
+PAGE_KEY_VERSION = 3          # see VERSIONS above
 
 __all__ = [
     "PAGE_KEY_VERSION",
+    "BLANK_HASHES",
     "legacy_page_keys",
+    "page_keys_v2",
+    "v2_hashes",
     "VOLATILE_TAGS_RE",
     "strip_volatile_tags",
     "normalize_content",
@@ -133,15 +150,28 @@ def strip_volatile_tags(text: str) -> str:
     return VOLATILE_TAGS_RE.sub("", text)
 
 
-def normalize_content(content, keep_thinking=False):
-    """Strip volatile metadata (cache_control, system-reminder, thinking blocks) for stable
-    hashing. `keep_thinking`: the legacy form (see LEGACY HASHES above)."""
+def _only_reminders(block):
+    """A text block that is nothing once its volatile tags are gone (and had some)."""
+    if not isinstance(block, dict) or block.get("type") != "text" or not isinstance(block.get("text"), str):
+        return False
+    if not block["text"].lstrip().startswith("<"):
+        return False
+    rest = strip_volatile_tags(block["text"])
+    return rest != block["text"] and not rest.strip()
+
+
+def normalize_content(content, version=PAGE_KEY_VERSION):
+    """Strip volatile metadata (cache_control, system-reminder, thinking blocks, blocks that are
+    only a reminder) for stable hashing, as key version `version` does it (see VERSIONS above)."""
     if isinstance(content, str):
         return strip_volatile_tags(content)
     if isinstance(content, list):
-        result = []
+        result, blank = [], False
         for block in content:
-            if _is_thinking(block) and not keep_thinking:
+            if _is_thinking(block) and version >= 2:
+                continue
+            if version >= 3 and _only_reminders(block):
+                blank = True
                 continue
             if isinstance(block, dict):
                 b = {}
@@ -149,7 +179,7 @@ def normalize_content(content, keep_thinking=False):
                     if k == "cache_control":
                         continue
                     if k == "content" and isinstance(v, (list, str)):
-                        b[k] = normalize_content(v, keep_thinking)
+                        b[k] = normalize_content(v, version)
                     elif k == "text" and isinstance(v, str):
                         b[k] = strip_volatile_tags(v)
                     else:
@@ -157,14 +187,20 @@ def normalize_content(content, keep_thinking=False):
                 result.append(b)
             else:
                 result.append(block)
+        if blank and not result:
+            result.append({"type": "text", "text": ""})
         return result
     return content
 
 
-def hash_message(msg: dict, keep_thinking=False) -> str:
-    """Stable hash of a message, ignoring cache_control metadata and thinking blocks."""
+def hash_message(msg: dict, version=PAGE_KEY_VERSION) -> str:
+    """Stable hash of a message, ignoring what Claude Code changes without the page changing."""
     role = msg.get("role", "")
-    content = normalize_content(msg.get("content", ""), keep_thinking)
+    content = normalize_content(msg.get("content", ""), version)
+    if (version >= 3 and role != "assistant" and isinstance(content, list) and len(content) == 1
+            and isinstance(content[0], dict) and set(content[0]) == {"type", "text"}
+            and content[0]["type"] == "text" and isinstance(content[0]["text"], str)):
+        content = content[0]["text"]
     if not isinstance(content, str):
         content = json.dumps(content, sort_keys=True)
     raw = f"{role}:{content}"
@@ -175,27 +211,54 @@ def hash_messages(messages: list) -> list:
     return [hash_message(m) for m in messages]
 
 
+# What a message with nothing in it but reminders (or thinking) hashes to: see VERSIONS above.
+BLANK_HASHES = frozenset(hash_message({"role": role, "content": c}) for role in ("user", "assistant", "system")
+                         for c in ("", [], [{"type": "text", "text": ""}]))
+
+
 def has_thinking(msg) -> bool:
-    """The message carries a thinking block: the only case where the legacy hash differs."""
+    """The message carries a thinking block: its version 1 hash is unlike any other's."""
     c = msg.get("content") if isinstance(msg, dict) else None
     return isinstance(c, list) and any(_is_thinking(b) for b in c)
 
 
+def _may_differ(msg, version):
+    """Only for these messages can the hash of `version` be another than today's."""
+    c = msg.get("content") if isinstance(msg, dict) else None
+    if not isinstance(c, list):
+        return False
+    lone = len(c) == 1 and isinstance(c[0], dict) and c[0].get("type") == "text"
+    return ((version < 2 and has_thinking(msg)) or (lone and msg.get("role") != "assistant")
+            or any(_only_reminders(b) or (isinstance(b, dict) and isinstance(b.get("content"), list)
+                                          and any(_only_reminders(x) for x in b["content"])) for b in c))
+
+
+def _older(messages, hashes, version):
+    out = hashes
+    for i, m in enumerate(messages):
+        if _may_differ(m, version):
+            h = hash_message(m, version)
+            if h != out[i]:
+                if out is hashes:
+                    out = list(hashes)
+                out[i] = h
+    return out
+
+
 def legacy_hash_message(msg: dict) -> str:
-    """The hash as it was before thinking blocks were ignored."""
-    return hash_message(msg, keep_thinking=True)
+    """The version 1 hash (thinking blocks included)."""
+    return hash_message(msg, 1)
 
 
 def legacy_hashes(messages: list, hashes: list) -> list:
-    """`hashes` (hash_messages(messages)) as the old code computed them. Only messages that
-    carry thinking are hashed again; `hashes` itself comes back when none does."""
-    at = [i for i, m in enumerate(messages) if has_thinking(m)]
-    if not at:
-        return hashes
-    out = list(hashes)
-    for i in at:
-        out[i] = legacy_hash_message(messages[i])
-    return out
+    """`hashes` (hash_messages(messages)) as version 1 computed them; `hashes` itself when no
+    message differs. Only the messages that can differ are hashed again."""
+    return _older(messages, hashes, 1)
+
+
+def v2_hashes(messages: list, hashes: list) -> list:
+    """The same for version 2."""
+    return _older(messages, hashes, 2)
 
 
 def page_keys(messages: list) -> list:
@@ -206,6 +269,11 @@ def page_keys(messages: list) -> list:
 def legacy_page_keys(messages: list) -> list:
     """The version 1 keys of the same messages (thinking blocks in the hash)."""
     return _numbered(legacy_hashes(messages, hash_messages(messages)))
+
+
+def page_keys_v2(messages: list) -> list:
+    """The version 2 keys of the same messages."""
+    return _numbered(v2_hashes(messages, hash_messages(messages)))
 
 
 def _numbered(hashes):

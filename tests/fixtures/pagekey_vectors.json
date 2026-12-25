@@ -1,5 +1,5 @@
 {
- "_about": "Page-key test vectors for proxy/pagekey.py (ship card U1). Each vector is a raw message list as Claude Code sends it; `hashes` are hash_message() per message (16 hex chars), `keys` are page_keys(): `<hash16>.<n>` with n the 1-based occurrence of that hash in the list. Recorded from server.py at master 2091138 BEFORE the extraction, so these are master's values. 2026-12-24: hash_message() ignores thinking blocks (PAGE_KEY_VERSION 2). `legacy_hashes` / `legacy_keys` are the version 1 values (legacy_hashes(), legacy_page_keys()); they differ from `hashes` / `keys` only in the thinking_* vectors, added then. No earlier vector carried a thinking block, so none of their values changed.",
+ "_about": "Page-key test vectors for proxy/pagekey.py (ship card U1). Each vector is a raw message list as Claude Code sends it; `hashes` are hash_message() per message (16 hex chars), `keys` are page_keys(): `<hash16>.<n>` with n the 1-based occurrence of that hash in the list. Recorded from server.py at master 2091138 BEFORE the extraction, so these are master's values. 2026-12-24: hash_message() ignores thinking blocks (PAGE_KEY_VERSION 2). `legacy_hashes` / `legacy_keys` are the version 1 values (legacy_hashes(), legacy_page_keys()); they differ from `hashes` / `keys` only in the thinking_* vectors, added then. No earlier vector carried a thinking block, so none of their values changed. 2026-12-25: PAGE_KEY_VERSION 3. `hashes_v2` / `keys_v2` (v2_hashes(), page_keys_v2()) are the values `hashes` / `keys` had before. Of the earlier vectors these changed, each for a lone text block of a user message now hashed as its string: list_text, list_text_cache_control, list_text_key_order, list_text_system_reminder, conversation_mixed.",
  "generated_from": "proxy/server.py @ 2091138 (_hash_messages / _hash_message / _normalize_content / _strip_volatile_tags)",
  "equal_groups": [
   [
@@ -33,6 +33,23 @@
   [
    "thinking_tool_use",
    "thinking_tool_use_stripped"
+  ],
+  [
+   "str_user",
+   "list_text",
+   "reminder_block_and_text",
+   "reminder_block_after_text",
+   "reminder_block_dropped_str"
+  ],
+  [
+   "reminder_block_beside_tool_result",
+   "reminder_block_beside_tool_result_dropped",
+   "reminder_block_inside_tool_result"
+  ],
+  [
+   "only_a_reminder",
+   "only_reminders",
+   "str_empty"
   ]
  ],
  "vectors": [
@@ -56,6 +73,12 @@
    ],
    "legacy_keys": [
     "e2949146beb5995f.1"
+   ],
+   "hashes_v2": [
+    "e2949146beb5995f"
+   ],
+   "keys_v2": [
+    "e2949146beb5995f.1"
    ]
   },
   {
@@ -77,6 +100,12 @@
     "d16025048e46b527"
    ],
    "legacy_keys": [
+    "d16025048e46b527.1"
+   ],
+   "hashes_v2": [
+    "d16025048e46b527"
+   ],
+   "keys_v2": [
     "d16025048e46b527.1"
    ]
   },
@@ -100,6 +129,12 @@
    ],
    "legacy_keys": [
     "0a478cd081990729.1"
+   ],
+   "hashes_v2": [
+    "0a478cd081990729"
+   ],
+   "keys_v2": [
+    "0a478cd081990729.1"
    ]
   },
   {
@@ -122,6 +157,12 @@
    ],
    "legacy_keys": [
     "99ac36059306ceb9.1"
+   ],
+   "hashes_v2": [
+    "99ac36059306ceb9"
+   ],
+   "keys_v2": [
+    "99ac36059306ceb9.1"
    ]
   },
   {
@@ -140,6 +181,12 @@
     "e7ac0786668e0ff0"
    ],
    "legacy_keys": [
+    "e7ac0786668e0ff0.1"
+   ],
+   "hashes_v2": [
+    "e7ac0786668e0ff0"
+   ],
+   "keys_v2": [
     "e7ac0786668e0ff0.1"
    ]
   },
@@ -163,6 +210,12 @@
    ],
    "legacy_keys": [
     "0ba1fee2fab48e12.1"
+   ],
+   "hashes_v2": [
+    "0ba1fee2fab48e12"
+   ],
+   "keys_v2": [
+    "0ba1fee2fab48e12.1"
    ]
   },
   {
@@ -185,6 +238,12 @@
    ],
    "legacy_keys": [
     "20bdc7ae7082d21e.1"
+   ],
+   "hashes_v2": [
+    "20bdc7ae7082d21e"
+   ],
+   "keys_v2": [
+    "20bdc7ae7082d21e.1"
    ]
   },
   {
@@ -202,15 +261,21 @@
     }
    ],
    "hashes": [
-    "b75c9baf2078e3c0"
+    "e2949146beb5995f"
    ],
    "keys": [
-    "b75c9baf2078e3c0.1"
+    "e2949146beb5995f.1"
    ],
    "legacy_hashes": [
     "b75c9baf2078e3c0"
    ],
    "legacy_keys": [
+    "b75c9baf2078e3c0.1"
+   ],
+   "hashes_v2": [
+    "b75c9baf2078e3c0"
+   ],
+   "keys_v2": [
     "b75c9baf2078e3c0.1"
    ]
   },
@@ -232,15 +297,21 @@
     }
    ],
    "hashes": [
-    "b75c9baf2078e3c0"
+    "e2949146beb5995f"
    ],
    "keys": [
-    "b75c9baf2078e3c0.1"
+    "e2949146beb5995f.1"
    ],
    "legacy_hashes": [
     "b75c9baf2078e3c0"
    ],
    "legacy_keys": [
+    "b75c9baf2078e3c0.1"
+   ],
+   "hashes_v2": [
+    "b75c9baf2078e3c0"
+   ],
+   "keys_v2": [
     "b75c9baf2078e3c0.1"
    ]
   },
@@ -259,15 +330,21 @@
     }
    ],
    "hashes": [
-    "b75c9baf2078e3c0"
+    "e2949146beb5995f"
    ],
    "keys": [
-    "b75c9baf2078e3c0.1"
+    "e2949146beb5995f.1"
    ],
    "legacy_hashes": [
     "b75c9baf2078e3c0"
    ],
    "legacy_keys": [
+    "b75c9baf2078e3c0.1"
+   ],
+   "hashes_v2": [
+    "b75c9baf2078e3c0"
+   ],
+   "keys_v2": [
     "b75c9baf2078e3c0.1"
    ]
   },
@@ -291,6 +368,12 @@
    ],
    "legacy_keys": [
     "e2949146beb5995f.1"
+   ],
+   "hashes_v2": [
+    "e2949146beb5995f"
+   ],
+   "keys_v2": [
+    "e2949146beb5995f.1"
    ]
   },
   {
@@ -313,6 +396,12 @@
    ],
    "legacy_keys": [
     "e2949146beb5995f.1"
+   ],
+   "hashes_v2": [
+    "e2949146beb5995f"
+   ],
+   "keys_v2": [
+    "e2949146beb5995f.1"
    ]
   },
   {
@@ -330,15 +419,21 @@
     }
    ],
    "hashes": [
-    "b75c9baf2078e3c0"
+    "e2949146beb5995f"
    ],
    "keys": [
-    "b75c9baf2078e3c0.1"
+    "e2949146beb5995f.1"
    ],
    "legacy_hashes": [
     "b75c9baf2078e3c0"
    ],
    "legacy_keys": [
+    "b75c9baf2078e3c0.1"
+   ],
+   "hashes_v2": [
+    "b75c9baf2078e3c0"
+   ],
+   "keys_v2": [
     "b75c9baf2078e3c0.1"
    ]
   },
@@ -362,6 +457,12 @@
    ],
    "legacy_keys": [
     "e2949146beb5995f.1"
+   ],
+   "hashes_v2": [
+    "e2949146beb5995f"
+   ],
+   "keys_v2": [
+    "e2949146beb5995f.1"
    ]
   },
   {
@@ -383,6 +484,12 @@
     "e2949146beb5995f"
    ],
    "legacy_keys": [
+    "e2949146beb5995f.1"
+   ],
+   "hashes_v2": [
+    "e2949146beb5995f"
+   ],
+   "keys_v2": [
     "e2949146beb5995f.1"
    ]
   },
@@ -406,6 +513,12 @@
    ],
    "legacy_keys": [
     "e2949146beb5995f.1"
+   ],
+   "hashes_v2": [
+    "e2949146beb5995f"
+   ],
+   "keys_v2": [
+    "e2949146beb5995f.1"
    ]
   },
   {
@@ -427,6 +540,12 @@
     "1c19077c0e2ba4a8"
    ],
    "legacy_keys": [
+    "1c19077c0e2ba4a8.1"
+   ],
+   "hashes_v2": [
+    "1c19077c0e2ba4a8"
+   ],
+   "keys_v2": [
     "1c19077c0e2ba4a8.1"
    ]
   },
@@ -467,6 +586,12 @@
    ],
    "legacy_keys": [
     "7324c25e1433caa9.1"
+   ],
+   "hashes_v2": [
+    "7324c25e1433caa9"
+   ],
+   "keys_v2": [
+    "7324c25e1433caa9.1"
    ]
   },
   {
@@ -503,6 +628,12 @@
    ],
    "legacy_keys": [
     "7324c25e1433caa9.1"
+   ],
+   "hashes_v2": [
+    "7324c25e1433caa9"
+   ],
+   "keys_v2": [
+    "7324c25e1433caa9.1"
    ]
   },
   {
@@ -531,6 +662,12 @@
    ],
    "legacy_keys": [
     "4a1963f89ef07eb6.1"
+   ],
+   "hashes_v2": [
+    "4a1963f89ef07eb6"
+   ],
+   "keys_v2": [
+    "4a1963f89ef07eb6.1"
    ]
   },
   {
@@ -558,6 +695,12 @@
     "4a1963f89ef07eb6"
    ],
    "legacy_keys": [
+    "4a1963f89ef07eb6.1"
+   ],
+   "hashes_v2": [
+    "4a1963f89ef07eb6"
+   ],
+   "keys_v2": [
     "4a1963f89ef07eb6.1"
    ]
   },
@@ -603,6 +746,12 @@
    ],
    "legacy_keys": [
     "93626eadbed104f6.1"
+   ],
+   "hashes_v2": [
+    "93626eadbed104f6"
+   ],
+   "keys_v2": [
+    "93626eadbed104f6.1"
    ]
   },
   {
@@ -638,6 +787,12 @@
    ],
    "legacy_keys": [
     "05289553f2f791fd.1"
+   ],
+   "hashes_v2": [
+    "05289553f2f791fd"
+   ],
+   "keys_v2": [
+    "05289553f2f791fd.1"
    ]
   },
   {
@@ -659,6 +814,12 @@
     "e23a1ff282d1925b"
    ],
    "legacy_keys": [
+    "e23a1ff282d1925b.1"
+   ],
+   "hashes_v2": [
+    "e23a1ff282d1925b"
+   ],
+   "keys_v2": [
     "e23a1ff282d1925b.1"
    ]
   },
@@ -686,6 +847,12 @@
     "9ddfcac4bb1139e9"
    ],
    "legacy_keys": [
+    "9ddfcac4bb1139e9.1"
+   ],
+   "hashes_v2": [
+    "9ddfcac4bb1139e9"
+   ],
+   "keys_v2": [
     "9ddfcac4bb1139e9.1"
    ]
   },
@@ -715,6 +882,12 @@
    ],
    "legacy_keys": [
     "c40b345c896f5cb2.1"
+   ],
+   "hashes_v2": [
+    "c40b345c896f5cb2"
+   ],
+   "keys_v2": [
+    "c40b345c896f5cb2.1"
    ]
   },
   {
@@ -736,6 +909,12 @@
     "c0e7fc2937c6452b"
    ],
    "legacy_keys": [
+    "c0e7fc2937c6452b.1"
+   ],
+   "hashes_v2": [
+    "c0e7fc2937c6452b"
+   ],
+   "keys_v2": [
     "c0e7fc2937c6452b.1"
    ]
   },
@@ -791,6 +970,20 @@
     "e0a31c8de1123d83.2",
     "5b68de99b389740f.2",
     "e0a31c8de1123d83.3"
+   ],
+   "hashes_v2": [
+    "e0a31c8de1123d83",
+    "5b68de99b389740f",
+    "e0a31c8de1123d83",
+    "5b68de99b389740f",
+    "e0a31c8de1123d83"
+   ],
+   "keys_v2": [
+    "e0a31c8de1123d83.1",
+    "5b68de99b389740f.1",
+    "e0a31c8de1123d83.2",
+    "5b68de99b389740f.2",
+    "e0a31c8de1123d83.3"
    ]
   },
   {
@@ -819,6 +1012,14 @@
     "589ebc0c91d9b37d"
    ],
    "legacy_keys": [
+    "589ebc0c91d9b37d.1",
+    "589ebc0c91d9b37d.2"
+   ],
+   "hashes_v2": [
+    "589ebc0c91d9b37d",
+    "589ebc0c91d9b37d"
+   ],
+   "keys_v2": [
     "589ebc0c91d9b37d.1",
     "589ebc0c91d9b37d.2"
    ]
@@ -881,15 +1082,15 @@
     }
    ],
    "hashes": [
-    "5584be06c867ad61",
+    "d5edd6b5b579400d",
     "0dd16a1f94f4ac90",
-    "d01cfbde6f357921",
+    "6bc03e0a8c2e51c4",
     "cab3a0c5d294b731"
    ],
    "keys": [
-    "5584be06c867ad61.1",
+    "d5edd6b5b579400d.1",
     "0dd16a1f94f4ac90.1",
-    "d01cfbde6f357921.1",
+    "6bc03e0a8c2e51c4.1",
     "cab3a0c5d294b731.1"
    ],
    "legacy_hashes": [
@@ -899,6 +1100,18 @@
     "cab3a0c5d294b731"
    ],
    "legacy_keys": [
+    "5584be06c867ad61.1",
+    "0dd16a1f94f4ac90.1",
+    "d01cfbde6f357921.1",
+    "cab3a0c5d294b731.1"
+   ],
+   "hashes_v2": [
+    "5584be06c867ad61",
+    "0dd16a1f94f4ac90",
+    "d01cfbde6f357921",
+    "cab3a0c5d294b731"
+   ],
+   "keys_v2": [
     "5584be06c867ad61.1",
     "0dd16a1f94f4ac90.1",
     "d01cfbde6f357921.1",
@@ -935,6 +1148,12 @@
    ],
    "legacy_keys": [
     "abf92bd2cf5ce9ea.1"
+   ],
+   "hashes_v2": [
+    "5abf273288de2982"
+   ],
+   "keys_v2": [
+    "5abf273288de2982.1"
    ]
   },
   {
@@ -967,6 +1186,12 @@
    ],
    "legacy_keys": [
     "910421b2f9922081.1"
+   ],
+   "hashes_v2": [
+    "5abf273288de2982"
+   ],
+   "keys_v2": [
+    "5abf273288de2982.1"
    ]
   },
   {
@@ -998,6 +1223,12 @@
    ],
    "legacy_keys": [
     "a6e84ad81da72642.1"
+   ],
+   "hashes_v2": [
+    "5abf273288de2982"
+   ],
+   "keys_v2": [
+    "5abf273288de2982.1"
    ]
   },
   {
@@ -1024,6 +1255,12 @@
     "5abf273288de2982"
    ],
    "legacy_keys": [
+    "5abf273288de2982.1"
+   ],
+   "hashes_v2": [
+    "5abf273288de2982"
+   ],
+   "keys_v2": [
     "5abf273288de2982.1"
    ]
   },
@@ -1061,6 +1298,12 @@
    ],
    "legacy_keys": [
     "af747fc068f2bf00.1"
+   ],
+   "hashes_v2": [
+    "3499ece41cd45721"
+   ],
+   "keys_v2": [
+    "3499ece41cd45721.1"
    ]
   },
   {
@@ -1092,6 +1335,12 @@
    ],
    "legacy_keys": [
     "3499ece41cd45721.1"
+   ],
+   "hashes_v2": [
+    "3499ece41cd45721"
+   ],
+   "keys_v2": [
+    "3499ece41cd45721.1"
    ]
   },
   {
@@ -1120,6 +1369,12 @@
    ],
    "legacy_keys": [
     "0b3bcb80e78e77b5.1"
+   ],
+   "hashes_v2": [
+    "5d00824645f16a75"
+   ],
+   "keys_v2": [
+    "5d00824645f16a75.1"
    ]
   },
   {
@@ -1207,6 +1462,455 @@
     "5abf273288de2982.1",
     "e0a31c8de1123d83.3",
     "910421b2f9922081.1"
+   ],
+   "hashes_v2": [
+    "e0a31c8de1123d83",
+    "5abf273288de2982",
+    "e0a31c8de1123d83",
+    "5abf273288de2982",
+    "e0a31c8de1123d83",
+    "5abf273288de2982"
+   ],
+   "keys_v2": [
+    "e0a31c8de1123d83.1",
+    "5abf273288de2982.1",
+    "e0a31c8de1123d83.2",
+    "5abf273288de2982.2",
+    "e0a31c8de1123d83.3",
+    "5abf273288de2982.3"
+   ]
+  },
+  {
+   "name": "reminder_block_and_text",
+   "why": "a reminder in a block of its own beside the words",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "<system-reminder>todo: 3 open</system-reminder>"
+      },
+      {
+       "type": "text",
+       "text": "hello ferry"
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "e2949146beb5995f"
+   ],
+   "keys": [
+    "e2949146beb5995f.1"
+   ],
+   "hashes_v2": [
+    "e3460a6612dbd55f"
+   ],
+   "keys_v2": [
+    "e3460a6612dbd55f.1"
+   ],
+   "legacy_hashes": [
+    "e3460a6612dbd55f"
+   ],
+   "legacy_keys": [
+    "e3460a6612dbd55f.1"
+   ]
+  },
+  {
+   "name": "reminder_block_after_text",
+   "why": "... after them, and two of them",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "hello ferry"
+      },
+      {
+       "type": "text",
+       "text": "<system-reminder>a</system-reminder>"
+      },
+      {
+       "type": "text",
+       "text": "<system-reminder>b</system-reminder>"
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "e2949146beb5995f"
+   ],
+   "keys": [
+    "e2949146beb5995f.1"
+   ],
+   "hashes_v2": [
+    "452b145da469b405"
+   ],
+   "keys_v2": [
+    "452b145da469b405.1"
+   ],
+   "legacy_hashes": [
+    "452b145da469b405"
+   ],
+   "legacy_keys": [
+    "452b145da469b405.1"
+   ]
+  },
+  {
+   "name": "reminder_block_dropped_str",
+   "why": "the same message as a string and without the block (Claude Code dropping one is unobserved)",
+   "messages": [
+    {
+     "role": "user",
+     "content": "hello ferry"
+    }
+   ],
+   "hashes": [
+    "e2949146beb5995f"
+   ],
+   "keys": [
+    "e2949146beb5995f.1"
+   ],
+   "hashes_v2": [
+    "e2949146beb5995f"
+   ],
+   "keys_v2": [
+    "e2949146beb5995f.1"
+   ],
+   "legacy_hashes": [
+    "e2949146beb5995f"
+   ],
+   "legacy_keys": [
+    "e2949146beb5995f.1"
+   ]
+  },
+  {
+   "name": "reminder_block_beside_tool_result",
+   "why": "a reminder block beside a tool_result",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_01R",
+       "content": [
+        {
+         "type": "text",
+         "text": "one"
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": "<system-reminder>x</system-reminder>"
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "1e81aad74da2c69b"
+   ],
+   "keys": [
+    "1e81aad74da2c69b.1"
+   ],
+   "hashes_v2": [
+    "919f55f415dbb84e"
+   ],
+   "keys_v2": [
+    "919f55f415dbb84e.1"
+   ],
+   "legacy_hashes": [
+    "919f55f415dbb84e"
+   ],
+   "legacy_keys": [
+    "919f55f415dbb84e.1"
+   ]
+  },
+  {
+   "name": "reminder_block_beside_tool_result_dropped",
+   "why": "... without it: a tool_result stays a list",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_01R",
+       "content": [
+        {
+         "type": "text",
+         "text": "one"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "1e81aad74da2c69b"
+   ],
+   "keys": [
+    "1e81aad74da2c69b.1"
+   ],
+   "hashes_v2": [
+    "1e81aad74da2c69b"
+   ],
+   "keys_v2": [
+    "1e81aad74da2c69b.1"
+   ],
+   "legacy_hashes": [
+    "1e81aad74da2c69b"
+   ],
+   "legacy_keys": [
+    "1e81aad74da2c69b.1"
+   ]
+  },
+  {
+   "name": "reminder_block_inside_tool_result",
+   "why": "a reminder block inside the tool_result's own content",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_01R",
+       "content": [
+        {
+         "type": "text",
+         "text": "one"
+        },
+        {
+         "type": "text",
+         "text": "<system-reminder>x</system-reminder>"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "1e81aad74da2c69b"
+   ],
+   "keys": [
+    "1e81aad74da2c69b.1"
+   ],
+   "hashes_v2": [
+    "9bd651244cbe94a6"
+   ],
+   "keys_v2": [
+    "9bd651244cbe94a6.1"
+   ],
+   "legacy_hashes": [
+    "9bd651244cbe94a6"
+   ],
+   "legacy_keys": [
+    "9bd651244cbe94a6.1"
+   ]
+  },
+  {
+   "name": "only_a_reminder",
+   "why": "nothing but a reminder: an empty form is kept (BLANK_HASHES)",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "<system-reminder>standing orders</system-reminder>"
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "0a478cd081990729"
+   ],
+   "keys": [
+    "0a478cd081990729.1"
+   ],
+   "hashes_v2": [
+    "56b5ee46776054df"
+   ],
+   "keys_v2": [
+    "56b5ee46776054df.1"
+   ],
+   "legacy_hashes": [
+    "56b5ee46776054df"
+   ],
+   "legacy_keys": [
+    "56b5ee46776054df.1"
+   ]
+  },
+  {
+   "name": "only_reminders",
+   "why": "nothing but two reminders: the same",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "<system-reminder>a</system-reminder>"
+      },
+      {
+       "type": "text",
+       "text": "<system-reminder>b</system-reminder>"
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "0a478cd081990729"
+   ],
+   "keys": [
+    "0a478cd081990729.1"
+   ],
+   "hashes_v2": [
+    "5f1f09d02374a6b7"
+   ],
+   "keys_v2": [
+    "5f1f09d02374a6b7.1"
+   ],
+   "legacy_hashes": [
+    "5f1f09d02374a6b7"
+   ],
+   "legacy_keys": [
+    "5f1f09d02374a6b7.1"
+   ]
+  },
+  {
+   "name": "space_is_not_a_reminder",
+   "why": "a block of white space without a tag is content",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "hello ferry"
+      },
+      {
+       "type": "text",
+       "text": "\n"
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "4fa0696db4210685"
+   ],
+   "keys": [
+    "4fa0696db4210685.1"
+   ],
+   "hashes_v2": [
+    "4fa0696db4210685"
+   ],
+   "keys_v2": [
+    "4fa0696db4210685.1"
+   ],
+   "legacy_hashes": [
+    "4fa0696db4210685"
+   ],
+   "legacy_keys": [
+    "4fa0696db4210685.1"
+   ]
+  },
+  {
+   "name": "assistant_lone_text",
+   "why": "an assistant's lone text block stays a list (Claude Code never sends it as a string)",
+   "messages": [
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "hello ferry"
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "c01e650b9ae6224b"
+   ],
+   "keys": [
+    "c01e650b9ae6224b.1"
+   ],
+   "hashes_v2": [
+    "c01e650b9ae6224b"
+   ],
+   "keys_v2": [
+    "c01e650b9ae6224b.1"
+   ],
+   "legacy_hashes": [
+    "c01e650b9ae6224b"
+   ],
+   "legacy_keys": [
+    "c01e650b9ae6224b.1"
+   ]
+  },
+  {
+   "name": "reminder_repeats",
+   "why": "ordinals: the same words with and without a reminder block are one page's repeats",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "hb"
+      },
+      {
+       "type": "text",
+       "text": "<system-reminder>a</system-reminder>"
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "ok"
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": "hb"
+    }
+   ],
+   "hashes": [
+    "5ebed6c3e56ff57f",
+    "5abf273288de2982",
+    "5ebed6c3e56ff57f"
+   ],
+   "keys": [
+    "5ebed6c3e56ff57f.1",
+    "5abf273288de2982.1",
+    "5ebed6c3e56ff57f.2"
+   ],
+   "hashes_v2": [
+    "3bb693f62c69bcc1",
+    "5abf273288de2982",
+    "5ebed6c3e56ff57f"
+   ],
+   "keys_v2": [
+    "3bb693f62c69bcc1.1",
+    "5abf273288de2982.1",
+    "5ebed6c3e56ff57f.1"
+   ],
+   "legacy_hashes": [
+    "3bb693f62c69bcc1",
+    "5abf273288de2982",
+    "5ebed6c3e56ff57f"
+   ],
+   "legacy_keys": [
+    "3bb693f62c69bcc1.1",
+    "5abf273288de2982.1",
+    "5ebed6c3e56ff57f.1"
    ]
   }
  ]
