@@ -701,7 +701,9 @@ def reset(ddir, args):
         print(f"ferry_tag: the store was reset but the receipt could not be written ({e})", file=sys.stderr)
     print(f"reset {op_id}: an empty tag store was written ({why} before"
           + (f"; the old file is {os.path.basename(aside)}" if aside else "")
-          + "). The running proxy adopts it at its next request; if /health.tags.state still reads "
+          + "). It takes effect at the running proxy's NEXT request. A request that is in flight right now can "
+            "still write the old store back over it, so check after that request: `ferry_tag.py health` must show "
+            "private 0 and pins 0; if it does not, the reset was undone. If /health.tags.state still reads "
             "unreadable (a store set aside at the proxy's start), restart the proxy.")
     sys.exit(0)
 
