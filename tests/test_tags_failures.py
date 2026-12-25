@@ -55,6 +55,9 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
   W   two processes on one data dir (a restart: the old proxy finishes while the new one decides): neither writes
       over what the other added since; what this one removed stays removed; an unreadable file is not overwritten.
 
+  D   nothing is decided while a write of tags.json is owed: two ka-thunks on a full disk do not archive their pages
+      again on every request.
+
   P   the same between two requests, when the whole file is taken over: private marks it lacks are kept, unless the
       operator's `reset --confirm` wrote it.
 
@@ -1382,6 +1385,55 @@ try:
         oc = p_run(old, "older Ferry")
         check("CONTROL (must FAIL P): before, the file was adopted whole and the marks were gone, in silence",
               oc["memory"] == oc["disk"] == 0 and not oc["curation"] and not oc["said"], oc)
+
+    # =====================================================================================
+    print("D ka-thunks while tags.json cannot be written")
+    # =====================================================================================
+    def d_run(mod, held):
+        """Two ka-thunks (held for a curation, or fresh in the spool), then five requests on a full disk, then a well one."""
+        m = Mind(mod, new_dir("owed"))
+        h = hist(12, lambda i: "DSETA" if i < 3 else "DSETB" if i < 6 else "")
+        m.req(h + [u("s0")])
+        h = h + [u("s0"), a("k")]
+        for tag in ("DSETA", "DSETB"):
+            m.req(h + [u(f"add {tag[-1]}")], op={"op": "add", "tag": tag.lower(), "selector": {"grep": tag}})
+            h = h + [u(f"add {tag[-1]}"), a("k")]
+        ids = [m.queue({"op": "ka-thunk", "set": s}) for s in ("dseta", "dsetb")]
+        if held:
+            m.busy = True
+            m.req(h + [u("held")])
+            h = h + [u("held"), a("k")]
+            m.busy = False
+
+        def full(x, y):
+            if str(y).endswith("tags.json"):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return os.replace(x, y)
+
+        def lines():
+            return sum(1 for f in (m.d / "archive").glob("archive_*.jsonl") for ln in f.read_text(encoding="utf-8").splitlines() if ln.strip())
+        mod.os, grew = FakeOs(replace=full), []
+        try:
+            for k in range(5):
+                m.req(h + [u(f"full {k}")])
+                h = h + [u(f"full {k}"), a("k")]
+                grew.append(lines())
+        finally:
+            mod.os = os
+        waiting = [m.outcome(x) for x in ids]
+        m.req(h + [u("well")])
+        return {"grew": grew, "waiting": waiting, "then": [m.outcome(x) for x in ids], "last": lines(),
+                "on": sum("DSET" in json.dumps(x) for x in m.wire)}
+    for held in (False, True):
+        o = d_run(NOW, held)
+        check(f"D: two ka-thunks {'held for a curation' if held else 'in the spool'}, five requests on a full disk: their 12 pages are "
+              "archived by the first try and not again; the ops wait; the first request that can write applies both",
+              len(set(o["grew"])) == 1 and o["grew"][0] <= 12 and o["waiting"] == ["queued" if held else None] * 2
+              and o["then"] == ["applied"] * 2 and o["last"] <= 24 and o["on"] == 0, o)
+    old = before("NOTHING IS DECIDED WHILE A WRITE IS OWED")
+    if old:
+        oc = [d_run(old, held)["grew"] for held in (False, True)]
+        check("CONTROL (must FAIL D): before, both were archived again on every request", all(g == [12, 24, 36, 48, 60] for g in oc), oc)
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")

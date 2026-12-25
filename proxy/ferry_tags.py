@@ -3517,6 +3517,13 @@ class Tags:
         consume decides it first (applied_ops / the terminal receipts make each a no-op)."""
         self._cur_keys = list(d.keys or [])              # what pinned_est counts in (fix 2)
         consuming = self.spool_path + ".consuming"
+        with self.lock:
+            if self._save_owed and not self.persist(force=True):
+                # NOTHING IS DECIDED WHILE A WRITE IS OWED (review 4, S3). A decision that cannot be saved is taken
+                # back and made again at the next request, and a ka-thunk or yeet archives its pages each time:
+                # two of them grew the archive on every request of a full disk. The ops stay where they are, in
+                # the spool or held; the first request that can write decides them.
+                return None
         self._rekey(d)                                    # an older Ferry's page keys, before any op
         self._stage3_pre(d, payload)                      # auto-tag open sets; ops held for a curation
         with self.lock:
