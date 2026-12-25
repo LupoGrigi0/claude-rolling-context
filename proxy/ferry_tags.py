@@ -1457,6 +1457,9 @@ class Tags:
         try:
             with open(tmp, "w", encoding="utf-8") as f:
                 f.write(json_text(self.state))            # one string, one write: json.dump() is the slow path
+                if force:                                 # a decision: its bytes on the disk before its name is
+                    f.flush()                             # (a power cut after the rename left an empty tags.json)
+                    os.fsync(f.fileno())
             os.chmod(tmp, 0o600)
             os.replace(tmp, self.path)
             self._dirty = False

@@ -47,6 +47,9 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
 
   O   two ops on one set are applied in the order they were asked, also when the first has to wait.
 
+  Y   a decision's bytes are on the disk (fsync) before tags.json gets its name; the ledger's batched write does not
+      pay for that.
+
 In process: the module's four hook calls in the handler's order, on a request parsed from JSON each time, with
 the files read back from disk. Private temp root. Hark, 2026-12-25.
 """
@@ -1046,6 +1049,46 @@ try:
         oc = o_run(old)
         check("CONTROL (must FAIL O): before, the ka-thunk overtakes the re-thunk and the set ends on the wire",
               oc["first"][1] == "applied" and not oc["in_order"] and oc["on"] == 8, oc)
+
+    # =====================================================================================
+    print("Y the bytes before the name")
+    # =====================================================================================
+    def y_run(mod):
+        """What a forced and an unforced write of tags.json do, in order. A failing fsync is a failed write."""
+        m = Mind(mod, new_dir("fsync"))
+        m.req(hist(6) + [u("go")])
+        did = []
+
+        def fsync(fd):
+            did.append(("fsync", os.fstat(fd).st_ino, os.fstat(fd).st_size))
+            return os.fsync(fd)
+
+        def replace(x, y):
+            did.append(("replace", os.stat(x).st_ino, os.stat(x).st_size))
+            return os.replace(x, y)
+        out = {}
+        for force in (True, False):
+            did.clear()
+            m.t._dirty, m.t._last_flush = True, 0.0
+            mod.os = FakeOs(fsync=fsync, replace=replace)
+            ok = m.t.persist(force=force)
+            mod.os = os
+            out[force] = (ok, [x[0] for x in did], len({x[1:] for x in did}))
+
+        def full(fd):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        was = (m.d / "tags.json").read_bytes()
+        mod.os = FakeOs(fsync=full)
+        out["full"] = (m.t.persist(force=True), (m.d / "tags.json").read_bytes() == was)
+        mod.os = os
+        return out
+    o = y_run(NOW)
+    check("Y: forced: the whole temp file is fsynced, then renamed; the ledger's own write is not fsynced; a failing fsync leaves "
+          "the old file and says so", o == {True: (True, ["fsync", "replace"], 1), False: (True, ["replace"], 1), "full": (False, True)}, o)
+    old = before("(a power cut after the rename left an empty tags.json)")
+    if old:
+        oc = y_run(old)
+        check("CONTROL (must FAIL Y): before, no fsync at all", oc[True][1] == ["replace"], oc)
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")
