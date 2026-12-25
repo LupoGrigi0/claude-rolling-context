@@ -190,6 +190,11 @@ def main():
         warn("model-leak", f"{_al.get('model')} on the {_al.get('stream')} stream through a "
                            f"non-Anthropic upstream -- pin the model aliases or declare "
                            f"ferry.allow_claude_models (RUNBOOK section 6)")
+    # An instruction file (CLAUDE.md) Ferry could not verify, or its store gone: a human reads the
+    # file named. A WARNING, never a FAIL.
+    if isinstance(_al, dict) and str(_al.get("kind") or "").startswith("carry"):
+        warn(str(_al["kind"]), f"{_al.get('alarm')}: {'; '.join(_al.get('files') or [str(_al.get('reason'))])} "
+                               f"(RUNBOOK section 4b)")
     # Up and forwarding is not enough: a proxy NOT in ferry mode SUMMARISES the
     # mind's oldest turns -- a paraphrase. First production install, 2026-11-16:
     # nothing could tell which mode a live proxy was in.

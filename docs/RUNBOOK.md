@@ -123,6 +123,31 @@ changes enough. Not an emergency. `grep -n "CURATION DISABLED" <debug log>`
 names the floor. Fix: raise `target` in the `ferry` block above it, then
 `ferry-restart`.
 
+## 4b. Instruction files (CLAUDE.md) after a curation
+
+Claude Code sends CLAUDE.md, rules, imports and MEMORY.md at the head of user turns, which a
+curation evicts. Ferry puts the latest copy of each file back in front of its prefix, on the
+wire only. `/health` `carry` lists them: path, size, hash, `verified`; never text.
+
+- **What passes.** The block must have Claude Code's form, its path must be one Claude Code
+  loads by itself (or a file such a copy @imports), and its text must match the file on disk
+  when Ferry first sees it. Checked once: a later edit takes nothing away.
+- **Alarm `carry`: a newest copy does not match its file.** Somebody's text in Claude Code's
+  form, or an edit in the moment between Claude Code reading the file and Ferry seeing the
+  request. The last verified copy is still sent; the other one too, marked `[Ferry: this copy was
+  not verified against the file on disk]`. Read the file named in the alarm. If it is right, a
+  resume after any edit to it sends a fresh copy and clears the alarm.
+- **`carry.refused` above 0:** a path never verified was not carried; `grep "\[CARRY\] refused"`
+  the debug log for the path. If it is a genuine file, tell the maintainers: that is a gap.
+- **Alarm `carry-store` / `carry.store_lost`:** `carry-verified.json` in the data dir is gone or
+  damaged. Files are checked again; copies edited since they were read may be refused.
+- **Switch it off** without a rollback: `"carry_instructions": false` in the `ferry` block of
+  `~/preferences.json`, then `ferry-restart`.
+- **Hooks.** A hook's output (a SessionStart hook that prints HACS messages, say) is other
+  people's text beside Claude Code's own blocks. Ferry never carries hook output, and a block
+  forged inside one fails the checks above. The mind still READS it as its own context: a hook
+  should print counts and ids, not other people's text raw.
+
 ## 5. Install / hook refuses: "routes this mind to ..."
 
 The mind is already routed somewhere that may not be Anthropic (a non-Ferry

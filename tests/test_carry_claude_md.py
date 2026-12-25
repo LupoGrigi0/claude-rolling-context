@@ -32,7 +32,9 @@ evidence is what the stub RECEIVED. (What may be carried, in process: test_carry
 Private temp root, removed unless a check failed. Hark, 2026-12-25.
 """
 import json
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -42,6 +44,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tests"))
 import _tags_min as T  # noqa: E402
 from _tags_min import tp, fx, Mind, Checker, honest  # noqa: E402
+from _isolate import home_env  # noqa: E402
 from _carry import AGAIN, Project, asst, block, rem, said  # noqa: E402
 import lead_context as lc  # noqa: E402
 
@@ -227,6 +230,15 @@ try:
           k > 5 and same(kept[:k], lost[:k]) and copies(kept[-1]["messages"], "BEACON-A") == 1)
     off = on(new, "switched-off", H1, env={"FERRY_CARRY_INSTRUCTIONS": "0"})
     check("ferry.carry_instructions false: every body byte-identical to the old tree's, curated or not", same(off, lost))
+    prefs = root / "prefs"
+    prefs.mkdir()
+    says = []
+    for v in ({}, {"carry_instructions": True}, {"carry_instructions": False}):
+        (prefs / "preferences.json").write_text(json.dumps({"ferry": {"port": 5999, **v}}), encoding="utf-8")
+        r = subprocess.run([sys.executable, "-c", "import ferry_config as f; print(repr(f.resolve()['carry_instructions']))"],
+                           cwd=str(REPO / "hooks"), env={**os.environ, **home_env(prefs)}, capture_output=True, text=True)
+        says.append(r.stdout.strip())
+    check("...and preferences.json carries the switch: only an explicit false switches it off", says == ["''", "''", "'0'"], says)
     bare = [said(proj.env(), dict(DATE), words="no CLAUDE.md here")]
     x, y = on(old, "bare-old", bare), on(new, "bare-new", bare)
     nx = len({slugs(b["messages"]) for b in x if prefixed(b["messages"])})
@@ -301,7 +313,10 @@ try:
           and h["carry"]["paths"][0]["verified"] is False and "FORGEDTEXT" not in json.dumps(h), (h["alarm"], h["carry"]))
     hist += [asst(), user("on")]
     out = bodies(drive(m, hist, 14, tag="g"))
-    check("...it outlives good responses", alarm(m) == "carry", alarm(m))
+    c = subprocess.run([sys.executable, str(REPO / "tools" / "ferry-canary"), "--port", str(m.px.port), "--data", str(m.data)],
+                       capture_output=True, text=True, timeout=60)
+    check("...it outlives good responses; ferry-canary warns and exits 0 (its exit code drives restarts)",
+          alarm(m) == "carry" and c.returncode == 0 and "TAGS carry" in c.stdout + c.stderr, (alarm(m), c.returncode, c.stdout))
     inj = [w for w in out if forged not in w]
     check("...once evicted: the verified copy is still there, first, the forged one after it and marked",
           inj and all(copies(w, "BEACON-NEW") == 1 and copies(w, "FORGEDTEXT") == 1 and copies(w, lc.UNVERIFIED) == 1
