@@ -1779,6 +1779,8 @@ if (ferry_tags is not None and _ferry_curation and _tags_err is None
                                   # result has not landed
                                   curation_busy=lambda: store.any_unlanded(),
                                   prefix_text=_stored_prefix_text,
+                                  # a private pin's receipt names the provider it is sent to (host only)
+                                  upstream=urlparse(UPSTREAM_URL).hostname,
                                   scrub_prefixes=_scrub_private_prefixes,
                                   curation_in_flight=lambda: store.any_in_flight(),
                                   # private-recurate: the ids a promoted stored ack carries
