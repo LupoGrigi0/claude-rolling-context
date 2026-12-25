@@ -23,8 +23,8 @@ block: the last one is the prompt, whoever wrote it. The rest is a human's, a ho
 
 CHOICE (select), per path, among the copies that are not on the wire: the proven one of the highest
 rank. If the newest copy in the request is not proven or not that one, its text is not sent; and
-if what is sent is not the file either, one fixed line names the file (NOTICE). The choice is made
-once per curated prefix, so message 0 changes only when a curation does.
+if what is sent is not the file either, one fixed line names the file (NOTICE), but only a file that
+is proven to be one of the mind's own; any others are only counted (OTHERS). The choice is made once per curated prefix, so message 0 changes only when a curation does.
 """
 import hashlib
 import logging
@@ -47,6 +47,8 @@ INSTRUCTIONS = "Codebase and user instructions are shown below"
 OPENINGS = (INSTRUCTIONS, "Instruction files were re-read", "Auto-memory is shown below")
 
 NOTICE = "[Ferry: instructions from {} were in the turns left out here; that text is not carried. Read the file if you need it.]"
+OTHERS = ("[Ferry: instructions from {} other file(s) were in the turns left out here; they are not carried, because nothing "
+          "shows that Claude Code sent them. Ferry's /health lists them.]")
 MAX_NOTICES = 10
 _ABS = r"(?:/|[A-Za-z]:[\\/]|\\\\)"
 _CUT = re.compile(r"\n\n(?:This replaces any earlier copy of the file\.\n)?"
@@ -55,9 +57,10 @@ _CUT = re.compile(r"\n\n(?:This replaces any earlier copy of the file\.\n)?"
 _NAMES_A_FILE = re.compile(r"(?:^|\n)Contents of " + _ABS)
 
 # One file's part of one block: block["text"][start:end]. `sha` identifies that text. `rank`: of
-# two proven copies the current one has the higher (1, 2, ...); or one of these. `quiet`: no NOTICE:
-# the copy that is sent is the file, or there is no file (looked at only for a stale path).
-Section = namedtuple("Section", "index block path gone start end sha rank quiet", defaults=(False,))
+# two proven copies the current one has the higher (1, 2, ...); or one of these. `tell` (looked at only
+# for a stale path): "name" it in a NOTICE, "count" it among the OTHERS, or "": the copy that is sent
+# is the file, or there is no file.
+Section = namedtuple("Section", "index block path gone start end sha rank tell", defaults=("",))
 UNPROVEN, UNREAD = -1, -2                 # not Claude Code's as far as Ferry can tell; cannot tell yet
 
 _cuts = {}          # sha of a block's text -> its cuts. Offsets and paths only, no text.
@@ -75,8 +78,8 @@ def shown(path):
 
 
 def tellable(path):
-    """May this path stand in the NOTICE? The file exists, but its name may be somebody's sentence (a cloned repository has
-    any names it likes), and message 0 is read as instructions: no more than a few spaces, nothing unprintable."""
+    """May this path stand in the NOTICE? The file is the mind's own, but its name may still read like a sentence, and message 0
+    is read as instructions: no more than a few spaces, nothing unprintable."""
     return path.isprintable() and len(path) <= 160 and path.count(" ") <= 3
 
 
@@ -156,10 +159,12 @@ def stale(sections):
 
 
 def notices(sections, copies):
-    """The paths a new head names in a NOTICE: stale, one of the copies to choose from, and what is
-    sent is not the file."""
-    there, quiet = {s.path for s in copies}, {s.path for s in sections if s.quiet}
-    return [p for p in stale(sections) if p in there and p not in quiet and tellable(p)][-MAX_NOTICES:]
+    """-> (the paths a new head names in a NOTICE, how many others it counts): stale paths among the
+    copies to choose from."""
+    there, tell = {s.path for s in copies}, {s.path: s.tell for s in sections if s.tell}
+    told = [p for p in stale(sections) if p in there and p in tell]
+    named = [p for p in told if tell[p] == "name" and tellable(p)][-MAX_NOTICES:]
+    return named, len(told) - len(named)
 
 
 def build(sections, keep, end):
@@ -210,9 +215,10 @@ def place(wire, head, messages, end, sections, choices=None):
     if choices is not None and key in choices:
         keep, told = choices[key]
     else:
-        keep, told = select(copies), notices(sections, copies)
+        keep, (named, others) = select(copies), notices(sections, copies)
+        told = [NOTICE.format(p) for p in named] + ([OTHERS.format(others)] if others else [])
         if told:
-            log.warning(f"[CARRY] a line in place of the text: {', '.join(told)}")
+            log.warning(f"[CARRY] a line in place of the text: {', '.join([*named, *([f'{others} other(s)'] if others else [])])}")
         if choices is not None and all(s.rank != UNREAD for s in copies):
             while len(choices) >= 256:
                 choices.pop(next(iter(choices)), None)
@@ -226,7 +232,7 @@ def place(wire, head, messages, end, sections, choices=None):
         p = 0 if behind is None else next((p for p in range(behind + 1, len(wire)) if _plain_user(wire[p])), 0)
         added.setdefault(p, []).append(b)
     if told:
-        added.setdefault(0, []).append({"type": "text", "text": "\n".join(NOTICE.format(p) for p in told)})
+        added.setdefault(0, []).append({"type": "text", "text": "\n".join(told)})
     for p, blocks in added.items():
         c = wire[p].get("content")
         out[p] = dict(wire[p], content=[*blocks, *(c if isinstance(c, list) else [{"type": "text", "text": c}])])

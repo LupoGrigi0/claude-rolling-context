@@ -7,13 +7,18 @@ request makes a copy trusted. A copy is PROVEN only if
      (lead_records.py); or
   2. for sessions older than those records: its path is one that no message can add to, and the
      file on disk renders to it (renders). Exactly: <config dir>/CLAUDE.md, <config dir>/rules/*.md,
-     and MEMORY.md in the memory folder beside this session's transcript. Symlinks are resolved
-     first: one that leads elsewhere is not such a path. (path, sha) is kept in
+     $HOME/CLAUDE.md (of Ferry's own environment, not of any text; not if that is "/"), and MEMORY.md
+     in the memory folder beside this session's transcript. Symlinks are resolved first: one that
+     leads elsewhere is not such a path. The file belongs to the user Ferry runs as and not everyone
+     may write it (a group may: most minds' files are 0664). (path, sha) is kept in
      carry-verified.json, so that a later edit does not take away the copy a history holds.
-A removal: the record names it, or (2) and the path is absent.
+A removal: the record names it, or (2), the path is absent and the disk had proven a copy of it before
+(else the NAME of a file that never was could be a sentence).
 
-Any other copy is UNPROVEN: its text is not sent. A fixed line names the file if there is one
-(lead_context.NOTICE), /health "carry" lists it. No alarm, unless an older copy of the same file in
+Any other copy is UNPROVEN: its text is not sent. A fixed line names the file if there is one and
+its path is the mind's own: one of (2), or one this session's records know. "Read the file" about any
+other path would be a stranger's instruction in Ferry's voice, so those are only counted
+(lead_context.NOTICE, OTHERS); /health "carry" lists them. No alarm, unless an older copy of the same file in
 the same request IS proven: then somebody's text, or a changed client, stands in for the file.
 A record is written just after its request arrives, so a copy with no answer behind it, or a
 transcript not read to the end, is UNREAD: neither told nor settled, looked at again at the next
@@ -125,6 +130,9 @@ class Gate:
     def __init__(self, data_dir, config_dir):
         self.lock = threading.Lock()                   # the book and its file; never held over a disk check
         self.config_dir = os.path.realpath(os.path.expanduser(config_dir))
+        home = os.environ.get("USERPROFILE" if os.name == "nt" else "HOME") or ""
+        home = os.path.realpath(home) if os.path.isabs(home) else ""
+        self.home = home if os.path.dirname(home) != home else ""          # ("" and "/" are their own parent)
         self.transcripts = lead_records.Transcripts(data_dir, config_dir)
         self.path = os.path.join(data_dir, "carry-verified.json")
         self.verified = {}                             # path -> [sha], last confirmed last
@@ -157,9 +165,15 @@ class Gate:
         if os.path.normpath(path) != path or upstream_errors.on_disk(folder) != "dir":
             return False
         real = os.path.realpath(folder)
-        places = {(self.config_dir, "CLAUDE.md"), (os.path.join(self.config_dir, "rules"), name if name.endswith(".md") else ""),
+        places = {(self.config_dir, "CLAUDE.md"), (self.home or None, "CLAUDE.md"), (os.path.join(self.config_dir, "rules"), name if name.endswith(".md") else ""),
                   *((os.path.join(d, "memory"), "MEMORY.md") for d in session.folders())}
-        return (real, name) in places and os.path.realpath(path) == os.path.join(real, name)
+        if (real, name) not in places or os.path.realpath(path) != os.path.join(real, name):
+            return False
+        try:
+            st = os.stat(path)
+        except OSError:
+            return True                                  # no file: a removal, or the copy of one that is gone
+        return os.name == "nt" or st.st_uid == os.getuid() and not st.st_mode & stat.S_IWOTH
 
     def _matches(self, path, gone, text, sha):
         """-> (is this copy the file on disk now, could a longer cut be)."""
@@ -229,7 +243,7 @@ class Gate:
                         sha, longer = lead_context.sha(part), True
                         if sha in self.verified.get(path, ()):
                             rank, to = 1, j
-                        elif not known and (n, k) in may_read:
+                        elif not known and (n, k) in may_read and not (gone and path not in self.verified):
                             if reads <= 0:
                                 rank = UNREAD
                                 break
@@ -259,8 +273,11 @@ class Gate:
             mine = [k for k, s in enumerate(rows) if s.path == p]
             best = max(mine, key=lambda k: (rows[k].rank, k))
             proven = rows[best].rank > 0
-            rows[best] = rows[best]._replace(quiet=upstream_errors.on_disk(p) != "file" or _stat(p) is None
-                                             or proven and self._is_file(rows[best]))
+            if p not in index and p not in own:
+                own[p] = self._own(p, session)
+            tell = "count" if p not in index and not own[p] else "" if (
+                upstream_errors.on_disk(p) != "file" or _stat(p) is None or proven and self._is_file(rows[best])) else "name"
+            rows[best] = rows[best]._replace(tell=tell)
             if proven:
                 why.append(f"{upstream_errors.path_shown(p)}: its newest copy is not the one Claude Code recorded")
         if loose and ready and (changed := self.transcripts.changed(session)):

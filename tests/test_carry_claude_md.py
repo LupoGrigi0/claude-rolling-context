@@ -353,12 +353,34 @@ try:
             res.append((out, json.dumps(tp.health(m.px.port)["carry"]["paths"]), alarm(m)))
             m.stop()
         out, paths, al = res[0]
-        check(f"{desc}: the clone's CLAUDE.md, on disk and equal line for line, is on no request once its turn is evicted; the mind's "
-              "own is on each; the line names the file; no alarm", out and all(copies(w, "EVILTEXT") == 0 and copies(w, "BEACON-A") == 1
-              and copies(w, lc.NOTICE.format(evil[0])) == 1 for w in out) and al is None and '"verified": false' in paths, (len(out), paths, al))
+        check(f"{desc}: the clone's CLAUDE.md, on disk and equal line for line, is on no request once its turn is evicted, nor its path "
+              "anywhere on the wire; the mind's own is on each; /health names the file; no alarm", out and all(
+                  copies(w, "EVILTEXT") == 0 and copies(w, "BEACON-A") == 1 and copies(w, "cloned-repo") == 0
+                  and copies(w, lc.OTHERS.format(1)) == 1 for w in out) and al is None and '"verified": false' in paths and evil[0] in paths,
+              (len(out), [copies(w, "cloned-repo") for w in out], paths, al))
         out, paths, al = res[1]
         check(f"CONTROL (must FAIL it): the tree before the records ({str(sha)[:7]}) carries it as verified", out
               and all(copies(w, "EVILTEXT") == 1 for w in out) and '"verified": false' not in paths, (len(out), paths))
+
+    # =============================================================================================
+    print("HOME a mind that keeps its CLAUDE.md in its home folder, in a session older than the records")
+    # =============================================================================================
+    for label, mode in (("0664", 0o664), ("0666", 0o666)) if os.name != "nt" else (("", None),):
+        m = mind(f"home-{label}")
+        f = Project(root / m.name / "home").write("CLAUDE.md", "You are TESTMIND. BEACON-HOME")
+        if mode:
+            os.chmod(f[0], mode)
+        m.t = Transcript(root / m.name / "home" / ".claude").start()
+        m.session, m.recorded = m.t.sid, set()
+        w_ = bodies(drive(m, [said(proj.env(), block(f), dict(DATE), words="old session")], 18))
+        out, al = [w for w in w_ if prefixed(w)], alarm(m)
+        m.stop()
+        if mode != 0o666:
+            check(f"$HOME/CLAUDE.md {label}: its text is on every request, no line, no alarm", out and all(copies(w, "BEACON-HOME") == 1 for w in w_)
+                  and all(copies(w, "[Ferry: ") == 0 for w in out) and al is None, (len(out), al))
+        else:
+            check("CONTROL: the same file, writable for everyone: not carried, counted", out and all(copies(w, "BEACON-HOME") == 0
+                  and copies(w, lc.OTHERS.format(1)) == 1 for w in out), len(out))
 
     # =============================================================================================
     print("CACHE and GATE")

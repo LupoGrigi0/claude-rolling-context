@@ -211,13 +211,18 @@ wire only. `/health` `carry` lists them: path, size, hash, `verified`; never tex
 - **What passes.** Claude Code writes down, in the session's transcript
   (`<config dir>/projects/<folder>/<session id>.jsonl`), which instruction files it sent and with
   what text. Ferry carries a copy only if that record has the same path and text. Nothing a prompt or
-  a hook says can take its place. Without a record three kinds of file still pass, if the file on disk says
-  what the copy says: `<config dir>/CLAUDE.md`, `<config dir>/rules/*.md` and this session's
-  `memory/MEMORY.md`; not through a link that leads elsewhere, and not what they @import.
-- **A file without a record** is not an error and raises no alarm. Its text is not carried; one line
-  at the head names it if it exists: `[Ferry: instructions from <path> were in the turns left out here;
-  that text is not carried. Read the file if you need it.]`. The usual cause is a session begun before
-  Claude Code kept these records, with its CLAUDE.md in the project or home folder. **To give it one:
+  a hook says can take its place. Without a record four kinds of file still pass, if the file on disk says
+  what the copy says: `<config dir>/CLAUDE.md`, `<config dir>/rules/*.md`, `$HOME/CLAUDE.md` and this session's
+  `memory/MEMORY.md`; not through a link that leads elsewhere, not what they @import, and only a file that
+  belongs to the mind's user and that not everyone may write (0664 is fine, 0666 is not). Whoever can write
+  into `~/.claude` as this user can write a record too: this protects against text, not against the account.
+- **A file without a record** is not an error and raises no alarm. Its text is not carried. A line at
+  the head says so. It names the file only if it is one of the mind's own (the four kinds above, or a
+  path this session's records know): `[Ferry: instructions from <path> were in the turns left out here;
+  that text is not carried. Read the file if you need it.]`. All others are only counted, `[Ferry:
+  instructions from N other file(s) were in the turns left out here; ...]`: a path nobody has proven is a
+  stranger's, and Ferry does not tell a mind to read it. `/health` `carry` lists them. The usual cause is a session begun before
+  Claude Code kept these records, with its CLAUDE.md in the project folder. **To give it one:
   make a small real edit to that file (one more line), leave the session and resume it.** The resume sends the
   whole file again and records it (measured on 2.1.285 and 2.1.353). From the next curation on its text
   is carried and the line is gone.
@@ -234,7 +239,7 @@ wire only. `/health` `carry` lists them: path, size, hash, `verified`; never tex
   config dir than Ferry's, `--no-session-persistence`); `reading` (a big file, or a slow disk: the next request
   goes on; `read_to` of `bytes`); `no session id in the request` (another client).
 - **Alarm `carry-store` / `carry.store_lost`:** `carry-verified.json` in the data dir is damaged, or from
-  a newer Ferry (then it is left as it is). It holds which of the three kinds of file above were found
+  a newer Ferry (then it is left as it is). It holds which of the four kinds of file above were found
   equal to the disk; they are checked again, and one edited since gets the line instead of its text.
   `not written: ...`: the data dir cannot be written. Make it writable; the next turn writes the files and
   clears the alarm. `carry-transcripts.json` (how far each transcript was read, and hashes) can be deleted:
