@@ -1199,7 +1199,8 @@ class Tags:
         self._starve_detail = {}
         self._receipts_alarm_at = 0.0
         self._persist_alarm_at = 0.0
-        self._rec_sha = {}                                # archive pointer -> sha of what that line holds
+        self._rec_sha = {}                                # archive pointer -> sha of what that line holds ("": unreadable)
+        self._rec_seen, self._rec_said = {}, set()        # file -> (size, mtime) when last read; files complained about
         self._save_owed = False                           # a write of tags.json failed: owed at the next request
         self._untrusted_at = 0.0
         # Stage 3 (§6.1, §6.3, §6.5, §8).
@@ -2199,29 +2200,62 @@ class Tags:
 
     def _load_records(self, ptrs):
         """The sha of every archive line in `ptrs` not read yet (the archive is append-only: a line never
-        changes). One pass per file, only the named lines parsed. Never raises; unreadable: absent."""
+        changes). ONE PASS PER FILE, only the named lines parsed: give it every pointer a request needs at
+        once. A line that could not be read is "" and is not looked for again until its file's size or mtime
+        changes: a missing or torn file must not cost a full read on every request. Said once per file.
+        Never raises."""
         files = {}
         for p in ptrs:
             m = re.fullmatch(r"(archive_[0-9]{8}\.jsonl)#L([0-9]+)", str(p))
-            if m and p not in self._rec_sha:
+            if m and not self._rec_sha.get(p):
                 files.setdefault(m.group(1), {})[int(m.group(2))] = p
-        if len(self._rec_sha) > 20000:
-            self._rec_sha = {}
+        if len(self._rec_sha) > 20000:                    # what this request needs stays, the rest goes
+            self._rec_sha = {p: x for p, x in ((p, self._rec_sha.get(p)) for p in ptrs) if x is not None}
         for fname, want in files.items():
-            top = max(want)
+            path, why = os.path.join(self.archive_dir, fname), None
             try:
-                with open(os.path.join(self.archive_dir, fname), "rb") as f:
-                    for n, ln in enumerate(f, 1):
-                        if n in want:
-                            try:
-                                self._rec_sha[want[n]] = hashlib.sha256(utf8(self._canon(
-                                    json.loads(ln.decode("utf-8"))))).hexdigest()
-                            except (ValueError, AttributeError):
-                                pass
-                        if n >= top:
-                            break
+                st = os.stat(path)
+                sig = (st.st_size, st.st_mtime_ns)
             except OSError as e:
-                self._log("error", f"[TAGS] {fname} unreadable, its pages are not taken for archived: {e}")
+                sig, why = None, f"{type(e).__name__}: {e}"
+            if fname in self._rec_seen and self._rec_seen[fname] == sig and all(p in self._rec_sha for p in want.values()):
+                continue                                  # looked for before, and the file is still the same
+            got, top = {}, max(want)
+            try:
+                if why is None:
+                    with open(path, "rb") as f:
+                        for n, ln in enumerate(f, 1):
+                            if n in want:
+                                try:
+                                    got[want[n]] = hashlib.sha256(utf8(self._canon(
+                                        json.loads(ln.decode("utf-8"))))).hexdigest()
+                                except (ValueError, AttributeError):
+                                    pass
+                            if n >= top:
+                                break
+            except OSError as e:
+                why = f"{type(e).__name__}: {e}"
+            self._rec_seen[fname] = sig
+            self._rec_sha.update({p: got.get(p, "") for p in want.values()})
+            bad = len(want) - len(got)
+            if bad and fname not in self._rec_said:
+                self._rec_said.add(fname)
+                self._log("error", f"[TAGS] {fname}: {bad} of {len(want)} archived page(s) cannot be read back"
+                                   + (f" ({why})" if why else "") + ": those pages are not taken for archived")
+            elif not bad:
+                self._rec_said.discard(fname)
+
+    def _warm_records(self, d):
+        """The records this request's pages will be compared with, read BEFORE the consume step takes the
+        lock: a big archive's first read must not make every other request wait. Never raises."""
+        try:
+            with self.lock:
+                known = self._known_pointers()
+            if known:
+                self._load_records({known[k] for m, k in zip(d.messages or [], d.keys or [])
+                                    if k in known and volatile_page(m)})
+        except Exception as e:
+            self._log("error", f"[TAGS] archived records not read ahead: {type(e).__name__}: {e}")
 
     def _pointer_index(self, summary):
         """ONE index per prefix (review F3): the archive lines the prefix's slugs name,
@@ -2972,6 +3006,7 @@ class Tags:
         is not read (T30). Never raises; -> the number of ops decided, or None."""
         if d is None or not d.live or d.shape != "FULL" or d.agent:
             return None
+        self._warm_records(d)
         try:
             out = self._consume(d, payload)
         except Exception as e:
@@ -4840,7 +4875,7 @@ class Tags:
         segs = self._segs(d)
         closed = {s: e for (s, e) in segs}
         trailing = segs[-1][0] if segs else len(raw)
-        drop, est, left_pinned, missing, other, names = set(), 0, 0, 0, 0, set()
+        drop, est, left_pinned, missing, other, names, ready = set(), 0, 0, 0, 0, set(), []
         for (name, gid, g) in hid:
             loc = self._locate(pos, g.get("keys"))
             if loc is None:
@@ -4857,7 +4892,10 @@ class Tags:
             if len(ptrs) != len(g["keys"]) or not all(ptrs):
                 missing += 1                              # ARCHIVE-FIRST: no pointer, never hidden
                 continue
-            if not all(self._names_page(list(zip(raw[s:e], ptrs)))):
+            ready.append((name, g, s, e, ptrs))
+        same = iter(self._names_page([x for (_n, _g, s, e, ptrs) in ready for x in zip(raw[s:e], ptrs)]))   # one read
+        for (name, g, s, e, _p) in ready:
+            if not all([next(same) for _ in range(s, e)]):
                 other += 1                                # the same key, another text: this one is not archived
                 continue
             drop.update(id(raw[i]) for i in range(s, e))
@@ -5405,16 +5443,20 @@ class Tags:
         ov = self._overlay_of(d)
         known = self._known_pointers()
         todo, unplaced, again, reused = [], 0, 0, 0
-        was = {}
+        was, look = {}, []
         for gid, g in groups.items():
             loc = self._locate(pos, g.get("keys"))
             mine = g.get("pointers") or []
             whole = len(mine) == len(g["keys"]) and all(mine)
             have = mine if whole else [known.get(k) for k in g.get("keys") or []]
+            pairs = list(zip(d.messages[loc[0]:loc[1]], have)) if loc is not None and have and all(have) else []
+            look.append((gid, g, loc, whole, have, pairs))
+        same = iter(self._names_page([x for t in look for x in t[5]]))        # one read for the whole set
+        for (gid, g, loc, whole, have, pairs) in look:
+            agree = all([next(same) for _ in pairs])
             # Already archived, by this set or another (or a pin): and the SAME text, where this history has
             # the pages to compare (where it has not, they are compared before anything is withheld).
-            if have and all(have) and (loc is None or all(self._names_page(
-                    list(zip(d.messages[loc[0]:loc[1]], have))))):
+            if have and all(have) and agree:
                 if not whole:
                     g["pointers"] = have
                     reused += 1

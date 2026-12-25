@@ -36,6 +36,9 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
 
   L   a late `private` finds the archived line of its page although a reminder or the thinking came or went since.
 
+  R   comparing pages with their archived records reads each archive file once per request at most, and not again
+      while nothing changed: not for a set of many groups, not for a file that is missing or torn; said once.
+
 In process: the module's four hook calls in the handler's order, on a request parsed from JSON each time, with
 the files read back from disk. Private temp root. Hark, 2026-12-25.
 """
@@ -810,6 +813,83 @@ try:
     if old:
         o = l_run(old, *FORMS["the reminder block gone"])
         check("CONTROL (must FAIL L): before, the question's own line is not found and keeps its gist", o[1] == [True] and o[2] == 2, o)
+
+    # =====================================================================================
+    print("R the archived records are read once")
+    # =====================================================================================
+    class Log:
+        def __init__(self):
+            self.lines = []
+
+        def __getattr__(self, level):
+            return lambda msg, *_a, **_k: self.lines.append((level, str(msg)))
+
+    def r_run(mod, groups=30):
+        """`groups` hidden groups with a reminder. -> how often the archive is opened to read records, per request."""
+        d, opened = new_dir("records"), []
+
+        def counting(p, mode="r", *x, **k):
+            if mode == "rb" and str(p).endswith(".jsonl") and "archive_" in str(p):
+                opened.append(str(p))
+            return open(p, mode, *x, **k)
+        mod.open = counting
+
+        def pages():
+            out = []
+            for i in range(groups + 3):
+                g = grp(i, "RECSET" if i < groups else "")
+                g[0]["content"][0]["text"] += "<system-reminder>todo</system-reminder>"
+                out += g
+            return out
+        h, o = pages(), {}
+
+        def step(m, name, op=None):
+            nonlocal h
+            n = len(opened)
+            m.req(h + [u(f"go {name}")], op=op)
+            h = h + [u(f"go {name}"), a("k")]
+            o[name] = (len(opened) - n, not any("RECSET" in json.dumps(x) for x in m.wire))
+        try:
+            m = Mind(mod, d)
+            step(m, "first")
+            step(m, "add", {"op": "add", "tag": "rec", "selector": {"grep": "RECSET"}})
+            step(m, "thunk", {"op": "ka-thunk", "set": "rec"})
+            step(m, "next")
+            m = Mind(mod, d)
+            step(m, "restart")
+            step(m, "after")
+            f = next((d / "archive").glob("archive_*.jsonl"))
+            whole = f.read_bytes()
+            torn = b"\n".join(x[:40] if i == 0 else x for i, x in enumerate(whole.split(b"\n")))
+            f.write_bytes(torn)
+            log = Log()
+            m = Mind(mod, d, log=log)
+            step(m, "torn")
+            step(m, "torn again")
+            f.unlink()
+            log2 = Log()
+            m = Mind(mod, d, log=log2)
+            step(m, "gone")
+            step(m, "gone again")
+            f.write_bytes(whole)
+            step(m, "back")
+            o["said"] = [sum(level == "error" and "archive_" in x for level, x in g.lines) for g in (log, log2)]
+        finally:
+            del mod.open
+        return o
+    o = r_run(NOW)
+    check("R: 30 hidden groups with reminders: one read when they are first compared, one after a restart, none on the requests "
+          "between; the set stays off the wire", o["thunk"][0] <= 1 and o["next"][0] + o["thunk"][0] == 1
+          and o["restart"] == (1, True) and o["after"] == (0, True), o)
+    check("R: a torn line or a missing file: read once at most, not again; said once each; its pages are on the wire",
+          o["torn"] == (1, False) and o["torn again"] == (0, False) and o["gone"] == (0, False) and o["gone again"] == (0, False)
+          and o["said"] == [1, 1], o)
+    check("R: the file is back: read again, and the set leaves the wire again", o["back"] == (1, True), o)
+    old = before("def _warm_records(")
+    if old:
+        oc = r_run(old)
+        check("CONTROL (must FAIL R): before, one read per group, and a torn line is looked for on every request",
+              oc["restart"][0] == 30 and oc["torn again"][0] >= 1, oc)
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")

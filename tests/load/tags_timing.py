@@ -6,6 +6,10 @@ tree before the view file (from history), on the same histories. Not a suite: it
     python3 tests/load/tags_timing.py --pages 3700 -n 60    another size, more requests
     python3 tests/load/tags_timing.py --profile 3700        cProfile of this tree's stages at that size
     python3 tests/load/tags_timing.py --before DIR          another checkout as the "before" tree
+    python3 tests/load/tags_timing.py --records             the comparison of pages that carry a <system-reminder>
+                                                            with their archived records: 1,400 hidden groups behind
+                                                            60 MB of archive (--groups N --mb N), against the tree
+                                                            before they were read once per request
 
 In process, no proxy and no upstream: the module's four hook calls in the handler's order (classify, consume,
 resolve, mark_seen) on a request parsed afresh from JSON each time, as the handler does. The history grows by
@@ -137,6 +141,125 @@ def replay(mod, data, pages, n, chars=1200, on_request=None):
     return out
 
 
+class TimedLock:
+    """The layer's RLock, noting the longest time it was held (outermost entry to exit)."""
+
+    def __init__(self, lock):
+        self.lock, self.depth, self.t0, self.longest = lock, 0, 0.0, 0.0
+
+    def __enter__(self):
+        self.lock.acquire()
+        self.depth += 1
+        if self.depth == 1:
+            self.t0 = time.perf_counter()
+        return self
+
+    def __exit__(self, *_a):
+        self.depth -= 1
+        if self.depth == 0:
+            self.longest = max(self.longest, time.perf_counter() - self.t0)
+        self.lock.release()
+
+
+def records(mod, data, groups, mb):
+    """`groups` hidden groups, each with a reminder in its first page, archived behind `mb` MB of other
+    records. -> [(what, consume ms, resolve ms, longest lock hold ms, messages on the wire)]."""
+    arch = Path(data) / "archive"
+    arch.mkdir()
+    day = time.strftime("%Y%m%d", time.gmtime())
+    line = json.dumps({"role": "user", "content": "f" * 4000}) + "\n"
+    with open(arch / f"archive_{day}.jsonl", "w", encoding="utf-8") as f:
+        for _ in range(mb * (1 << 20) // len(line)):
+            f.write(line)
+
+    def pair(i):
+        r = "<system-reminder>todo</system-reminder>" if i < groups else ""
+        return [{"role": "user", "content": [{"type": "text", "text": f"turn {i} {'RECSET' if i < groups else ''} " + "x" * 2500 + r}]},
+                {"role": "assistant", "content": [{"type": "text", "text": f"reply {i}"}]}]
+    hist = [m for i in range(groups + 5) for m in pair(i)]
+    block = {"enabled": True, "kill_switch": str(Path(data) / "no-switch"), "set_op_max_per_window": 1000}
+    out, state = [], {}
+
+    def start():
+        state["t"] = mod.Tags(block, str(data), trigger=2000000, target=1500000)
+        state["t"].lock = TimedLock(state["t"].lock)
+
+    def req(what, op=None):
+        nonlocal hist
+        t = state["t"]
+        if op:
+            p = Path(data) / "tags.ops.jsonl"
+            p.write_text(json.dumps(dict(op, op_id=f"op-rec-{len(out)}", via="cli")) + "\n", encoding="utf-8")
+            os.chmod(p, 0o600)
+        pl = json.loads(json.dumps({"model": "claude-opus-5-5", "stream": True, "tools": TOOLS, "system": "sys",
+                                    "messages": hist + [{"role": "user", "content": f"go {len(out)}"}]}))
+        msgs = pl["messages"]
+        d = t.classify(msgs, mod.hash_messages(msgs), "/v1/messages", {"x-claude-code-session-id": "sess-rec"}, pl)
+        t.lock.longest = 0.0
+        t0 = time.perf_counter()
+        t.consume(d, pl)
+        t1 = time.perf_counter()
+        wire = t.resolve(d, msgs, validate)
+        t2 = time.perf_counter()
+        out.append((what, (t1 - t0) * 1000, (t2 - t1) * 1000, t.lock.longest * 1000, len(wire if wire is not None else msgs)))
+        t.mark_seen(d, 200)
+        hist = hist + msgs[-1:] + [{"role": "assistant", "content": "ok"}]
+    start()
+    req("a first request")
+    req("add the set", {"op": "add", "tag": "rec", "selector": {"grep": "RECSET"}})
+    req("ka-thunk it", {"op": "ka-thunk", "set": "rec"})
+    req("the next one")
+    start()
+    req("first after a restart")
+    req("the next one")
+    req("the next one")
+    path = next(arch.glob("archive_*.jsonl"))
+    size = path.stat().st_size >> 20
+    path.rename(path.with_suffix(".away"))
+    start()
+    req("archive file missing: first")
+    req("archive file missing: next")
+    return out, size
+
+
+def child_records(tree, groups, mb):
+    mod = load(tree)
+    with tempfile.TemporaryDirectory(prefix="ferry-tags-records-") as d:
+        rows, size = records(mod, d, groups, mb)
+        print(json.dumps({"rows": rows, "mb": size}))
+
+
+def main_records(a):
+    root = Path(tempfile.mkdtemp(prefix="ferry-tags-timing-trees-"))
+    try:
+        before = a.before
+        if before is None:
+            sys.path.insert(0, str(REPO / "tests"))
+            import _tags_proxy as tp
+            before, _sha, _i = tp.history_tree(root, "before", "_warm_records", "proxy/ferry_tags.py")
+            if before is None:
+                print("NO VERDICT: no before-tree from history")
+                return 3
+        for label, tree in (("before", before), ("after", REPO)):
+            try:
+                r = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--records-child", str(tree), "--groups",
+                                    str(a.groups), "--mb", str(a.mb)], capture_output=True, text=True, encoding="utf-8", timeout=900)
+            except subprocess.TimeoutExpired:
+                print(f"{label}: not done after 900 s")
+                continue
+            if r.returncode != 0:
+                print(f"NO VERDICT: the {label} run failed: {r.stderr[-1500:]}")
+                return 3
+            got = json.loads(r.stdout.splitlines()[-1])
+            print(f"{label}: {a.groups} groups with a reminder, archive {got['mb']} MB")
+            print(f"  {'request':<30} {'consume ms':>11} {'resolve ms':>11} {'longest lock ms':>16} {'on the wire':>12}")
+            for what, c, s, lk, n in got["rows"]:
+                print(f"  {what:<30} {c:>11.1f} {s:>11.1f} {lk:>16.1f} {n:>12}")
+        return 0
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def child(tree, pages, n, chars, profile):
     mod = load(tree)
     res = {}
@@ -164,7 +287,16 @@ def main():
     ap.add_argument("--before", default=None)
     ap.add_argument("--profile", type=int, default=None, metavar="PAGES")
     ap.add_argument("--child", default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--records", action="store_true", help="time the archived-record comparison instead")
+    ap.add_argument("--groups", type=int, default=1400)
+    ap.add_argument("--mb", type=int, default=60)
+    ap.add_argument("--records-child", default=None, help=argparse.SUPPRESS)
     a = ap.parse_args()
+    if a.records_child:
+        child_records(a.records_child, a.groups, a.mb)
+        return 0
+    if a.records:
+        return main_records(a)
     if a.child:
         child(a.child, a.pages, a.n, a.chars, False)
         return 0
