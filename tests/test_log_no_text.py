@@ -143,7 +143,7 @@ ZERO = [mn.u("page zero " + "lorem ipsum " * 25 + PAGE), mn.a("ok zero")]     # 
 
 def turns(name, tree=REPO, env=None):
     stub = Stub()
-    m = Mind(root, name, mn.block(root / "no-switch", rules=[mn.HB]), stub, PROCS, tree=tree, trigger=TRIG, target=TARG, env=env)
+    m = Mind(root, name, mn.block(root / "no-switch"), stub, PROCS, tree=tree, trigger=TRIG, target=TARG, env=env)
     o = {"codes": {}}
 
     def step(label, *plan, path="/v1/messages?beta=true&k=" + QUERY, hist=None):
