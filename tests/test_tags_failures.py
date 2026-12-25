@@ -12,6 +12,10 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
   S1  a write of tags.json that failed is owed: the very next request makes it, whichever kind it is, and does
       not wait out the 30 s (a discard's receipt and its example's pointer have no op left to replay them).
 
+  S2  an update from a proxy that kept the views in tags.json: they are in the view file BEFORE the write that
+      takes them out, whichever request writes first and wherever a kill lands. After a rollback and forward
+      again, the newer views (tags.json's) win over the stale file, in the proxy and in the CLI.
+
 In process: the module's four hook calls in the handler's order, on a request parsed from JSON each time, with
 the files read back from disk. Private temp root. Hark, 2026-12-25.
 """
@@ -164,6 +168,26 @@ class Mind:
         return [k for w, k in self.alarms if text in w]
 
 
+class Killed(BaseException):
+    """What a kill -9 is to the code it lands in: nothing below it runs, no `except Exception` sees it."""
+
+
+LORE = {"op": "add", "tag": "lore", "selector": {"grep": "SETX"}}
+
+
+def lore_mind(mod, d, k=10):
+    """A ka-thunked set (groups 2 to 5 of k) that a curation has put behind the prefix. -> (mind, history);
+    the prefix stands for the first 16 pages from here on."""
+    m, h = Mind(mod, d), hist(k, lambda i: "SETX" if 2 <= i < 6 else "")
+    m.req(h + [u("a")])
+    m.req(h + [u("a"), a("b"), u("c")], op=LORE)
+    h = h + [u("a"), a("b"), u("c"), a("d")]
+    m.req(h + [u("e")], op={"op": "ka-thunk", "set": "lore"})
+    h = h + [u("e"), a("f")] + [x for i in range(3) for x in (u(f"n{i}"), a(f"m{i}"))]
+    m.req(h + [u("z")], cut=16)
+    return m, h + [u("z"), a("zz")]
+
+
 def private_n(st):
     return sum(1 for b in (st.get("bindings") or {}).values() if b.get("private"))
 
@@ -298,6 +322,82 @@ try:
         oc = [s1_run(old, ag) for ag in (False, True)]
         check("CONTROL (must FAIL S1): before, it is still not there after the next request, of either kind",
               all(o["now"] == 0 for o in oc), oc)
+
+    # =====================================================================================
+    print("S2 the update from a proxy that kept the views in tags.json, a rollback, and forward again")
+    # =====================================================================================
+    PRE = before("VIEW_NAME")                             # the last tree whose tags.json holds the views
+
+    def s2_update(mod, how):
+        """An old proxy's data dir, this proxy's first request, and a kill during it. -> what is on disk."""
+        d = new_dir(f"s2-{how}")
+        _m, h = lore_mind(PRE, d)
+        n_old = _m.disk()["view"]["n"]
+        m = Mind(mod, d)
+        if how == "op":                                   # killed after the op is saved, before the view is noted
+            real = mod.Tags._note_view
+
+            def killed(self, _d):
+                raise Killed
+            mod.Tags._note_view = killed
+            try:
+                m.req(h + [u("up")], cut=16, op={"op": "add", "tag": "private", "selector": {"grep": "turn 7"}})
+            except Killed:
+                pass
+            mod.Tags._note_view = real
+        else:                                             # a subagent's request comes first; then the kill
+            m.req(hist(5, start=50) + [u("agent")], agent="ag")
+        views, st = tp.views_of(d), m.disk()
+        rc, out = m.cli("pin", "--last", "1")
+        back = Mind(mod, d)
+        ov = list(getattr(back.t, "_overlays", {}).values())
+        return {"n_old": n_old, "views": [v["n"] for v in views.values()], "in_store": "views" in st, "private": private_n(st),
+                "cli": rc, "overlay": [v.get("evicted") for v in ov], "out": out[:200]}
+    if PRE:
+        for how in ("op", "agent"):
+            o = s2_update(NOW, how)
+            check(f"S2: killed at the first request after the update ({'an op just saved' if how == 'op' else 'a subagent first'}): "
+                  "the views and the overlay are on disk (the CLI counts in them, the restart loads them)",
+                  o["views"] == [o["n_old"]] and o["cli"] == 0 and o["overlay"] == [16] and o["private"] == (2 if how == "op" else 0), o)
+        old = before("VIEWS FIRST: this write")
+        if old:
+            oc = [s2_update(old, how) for how in ("op", "agent")]
+            check("CONTROL (must FAIL S2): before, that kill leaves them in neither file", all(not o["views"] and not o["overlay"]
+                  and o["cli"] == 2 for o in oc), oc)
+
+        def s2_rollback(mod):
+            """This proxy, back to the old one for a while, and forward again. The view file is stale by then."""
+            d = new_dir("s2-rollback")
+            m = Mind(mod, d)
+            h = hist(6)
+            m.req(h + [u("go")])
+            stale = len(h) + 1
+            mo = Mind(PRE, d)
+            h = h + [u("go"), a("k")] + hist(3, start=20)
+            mo.req(h + [u("later")])
+            m2 = Mind(mod, d)
+            m2.d_file = m2.disk("tags.view.json")
+            rc, _out = m2.cli("add", "private", "--last", "1")
+            oid = _out.split()[1].rstrip(":") if rc == 0 else None
+            line = [json.loads(x) for x in (d / "tags.ops.jsonl").read_text(encoding="utf-8").splitlines()] if rc == 0 else [{}]
+            loaded = [v["n"] for v in m2.t._views.values()]
+            m2.req(h + [u("later"), a("k"), u("more")])
+            priv = [m2.dec.messages[i]["content"][0]["text"][:7] for i, k in enumerate(m2.dec.keys) if k in m2.t._private_keys()]
+            return {"stale": stale, "file": [v["n"] for v in m2.d_file["views"].values()], "newest": len(h) + 1, "loaded": loaded,
+                    "stamped": (line[0].get("expect") or {}).get("n"), "outcome": m2.outcome(oid), "private": priv,
+                    "moved": [v["n"] for v in m2.disk("tags.view.json")["views"].values()], "in_store": "views" in m2.disk()}
+        o = s2_rollback(NOW)
+        check("S2: after a rollback and forward again the stale view file loses: this proxy loads the newer views, the CLI "
+              "stamps from them, `--last 1` marks the last turn (22), and they move to the file",
+              o["file"] == [o["stale"]] and o["loaded"] == [o["newest"]] and o["stamped"] == o["newest"]
+              and o["outcome"] == "applied" and o["private"] == ["turn 22", "reply 2"] and o["moved"] == [o["newest"] + 2]
+              and not o["in_store"], o)
+        tree, prob = tp.plant_tree(root, "plant-prefers-file", {"proxy/ferry_tags.py": [(
+            '            if isinstance(old["views"], dict) or isinstance(old["view"], dict):\n',
+            '            if not os.path.exists(self.view_path):  # PLANTED: the file wins over tags.json\n')]})
+        oc = s2_rollback(load(tree))
+        check("CONTROL (must FAIL S2): a proxy that prefers the file loads the stale history",
+              not prob and oc["loaded"] == [oc["stale"]], (prob, oc))
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")

@@ -1389,6 +1389,11 @@ class Tags:
             return False
         if not force and self.flush_seconds and time.monotonic() - self._last_flush < self.flush_seconds:
             return False
+        if self._drop_views and not self._view_on_disk:
+            # VIEWS FIRST: this write is the one that takes an older proxy's `views` out of tags.json.
+            # A kill between it and the view file would leave them in neither, whichever request or
+            # thread got here first.
+            self._write_views()
         self.state["written"] = _now()
         tmp = f"{self.path}.tmp.{os.getpid()}"
         try:
@@ -1397,7 +1402,7 @@ class Tags:
             os.chmod(tmp, 0o600)
             os.replace(tmp, self.path)
             self._dirty = False
-            self._save_owed = False
+            self._save_owed = self._drop_views = False
             self._last_flush = time.monotonic()
             try:
                 self._sig = self._stat_sig()
@@ -2871,12 +2876,11 @@ class Tags:
                 if not same or quota != self._view_quota or not self._view_on_disk:
                     self._view_quota = quota
                     self._dirty = True
-                    ok = self._write_views()
+                    self._write_views()
                     # tags.json is written here only when there is none yet (a mind's first request)
-                    # or when it still carries the old keys, and those only once the file holds them.
-                    if self._sig is None or (self._drop_views and ok):
-                        if self.persist(force=True):
-                            self._drop_views = False
+                    # or when it still carries the old keys.
+                    if self._sig is None or self._drop_views:
+                        self.persist(force=True)
                 if self._save_owed:                       # an earlier write failed: this request saves it
                     self.persist(force=True)
         except Exception as e:
