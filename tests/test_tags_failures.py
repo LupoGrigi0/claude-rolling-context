@@ -42,6 +42,9 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
   S   a hidden group whose reminder Claude Code changed or dropped stays hidden: the new version is archived, the
       pointer moves, a receipt says so; a version seen before costs no write; five new versions at most.
 
+  H   that wait ends: after three holds the re-thunk is decided from the newest main record, says so, and what it
+      says came back is on the wire even when that record was of another history.
+
 In process: the module's four hook calls in the handler's order, on a request parsed from JSON each time, with
 the files read back from disk. Private temp root. Hark, 2026-12-25.
 """
@@ -984,6 +987,38 @@ try:
         oc = s_run(old)
         check("CONTROL (must FAIL S): before, dropping the reminder block, or changing it, brings the whole set back with no receipt",
               oc["None"] == oc["todo B"] == {"on": 20, "lines": 20, "said": []}, oc)
+
+    # =====================================================================================
+    print("H a re-thunk that never meets a record of its conversation is not held for ever")
+    # =====================================================================================
+    def h_run(mod, how, n=6):
+        """A re-thunk, then requests none of which leaves a record the next one can use."""
+        m, h = lore_mind(mod, new_dir(f"hold-{how[:3]}"))
+        oid, first, on = m.queue(RT), None, 0
+        for i in range(n):
+            if how == "sessions":
+                m.req(h + [u("z")], cut=16, sess=f"F{i}")
+            elif how == "page 1":
+                m.req([u(f"now {i}")] + h[1:] + [u("z")], cut=16)
+            elif i % 2 == 0:                              # another history under the same owner, no prefix, no set
+                m.req([u("other")] + hist(5, start=60) + [u("s")])
+                continue
+            else:
+                m.req(h + [u("z")], cut=16)
+            if first is None and str(m.outcome(oid)) == "applied":
+                first, on = i + 1, lore_on(m.wire)
+        r = (m.receipts(oid) or [{}])[-1]
+        return {"at": first, "on": on, "from": r.get("decided_from"), "holds": [x.get("holds") for x in m.receipts(oid)],
+                "outcome": m.outcome(oid), "held": len(m.t.state.get("held_ops") or [])}
+    for how in ("sessions", "page 1", "alternating"):
+        o = h_run(NOW, how)
+        check(f"H {how}: applied on the 4th request, the whole set on the wire, and the receipt says from which record",
+              o["at"] == 4 and o["on"] == 8 and "after 3 holds, from the newest main record" in str(o["from"]) and not o["held"], o)
+    old = before("HOLDS_MAX")
+    if old:
+        oc = [h_run(old, how) for how in ("sessions", "page 1", "alternating")]
+        check("CONTROL (must FAIL H): before, still held after six requests, in all three", all(o["at"] is None and o["held"] == 1
+              for o in oc), oc)
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")

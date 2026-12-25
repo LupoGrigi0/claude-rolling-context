@@ -150,6 +150,7 @@ DEFAULT_SET_OP_WINDOW = 600
 DEFAULT_OVERLAY_TOLERANCE = 20000
 HELD_OPS_MAX = 200
 VIEWS_MAX = 16                           # recorded views, one per owner (LRU; pin-rollout fix 1)
+HOLDS_MAX = 3                             # requests a re-thunk waits for a record of its conversation (_re_thunk)
 PENDING_SLUGS_MAX = 500
 PIN_CAP_FRACTION = 0.25                  # the pin cap defaults to 25% of trigger (Lupo c)
 DEFAULT_CAPACITY_MARGIN = 20000
@@ -3407,6 +3408,7 @@ class Tags:
             if not isinstance(op, dict) or not isinstance(op.get("op_id"), str):
                 rejected.append(ln)
                 continue
+            op.pop("holds", None)                         # ours to count (_re_thunk), never the spool's
             ops.append(op)
         # Lines that are not ops are MOVED to tags.ops.rejected (0600, verbatim), never
         # cut away with the spool (review S2): before any op is applied, so a failure
@@ -3532,7 +3534,7 @@ class Tags:
         for k in ("tag", "set", "target", "groups", "n", "tokens_est", "pinned_est", "pin_budget",
                   "restore_headroom_est", "would_not_fit", "pinned_left_resident", "skipped", "note",
                   "by", "agreed", "via", "why", "private_n", "unpinned", "prefix_changes", "gist_removed_at",
-                  "stamped_from"):
+                  "stamped_from", "decided_from"):
             v = r.get(k)
             if v is not None and v != []:
                 bits.append(f"{k}={v}")
@@ -5277,6 +5279,7 @@ class Tags:
                 elif r["outcome"] == "queued":
                     self.state["held_ops"].append(op)
             changed = changed or any(r["outcome"] != "queued" for r in results)
+            self._dirty = self._dirty or any(r.get("holds") for r in results)   # the count: saved with the ledger
         if not changed:                                   # an op still waiting is no change: no write for it
             return []
         self._quota()
@@ -5668,14 +5671,29 @@ class Tags:
         if asked is not None and want is None:
             r["outcome"] = f"failed:malformed-budget ({asked!r})"
             return r
-        ov = self._overlay_of(d)
-        if not ov or d.reset or d.rewrite:
+        ov, sure = self._overlay_of(d), True
+        if (not ov or d.reset or d.rewrite) and int(op.get("holds") or 0) < HOLDS_MAX:
             # What is behind the prefix is known from this owner's LAST request. A fork, a new session id,
             # an update, a history that was just /compacted: there is no such record, and "nothing is
             # behind" answered `in-place` for groups that then never came back. This request leaves the
             # record (_note_overlay); the next one decides.
-            r.update(outcome="queued", note="no request of this conversation recorded yet: decided at its next one")
+            op["holds"] = int(op.get("holds") or 0) + 1   # travels with the op (held_ops)
+            why = ("its first page is not the one of the last request" if ov
+                   else "no request of this session has left a record")
+            r.update(outcome="queued", holds=op["holds"],
+                     note=f"not known here what is behind this conversation's prefix ({why}): held, {op['holds']} of "
+                          f"{HOLDS_MAX}; then it is decided from the newest main record")
             return r
+        if not ov or d.reset or d.rewrite:
+            # NEVER FOR EVER (a new session id on every request, a first page that changes on every request,
+            # two histories taking turns under one owner): decided on the newest main record there is, and
+            # said so. It may be of another history, so a group it calls resident is mapped in as well, within
+            # the budget: mapped in is where it comes back if it is behind the prefix, and changes nothing if not.
+            sure = False
+            own, ov = next(((o, v) for o, v in reversed(self._overlays.items()) if v.get("main")), (None, ov or {}))
+            r["decided_from"] = (f"after {op['holds']} holds, from the newest main record: "
+                                 + (f"{own} at {ov.get('ts')}, {ov.get('evicted')} pages behind its prefix" if own
+                                    else "none, nothing taken as behind a prefix"))
         if self._thrash_refused(d, r):
             return r
         evicted = int(ov.get("evicted") or 0)
@@ -5694,7 +5712,7 @@ class Tags:
             budget = want
         pos = self._pos(d)
         in_place, behind, unplaced, unplaced_ptrs = 0, [], 0, []
-        in_place_est, pinned = 0, self._pinned_keys()
+        in_place_est, pinned, unsure = 0, self._pinned_keys(), []
         for gid, g in groups.items():
             loc = self._locate(pos, g.get("keys"))
             # Was it off the wire? (hidden, archived, not a pin's: _withhold's own conditions)
@@ -5705,8 +5723,12 @@ class Tags:
             if loc is None:
                 unplaced += 1                             # not in this history: its pointers, reported
                 unplaced_ptrs.extend(p for p in (g.get("pointers") or []) if p)
+                if not sure:
+                    unsure.append((-1, g))                # it may be the other history's turn
                 continue
             if loc[0] >= evicted:
+                if not sure:
+                    unsure.append((loc[0], g))
                 in_place += 1
                 in_place_est += int(g.get("chars") or 0) // 4 if held else 0
             else:
@@ -5725,6 +5747,12 @@ class Tags:
                 full = True                               # newest first UNTIL the budget is spent: one block
                 rest_est += est
                 rest.extend(p for p in (g.get("pointers") or []) if p)
+        room_left = budget - spent
+        for (_s, g) in sorted(unsure, key=lambda x: x[0], reverse=True):
+            room_left -= int(g.get("chars") or 0) // 4
+            if room_left < 0:
+                break
+            g["mapped_in"] = True
         st["state"] = "closed"
         st["last_re_thunk"] = d.ts
         st["budget"] = budget
