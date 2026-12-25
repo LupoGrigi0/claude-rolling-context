@@ -221,26 +221,24 @@ def counter_gaps(rows):
 
 
 def over_trigger_silent(rows, trigger, session):
-    """Main requests over the trigger that nothing answers for (ruler in thresholds.json)."""
-    silent, live = [], False
+    """Main requests over the trigger that nothing answers for (ruler in thresholds.json). -> (their row
+    counters, how many were over). A curation row names its starter by context_tokens; it is written by a
+    background thread, so it covers the requests from that starter to its prefix's landing."""
     idx = [i for i, r in enumerate(rows) if r["event"] == "request" and r["stream"] == "main" and r["session"] == session]
-    for k, i in enumerate(idx):
-        end = idx[k + 1] if k + 1 < len(idx) else len(rows)
-        if "injected" in tp.marks(rows[i]):
-            live = False
-        if int(rows[i]["context_tokens"] or 0) <= trigger:
-            continue
-        between = {r["event"] for r in rows[i + 1:end]}
-        # A curation started here writes its row when it finishes: before the next `injected` request.
-        for r in rows[i + 1:]:
-            if r["event"] == "request" and r["session"] == session and "injected" in tp.marks(r):
-                break
-            if r["event"] == "curation":
-                live = True
-                break
-        if not live and not between & {"gate", "tag", "curation"}:
+    over = [i for i in idx if int(rows[i]["context_tokens"] or 0) > trigger]
+    spans = []
+    for j, c in enumerate(rows):
+        if c["event"] == "curation":
+            start = next((i for i in reversed(idx) if i < j and rows[i]["context_tokens"] == c["context_tokens"]), None)
+            land = next((i for i in idx if i > j and "injected" in tp.marks(rows[i])), len(rows))
+            if start is not None:
+                spans.append((start, land))
+    silent = []
+    for i in over:
+        end = next((k for k in idx if k > i), len(rows))
+        if not any(a <= i <= b for a, b in spans) and not {r["event"] for r in rows[i + 1:end]} & {"gate", "tag"}:
             silent.append(int(rows[i]["seq"]))
-    return silent, sum(1 for i in idx if int(rows[i]["context_tokens"] or 0) > trigger)
+    return silent, len(over)
 
 
 def archive_growth(data):
