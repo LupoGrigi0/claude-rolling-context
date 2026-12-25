@@ -35,6 +35,7 @@ from urllib.parse import urlparse
 
 import endpoints
 import upstream_errors
+import tmpfiles
 import switch
 
 # TEST HOOK ONLY (Hark, 2026-12-20; the RSS-growth hunt): with BOTH FERRY_TEST_HOOKS=1 and
@@ -1237,6 +1238,7 @@ except Exception as _e:
     _stacks_file = None
     logging.getLogger(__name__).warning(f"[FERRY] stack-dump handler not installed: {_e!r}")
 
+tmpfiles.sweep(_ferry_data, log)          # before anything here writes: what a killed proxy left of a write
 store = CompressionStore(persist_path=_persist_path)
 
 # Ferry metrics: None in default mode, and every call site is guarded — the

@@ -12,7 +12,7 @@
          Control (planted): without the rule the subagent gets it.
   OPS    in process: rm private keeps the pin, unpin keeps the mark; a full budget refuses and drops nothing; an op
          held in tags.json holds no typed words; a private pinned kind page is never a `discard`; another
-         provider is said once; a start removes the temp files a killed proxy left; refusals and old receipts are printed without key or position; tags off, the mark
+         provider is said once; a start removes the temp files a killed proxy left (proxy/tmpfiles.py, all three stores); refusals and old receipts are printed without key or position; tags off, the mark
          still holds. Controls from history (the tree before) or planted.
 
 Synthetic text only. Private temp root. Hark, 2026-12-25.
@@ -457,34 +457,71 @@ try:
           and len(rr) == 1 and "two.example" in rr[0]["sent_to"]
           and page_keys(H)[N].split(".")[0] not in json.dumps([said, rr], default=str), (alarms.raised, rr))
 
-    def sweep(mod, name, store=True):
-        """Temp files of a dead process, of a live one and of our own pid, beside a store or not. -> what a start leaves."""
-        t, data, _r, _a = make(name, cls=mod.Tags)
-        do(t, data, H)
+    spec = importlib.util.spec_from_file_location("tmpfiles_t", str(REPO / "proxy" / "tmpfiles.py"))
+    tmpfiles = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tmpfiles)
+    FORMS = ("tags.json.tmp.{}", "tags.view.json.tmp.{}", "proxy-state.json.tmp.{}.140001")
+    OTHERS = ("tags.json.tmp.notes", "proxy-state.json.tmp", "tags.json.corrupt.20261225T000000Z", "metrics.csv.tmp.1")
+
+    def leave(data, tags="reads"):
+        """Temp files of a dead process, a live one and our own pid. -> (the two, what is left of each after `then`)."""
         dead = subprocess.Popen([sys.executable, "-c", ""])
         dead.wait()
-        live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
-        try:
-            who = {"dead": dead.pid, "live": live.pid, "own": os.getpid()}
-            for f in ("tags.json", "tags.view.json"):
-                for pid in who.values():
-                    (data / f"{f}.tmp.{pid}").write_text(BEACON, encoding="utf-8")
-            (data / "tags.json.tmp.notes").write_text("someone's", encoding="utf-8")
-            if not store:
-                (data / "tags.json").unlink()
-            make(name, cls=mod.Tags)
-            left = {w: sum((data / f"{f}.tmp.{pid}").exists() for f in ("tags.json", "tags.view.json")) for w, pid in who.items()}
-            return left, (data / "tags.json.tmp.notes").exists()
-        finally:
-            live.kill()
-            live.wait()
-    o = sweep(NOW, "ops-sweep")
-    check("a start removes the temp files of a dead process and of its own pid, for both files; a live process's, and a file that "
-          "names no pid, stay", o == ({"dead": 0, "live": 2, "own": 0}, True), o)
-    o = sweep(NOW, "ops-sweep-missing", store=False)
-    check("with tags.json gone they all stay: they are the evidence that a store existed", o[0] == {"dead": 2, "live": 2, "own": 2}, o)
-    oc = sweep(BEFORE, "ops-sweep-old")
-    check("CONTROL (must FAIL it): before, a dead proxy's copies of the store stayed for good", oc[0]["dead"] == 2, oc)
+        live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"])
+        PROCS.append(live)
+        data.mkdir(parents=True, exist_ok=True)
+        who = {"dead": dead.pid, "live": live.pid, "own": os.getpid()}
+        for f in FORMS:
+            for pid in who.values():
+                (data / f.format(pid)).write_text(BEACON, encoding="utf-8")
+        for f in OTHERS:
+            (data / f).write_text("someone's", encoding="utf-8")
+        if tags != "missing":
+            (data / "tags.json").write_text('{"schema": "ferry-tags/1", "ledger": {}}' if tags == "reads" else "{torn", encoding="utf-8")
+        return lambda: ({w: [(data / f.format(pid)).exists() for f in FORMS] for w, pid in who.items()},
+                        [f for f in OTHERS if not (data / f).exists()])
+    left = leave(root / "sweep-1")
+    n = tmpfiles.sweep(str(root / "sweep-1"))
+    check("one helper for the three stores: a dead process's temp files and those of our own pid go; a live process's, and files "
+          "that are none, stay", (n, left()) == (6, ({"dead": [False] * 3, "live": [True] * 3, "own": [False] * 3}, [])), (n, left()))
+    for tags in ("missing", "torn"):
+        left = leave(root / f"sweep-{tags}", tags)
+        tmpfiles.sweep(str(root / f"sweep-{tags}"))
+        check(f"with tags.json {tags} the tag store's stay (they are the evidence that it existed); proxy-state.json's go",
+              left()[0]["dead"] == [True, True, False], left())
+    check("no data dir: nothing happens", tmpfiles.sweep(str(root / "never")) == 0)
+
+    def started(name, tree):
+        """A real proxy on a data dir with leftovers: what a start leaves of the dead process's."""
+        left = leave(root / name / "ferry-data")
+        px = tp.start_proxy(root, name, BLOCK, rec.port, PROCS, tree=tree, trigger=TRIG, target=TARG)
+        px.stop()
+        return left()[0]
+    o = started("sweep-start", REPO)
+    check("a proxy's start does it", o["dead"] == [False] * 3 and o["live"] == [True] * 3, o)
+    oc = started("ctl-sweep-start", OLD)
+    check("CONTROL (must FAIL it): before, a dead proxy's copies of the stores stayed for good", oc["dead"] == [True] * 3, oc)
+    if os.name != "nt":
+        def tmp_mode(mod, name):
+            """The mode tags.json's temp file has while it is written, under umask 022."""
+            t, data, _r, _a = make(name, cls=mod.Tags)
+            do(t, data, H)
+            seen, real, mask = [], os.fsync, os.umask(0o022)
+
+            def fsync(fd):
+                seen.append(oct(os.fstat(fd).st_mode & 0o777))
+                return real(fd)
+            os.fsync = fsync
+            try:
+                with t.lock:
+                    t.persist(force=True)
+            finally:
+                os.fsync = real
+                os.umask(mask)
+            return seen
+        o, oc = tmp_mode(NOW, "ops-mode"), tmp_mode(BEFORE, "ops-mode-old")
+        check("tags.json's temp file is 0600 while it is written", o == ["0o600"], o)
+        check("CONTROL (must FAIL it): before, it was readable by others until the end", oc == ["0o644"], oc)
 
     def unrecorded(mod, name):
         """A private pin whose store names no provider (an upgrade), then two requests. -> the alarms about it."""
