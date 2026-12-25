@@ -394,6 +394,9 @@ def session_scan(root):
     results = json.loads(out.stdout.strip().splitlines()[-1])["cases"]
     for name, ok in results:
         print(("    PASS  " if ok else "    FAIL  ") + name)
+        # into the suite's own count too (Hark: '54 passed, 0 failed' printed
+        # over a failing case, caught only by the exit code)
+        _COUNT["passed" if ok else "failed"] += 1
     return sum(1 for _, ok in results if not ok)
 
 

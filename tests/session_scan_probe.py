@@ -61,10 +61,16 @@ CASES = [
     ("found inside list-shaped content blocks",
      [blocks("chatter", stdout_block(OFF))], True),
 
-    ("found inside a nested tool_result content list",
+    # INVERTED 2026-12-25 (Hark): a marker inside a tool_result is something a
+    # tool PRINTED (a subagent reading Ferry's own tests), not a slash command.
+    # Counting it switched a whole session off for 9 hours.
+    ("IGNORED inside a nested tool_result content list",
      [{"role": "user", "content": [
          {"type": "tool_result", "content": [
-             {"type": "text", "text": stdout_block(OFF)}]}]}], True),
+             {"type": "text", "text": stdout_block(OFF)}]}]}], None),
+    ("IGNORED inside a tool_result with string content",
+     [{"role": "user", "content": [
+         {"type": "tool_result", "content": stdout_block(OFF)}]}], None),
 
     # The false-positive guard. Reading or grepping the plugin's own source in
     # a conversation puts the literal marker in a tool result, which is a

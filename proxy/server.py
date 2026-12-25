@@ -686,7 +686,18 @@ def _session_disabled(messages: list):
     setting). Scans newest-first so the last toggle wins.
     """
     for msg in reversed(messages):
-        for text in _iter_text(msg.get("content", "")):
+        # ONLY text Claude Code writes for a slash command: a USER message's own
+        # text (a str, or its top-level text blocks). Never tool_result content or
+        # assistant text: a subagent that read Ferry's toggle tests carried the off
+        # marker inside a tool result and switched its whole session off for 9 h
+        # (Hark, 2026-12-25).
+        if msg.get("role") != "user":
+            continue
+        c = msg.get("content", "")
+        texts = [c] if isinstance(c, str) else [
+            b.get("text", "") for b in (c if isinstance(c, list) else [])
+            if isinstance(b, dict) and b.get("type") == "text"]
+        for text in texts:
             # Cheap reject first: the vast majority of messages never match.
             if "rolling-context:session-" not in text:
                 continue
@@ -1269,6 +1280,7 @@ DEBUG_ENDPOINTS = os.environ.get("FERRY_DEBUG_ENDPOINTS") == "1"
 # The alarm needs nothing but this mind's disk: ~/ferry-data/status.json,
 # /health "alarm", and an "alarm" metrics row -- not HACS, which may be dead.
 _alarm = None
+_off_over_trigger = 0   # consecutive over-trigger requests while Ferry is off
 _curation_failures = 0   # consecutive failed curations (an alarm at 2)
 # Alarm kinds a 200 turn does NOT clear: their cause outlives one good response
 # and each has its own clearing rule (thrash: the lockout ends, _thrash_maybe_clear;
@@ -1281,7 +1293,7 @@ _curation_failures = 0   # consecutive failed curations (an alarm at 2)
 # by the promotion gate; a 200 is no evidence curation works again, a promotion clears it.
 # "private-recurate-impossible" (private-recurate): no legal cut of the raw history carries no
 # private tool_use; a 200 changes nothing, a clean curation landing clears it.
-_PERSISTENT_ALARMS = ("curation-failing", "thrash", "raw-size", "pin-starvation", "pin-starvation-suspended",
+_PERSISTENT_ALARMS = ("off-over-trigger", "curation-failing", "thrash", "raw-size", "pin-starvation", "pin-starvation-suspended",
                       "private-discard-starvation", "private-recurate-impossible",
                       "model-leak")
 _last_session = None   # the main session last seen (not subagents)
@@ -2702,7 +2714,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # without one (later turns, and the subagents this session spawns) read
         # it back.
         marker_state = _session_disabled(messages)
-        if marker_state is not None:
+        # A subagent's request never sets its PARENT's latch (subagents share the
+        # session id): its marker applies to that request only (Hark, 2026-12-25).
+        _is_agent_req = bool(self.headers.get("x-claude-code-agent-id"))
+        if marker_state is not None and not _is_agent_req:
             if session_toggles.set(session_id, marker_state):
                 log.info(
                     f"[MSG] Session {session_id[:8] or '(none)'} toggled "
@@ -3339,6 +3354,21 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         f"[MSG] {total_input:,} tokens is over trigger, but "
                         f"rolling-context is OFF — not compressing"
                     )
+                    # Off and growing past the trigger must be SEEN (Hark, 2026-12-25:
+                    # off by a stray marker, 9 h to the wall, nothing told anyone).
+                    global _off_over_trigger
+                    _off_over_trigger += 1
+                    if _off_over_trigger == 3:
+                        _raise_alarm(f"rolling-context is OFF ({scope}) while the context is "
+                                     f"over trigger ({total_input:,} > {TRIGGER_TOKENS:,}): "
+                                     f"nothing is curating", kind="off-over-trigger",
+                                     scope=scope, tokens=total_input)
+            elif _off_over_trigger:
+                _off_over_trigger = 0
+                if (_alarm or {}).get("kind") == "off-over-trigger":
+                    _clear_alarm()
+            if disabled:
+                pass
             elif _is_min:
                 # H7 (ferry-tags §4): a minimal request never triggers, gates or plans a curation:
                 # its token count is the minimal body's, not the conversation's.
