@@ -34,6 +34,8 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
       (page 1 rebuilt, thinking stripped). Curation, the archive flags and the end of a running curation agree;
       nothing past that group becomes private.
 
+  L   a late `private` finds the archived line of its page although a reminder or the thinking came or went since.
+
 In process: the module's four hook calls in the handler's order, on a request parsed from JSON each time, with
 the files read back from disk. Private temp root. Hark, 2026-12-25.
 """
@@ -773,6 +775,41 @@ try:
         _m, _f, idx, out, flags = g_run(old)
         check("CONTROL (must FAIL G): before, the rebuilt page 1 is not private: its gist would be written, its record unflagged",
               idx == [1] and flags == [None, True], (idx, out, flags))
+
+    # =====================================================================================
+    print("L a late private mark on a page whose reminders changed since it was archived")
+    # =====================================================================================
+    TODO = {"type": "text", "text": "<system-reminder>todo list</system-reminder>"}
+
+    def said(*blocks):
+        return {"role": "user", "content": list(blocks)}
+    WORDS = {"type": "text", "text": "PRIVBEACON my question"}
+    FORMS = {"unchanged": (said(WORDS, TODO), said(WORDS, TODO)),
+             "the reminder block gone": (said(WORDS, TODO), said(WORDS)),
+             "a reminder block added in front": (said(WORDS), said(TODO, WORDS)),
+             "the reminder inside the text changed": (said({"type": "text", "text": WORDS["text"] + "\n<system-reminder>A</system-reminder>"}),
+                                                      said({"type": "text", "text": WORDS["text"] + "<system-reminder>B</system-reminder>"})),
+             "a list of one text now a string": (said(WORDS), {"role": "user", "content": WORDS["text"]})}
+
+    def l_run(mod, was, now_):
+        """[was, a reply with thinking] archived by a real curation; later the page is `now_`, the thinking gone, and marked."""
+        d = new_dir("late")
+        h = hist(3) + [was, think("PRIVBEACON answer")] + hist(3, start=10)
+        prefix = cur.FerryCurationProducer(data_dir=str(d)).produce(h, 0, 10, "")
+        m = Mind(mod, d, prefix_text=lambda: prefix)
+        h = hist(3) + [now_, think("PRIVBEACON answer", False)] + hist(3, start=10)
+        m.req(h + [u("go")])
+        oid = m.req(h + [u("go"), a("k"), u("n1")], op={"op": "add", "tag": "private", "selector": {"grep": "PRIVBEACON"}})
+        got = m.t.private_pointers()
+        lines = [ln for ln in prefix.splitlines() if any(ln.endswith(p) for p in got)]
+        return m.outcome(oid), [("PRIVBEACON" in ln) for ln in lines], sum("PRIVBEACON" in ln for ln in prefix.splitlines())
+    for what, (was, now_) in FORMS.items():
+        o = l_run(NOW, was, now_)
+        check(f"L {what}: both index lines of the group are found, and no other", o == ("applied", [True, True], 2), o)
+    old = before("def said_key(")
+    if old:
+        o = l_run(old, *FORMS["the reminder block gone"])
+        check("CONTROL (must FAIL L): before, the question's own line is not found and keeps its gist", o[1] == [True] and o[2] == 2, o)
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")

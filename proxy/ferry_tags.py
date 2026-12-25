@@ -86,12 +86,12 @@ from collections import OrderedDict
 
 try:
     from pagekey import (PAGE_KEY_VERSION, THINKING_TYPES, has_thinking, hash_messages, legacy_hashes,
-                         strip_volatile_tags)
+                         normalize_content, strip_volatile_tags)
 except ImportError:                                   # imported from outside proxy/
     import sys
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from pagekey import (PAGE_KEY_VERSION, THINKING_TYPES, has_thinking, hash_messages, legacy_hashes,
-                         strip_volatile_tags)
+                         normalize_content, strip_volatile_tags)
 
 SCHEMA = "ferry-tags/1"
 SHORT_FLOOR = 6                      # len(messages) < 6 is SHORT: deltas live here (§3.2)
@@ -387,6 +387,25 @@ def json_text(obj, separators=(",", ":"), **kw):
 def utf8(text):
     """The bytes to HASH a text by: UTF-8, a lone surrogate encoded instead of raising."""
     return text.encode("utf-8", "surrogatepass")
+
+
+def said_key(role, content):
+    """What a page SAYS, for a late `private` (_archive_matches): match_key without what Claude Code adds and
+    takes away around the words (reminders and the other volatile blocks, whole blocks of them included;
+    thinking is out of match_key already), a string and a one-text list alike, outer blanks aside. LOOSE
+    on purpose: two pages it calls equal may differ in a reminder, and then both lose their gist."""
+    c = normalize_content(archived_content(content))
+    out = []
+    for b in [{"type": "text", "text": c}] if isinstance(c, str) else c if isinstance(c, list) else [c]:
+        if isinstance(b, dict) and b.get("type") == "text":
+            t = str(b.get("text") or "").strip()
+            if t:
+                out.append(t)
+        elif isinstance(b, dict) and isinstance(b.get("content"), (str, list)):
+            out.append({**b, "content": said_key("", b["content"])})
+        else:
+            out.append(b)
+    return json.dumps([role, out], sort_keys=True, ensure_ascii=False)
 
 
 def _archive_lock():
@@ -3956,26 +3975,28 @@ class Tags:
         return out
 
     def _archive_matches(self, cands, page, cache):
-        """-> every 'archive_X.jsonl#Ln' among `cands` whose record {role, content} equals
-        `page`, both sides normalised as archived (inline media, cache_control: review F5).
-        Read-only over the archive."""
-        want = match_key(page.get("role"), page.get("content"))
+        """-> every 'archive_X.jsonl#Ln' among `cands` whose record says what `page` says (said_key): a
+        reminder that came or went since the page was archived must not leave its gist in a stored prefix
+        (review M1). Matching too much is the safe side here: a gist less. Read-only over the archive."""
+        want = said_key(page.get("role"), page.get("content"))
         out = []
         for (fname, n) in cands:
-            if fname not in cache:
-                try:
-                    with open(os.path.join(self.archive_dir, fname), encoding="utf-8") as f:
-                        cache[fname] = f.read().split("\n")  # never splitlines(): U+2028 (F6)
-                except OSError:
-                    cache[fname] = []
-            lines = cache[fname]
-            if not 1 <= n <= len(lines):
-                continue
-            try:
-                rec = json.loads(lines[n - 1])
-            except ValueError:
-                continue
-            if match_key(rec.get("role"), rec.get("content")) == want:
+            if (fname, n) not in cache:                   # each line parsed once per op, not once per page
+                if fname not in cache:
+                    try:
+                        with open(os.path.join(self.archive_dir, fname), encoding="utf-8") as f:
+                            cache[fname] = f.read().split("\n")  # never splitlines(): U+2028 (F6)
+                    except OSError:
+                        cache[fname] = []
+                lines, said = cache[fname], None
+                if 1 <= n <= len(lines):
+                    try:
+                        rec = json.loads(lines[n - 1])
+                        said = said_key(rec.get("role"), rec.get("content"))
+                    except (ValueError, AttributeError):
+                        pass
+                cache[(fname, n)] = said
+            if cache[(fname, n)] == want:
                 out.append(f"{fname}#L{n}")
         return out
 
