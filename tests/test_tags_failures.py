@@ -1310,6 +1310,66 @@ try:
     oc = z_two(load(tree))
     check("CONTROL (must FAIL it): the second set not told: the common groups are archived twice", not prob
           and [n for _on, n, _p in oc[:2]] == [24, 48] and oc[0][2] == [False] * 2, (prob, oc))
+
+    # =====================================================================================
+    print("W2 two processes: a change to a record both know")
+    # =====================================================================================
+    def w2_two(mod, setup):
+        """A applied `setup`; B has read the store as it is then. -> (A, B, the history so far)."""
+        A = Mind(mod, new_dir("two-chg"))
+        h = hist(10, lambda i: "WSET" if 2 <= i < 5 else "")
+        A.req(h + [u("s0")])
+        h = h + [u("s0"), a("k")]
+        for i, op in enumerate(setup):
+            A.req(h + [u(f"s{i + 1}")], op=op)
+            h = h + [u(f"s{i + 1}"), a("k")]
+        return A, Mind(mod, A.d), h
+
+    def w2_thunk(mod):
+        """A ka-thunks a set both know; B, meanwhile, changed the same set elsewhere (a note on it), then writes."""
+        A, B, h = w2_two(mod, [{"op": "add", "tag": "ws", "selector": {"grep": "WSET"}}])
+        oid = A.req(h + [u("t")], op={"op": "ka-thunk", "set": "ws"})
+        B.t.state["sets"]["ws"]["note"] = "B's"
+        B.t.flush()
+        st = A.disk()["sets"]["ws"]
+        A.req(h + [u("t"), a("k"), u("t2")])
+        return {"receipt": A.outcome(oid), "state": st["state"], "hidden": [bool(g.get("hidden")) for g in st["groups"].values()],
+                "B's": st.get("note"), "on_wire": sum("WSET" in json.dumps(x) for x in A.wire)}
+    o = w2_thunk(NOW)
+    check("W2: A ka-thunked an existing set, B then wrote: the set is still thunked and off the wire, as the receipt says, and B's "
+          "own change to it is there too", o == {"receipt": "applied", "state": "thunked", "hidden": [True] * 3, "B's": "B's",
+                                                 "on_wire": 0}, o)
+    A, B, h = w2_two(NOW, [{"op": "pin", "selector": {"grep": "turn 7"}}, {"op": "add", "tag": "private", "selector": {"grep": "turn 8"}}])
+    A.req(h + [u("t")], op={"op": "unpin", "selector": {"grep": "turn 7"}})
+    A.req(h + [u("t"), a("k"), u("t2")], op={"op": "rm", "tag": "private", "selector": {"grep": "turn 8"}})
+    B.t.flush()
+    st = B.disk()
+    check("W2: what A removed is removed for B too (the pin), except a private mark: that one stays",
+          not st["pins"] and private_n(st) == 2 and private_n(B.t.state) == 2, (list(st["pins"]), private_n(st)))
+    A, B, h = w2_two(NOW, [{"op": "add", "tag": "ws", "selector": {"grep": "WSET"}}])
+    stale = json.loads(json.dumps(A.disk()))
+    A.req(h + [u("t")], op={"op": "ka-thunk", "set": "ws"})
+    A.req(h + [u("t"), a("k"), u("t2")], op={"op": "add", "tag": "private", "selector": {"grep": "turn 8"}})
+    stale["pins"] = {"efefefefefefefef.1": {"keys": ["efefefefefefefef.1"], "tokens_est": 1}}
+    (A.d / "tags.json").write_text(json.dumps(stale), encoding="utf-8")      # an older Ferry: its memory over whatever is there
+    A.t.flush()
+    st = A.disk()
+    check("W2: a writer that never saw A's last op cannot undo it: the set stays thunked, the mark stays; the pin it added is kept",
+          st["sets"]["ws"]["state"] == "thunked" and private_n(st) == 2 and list(st["pins"]) == ["efefefefefefefef.1"],
+          (st["sets"]["ws"]["state"], private_n(st), list(st["pins"])))
+    M3 = [  # base, mine, theirs, merged
+        ({"a": 1}, {"a": 1}, {"a": 2}, {"a": 2}), ({"a": 1}, {"a": 2}, {"a": 1}, {"a": 2}), ({"a": 1}, {"a": 2}, {"a": 3}, {"a": 2}),
+        ({"a": 1, "b": 1}, {"a": 2, "b": 1}, {"a": 1, "b": 2}, {"a": 2, "b": 2}), ({"a": 1, "b": 1}, {"a": 1, "b": 2}, {"b": 1}, {"b": 2}),
+        ({"a": 1}, {}, {"a": 1, "c": 3}, {"c": 3}), ({"a": [1]}, {"a": [1, 2]}, {"a": [1, 3]}, {"a": [1, 2]}),
+        (NOW.ABSENT, {"a": 1}, {"b": 2}, {"a": 1, "b": 2}), ({"a": 1}, {"a": 1}, NOW.ABSENT, NOW.ABSENT),
+        ({"a": 1}, NOW.ABSENT, {"a": 1}, NOW.ABSENT), ({"a": 1}, {"a": 2}, NOW.ABSENT, {"a": 2})]
+    wrong = [(b, mi, t, NOW.merge3(b, mi, t)) for b, mi, t, want in M3 if NOW.merge3(b, mi, t) != want]
+    check(f"W2: merge3, {len(M3)} cases: one side's change is taken, both change different fields: both, the same one: ours", not wrong, wrong)
+    old = before("def merge3(")
+    if old:
+        oc = w2_thunk(old)
+        check("CONTROL (must FAIL W2): before, the receipt says applied and B's write has undone it: the set is on the wire",
+              oc["receipt"] == "applied" and oc["state"] != "thunked" and oc["on_wire"] == 6, oc)
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")

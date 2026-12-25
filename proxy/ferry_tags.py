@@ -409,6 +409,28 @@ def said_key(role, content):
     return json.dumps([role, out], sort_keys=True, ensure_ascii=False)
 
 
+ABSENT = object()                        # merge3: there is no such record
+
+
+def _same(x, y):
+    return x is y or (x is not ABSENT and y is not ABSENT and json.dumps(x, sort_keys=True) == json.dumps(y, sort_keys=True))
+
+
+def merge3(base, mine, theirs):
+    """Two versions of one JSON value that began as `base`: whoever changed it wins; objects field by field; both
+    changed the same thing: mine. ABSENT for a value that is not there, on either side of the call."""
+    if _same(mine, base):
+        return theirs
+    if _same(theirs, base) or _same(theirs, mine) or not (isinstance(mine, dict) and isinstance(theirs, dict)):
+        return mine
+    base, out = base if isinstance(base, dict) else {}, {}
+    for k in dict.fromkeys([*mine, *theirs]):
+        v = merge3(base.get(k, ABSENT), mine.get(k, ABSENT), theirs.get(k, ABSENT))
+        if v is not ABSENT:
+            out[k] = v
+    return out
+
+
 def _archive_lock():
     """curation.ARCHIVE_LOCK (one lock over every archive writer, §3.9), or None."""
     try:
@@ -1256,8 +1278,8 @@ class Tags:
         self.store_bad = None                             # None | ("unreadable"|"missing", reason)
         self._sig = None                                  # stat signature of the tags.json we hold
         self._store_alarm_at = 0.0
+        self._synced = None                               # tags.json's text when we last read or wrote it
         self.state = self._load()
-        self._synced = self._sync_keys(self.state)        # what tags.json held when we last read or wrote it
         self._load_views()
 
     @property
@@ -1336,10 +1358,11 @@ class Tags:
             return self.fresh_state(self.config_hash)
         try:
             with open(self.path, encoding="utf-8") as f:
-                st = json.load(f)
+                text = f.read()
+            st = json.loads(text)
             self._check_schema(st)
             st["config_hash"] = self.config_hash
-            self._sig = self._stat_sig()
+            self._sig, self._synced = self._stat_sig(), text
             return st
         except Exception as e:
             aside = f"{self.path}.corrupt.{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
@@ -1404,7 +1427,8 @@ class Tags:
             return None
         with open(self.path, encoding="utf-8") as f:      # PermissionError / ValueError -> caller
             try:
-                st = json.load(f)
+                text = f.read()
+                st = json.loads(text)
             except ValueError as e:
                 return ("unreadable", f"not JSON: {e}")
         try:
@@ -1419,7 +1443,7 @@ class Tags:
         self._view_on_disk = self._view_disowned = False
         self.state = st                                   # restored by an operator: authoritative
         self._sig = sig
-        self._synced = self._sync_keys(st)
+        self._synced = text
         self._terminal = None
         return None
 
@@ -1459,7 +1483,8 @@ class Tags:
             self._merge_other_writer()                    # raises: refused, the file stays as it is
             self.state["written"] = _now()
             with open(tmp, "w", encoding="utf-8") as f:
-                f.write(json_text(self.state))            # one string, one write: json.dump() is the slow path
+                text = json_text(self.state)
+                f.write(text)                             # one string, one write: json.dump() is the slow path
                 if force:                                 # a decision: its bytes on the disk before its name is
                     f.flush()                             # (a power cut after the rename left an empty tags.json)
                     os.fsync(f.fileno())
@@ -1472,7 +1497,7 @@ class Tags:
                 self._sig = self._stat_sig()
             except OSError:
                 self._sig = None
-            self._synced = self._sync_keys(self.state)
+            self._synced = text
             return True
         except Exception as e:                            # ANY failure: False and an alarm, never an escape
             self._not_written("tags.json", e)
@@ -1485,23 +1510,21 @@ class Tags:
                 pass
             return False
 
-    @staticmethod
-    def _sync_keys(st):
-        """What tags.json held when this process last read or wrote it: the names only, per kind of record.
-        The base of _merge_other_writer: with it "added by the other" and "removed by us" differ."""
-        out = {k: set(st.get(k) or {}) for k in ("pins", "sets", "priority")}
-        out["private"] = {k for k, b in (st.get("bindings") or {}).items() if b.get("private")}
-        out["ops"] = {str(x) for x in st.get("applied_ops") or []} | {str(h.get("op_id")) for h in st.get("held_ops") or []}
-        return out
-
     def _merge_other_writer(self):
         """ONE WRITER is the rule, and a restart breaks it: the old proxy finishes its last request while the new
         one already decides ops. If tags.json is not the file this process last read or wrote, writing
-        over it would undo what the other one decided, a private mark included. So its additions since then
-        are taken in first: every private mark (pointers, tool ids and all), its decided and held ops, its
-        pins, sets and priority groups. What we removed stays removed; where both changed one record, private
-        if either says so, else ours. Said in an alarm. A file that cannot be read is never written over:
-        this raises and the write is refused. Caller holds the lock."""
+        over it would undo what the other one decided, a private mark included. So the two are merged on what
+        both started from (`_synced`, the text we last read or wrote), record by record and field by field
+        (merge3): where ours is unchanged since then, theirs is taken, a removal too; where both changed one
+        thing, ours stays. Pins, sets, priority groups, kinds, bindings; decided and held ops and
+        waiting index lines are added. PRIVATE IS NEVER TAKEN AWAY: a mark either side holds stays, unless
+        this process itself removed it.
+
+        A writer that never saw our last decided op (an older Ferry, which writes its memory over whatever is
+        there) did not change what it lacks, it does not know it: then only what it ADDED is taken.
+
+        Said in an alarm. A file that cannot be read is never written over: this raises and the write is
+        refused. Caller holds the lock."""
         try:
             sig = self._stat_sig()
         except FileNotFoundError:
@@ -1511,26 +1534,34 @@ class Tags:
         with open(self.path, encoding="utf-8") as f:
             st = json.load(f)
         self._check_schema(st)
-        base, mine, n = self._synced, self.state, {}
-        bindings = mine.setdefault("bindings", {})
-        for k, b in (st.get("bindings") or {}).items():
-            if b.get("private") and k not in base["private"] and not (bindings.get(k) or {}).get("private"):
-                bindings[k] = self._merged_binding(bindings[k], b) if k in bindings else b
-                n["private"] = n.get("private", 0) + 1
-        for kind in ("pins", "sets", "priority"):
-            here = mine.setdefault(kind, {})
-            for k, v in (st.get(kind) or {}).items():
-                if k not in base[kind] and k not in here:
-                    here[k] = v
+        base, mine, n = json.loads(self._synced or "{}"), self.state, {}
+        last = (base.get("applied_ops") or [None])[-1]
+        knows_us = last is None or last in (st.get("applied_ops") or [])
+        for kind in ("pins", "sets", "priority", "kinds", "bindings"):
+            b0, here, there, out = base.get(kind) or {}, mine.get(kind) or {}, st.get(kind) or {}, {}
+            for k in dict.fromkeys([*here, *there]):
+                b, m, t = (x.get(k, ABSENT) for x in (b0, here, there))
+                got = merge3(b, m, t) if knows_us or (b is ABSENT and m is ABSENT) else m
+                if kind == "bindings":
+                    was, us, them = (x is not ABSENT and bool(x.get("private")) for x in (b, m, t))
+                    holder = m if us else t if them and not was else None
+                    if holder is not None and (got is ABSENT or not got.get("private")):
+                        got = holder if got is ABSENT else self._merged_binding(got, holder)
+                if got is not ABSENT:
+                    out[k] = got
+                if not _same(got, m):
                     n[kind] = n.get(kind, 0) + 1
+            mine[kind] = out
+        done0 = {str(x) for x in base.get("applied_ops") or []} | {str(h.get("op_id")) for h in base.get("held_ops") or []}
         ops = mine.setdefault("applied_ops", [])
-        new = [x for x in st.get("applied_ops") or [] if x not in base["ops"] and x not in ops]
+        new = [x for x in st.get("applied_ops") or [] if x not in done0 and x not in ops]
         ops[:0] = new
         held = mine.setdefault("held_ops", [])
-        known = {h.get("op_id") for h in held} | set(ops) | base["ops"]
+        known = {h.get("op_id") for h in held} | set(ops) | done0
         held[:0] = [h for h in st.get("held_ops") or [] if h.get("op_id") not in known]
-        pend = mine.setdefault("private_pending", [])
-        pend.extend(x for x in st.get("private_pending") or [] if x in new and x not in pend)
+        for kind in ("private_pending", "pending_slugs"):
+            have = mine.setdefault(kind, [])
+            have.extend(x for x in st.get(kind) or [] if x not in (base.get(kind) or []) and x not in have)
         self._terminal = None                             # its refusals are in the receipts file
         if new:
             n["ops"] = len(new)
