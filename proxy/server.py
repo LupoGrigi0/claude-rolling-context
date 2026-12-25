@@ -1025,9 +1025,9 @@ class CompressionStore:
                      "on a match by the hashes it stored")
             self.persist()
         for n in refused:
-            log.warning(f"[MATCH] refused: a chain of {n} repeated turns fits this history, nothing proves it is "
+            log.warning(f"[MATCH] refused: a chain of {n} turns fits this history but is too short or too repetitive to identify it, and nothing proves it is "
                         f"the same history (another conversation, or a /compact)")
-            _note_gate(f"match refused: {n} repeated turns, not proven to be this history", None)
+            _note_gate(f"match refused: {n} turns, too short or too repetitive to identify, not proven to be this history", None)
         return best, best_end
 
     @staticmethod
