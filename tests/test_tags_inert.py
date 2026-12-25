@@ -279,7 +279,8 @@ def replay(side, src, block=None, between=None, only=None):
 # The two marks as one segment of the note: at its end, or before metrics.py's own
 # "; interleaved" suffix (metrics.py:464 joins `note + "; " + "interleaved"`, so on a
 # row master wrote as "interleaved" the branch writes "cache_read=, raw_chars=8; interleaved").
-MARKS_RE = re.compile(r"(^|, )cache_read=\d*, raw_chars=\d+(?=$|;)")
+# A landing's own two marks (landing=, late=; the thrash detector's, not the tags layer's) stand before them.
+MARKS_RE = re.compile(r"(^|, )(?:landing=\w+, late=\d+, )?cache_read=\d*, raw_chars=\d+(?=$|;)")
 def strip_marks(note):
     return re.sub(r"^; ", "", MARKS_RE.sub("", note, count=1))
 def rows(d):

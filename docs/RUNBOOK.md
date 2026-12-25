@@ -176,6 +176,16 @@ changes enough. Not an emergency. `grep -n "CURATION DISABLED" <debug log>`
 names the floor. Fix: raise `target` in the `ferry` block above it, then
 `ferry-restart`.
 
+**Small windows:** before the version whose request rows carry `landing=` marks (2026-12-25), large
+turns arriving during a curation could lead to a FALSE lockout on a mind that converged. Upgrade
+before raising `target`.
+
+What was judged: the request row a curation landed on has `landing=<net>, late=<tokens>` in its
+note, and `context_tokens` is the whole request; the debug log gives the same two sizes. `late`
+is what arrived after the curation started and is not held against it. `landing=unused` is a
+strike of the other kind: the curation finished, and the same history still goes out with an
+older prefix.
+
 ## 5. Install / hook refuses: "routes this mind to ..."
 
 The mind is already routed somewhere that may not be Anthropic (a non-Ferry

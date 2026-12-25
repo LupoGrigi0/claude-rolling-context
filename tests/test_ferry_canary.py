@@ -174,7 +174,7 @@ try:
     srv._convergence.update(awaiting=False, strikes=0, locked_out=False,
                             last_landing=None, lockout_note=None)
     for v in (83840, 84684, 84884):            # the real 2026-08-26 thrash
-        srv._convergence["awaiting"] = True
+        srv._watch_landing({}, [], None)
         srv._thrash_note_landing(v, lg, None)
     check("three bad landings -> locked out", srv._convergence["locked_out"], True)
     errs = [r for r in cap.recs if r.levelno >= logging.ERROR

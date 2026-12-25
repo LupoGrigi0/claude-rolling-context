@@ -48,11 +48,11 @@ def reset(target, tolerance=1.25, strikes=3):
     srv.TARGET_TOKENS = target
     srv.THRASH_TOLERANCE = tolerance
     srv.THRASH_STRIKES = strikes
-    srv._convergence.update(awaiting=False, strikes=0, locked_out=False, last_landing=None)
+    srv._convergence.update(awaiting=False, watch=None, strikes=0, locked_out=False, last_landing=None)
 
 def land(value):
     """Simulate a curation that landed at `value` tokens."""
-    srv._convergence["awaiting"] = True
+    srv._watch_landing({}, [], None)
     srv._thrash_note_landing(value, log, None)
 
 # ---- OBSERVED LANDINGS: these three must classify correctly ---------------
@@ -164,7 +164,6 @@ check("so the third strike still locks out", srv._convergence["locked_out"], Tru
 # ---- A landing nobody was awaiting must be ignored ------------------------
 
 reset(target=12000)
-srv._convergence["awaiting"] = False
 srv._thrash_note_landing(83840, log, None)
 check("a landing with no curation in flight is not counted",
       srv._convergence["strikes"], 0)

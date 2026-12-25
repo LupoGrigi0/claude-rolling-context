@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""A curation is judged by its own landing, and only for what it could have evicted.
+
+Two false strikes in the thrash detector, both on a proxy that converged:
+  L1   a request sent while a second curation runs carries the FIRST one's prefix; its size was
+       taken for the second one's landing;
+  T27  a message that arrives while a curation runs is on the wire at the landing. Traced in an
+       8 h run (trigger 100k, target 75k, ceiling 93,750): the curation started at 292,802, one
+       12k turn arrived, the landing read 101,914 where ~89k is normal: third strike, lockout.
+
+The rule (Crossing, 2026-12-25): a landing counts only on a request that carries the watched
+curation's own prefix, and the tokens of messages that joined after it started are taken off,
+by that request's own tokens per character.
+
+Part 1 calls the detector with the traced numbers and every way a curation can fail to land.
+Part 2 is a real proxy and a stub upstream whose tokens are chars/4 of what it received plus a
+constant nobody can evict. CONTROLS: the same story on the tree from history before the rule, and
+a proxy that really does not converge.
+
+Run: python3 tests/test_fair_landing.py      (stdlib only)
+"""
+import importlib.util
+import logging
+import os
+import shutil
+import signal
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tests"))
+sys.path.insert(0, str(REPO / "proxy"))
+import _tags_proxy as tp  # noqa: E402
+from _tags_s3 import Mind, Checker, work, user, asst, honest  # noqa: E402
+
+check = Checker()
+root = Path(tempfile.mkdtemp(prefix="ferry-fair-landing-"))
+os.environ.setdefault("ROLLING_CONTEXT_HOME", str(root / "rch"))
+os.environ.setdefault("ROLLING_CONTEXT_LOG", str(root / "debug.log"))
+PROCS = []
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))   # interrupted: the `finally` below stops the proxies
+
+
+class Lines(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.said = []
+
+    def emit(self, r):
+        self.said.append(r.getMessage())
+
+
+def detector():
+    print("1. the detector, with the traced numbers")
+    spec = importlib.util.spec_from_file_location("srv_landing", REPO / "proxy" / "server.py")
+    srv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+    said = Lines()
+    log = logging.getLogger("fair-landing")
+    log.addHandler(said)
+    log.setLevel(logging.INFO)
+    log.propagate = False
+    srv.TRIGGER_TOKENS, srv.TARGET_TOKENS = 100000, 75000
+    srv.THRASH_TOLERANCE, srv.THRASH_STRIKES = 1.25, 3
+    C = srv._convergence
+    ME = ("sess", "")
+
+    def msg(i, chars):
+        return {"role": "user" if i % 2 == 0 else "assistant", "content": f"{i:06d}" + "x" * (chars - 6)}
+
+    # 400 messages when the curation starts; its prefix replaces the first 330. ~89k tokens land.
+    base = [msg(i, 1000) for i in range(400)]
+    head = ["h0"] + [f"h{i}" for i in range(1, 600)]
+    prefix = [msg(0, 20000), msg(1, 100)]
+    tools = [{"name": "t", "description": "d" * 4000}]
+    N = len(base)
+
+    def start(strikes=0, who=ME, n=N):
+        entry = {"prefix": None, "pending": None}
+        C.update(strikes=strikes, locked_out=False, last_landing=None, floor_at_lockout=None)
+        srv._watch_landing(entry, head[:n], who)
+        said.said.clear()
+        return entry
+
+    def request(total, entry, hist, seen=None, who=ME, turn=True, wire=None):
+        payload = {"tools": tools, "messages": prefix + hist[330:] if wire is None else wire}
+        return srv._note_injected(total, entry, seen or srv._landing_over(), hist, head[:len(hist)], who, payload, turn,
+                                  None, log, None)
+
+    old = {"prefix": prefix}
+    late = base + [msg(400, 200), msg(401, 13000)]            # the reply, and one large turn
+    share = 13200 / (20100 + 70 * 1000 + 13200 + len('{"name": "t", "description": ""}') + 4000)
+
+    e = start(strikes=2)
+    e["prefix"] = prefix
+    marks = request(101914, e, late)
+    net = C["last_landing"]
+    check(f"T27, traced: 101,914 on the wire is a landing of {net:,}: no third strike, no lockout, strikes back to 0",
+          C["strikes"] == 0 and not C["locked_out"] and abs(net - 101914 * (1 - share)) <= 2 and 85000 < net < 93750, (net, C["strikes"]))
+    check("... the row's marks carry the net size and what was taken off; the log line both sizes",
+          marks == [f"landing={net}", f"late={101914 - net}"]
+          and any(f"{net:,} (request 101,914, ~{101914 - net:,} of it" in x for x in said.said), (marks, said.said))
+    e = start(strikes=2)
+    e["prefix"] = prefix
+    request(101914, e, base)
+    check("CONTROL: the same size with nothing late is over the ceiling: third strike, lockout",
+          C["strikes"] == 3 and C["locked_out"] and C["floor_at_lockout"] == 101914)
+
+    e = start()
+    seen = srv._landing_over()
+    marks = request(150000, old, late, seen)
+    check("L1: a request with the older prefix while the curation runs is no landing", C["strikes"] == 0 and marks == []
+          and C["watch"]["entry"] is e)
+    check("... it still releases the gate for the next curation, as before", C["awaiting"] is False)
+    e["prefix"] = prefix
+    request(101914, e, late)
+    check("... and the curation's own request is judged after it", C["strikes"] == 0 and C["watch"] is None
+          and C["last_landing"] == net)
+    e = start()
+    seen = srv._landing_over()                                # matched before the promotion, answered after it
+    e["prefix"] = prefix
+    request(150000, old, late, seen)
+    check("... nor is one that was matched before the curation was promoted", C["strikes"] == 0 and C["watch"] is not None)
+
+    e = start()
+    e["prefix"] = prefix
+    request(130000, e, late)
+    n1, line = C["last_landing"], [x for x in said.said if "strike 1/3" in x]
+    check("CONTROL: really over the target, large late turn or not: a strike, with both sizes",
+          C["strikes"] == 1 and n1 > 93750 and line and f"curation landed at {n1:,} (request 130,000, ~{130000 - n1:,}" in line[0],
+          (n1, said.said))
+    for _ in range(2):
+        srv._watch_landing(e, head[:N], ME)
+        request(130000, e, late)
+    check("... three of them lock out; the floor named is the net one", C["locked_out"] and C["floor_at_lockout"] == n1
+          and C["raw_at_lockout"] == 130000 and f"floor >= {n1:,}" in C["lockout_note"])
+    srv._thrash_maybe_clear(130000, log)
+    check("... and the request that locked it does not unlock it (exit 2 compares whole sizes)", C["locked_out"])
+    srv._thrash_maybe_clear(142500, log)
+    check("... growth past it does", not C["locked_out"])
+
+    e = start()
+    e["prefix"] = prefix
+    request(90000, e, base[:380])
+    check("a rewind (fewer messages than at the start): nothing is taken off", C["last_landing"] == 90000 and C["strikes"] == 0)
+    e = start()
+    e["prefix"] = prefix
+    request(101914, e, late, wire=prefix + late[330:401])
+    check("a late message that is not on the wire is not taken off", C["last_landing"] > 101000, C["last_landing"])
+
+    # A curation that is over and never carried by this history.
+    e = start()
+    e["prefix"] = prefix
+    marks = request(150000, old, late)
+    check("finished, and the same history still goes out with the older prefix, over the ceiling: a strike",
+          C["strikes"] == 1 and marks[0] == "landing=unused" and any("not in use on this history" in x for x in said.said), marks)
+    e = start()
+    e["nothing"] = True
+    request(150000, old, late)
+    check("... the same when it found nothing to evict", C["strikes"] == 1)
+    e = start(strikes=1)
+    e["prefix"] = prefix
+    request(80000, old, late)
+    check("... under the ceiling it is no verdict: the strikes stay, the watch too", C["strikes"] == 1 and C["watch"] is not None)
+    for what, kw, hist in (("another session", {"who": ("other", "")}, late), ("a subagent", {"who": ("sess", "agent-1")}, late),
+                           ("a shorter history (a /compact, a rewind)", {}, base[:300])):
+        e = start()
+        e["prefix"] = prefix
+        request(150000, old, hist, **kw)
+        check(f"... {what} says nothing about it", C["strikes"] == 0 and C["watch"] is not None)
+    e = start()
+    e["prefix"] = prefix
+    srv._note_injected(150000, old, srv._landing_over(), late, ["compacted"] + head[1:len(late)], ME,
+                       {"messages": prefix + late[330:]}, True, None, log, None)
+    check("... nor does a history with another first message", C["strikes"] == 0 and C["watch"] is not None)
+    e = start()
+    e["prefix"] = prefix
+    request(150000, dict(old, recurate=True), late)
+    check("... nor a forced private re-curation's prefix", C["strikes"] == 0 and C["watch"] is not None)
+    e = start()
+    srv._forget_landing(old)
+    kept = C["watch"] is not None
+    srv._forget_landing(e)
+    request(150000, old, late)
+    check("a curation that failed or was discarded is forgotten, and only that one", kept and C["watch"] is None and C["strikes"] == 0)
+    e = start()
+    e["prefix"] = prefix
+    request(130000, e, late, turn=False)
+    check("a count_tokens probe or a refused request is no landing, and does not use it up",
+          C["strikes"] == 0 and C["watch"] is not None and C["awaiting"] is False)
+
+    # The gate's own timeout: nothing waits on the watch, and the watch survives it.
+    e = start()
+    srv._hysteresis.update(awaiting_since=1000.0, last_cycle_at=0.0, recent=[], last_trigger_ctx=None)
+    held = srv._hysteresis_gate(120000, 1010.0, log)[0]
+    freed = srv._hysteresis_gate(120000, 1000.0 + srv.LANDING_TIMEOUT + 1, log)[0]
+    e["prefix"] = prefix
+    request(130000, e, late)
+    check("the gate still times out on a landing nobody saw, and that landing is judged when it comes",
+          held is False and freed is True and C["strikes"] == 1)
+    a, b = start(), {"prefix": prefix}
+    srv._watch_landing(b, head[:N], ME)
+    check("a new curation replaces one that never landed", C["watch"]["entry"] is b and C["watch"]["entry"] is not a)
+
+
+# ---- part 2 -------------------------------------------------------------------------------
+TRIG, TARG = 130000, 75000              # the trace's trigger was 100k: here a landing must not start the next cycle itself
+CEIL = int(TARG * 1.25)
+SAY = {"extra": 18000}                  # tokens nobody can evict and no character shows
+rec = tp.Recorder(tokens_for_body=lambda ms: honest(ms) + SAY["extra"])
+
+
+def log_of(name):
+    p = root / name / "debug.log"
+    return p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
+
+
+def story(name, tree, late, extra=18000, cycles=3):
+    """`cycles` curations; during each, one turn of each size in `late` (tokens) arrives."""
+    SAY["extra"] = extra
+    m = Mind(root, name, None, rec, PROCS, tree=tree, trigger=TRIG, target=TARG,
+             env={"FERRY_TEST_HOOKS": "1", "FERRY_TEST_SLOW_CURATION": "4", "ROLLING_CONTEXT_MIN_INTERVAL": "0"})
+    m.hist = work(250, "old", chars=4400) + [user("go")]
+    landed = []
+    for c in range(1, cycles + 1):
+        m.send()                                          # over the trigger: curation c starts
+        for i, size in enumerate(late):
+            m.hist += [asst("ok"), user(f"late {c}.{i} " + "word " * (size * 4 // 5))]
+            m.send()                                      # while it runs: the body as it was
+        tp.wait_until(lambda: log_of(name).count("[BG] Compression ready") >= c
+                      or "CURATION DISABLED" in log_of(name), timeout=60)
+        m.hist += [asst("r"), user(f"landed {c}")]
+        n = len(m.rows("request"))
+        landed.append(honest(m.send()) + extra)
+        tp.wait_until(lambda: len(m.rows("request")) > n)
+        m.hist += [asst("ok")] + work(48, f"n{c}", chars=4400) + [user("go")]
+    rows = [[x for x in tp.marks(r) if x.startswith(("landing=", "late="))] for r in tp.request_rows(m.data)]
+    o = {"landed": landed, "marks": [x for x in rows if x], "locked": tp.health(m.px.port).get("curation_locked_out"),
+         "held": sum("already running" in (g["note"] or "") for g in m.rows("gate")), "ready": log_of(name).count("[BG] Compression ready"),
+         "strikes": [ln.split("] ", 1)[-1].strip()[:170] for ln in log_of(name).splitlines() if "-- strike " in ln]}
+    m.stop()
+    return o
+
+
+try:
+    detector()
+    old_tree, sha = tp.history_tree_before(root, "old", "_watch_landing", "proxy/server.py")
+    check(f"the control tree is the parent of the change, from history ({str(sha)[:10]})", old_tree is not None, sha)
+
+    print("\n2. a real proxy")
+    for name, late, what in (("one", [15000], "one large turn during every curation (the traced shape)"),
+                             ("two", [8000, 8000], "a slow curation, two late turns during each")):
+        o = story(name, REPO, late)
+        check(f"{what}: setup, every late turn was held by a running curation and every landing reads over {CEIL:,}",
+              o["ready"] == 3 and o["held"] >= 3 * len(late) and all(x > CEIL for x in o["landed"]), o)
+        nets = [int(x[0].split("=")[1]) for x in o["marks"]]
+        check(f"{what}: zero strikes, no lockout; three landings, net {nets}",
+              not o["strikes"] and not o["locked"] and len(nets) == 3 and all(0 < n <= CEIL for n in nets), o)
+    o = story("one-old", old_tree, [15000])
+    check("CONTROL (the tree before): the same story strikes three times and locks curation out",
+          len(o["strikes"]) == 3 and o["locked"] is True, o)
+    o = story("over", REPO, [4000], extra=55000)
+    check("CONTROL: a floor that keeps every landing over the target, a late turn each time: three strikes, lockout",
+          len(o["strikes"]) == 3 and o["locked"] is True and all("curation landed at" in x for x in o["strikes"]), o)
+except tp.CouldNotLook as e:
+    print(f"COULD-NOT-LOOK: {e}")
+    check("the proxies came up", False, e)
+finally:
+    tp.stop_all(PROCS)
+    if check.failed or not check.passed:
+        print(f"(kept {root} for inspection: {check.failed} failed)")
+    else:
+        shutil.rmtree(root, ignore_errors=True)
+
+print(f"\n{check.passed} passed, {check.failed} failed")
+sys.exit(1 if check.failed or not check.passed else 0)

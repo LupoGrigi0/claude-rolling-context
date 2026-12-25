@@ -123,7 +123,8 @@ import logging as _lg
 # thread finish before touching the convergence state.
 waitfor(lambda: not [t for t in threading.enumerate()
                      if t is not threading.current_thread() and getattr(t, "_target", None) is not None and getattr(t._target, "__name__", "") == "process_request_thread"], 10)
-srv._convergence.update(awaiting=True, strikes=srv.THRASH_STRIKES - 1, locked_out=False)
+srv._watch_landing({}, [], None)
+srv._convergence.update(strikes=srv.THRASH_STRIKES - 1, locked_out=False)
 srv._thrash_note_landing(srv.TARGET_TOKENS * 10, _lg.getLogger("t"), None)
 a = get("/health").get("alarm") or {}
 check("thrash lockout raises an alarm of kind 'thrash'", a.get("kind") == "thrash", a)
