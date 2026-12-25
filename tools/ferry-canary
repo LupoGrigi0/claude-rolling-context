@@ -217,9 +217,8 @@ def main():
         warn("carry-not-carried", f"not carried past the last curation: {', '.join(_cy['not_carried'])} -- a genuine "
                                   f"file, then switch the carry off for this mind (RUNBOOK section 4b)")
     _fr = _cy.get("frame")
-    if isinstance(_fr, dict):
-        print(f"ferry-canary: system + tools + instruction files ~{_fr.get('tokens')} tokens = {_fr.get('share')} of target "
-              f"{_fr.get('target')} (carry safe up to {_fr.get('limit')})")
+    frame = (f"; system + tools + instruction files ~{_fr.get('tokens')} tokens = {_fr.get('share')} of target "
+             f"{_fr.get('target')} (carry safe up to {_fr.get('limit')})") if isinstance(_fr, dict) else ""
     # Up and forwarding is not enough: a proxy NOT in ferry mode SUMMARISES the
     # mind's oldest turns -- a paraphrase. First production install, 2026-11-16:
     # nothing could tell which mode a live proxy was in.
@@ -263,7 +262,7 @@ def main():
     login = (" (expected: the probe carries no credentials; login NOT checked)"
              if status in (401, 403) else "")
     done(OK, f"port {port} is this mind's proxy ({want_data}), no thrash "
-             f"lockout, upstream reachable: HTTP {status}{login}")
+             f"lockout, upstream reachable: HTTP {status}{login}{frame}")
 
 
 if __name__ == "__main__":

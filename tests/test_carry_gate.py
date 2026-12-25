@@ -246,6 +246,10 @@ try:
             ("the directory an update left", from_(sysm(f"# Environment update\n - Primary working directory: {proj.dir} (was {outside.dir})"))),
             ("additional working directories", from_(sysm(here + f" - Additional working directories:\n  - /x\n  - {outside.dir}\n - Platform: linux")))):
         check(f"where the session runs, from {desc}", ok)
+    odd_dir = Project(root / "dir (was here)")
+    f = odd_dir.write("CLAUDE.md", "odd dir")
+    got = carried(gate(), [said(odd_dir.env(), block(f)), asst()])
+    check("...from a directory that is itself called \"... (was here)\"", got == [(0, block(f)["text"])], got)
     text = "# Environment\nx\n" + there
     for desc, bad_ in (("the prompt", said(words=text)), ("a string message", {"role": "user", "content": text}),
                        ("a reminder that is the prompt", {"role": "user", "content": [rem(text)]}),

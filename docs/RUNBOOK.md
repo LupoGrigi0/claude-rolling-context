@@ -180,7 +180,7 @@ wire only. `/health` `carry` lists them: path, size, hash, `verified`; never tex
 
 - **Before you switch it on for a mind** (upgrade with `"carry_instructions": false`, let it take one
   turn, look, then remove the line):
-  1. `/health` `carry.frame` (also a line of `ferry-canary`): system prompt + tools + one copy of
+  1. `/health` `carry.frame` (also at the end of `ferry-canary`'s OK line): system prompt + tools + one copy of
      each instruction file, in tokens and as a `share` of `target`. Up to 0.75 is safe. Measured:
      trigger/target 100k/75k is safe up to about 55k, marginal at 60k, and locks itself out from
      70k; 800k/600k and 200k/140k were safe at 90k. Above it: raise `target` first, or leave the carry

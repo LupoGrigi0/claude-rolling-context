@@ -54,7 +54,8 @@ QUOTED = "[text of this file, not a heading from Claude Code] "
 EACH_LINE = "Each line's leading \"> \" was added here"
 CUT_SHORT = re.compile(r"(?:> )?WARNING: .* Only part of it was loaded: ")
 IMPORT = re.compile(r"(?:^|[\s*])@((?:\\ |[^\s`])+)")            # also @my\ file.md, **@bold.md**
-PRIMARY = re.compile(r"\n - Primary working directory: ([^\n]+?)(?: \(was ([^\n]+)\))?(?=\n|$)")
+PRIMARY = re.compile(r"\n - Primary working directory: ([^\n]+)")
+MOVED = re.compile(r"(.+) \(was (.+)\)")                        # or a directory that is called that
 FURTHER = re.compile(r"\n - Additional working directories:((?:\n  - [^\n]+)+)")
 
 
@@ -131,9 +132,10 @@ def project_dirs(messages, system=None):
     found = set()
     for t in own:
         if "# Environment" in t:
-            found.update(d for m in PRIMARY.finditer(t) for d in m.groups() if d)
+            for line in PRIMARY.findall(t):
+                found.update([line, *(m.groups() if (m := MOVED.fullmatch(line)) else ())])
             found.update(ln[4:] for m in FURTHER.finditer(t) for ln in m.group(1).split("\n") if ln)
-    return {os.path.normpath(d.strip()) for d in found}
+    return {os.path.normpath(d.strip()) for d in found if os.path.isabs(d.strip())}
 
 
 def _shas(book):
