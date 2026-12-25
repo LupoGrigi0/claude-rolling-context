@@ -94,9 +94,13 @@ enough, the proxy must have been restarted since:
 ```sh
 curl -s 127.0.0.1:<port>/health | grep -o '"page_key_version": [0-9]*'
 ```
-- **`2`: safe.** The stored prefix is injected on both models. One exception: archive files
-  moved away AND the model changed before the upgraded Ferry served one turn on the old
-  model. If the archive is not in place, send one turn before changing.
+- **`2`: the fix is running. It does not say the stored chains are converted.** So, always:
+  **after upgrading Ferry, send one full turn on the OLD model, then change the model.** That
+  turn matches each stored chain by its old hashes, thinking included, and converts it. Without
+  it Ferry can only convert from the archive, which does not hold every page (replies of
+  discarded kinds) and cannot prove a chain made only of repeated keepalives.
+- Then the stored prefix is injected on both models. Thinking from turns that were curated on
+  the other model stays in Claude Code's own transcript only.
 - **Nothing printed: NOT safe on a long session.** No stored prefix with thinking in its
   span matches after the change, so the raw history goes out, or almost all of it behind an
   old, short prefix (the row still says `injected`). Past the window every request is
@@ -213,6 +217,10 @@ stays UP in every case.
 
 ## Switching a mind to a new model (Forge's wording, Hark's measurement, 2026-12-24)
 
+**For a mind whose running Ferry does not report `page_key_version` 2.** With it, see §3
+"Changing models on a long session"; the cache rebuild and the shifted token counts below
+still apply.
+
 Don't change a long-lived mind's model until match-survives-model-switch ships. If you
 must, check raw_chars in the last request row of metrics.csv: above ~1.5M is a real
 risk, and a boundary (tools/ferry-boundary) or a fresh session is the only mitigation; a
@@ -222,5 +230,5 @@ model change Claude Code strips the old model's thinking blocks from the history
 Ferry's match hash includes them, so every assistant hash changes, the stored
 curation no longer matches, and the full raw history ships. Expect one full cache
 rebuild, and token counts that shift between models; watch the first curation after
-the switch. A fix (thinking left out of the match hash, legacy hashes still matched)
-is on branch match-survives-model-switch; once it ships, this entry becomes history.
+the switch. The fix (thinking left out of the match hash, legacy hashes still matched) is
+`page_key_version` 2.

@@ -348,28 +348,44 @@ try:
     check("... and one that spans the switch matches while still on the second model, and is converted",
           s.find_match(pagekey.hash_messages(now), now)[1] == len(now) - 1
           and e["match_hashes"] == pagekey.hash_messages(now[:-1]))
-    # The archive scan at load is bounded: out of time, nothing is marked done and the legacy hashes still match.
+    # The archive scan at load. Three files: the newest cannot be read, the time is up inside the next.
+    def lines(msgs):
+        return "".join(json.dumps(m_) + "\n" for m_ in msgs)
+
     adir = root / "slow" / "archive"
     adir.mkdir(parents=True)
-    (adir / "archive_20261201.jsonl").write_text("".join(json.dumps(m_) + "\n" for m_ in a_part), encoding="utf-8")
+    cut = len(a_part) // 2
+    (adir / "archive_20261201.jsonl").write_text(lines(a_part[:cut]), encoding="utf-8")
+    (adir / "archive_20261202.jsonl").write_text(lines(a_part[cut:]), encoding="utf-8")
+    (adir / "archive_20261203.jsonl").mkdir()             # opening it is an OSError, as an unreadable file is
     p = str(root / "slow" / "proxy-state.json")
     s, e = stored(a_part, legacy_only=True)
     s._persist_path = p
-    s._rehash_from_archive(budget=-1)
     s.persist()
-    part = json.loads(Path(p).read_text(encoding="utf-8"))[0]
-    on_disk = Path(p).read_bytes()
+    on_disk, gone = Path(p).read_bytes(), strip(a_part) + [user("go")]
     s2 = srv.CompressionStore(persist_path=p)
+    check("one unreadable archive file does not stop the others from being read", found(s2, gone) == len(a_part))
     # Loading happens in every process that imports server.py. What a running proxy wrote meanwhile stays.
+    Path(p).write_bytes(on_disk)
+    s2 = srv.CompressionStore(persist_path=p)
     check("loading (and converting) a state file writes nothing", Path(p).read_bytes() == on_disk
           and s2.compressions[0]["match_hashes"] == pagekey.hash_messages(a_part))
-    s2.save_conversion()
-    done = json.loads(Path(p).read_text(encoding="utf-8"))[0]
-    gone = strip(a_part) + [user("go")]
-    check("an archive scan that ran out of time is not marked done, still matches, and the next start finishes it",
-          "match_hashes" not in part and s.find_match(pagekey.hash_messages(a_part), a_part)[1] == len(a_part)
-          and done.get("match_hashes") == pagekey.hash_messages(a_part)
-          and s2.find_match(pagekey.hash_messages(gone), gone)[1] == len(a_part))
+    # Out of time after one line at every start: each start gets further, and it ends.
+    clock, real = [0.0], srv.time.monotonic
+    srv.time.monotonic = lambda: clock.__setitem__(0, clock[0] + 1.0) or clock[0]
+    left = []
+    try:
+        for _start in range(len(a_part) + 2):
+            s2 = srv.CompressionStore()
+            s2._persist_path = p
+            s2._rehash_from_archive = lambda b=2.5, f=s2._rehash_from_archive: f(budget=b)
+            s2._load()
+            left.append(sum(x != y for x, y in zip(s2.compressions[0]["match_hashes"], pagekey.hash_messages(a_part))))
+            s2.save_conversion()
+    finally:
+        srv.time.monotonic = real
+    check(f"an archive too long for one start is read across several: hashes left {left}",
+          left[0] > left[-1] == 0 and left == sorted(left, reverse=True), left)
     s, _e = stored(turns(3, "a") + turns(3, "b"))
     other = turns(3, "a") + turns(3, "c") + [user("go")]
     check("a different reply is still a different message", s.find_match(pagekey.hash_messages(other), other) == (None, -1))

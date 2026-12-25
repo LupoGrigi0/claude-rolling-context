@@ -789,6 +789,7 @@ class CompressionStore:
                     "match_hashes": (mh if isinstance(mh, list) and len(mh) == len(e["original_hashes"])
                                      else None),
                     "lineage": e["lineage"] if _LINEAGE_RE.fullmatch(str(e.get("lineage") or "")) else None,
+                    "rehash": e["rehash"] if isinstance(e.get("rehash"), dict) else None,
                     "prefix": e["prefix"],
                     "pending": None, "pending_hashes": None, "thread": None,
                     "_used": len(self._compressions),
@@ -813,9 +814,9 @@ class CompressionStore:
         the legacy hash OF THAT RECORD is that hash, so the record is the exact message, thinking
         included. A hash no record reproduces stays as it is and still matches by its legacy value
         (a page curation did not archive: a discard kind's reply, or a missing archive file).
-        Newest file first; past `budget` seconds the scan stops, what it found is used, and the
-        next start scans again."""
-        todo = [e for e in self._compressions if not e.get("match_hashes")]
+        Newest file first. Past `budget` seconds the scan stops; what it found is used, and the
+        next start goes on from there. A file that cannot be read is skipped and tried again."""
+        todo = [e for e in self._compressions if not e.get("match_hashes") or e.get("rehash")]
         if not todo or not self._persist_path:
             return
         want = {h for e in todo for h in e["original_hashes"]}
@@ -825,14 +826,24 @@ class CompressionStore:
                            reverse=True)
         except OSError:
             files = []
-        t0, swap, whole = time.monotonic(), {}, True
+        # Where the last start got to, if every chain here was part of it.
+        prog = todo[0].get("rehash") or {}
+        if any((e.get("rehash") or {}) != prog for e in todo):
+            prog = {}
+        done, at, skipped = set(prog.get("done") or ()), prog.get("at"), []
+        t0, swap, stopped = time.monotonic(), {}, False
         for fname in files:
+            if fname in done:
+                continue
+            pos = int(at[1]) if at and at[0] == fname else 0
             try:
                 with open(os.path.join(adir, fname), "rb") as f:
+                    f.seek(pos)
                     for line in f:
                         if time.monotonic() - t0 > budget:
-                            whole = False
+                            stopped = True
                             break
+                        pos += len(line)
                         if b'thinking"' not in line:      # no thinking: both hashes are the same
                             continue
                         try:
@@ -843,16 +854,21 @@ class CompressionStore:
                         if h in want:
                             swap[h] = _hash_message(m)
             except OSError as err:
-                log.warning(f"[FERRY] {fname} not read for the re-hash: {err}")
-                whole = False
-            if not whole:
+                log.warning(f"[FERRY] {fname} not read for the re-hash, tried again at the next start: {err}")
+                skipped.append(fname)
+                continue                      # the other files still count
+            if stopped:
+                at = [fname, pos]
                 break
+            done.add(fname)
+        rest = {"done": sorted(done), "at": at if stopped else None} if stopped or skipped else None
         for e in todo:
-            e["match_hashes"] = [swap.get(h, h) for h in e["original_hashes"]]
-            e["_rehash_due"] = not whole              # persist() leaves the key out: scan again next start
+            e["match_hashes"] = [swap.get(o, m) for o, m in
+                                 zip(e["original_hashes"], e.get("match_hashes") or e["original_hashes"])]
+            e["rehash"] = rest                # saved with the entry: the next start goes on from here
         log.info(f"[FERRY] {len(todo)} stored chain(s) from an older Ferry: {len(swap)} message hash(es) "
                  f"re-computed without thinking from {len(files)} archive file(s) in "
-                 f"{time.monotonic() - t0:.1f}s{'' if whole else ' (NOT COMPLETE: scanned again at the next start)'}")
+                 f"{time.monotonic() - t0:.1f}s{'' if rest is None else ' (NOT COMPLETE: the next start goes on)'}")
         # NOT persisted here: this runs in the constructor, i.e. in ANY process that imports
         # server.py (a test, a tool, a second proxy that will fail to bind). Its copy may be older
         # than what the running proxy has written since.
@@ -895,10 +911,9 @@ class CompressionStore:
     def _saved(e):
         """What one resolved entry is on disk."""
         out = {"original_hashes": e["original_hashes"], "prefix": e["prefix"]}
-        if e.get("match_hashes") and not e.get("_rehash_due"):
-            out["match_hashes"] = e["match_hashes"]
-        if e.get("lineage"):
-            out["lineage"] = e["lineage"]
+        for k in ("match_hashes", "lineage", "rehash"):
+            if e.get(k):
+                out[k] = e[k]
         return out
 
     def find_match(self, msg_hashes: list, messages: list = None):
@@ -940,9 +955,9 @@ class CompressionStore:
                     if end > best_end:
                         best = entry
                         best_end = end
-                    if entry.get("match_hashes") != msg_hashes[at:end] or entry.get("_rehash_due"):
+                    if entry.get("match_hashes") != msg_hashes[at:end] or entry.get("rehash"):
                         entry["match_hashes"] = msg_hashes[at:end]
-                        entry["_rehash_due"] = False
+                        entry["rehash"] = None
                         converted += 1
                     if not entry.get("lineage") and legacy[at:end] == oh != msg_hashes[at:end]:
                         # An older Ferry's chain, proven by its thinking: the one moment its place is known.
