@@ -23,10 +23,11 @@ nonce. The baseline run sends the SAME requests and spawns the same op processes
 LATENCY is the client's time from send to last byte. Bodies are serialised before the clock starts and
 everything this suite inspects is inspected after it stops.
 
-FLUSH (T26's last clause) is a FINDING here, printed and never counted: tags.json is replaced at every main
-request whose history changed (`_note_view` persists the view at once), not once per 30 s. The F section
-measures it on a quiet conversation (no op, no rule fired), and on a copy with only that persist planted
-out, so the cause is shown and not guessed.
+FLUSH (T26's last clause) is a FINDING here, printed and never counted: tags.json is replaced at once by
+every main request whose history changed (`_note_view`) and, as soon as one set or priority group exists, by
+every request of every owner whose wire size changed (`_note_overlay`), not once per 30 s. The F section
+counts it inside an instrumented copy on a quiet conversation (no rule fired), and again with only those two
+persists batched, so the cause is shown and not guessed.
 
 CONTROLS (short run): `--full` with no baseline file exits 3 and prints NO VERDICT; a proxy with a planted
 200 ms sleep in the handler fails the p99 rule against its own unplanted baseline; each counting judge is
@@ -139,8 +140,9 @@ class Driver:
     """One proxy and what is watched about it from outside after every request."""
 
     def __init__(self, root, name, block, up, trigger, target, tree=REPO):
-        self.px = tp.start_proxy(root, name, block, up.port, PROCS, tree=tree, trigger=trigger, target=target,
-                                 extra_env={"ROLLING_CONTEXT_MIN_INTERVAL": "0", "ROLLING_CONTEXT_MAX_CYCLES": "50"})
+        # Ferry's own curation rate limits (10 s apart, 4 per 300 s) are left at their defaults: a request over
+        # the trigger that they hold back must leave a gate row, which is one of the things judged.
+        self.px = tp.start_proxy(root, name, block, up.port, PROCS, tree=tree, trigger=trigger, target=target)
         self.up, self.data, self.root = up, self.px.data, Path(root)
         self.lat, self.bad, self.writes, self.max_side = [], [], {}, 0
         self.csv, self.side = self.data / "metrics.csv", self.data / "tags.json"
@@ -180,7 +182,9 @@ class Driver:
         self.lat.append(ms)
         if r.status != 200:
             self.bad.append((len(self.lat), r.status))
-        tp.wait_until(lambda: self.csv.exists() and self.csv.stat().st_size > size0, timeout=30)
+        end = time.monotonic() + 30                                # polled finer than tp.wait_until's 100 ms
+        while not (self.csv.exists() and self.csv.stat().st_size > size0) and time.monotonic() < end:
+            time.sleep(0.002)
         s = self._sig()
         if s != self.sig:
             self.writes[owner] = self.writes.get(owner, 0) + 1
@@ -282,7 +286,7 @@ def slab_run(root, name, cfg, tags, tree=REPO):
     tools = [{"name": f"tool{i}", "description": "d" * pad, "input_schema": {"type": "object", "properties": {}}}
              for i in range(187)]
     system = "s" * 20000 if big else "sys"
-    page = 3000 if big else 700                                    # chars of one table read
+    page = 3000 if big else 400                                    # chars of one table read
     sess = "load-main"
     o = {"d": d, "up": up, "ops": [], "ks": None, "trigger": trig, "session": sess, "index": []}
     hist = [mn.u("SETZERO start"), asst("ok")]
@@ -314,8 +318,7 @@ def slab_run(root, name, cfg, tags, tree=REPO):
         20000 + 1000 * j + i, beacon=f"O{j}-{i}X", chars=400)] + [mn.u("go")] for j, k in enumerate(others)}
 
     def main():
-        ms = d.send("main", hist, sess, tools=tools, system=system)
-        return ms
+        d.send("main", hist, sess, tools=tools, system=system)
 
     main()                                                         # the full starting history: RSS is counted from here
     o["rss0"] = d.rss_mb()
@@ -335,7 +338,7 @@ def slab_run(root, name, cfg, tags, tree=REPO):
             extra.append(d.cli("add", f"note{k % 5}", "--grep", f"LPRIO{k % 5}X" if cfg["priority"] > k % 5 else "SETZERO"))
     th = threading.Thread(target=appender, daemon=True)
     th.start()
-    turn_i, per = 0, 1 + round(100 / cfg["ring_pct"]) - 1
+    turn_i, per = 0, round(100 / cfg["ring_pct"])
     names = list(others)
     for i in range(1, N):
         prog["i"] = i
@@ -357,7 +360,7 @@ def slab_run(root, name, cfg, tags, tree=REPO):
             continue
         turn_i += 1
         hist += [asst(f"done {i}")]
-        if i % cfg["minimal_every_requests"] == 0 or (i + 1) % cfg["minimal_every_requests"] == 0 and (i + 1) % 10 in (3, 6, 9):
+        if i % cfg["minimal_every_requests"] == 0:
             hist += [mn.u(mn.KA)]
             main()
             o["n_ka"] = o.get("n_ka", 0) + 1
@@ -375,7 +378,7 @@ def slab_run(root, name, cfg, tags, tree=REPO):
     th.join(timeout=120)
     o["ids"], o["extra"] = ids, extra
     o["rss1"] = d.rss_mb()
-    tp.wait_until(lambda: not any(t for t in [(d.data / "tags.ops.jsonl.consuming").exists()]), timeout=5)
+    tp.wait_until(lambda: not (d.data / "tags.ops.jsonl.consuming").exists(), timeout=5)
     o["rows"], o["receipts"] = d.rows(), d.receipts()
     o["growth"] = archive_growth(d.data)
     o["health"] = tp.health(d.px.port)
@@ -459,54 +462,86 @@ def judge(o, base=None):
 
 
 # ---- the flush rate on a quiet conversation -----------------------------------------------------------
-def quiet(root, name, tree=REPO, n=24):
-    """n main requests, each one turn longer; then n identical resends; then n of an agent. No op, no rule fired.
-    -> writes of tags.json seen in each stretch, and the time."""
+REPLACED = "            os.replace(tmp, self.path)\n            self._dirty = False\n"
+COUNTED = REPLACED + ('            with open(self.path + ".writes", "a", encoding="utf-8") as _wf:  # INSTRUMENT: who wrote\n'
+                      '                _wf.write(__import__("sys")._getframe(1).f_code.co_name + "\\n")\n')
+VIEW = ('                self.state["view"] = {"owner": d.owner, "n": d.n, "keys": list(d.keys or []), "ts": d.ts}\n'
+        "                self._dirty = True\n                self.persist(force=True)\n")
+OVERLAY = '                self.state["overlay_view"] = ov\n                changed = True\n'
+
+
+def quiet(root, name, tree, n=12):
+    """A real proxy that writes down each replacement of tags.json and its caller. n requests per stretch:
+    main ones that grow the history, identical resends, an agent's; then the same with ONE set in the
+    sidecar. No rule fires; the one op (that set) is applied between the stretches."""
     up = Up()
     d = Driver(root, name, mn.block(Path(root) / "quiet-ks"), up, 800000, 600000, tree=tree)
+    log = d.data / "tags.json.writes"
     hist = [m for i in range(10) for m in table_group(40000 + i, beacon=f"Q{i}X", chars=400)] + [mn.u("go")]
-    d.send("warm", hist, "quiet")
-    d.send("warm", hist, "quiet")
-    out, t0 = {}, time.monotonic()
-    for i in range(n):
-        hist += [asst("ok")] + table_group(41000 + i, beacon=f"QT{i}X", chars=200) + [mn.u(f"go {i}")]
-        d.send("growing", hist, "quiet")
-    out["secs"] = time.monotonic() - t0
-    for i in range(n):
-        d.send("resend", hist, "quiet")
     ah = [mn.u("agent"), asst("ok")] + [m for i in range(4) for m in table_group(42000 + i, chars=200)] + [mn.u("go")]
-    for i in range(n):
-        ah += [asst("ok"), mn.u(f"go {i}")]
+    out, k = {"n": n}, 0
+
+    def stretch(key, step):
+        seen = len(log.read_text(encoding="utf-8").splitlines()) if log.exists() else 0
+        t = time.monotonic()
+        for _ in range(n):
+            step()
+        who = {}
+        for w in (log.read_text(encoding="utf-8").splitlines() if log.exists() else [])[seen:]:
+            who[w] = who.get(w, 0) + 1
+        out[key] = {"writes": sum(who.values()), "by": who, "secs": round(time.monotonic() - t, 1)}
+
+    def grow():
+        nonlocal hist, k
+        k += 1
+        hist += [asst("ok")] + table_group(41000 + k, beacon=f"QT{k}X", chars=200) + [mn.u(f"go {k}")]
+        d.send("main", hist, "quiet")
+
+    def agent():
+        nonlocal ah, k
+        k += 1
+        ah += [asst("ok"), mn.u(f"go {k}")]
         d.send("agent", ah, "quiet", agent="a1")
-    out.update({k: d.writes.get(k, 0) for k in ("growing", "resend", "agent")}, n=n, bytes=d.max_side,
-               total=time.monotonic() - t0, bad=d.bad)
+
+    def resend():
+        d.send("main", hist, "quiet")
+    grow()
+    stretch("main", grow)
+    stretch("resend", resend)
+    stretch("agent", agent)
+    out["op"] = d.cli("add", "one", "--grep", "Q0X")
+    grow()
+    grow()
+    stretch("main, one set", grow)
+    stretch("agent, one set", agent)
+    out.update(bad=d.bad, bytes=d.max_side)
     d.px.stop()
     up.server.shutdown()
     return out
 
 
-VIEW = ('                self.state["view"] = {"owner": d.owner, "n": d.n, "keys": list(d.keys or []), "ts": d.ts}\n'
-        "                self._dirty = True\n                self.persist(force=True)\n")
-
-
 def flush_section(root):
-    print("F the flush rate on a quiet conversation (no op, no rule fired; a real proxy, tags.json watched after each request)")
-    q = quiet(root, "quiet")
-    tree, prob = tp.plant_tree(root, "plant-view", {"proxy/ferry_tags.py": [
-        (VIEW, VIEW.replace("self.persist(force=True)", "self.persist()  # PLANTED: batched like the ledger"))]})
-    c = quiet(root, "quiet-batched", tree)
-    print(f"  measured: {q['growing']} writes for {q['n']} main requests that grew the history ({q['secs']:.1f} s); {q['resend']} "
-          f"for {q['n']} identical resends; {q['agent']} for {q['n']} requests of an agent (flush_seconds 30; {q['total']:.1f} s in all)")
-    print(f"  with only _note_view's persist batched: {c['growing']} / {c['resend']} / {c['agent']}")
-    check("flush setup: every request of both runs answered 200; the one planted site occurs exactly once",
-          not prob and not q["bad"] and not c["bad"], (prob, q["bad"], c["bad"]))
-    check("the ledger's own flushes ARE batched: over an agent's requests and over identical resends (which move only the "
-          f"ledger) tags.json was written at most once per 30 s ({q['agent']} and {q['resend']} in {q['total']:.1f} s)",
-          q["agent"] + q["resend"] <= 1 + q["total"] // 30, q)
-    check.finding(f"T26 `sidecar flushes <= 1 per 30 s per owner` on the main owner: {q['growing']} writes in {q['secs']:.1f} s",
-                  q["growing"] <= 1 + q["secs"] // 30, f"one write per request that grows the history ({q['growing']} of {q['n']})")
-    check("CAUSE: with `_note_view`'s forced persist batched, and nothing else changed, the same conversation meets the "
-          f"clause ({c['growing']} writes in {c['secs']:.1f} s)", c["growing"] <= 1 + c["secs"] // 30, c)
+    print("F the flush rate on a quiet conversation (each replacement of tags.json counted inside the proxy, with its caller)")
+    itree, p1 = tp.plant_tree(root, "count-writes", {"proxy/ferry_tags.py": [(REPLACED, COUNTED)]})
+    btree, p2 = tp.plant_tree(root, "plant-batched", {"proxy/ferry_tags.py": [
+        (REPLACED, COUNTED), (VIEW, VIEW.replace("self.persist(force=True)", "self.persist()  # PLANTED: batched")),
+        (OVERLAY, OVERLAY.replace("changed = True", "self._dirty = True  # PLANTED: batched"))]})
+    q, c = quiet(root, "quiet", itree), quiet(root, "quiet-batched", btree)
+    keys = [k for k in q if isinstance(q[k], dict)]
+    for k in keys:
+        print(f"  {k}: {q[k]['writes']} writes in {q['n']} requests, {q[k]['secs']} s {q[k]['by'] or ''}; the two view "
+              f"persists batched: {c[k]['writes']}")
+    check("flush setup: every request of both runs answered 200; each site occurs exactly once; the set was queued",
+          not p1 and not p2 and not q["bad"] and not c["bad"] and q["op"] and c["op"], (p1, p2, q["bad"], c["bad"]))
+
+    def over(x, ks_):
+        return [k for k in ks_ if x[k]["writes"] > 1 + x[k]["secs"] // 30]
+    check("the LEDGER is batched as the card says: identical resends and an agent's requests, which move only the ledger, "
+          "write tags.json at most once per 30 s", not over(q, ("resend", "agent")), q)
+    check.finding("T26 `sidecar flushes <= 1 per 30 s per owner`, on every stretch of a quiet conversation", not over(q, keys),
+                  "; ".join(f"{k}: {q[k]['writes']} in {q[k]['secs']} s" for k in over(q, keys)))
+    check("CAUSE: with only those two persists batched (`_note_view`'s and the `overlay_view` part of `_note_overlay`) the "
+          "same conversation meets the clause on every stretch", not over(c, keys), {k: c[k] for k in keys})
 
 
 # ---- the three modes ------------------------------------------------------------------------------------
@@ -552,8 +587,8 @@ def main_short(root):
     s = CFG["short"]
     N = s["requests"]
     cfg = dict(CFG["slab"], requests=N, trigger=s["trigger"], target=s["target"], frame_chars=20000,
-               set_cycle_requests=N // 8, pins=5, priority=2, minimal_every_requests=20, spool_ops_concurrent=8,
-               kill_switch_on_at=N * 5 // 8 + 1, kill_switch_off_at=N * 6 // 8 + 1)
+               set_cycle_requests=N // 5, pins=4, priority=2, minimal_every_requests=20, spool_ops_concurrent=5,
+               kill_switch_on_at=N * 5 // 10 + 1, kill_switch_off_at=N * 6 // 10 + 1)
     print(f"SHORT RUN: {N} requests on a {s['trigger']:,}/{s['target']:,} slab, not the card's "
           f"{CFG['slab']['requests']:,} on {CFG['slab']['trigger']:,}/{CFG['slab']['target']:,}. It proves the suite and the "
           "counting rules on a small slab; it is NOT a verdict on T26 (run --baseline, then --full).")
@@ -593,9 +628,8 @@ def main_short(root):
     check(f"CONTROL (must FAIL the p99 rule): a planted 200 ms in the handler: {lat['planted']:.0f} ms against its unplanted "
           f"baseline's {lat['unplanted']:.0f} + {X}", not prob and lat["planted"] > lat["unplanted"] + X, (prob, lat))
     rows = o["rows"]
-    k = next(i for i, x in enumerate(rows) if i > 5)
     check("CONTROL (must FAIL the counter rule): one row taken out of the file is one gap",
-          counter_gaps(rows[:k] + rows[k + 1:]) == 1)
+          counter_gaps(rows[:6] + rows[7:]) == 1)
     quietened = [x for x in rows if x["event"] not in ("curation", "gate", "tag")]
     check("CONTROL (must FAIL the over-trigger rule): the same rows without curation, gate and tag rows leave every "
           "over-trigger request silent", len(over_trigger_silent(quietened, o["trigger"], o["session"])[0])

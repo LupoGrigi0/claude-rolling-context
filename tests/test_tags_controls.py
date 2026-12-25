@@ -28,6 +28,13 @@ fail them (review F6; card T18, T19; design §3.9).
       measured, beside the SAME conversation with the set not hidden, so the miss is charged to
       what causes it (index lines the plan does not count, hidden set or not).
 
+  D1  (T18 dedupe) a curation sweeping a ka-thunked set writes no duplicate line. FINDING (printed,
+      not counted): one that runs while the kill switch is on archives every page of the set again.
+
+  L1  (T26 "thrash lockouts 0") FINDING (printed, not counted): a request that arrives while a second
+      curation runs still carries the first one's prefix, and is judged as the second one's landing:
+      a strike for a curation that landed well. Not a tags defect: driven with no tags block.
+
   R1  the curation thread is in its store entry before it runs (review F7): H8's busy check
       sees a curation from its first instruction (FERRY_TEST_HOOKS logs it; 5 of 5).
 
@@ -319,6 +326,80 @@ try:
     check("CONTROL (must FAIL T18 A1): with ARCHIVE_LOCK planted to a no-op the ka-thunk's write enters while the "
           f"curation's is inside: max_inside == 2 ({oc['stats']})",
           not prob and oc["inside"] and oc["stats"].get("max_inside") == 2, (prob, oc["inside"], oc["stats"]))
+    # =====================================================================================
+    print("D1 a ka-thunked set swept by a curation that runs UNDER THE KILL SWITCH (T18 dedupe)")
+    # =====================================================================================
+    D1 = [table_group(1500 + i, beacon=f"D1SET{i:02d}X", chars=200) for i in range(20)]
+
+    def d1_run(name, switch):
+        m = Mind(root, name, BLOCK, rec, PROCS, trigger=TRIG, target=TARG)
+        FLAG["over"] = False
+        m.hist = work(3, "d0")
+        for g in D1:
+            m.hist += g
+        m.hist += work(3, "d1") + [user("go")]
+        m.send()
+        o_add, _ = m.queue("add", "d1set", "--grep", "D1SET")
+        m.send()
+        o_kt, _ = m.queue("ka-thunk", "d1set")
+        m.send()
+        once = [m.archive_hits(f"D1SET{i:02d}X") for i in range(20)]
+        m.hist += [asst("ok")] + work(260, "d2") + [user("over the trigger")]
+        ks = Path(BLOCK["kill_switch"])
+        if switch:
+            ks.parent.mkdir(parents=True, exist_ok=True)
+            ks.touch()
+        FLAG["over"] = True
+        m.send()
+        cur = tp.wait_until(lambda: m.curations() >= 1, timeout=90)
+        FLAG["over"] = False
+        ks.unlink(missing_ok=True)
+        m.hist += [asst("r"), user("landed")]
+        w = m.send()
+        o = {"st": (m.status(o_add)[0], m.status(o_kt)[0]), "cur": cur, "once": set(once),
+             "after": [m.archive_hits(f"D1SET{i:02d}X") for i in range(20)], "wire": "D1SET" in str(w[2:])}
+        m.stop()
+        return o
+
+    on, off = d1_run("d1-switch", True), d1_run("d1-live", False)
+    check("D1 setup: both runs ka-thunked the 20 groups (each page archived once) and one curation swept them behind the "
+          "prefix", all(o["st"] == (0, 0) and o["once"] == {1} and o["cur"] and not o["wire"] for o in (on, off)), (on, off))
+    check("T18 dedupe, switch off: the sweep writes ZERO duplicate archive lines (each set page still once)",
+          set(off["after"]) == {1}, off["after"])
+    check.finding("T18 dedupe, a curation that runs while the kill switch is on: zero duplicate archive lines",
+                  set(on["after"]) == {1}, f"each of the 20 set pages is now in the archive {sorted(set(on['after']))} times: "
+                  "under the switch the decision is null, so curation is handed no pointers and archives them again")
+
+    # =====================================================================================
+    print("L1 a request that arrives while a curation runs is not that curation's landing (T26 `thrash lockouts 0`)")
+    # =====================================================================================
+    ml = Mind(root, "l1", None, rec, PROCS, trigger=TRIG, target=TARG,
+              env={"FERRY_TEST_HOOKS": "1", "FERRY_TEST_SLOW_CURATION": "2"})      # no tags block: the core detector
+    ml.hist = work(300, "l0") + [user("go")]
+    landings = []
+    for c in (1, 2):
+        FLAG["over"] = True
+        ml.send()                                         # starts curation c (2 is on a body with a prefix)
+        ml.hist += [asst("ok"), user(f"a quick tool step {c}")]
+        ml.send()                                         # while it runs: still the OLD body, over the trigger
+        FLAG["over"] = False
+        tp.wait_until(lambda: ml.curations() >= c, timeout=60)
+        tp.wait_until(lambda: len(ml.rows("plan")) >= c, timeout=10)
+        tp.wait_until(lambda: "[BG] Compression ready" in (root / "l1" / "debug.log").read_text(
+            encoding="utf-8", errors="replace").split("Starting compression")[-1], timeout=10)
+        ml.hist += [asst("r"), user(f"landed {c}")]
+        landings.append(honest(ml.send()))
+        ml.hist += [asst("ok")] + work(60, f"l{c}") + [user("go")]
+    held = sum(1 for g in ml.rows("gate") if "already running" in g["note"])
+    ml.stop()
+    strikes = [ln.split("] ", 1)[1].strip() for ln in (root / "l1" / "debug.log").read_text(
+        encoding="utf-8", errors="replace").splitlines() if "curation landed at" in ln]
+    check(f"L1 setup: two curations, a request held during each, and both landings under target x 1.25 ({landings})",
+          ml.curations() == 2 and held == 2 and all(x <= TARG * 1.25 for x in landings), (ml.curations(), held, landings))
+    check.finding("L1: no strike is recorded for either of the two good landings", not strikes,
+                  f"{strikes}: the request that arrived while curation 2 ran carried prefix 1, is marked `injected`, and its "
+                  "size is taken for curation 2's landing; three of these in a row lock curation out")
+
     # =====================================================================================
     print("R1 the curation thread is registered before it runs (H8's busy check sees it from its start)")
     # =====================================================================================

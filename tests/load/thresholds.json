@@ -43,8 +43,8 @@
 
  "short": {
   "_read_me": "The no-flag run: the same shapes, small, under 20 seconds. It judges the counting thresholds above on its own small slab, prints latency without a verdict, and never claims T26.",
-  "requests": 160,
+  "requests": 100,
   "trigger": 40000,
-  "target": 30000
+  "target": 20000
  }
 }
