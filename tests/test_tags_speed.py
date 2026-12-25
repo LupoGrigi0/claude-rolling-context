@@ -107,10 +107,10 @@ try:
     print("P the sidecar's bytes")
 
     # "The same state" is handed to both, the one a fresh store has today. A fresh store of the old module lacks one
-    # key since 2026-12-24: `page_keys` (thinking left the page keys; the store says which form it holds).
+    # key since 2026-12-24: `page_keys` (the store says which version of the page keys it holds).
     fresh, was = ft.Tags.fresh_state("cfg"), old.Tags.fresh_state("cfg")
-    check("a fresh store differs from the old one by `page_keys: 2` and nothing else, order included",
-          list(fresh) == list(was) + ["page_keys"] and fresh["page_keys"] == ft.PAGE_KEY_VERSION == 2
+    check("a fresh store differs from the old one by `page_keys` and nothing else, order included",
+          list(fresh) == list(was) + ["page_keys"] and fresh["page_keys"] == ft.PAGE_KEY_VERSION
           and {k: v for k, v in fresh.items() if k != "page_keys"} == was, (list(fresh), list(was)))
 
     def written(mod, name):

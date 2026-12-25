@@ -287,7 +287,7 @@ def seam(data):
                 except Exception:
                     continue
                 msg = {"role": o.get("role", ""), "content": o.get("content", "")}
-                have.update((_hash_message(msg), _hash_message(msg, keep_thinking=True)))
+                have.update((_hash_message(msg), _hash_message(msg, 1)))
         flagged = []
         for i, e in enumerate(entries):
             oh = e.get("original_hashes") or []

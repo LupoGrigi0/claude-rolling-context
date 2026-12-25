@@ -27,8 +27,8 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
   M3  a re-thunk with no record of what is behind this conversation's prefix (a fork, a new session id, a
       history just /compacted) waits for one request instead of answering `in-place` and bringing nothing back.
 
-  K   an update across the change of the page keys (thinking left them, 2026-12-24): the recorded keys move all
-      or none; the views of every session keep counting in their own history, whichever session comes first.
+  K   an update across a change of the page keys: the views of every session keep counting in their own history,
+      whichever session comes first; a merge of two writers knows which recorded keys still wait for their page.
 
   G   a group is private whole while one of its pages still carries the mark: a model change rewrites the others
       (page 1 rebuilt, thinking stripped). Curation, the archive flags and the end of a running curation agree;
@@ -232,7 +232,8 @@ def lore_mind(mod, d, k=10):
 
 
 def private_n(st):
-    return sum(1 for b in (st.get("bindings") or {}).values() if b.get("private"))
+    """Private pages; the same page under an older Ferry's key (`alias_of`) is not another one."""
+    return sum(1 for b in (st.get("bindings") or {}).values() if b.get("private") and not b.get("alias_of"))
 
 
 def pending(m):
@@ -721,10 +722,10 @@ try:
         rc, out = m.cli("add", "private", "--ord", "9-10", sess="SB")   # counted in SB's OLD view, before any request
         oid = out.split()[1].rstrip(":") if rc == 0 else None
         m.req(ha + [u("n2")], sess="SA")
-        first = (m.outcome(oid), of(m, m.t._private_keys()), m.disk().get("page_keys"))
+        first = (m.outcome(oid), of(m, m.t._private_keys()), m.disk().get("page_keys"), "unkeyed" in m.disk())
         va = [v for o, v in m.disk("tags.view.json")["views"].items() if o.startswith("SA|")]
         check("K: the first request (session A) moves A's private mark to today's key, on disk, and notes A's view with "
-              "today's keys; B's op waits for B", first == ("queued", ["A ask", "A reply"], 2)
+              "today's keys; B's op waits for B", first == ("queued", ["A ask", "A reply"], NOW.PAGE_KEY_VERSION, False)
               and [v["keys"] for v in va] == [m.dec.keys], (rc, out[:200], first))
         bare = [x if x != think("A reply") else think("A reply", False) for x in ha] + [u("n2")]
         got = m.t.curation_private(bare, hash_messages(bare), bare) or {}
@@ -735,27 +736,26 @@ try:
               "today's keys", m.outcome(oid) == "applied" and of(m, m.t._private_keys()) == ["B ask", "B reply"]
               and [v["keys"] for o, v in views.items() if o.startswith("SB|")] == [m.dec.keys], (m.outcome(oid), of(m, m.t._private_keys())))
 
-        def k_broken(mod):
-            """The re-key raises half way; then a request where it does not."""
-            d, ha, _hb = k_old()
-            m = Mind(mod, d)
-            was = sorted(m.t.state["bindings"])
-            real = mod.Tags._alias_private
-
-            def boom(self, *_a):
-                raise RuntimeError("PLANTED")
-            mod.Tags._alias_private = boom
-            m.req(ha + [u("n2")], sess="SA")
-            mod.Tags._alias_private = real
-            half = sorted(m.t.state["bindings"]) == was
-            m.req(ha + [u("n2"), a("k"), u("n3")], sess="SA")
-            return half, of(m, m.t._private_keys())
-        check("K: a re-key that fails half way leaves every key as it was; the next request moves them",
-              k_broken(NOW) == (True, ["A ask", "A reply"]), k_broken(NOW))
-        tree, prob = tp.plant_tree(root, "plant-half-rekey", {"proxy/ferry_tags.py": [(
-            "                    if snapshot:\n                        self._restore(snapshot)\n                    raise\n",
-            "                    raise  # PLANTED: half moved\n")]})
-        check("CONTROL (must FAIL it): without the copy the keys stay half moved", not prob and k_broken(load(tree))[0] is False, prob)
+        # Two writers and `unkeyed`, the list of recorded keys whose page no request has shown yet.
+        d, ha, _hb = k_old()
+        A, B = Mind(NOW, d), Mind(NOW, d)
+        waiting = len(B.t.state["unkeyed"]["keys"])
+        A.req(ha + [u("n2")], sess="SA")                  # A places its session's keys and saves
+        B.t.state["bindings"]["abababababababab.1"] = {"tags": ["mine"], "private": False, "pointer": None}
+        B.t.flush()                                       # B, which had placed nothing, writes
+        st = B.disk()
+        check("K: a merge does not put placed keys back on the waiting list, nor their old names in the store",
+              waiting > 0 and "unkeyed" not in st and private_n(st) == 2 and "abababababababab.1" in st["bindings"]
+              and of(A, {k for k, b in st["bindings"].items() if b.get("private")}) == ["A ask", "A reply"],
+              (waiting, st.get("unkeyed"), list(st["bindings"])))
+        older = json.loads(json.dumps(st))                # a store an older Ferry wrote meanwhile: its keys, its version
+        older["page_keys"], older["pins"] = 2, {"efefefefefefefef.1": {"keys": ["efefefefefefefef.1"], "tokens_est": 1}}
+        (d / "tags.json").write_text(json.dumps(older), encoding="utf-8")
+        B.t.flush()
+        st = B.disk()
+        check("K: what an older Ferry added waits for its page; the keys our store had already do not",
+              st.get("unkeyed") == {"from": 2, "keys": ["efefefefefefefef.1"]} and st["page_keys"] == NOW.PAGE_KEY_VERSION
+              and list(st["pins"]) == ["efefefefefefefef.1"], (st.get("unkeyed"), st["page_keys"], list(st["pins"])))
 
     # =====================================================================================
     print("G a group is private whole, whatever a model change did to its other pages")
@@ -813,7 +813,7 @@ try:
     FORMS = {"unchanged": (said(WORDS, TODO), said(WORDS, TODO)),
              "the reminder block gone": (said(WORDS, TODO), said(WORDS)),
              "a reminder block added in front": (said(WORDS), said(TODO, WORDS)),
-             "the reminder inside the text changed": (said({"type": "text", "text": WORDS["text"] + "\n<system-reminder>A</system-reminder>"}),
+             "the reminder inside the text changed": (said({"type": "text", "text": WORDS["text"] + "<system-reminder>A</system-reminder>"}),
                                                       said({"type": "text", "text": WORDS["text"] + "<system-reminder>B</system-reminder>"})),
              "a list of one text now a string": (said(WORDS), {"role": "user", "content": WORDS["text"]})}
 
