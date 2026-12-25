@@ -1,6 +1,6 @@
 # Carrying instruction files from Claude Code's record (design note, 2026-12-25)
 
-Status: proposal, no code. For Crossing. It would replace the carry of 6fb77d4.
+Status: built (proxy/lead_head.py, lead_records.py, lead_context.py). It replaced the carry of 6fb77d4 to e87ac05.
 
 **Idea.** 6fb77d4 parses instruction blocks out of the request, which anybody can write into, and then proves
 pieces of them. Four rounds of review each found another hole of that kind. Claude Code's own `instructions`
@@ -66,16 +66,19 @@ the turns that left the wire? A forged yes brings a mind its own file. A block o
 - Code: one place creates these records, from the files the client loaded. A plugin's `prompt.context` hook can
   change that list. Not run here. A plugin is code running as the user, like a write into `projects/`: out of scope.
 
-## Consequences for the design (reasoned, not tested)
-1. Read the transcript of the request's own agent. No record: that agent gets nothing.
-2. Fold along the branch. Keep per record: uuid, parent, paths, where it stands in the file. No text in our store.
-3. Choose the head in the curation's own background run, not when a request arrives: the record is there by then.
-4. Remember which records a head was made from. If one leaves the branch (a rewind), choose again: one cache miss.
-5. Compose from `files`; use `rendered` as a check. With one record both must be equal; if not, count it in
-   `/health`: that is a new client.
-6. No transcript, or none with a record: the disk rule of 6fb77d4, only for its four exact places, only on a yes.
-   Its text is the file as it is now, with the limits of section 5. Everything else: the counted line, the alarm.
-7. An older page pinned back on the wire would be read after the head. Whether it holds a known path is still asked.
+## What was built
+1. The transcript of the request's own agent. No transcript: that agent gets nothing. A "fork" agent (353) has no record of its
+   own; its file names the place in its parent's transcript it goes on from, and that is followed.
+2. Folded along the branch, by the parent links. Of a record only its place, uuid and paths are kept, no text.
+3. Chosen in the curation's own background run, and kept; a request only looks it up.
+4. A head remembers the record that was the newest when it was chosen. A rewind behind that one chooses again; a restart
+   repeats the same choice with it (the only thing stored).
+5. **Cut out of `rendered`**, not composed: unedited files give Claude Code's own block byte for byte, but for a newline
+   it sends after a re-read's block. That is also the guard of section 3: a text that is not whole there is not carried.
+6. No record: the disk, for the four exact places, as the client renders a file. MEASURED on 37 shapes, equal on both versions:
+   BOM and front matter removed, and HTML comments that are a block of their own. Two shapes are other here: an
+   indented comment stays, one inside a `<div>` goes.
+7. An older page pinned back on the wire: the head goes behind it. It never replaces the head.
 
 ## Go or no-go
 | Case | Verdict | Fallback |
@@ -89,5 +92,4 @@ the turns that left the wire? A forged yes brings a mind its own file. A block o
 | Sessions older than the records | go for the four places | project files: small edit and resume, as today |
 | Windows, macOS, other client versions, cloud sessions | not measured | the switch `carry_instructions: false` |
 
-**Fallback for the whole:** keep 6fb77d4's matching, but send the record's text instead of the request's.
-**Before code:** Crossing's view on 3, 4 and 6, and one try of section 3 on a mind with real feature flags.
+**Still open:** one look at section 3 on a mind with real feature flags.
