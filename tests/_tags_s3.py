@@ -212,6 +212,8 @@ class Mind:
 
 
 class Checker:
+    finding = staticmethod(tp.finding)                    # an unproven clause: printed, never counted
+
     def __init__(self):
         self.passed = self.failed = 0
 

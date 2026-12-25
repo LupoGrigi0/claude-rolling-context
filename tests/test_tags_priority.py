@@ -9,6 +9,10 @@
        landing (the stub reports chars/4 of what it received: the retained pages are in
        the plan's unevictable count).
        control: the budget planted out retains all three -> the claim fails
+  T30  the KILL SWITCH stops priority re-insertion: with the flag file present (no restart) the next
+       body is the stored prefix + the raw tail exactly, no retained group on it, tags.json
+       unchanged, /health.tags.state off:kill-switch; the flag removed -> the two groups ride again.
+       control: classify not honouring the flag keeps them on the wire under it
   T36  `ka-thunk work-dec` with pins that leave no room for its return is REFUSED BEFORE
        ANY WRITE: refused:capacity, status 3, the four numbers in the receipt, the
        archive byte-identical, sha256(tags.json) unchanged across the request; with the
@@ -23,6 +27,12 @@
        over the replay; `re-thunk dnd-1` brings every synopsis back in place. Ferry writes
        no prose: every page on every wire is a page of the raw history.
        control: the auto-release planted out leaves 2 synopses pinned after session 2
+       BUDGET: the auto-pin is counted against the pin budget: /health.tags.pinned_est grows by the
+       synopsis's est, a pin that fits beside the pins alone is REFUSED beside the synopsis and
+       APPLIES once the next `set open` released it; a synopsis that does not fit is refused
+       (refused:budget, status 3), not pinned and not a member.
+       controls: the synopsis recorded with a zero est (uncounted) lets that pin in; the auto-pin's
+       budget check planted out pins the synopsis that does not fit
   H6   (T19's second half) a landing measured on a request whose overlay changed by more
        than thrash_overlay_tolerance since the plan is DEFERRED, not judged: a ka-thunked
        set (~31k est) withheld when curation planned, the kill switch on at the landing
@@ -98,6 +108,16 @@ try:
         m.hist += [asst("r"), user("landed")]
         w = m.send()
         landing = honest(w)
+        m.send()                                          # settle: the view and the pointers recorded
+        s_ks = sha(m.data / "tags.json")
+        flag = Path(KS)
+        flag.parent.mkdir(parents=True, exist_ok=True)
+        flag.touch()
+        w_ks = m.send()
+        ks_state = (tp.health(m.px.port).get("tags") or {}).get("state")
+        ks_same = sha(m.data / "tags.json") == s_ks
+        flag.unlink()
+        w_back = m.send()
         plans = [r["note"] for r in m.rows("plan")]
         planned = None
         if plans:
@@ -106,6 +126,7 @@ try:
             except (IndexError, ValueError):
                 planned = None
         out = {"st": st, "cur": cur, "w": w, "landing": landing, "planned": planned, "m": m,
+               "w_ks": w_ks, "ks_state": ks_state, "ks_same": ks_same, "w_back": w_back, "hist": list(m.hist),
                "slug0": [ln for ln in summary_of(w).splitlines() if "PRIO-0" in ln]}
         out["fetch0"] = m.fetch(out["slug0"][0].rsplit("→ ", 1)[1].strip()) if out["slug0"] else None
         m.stop()
@@ -130,6 +151,27 @@ try:
           f"landing ({o['landing']}): the retained pages are counted",
           o["planned"] is not None and o["planned"] <= TARG and abs(o["planned"] - o["landing"]) <= 0.10 * o["landing"],
           (o["planned"], o["landing"]))
+    def t30_claim(o):
+        """No priority group is re-inserted: the wire is the stored prefix + the raw tail exactly."""
+        w_, h_ = o["w_ks"], o["hist"]
+        return (bool(summary_of(w_)) and w_[2:] == h_[len(h_) - (len(w_) - 2):]
+                and all(find_run(w_, g) is None for g in PRIO) and not contains(w_[2:], "PRIO-"))
+
+    check("T30: the kill switch ON (no restart) -> priority re-insertion STOPS: the body is the stored prefix + the raw "
+          "tail exactly, neither retained group on it", t30_claim(o),
+          (len(o["w_ks"]), [find_run(o["w_ks"], g) for g in PRIO]))
+    check("T30: meanwhile /health.tags.state is off:kill-switch and sha256(tags.json) is unchanged",
+          o["ks_state"] == "off:kill-switch" and o["ks_same"], (o["ks_state"], o["ks_same"]))
+    check("T30: the flag removed -> the two retained groups ride after the ack again at the next request",
+          find_run(o["w_back"], PRIO[1] + PRIO[2]) == 2 and o["w_back"] == o["w"],
+          find_run(o["w_back"], PRIO[1] + PRIO[2]))
+    tree, prob = tp.plant_tree(root, "plant-ks-prio", {"proxy/ferry_tags.py": [(
+        '            if self.kill_switch_on():\n                d.reason = "off:kill-switch"',
+        '            if False:  # PLANTED: the flag not honoured\n                d.reason = "off:kill-switch"')]})
+    oc = t15_run("t30-plant", tree)
+    check("CONTROL (must FAIL T30): with the flag not honoured the retained groups are still re-inserted under it",
+          not prob and oc["cur"] and not t30_claim(oc) and find_run(oc["w_ks"], PRIO[1] + PRIO[2]) == 2,
+          (prob, find_run(oc["w_ks"], PRIO[1] + PRIO[2])))
     tree, prob = tp.plant_tree(root, "plant-prio", {"proxy/ferry_tags.py": [(
         "                break                                     # the oldest overflow is released (§6.3)",
         "                pass  # PLANTED: no priority budget")]})
@@ -282,6 +324,72 @@ try:
     oc = t37_run("t37-plant", 2, tree)
     check("CONTROL (must FAIL T37): with no auto-release two synopses are pinned after session 2",
           not prob and oc["max_pinned"] == 2, (prob, oc["max_pinned"]))
+
+    print("T37 the auto-pinned synopsis counts against the pin budget")
+    PB = 6000
+
+    def big(tag, est):
+        """A closed 2-page group of ~est tokens (chars/4 of its content)."""
+        return [user(f"{tag} " + "k" * (est * 4 - 60)), asst(f"kept {tag}")]
+
+    def t37b_run(name, tree=tp.REPO):
+        blk = {"enabled": True, "kill_switch": KS, "capacity_margin_tokens": 1000, "set_op_max_per_window": 50,
+               "pin_budget_tokens": PB}
+        m = Mind(root, name, blk, rec, PROCS, tree=tree, trigger=400000, target=300000)
+        pins = lambda: (tp.health(m.px.port).get("tags") or {}).get("pinned_est")        # noqa: E731
+        m.hist = work(2, "b0") + big("PINA", 3000) + big("PINB", 1500) + big("SYNFITS", 2000) + big("SYNOVER", 2000) \
+            + work(2, "b1") + [user("go")]
+        m.send()
+        o = {}
+
+        def op(key, *args):
+            oid, _ = m.queue(*args)
+            m.send()
+            o[key], o[key + "_pinned"] = m.status(oid), pins()
+        op("a", "pin", "--grep", "PINA ")                 # 3,000
+        op("open1", "set", "open", "s1")
+        op("open2", "set", "open", "s2")
+        op("syn", "add", "synopsis-of:s1", "--grep", "SYNFITS ")       # + 2,000 = 5,000
+        op("b1", "pin", "--grep", "PINB ")                # + 1,500 = 6,500 > 6,000: refused
+        op("over", "add", "synopsis-of:s2", "--grep", "SYNOVER ")      # + 2,000 > 6,000: refused
+        side = m.side()
+        o["over_member"] = len(((side.get("sets") or {}).get("s2") or {}).get("synopsis") or [])
+        op("close1", "set", "close", "s1")
+        op("reopen", "set", "open", "s1")                 # releases the auto-pin
+        op("b2", "pin", "--grep", "PINB ")                # 3,000 + 1,500 fits
+        m.stop()
+        return o
+
+    o = t37b_run("t37-budget")
+    a_est, s_est = o["a_pinned"], o["syn"][1].get("tokens_est")
+    check(f"T37 budget: the synopsis's auto-pin is COUNTED: /health.tags.pinned_est {o['open2_pinned']} -> "
+          f"{o['syn_pinned']} (+ its {s_est} est)", o["a"][0] == 0 and o["syn"][0] == 0 and s_est and s_est > 1500
+          and o["open2_pinned"] == a_est and o["syn_pinned"] == a_est + s_est, (a_est, s_est, o["syn_pinned"]))
+    br = o["b1"][1]
+    check(f"T37 budget: beside the synopsis a {br.get('tokens_est')} est pin is refused:budget (status 3) naming pinned "
+          f"{br.get('pinned_est')} (the synopsis included) against the cap {PB}",
+          o["b1"][0] == 3 and br.get("outcome") == "refused:budget" and br.get("pinned_est") == a_est + s_est
+          and a_est + (br.get("tokens_est") or 0) <= PB, br)
+    check("T37 budget: a second set's synopsis that does not fit is refused:budget (status 3): not pinned, no synopsis "
+          "recorded", o["over"][0] == 3 and o["over"][1].get("outcome") == "refused:budget"
+          and o["over_pinned"] == o["b1_pinned"] and o["over_member"] == 0, (o["over"], o["over_member"]))
+    check("T37 budget: the next `set open` releases it: pinned_est is back to the pin alone and the refused pin now "
+          "APPLIES", o["reopen"][0] == 0 and o["reopen_pinned"] == a_est and o["b2"][0] == 0
+          and o["b2_pinned"] == a_est + br.get("tokens_est", 0), (o["reopen_pinned"], o["b2"][0], o["b2_pinned"]))
+    tree, prob = tp.plant_tree(root, "plant-syn-uncounted", {"proxy/ferry_tags.py": [(
+        '"tokens_est": sum(page_chars(raw[i]) for i in range(s, e)) // 4, "pointer": None,',
+        '"tokens_est": 0, "pointer": None,  # PLANTED: the synopsis auto-pin uncounted\n')]})
+    oc = t37b_run("t37-budget-plant", tree)
+    check("CONTROL (must FAIL T37 budget): with the auto-pin recorded at zero est pinned_est does not move and the "
+          "same pin is let in", not prob and oc["syn"][0] == 0 and oc["syn_pinned"] == oc["open2_pinned"]
+          and oc["b1"][0] == 0, (prob, oc["syn_pinned"], oc["b1"][0]))
+    tree, prob = tp.plant_tree(root, "plant-syn-nobudget", {"proxy/ferry_tags.py": [(
+        "        if new and (self.pin_budget is None or new_est + pinned_est > self.pin_budget):   # synopsis auto-pin",
+        "        if False:  # PLANTED: no budget check on the synopsis auto-pin")]})
+    oc = t37b_run("t37-budget-plant2", tree)
+    check("CONTROL (must FAIL T37 budget): with the synopsis's budget check planted out the synopsis that does not fit "
+          f"is pinned past the cap ({oc['over_pinned']} > {PB})",
+          not prob and oc["over"][0] == 0 and (oc["over_pinned"] or 0) > PB, (prob, oc["over"][0], oc["over_pinned"]))
 
     # =====================================================================================
     print("H6 the landing judgement is deferred when the overlay changed since the plan")
