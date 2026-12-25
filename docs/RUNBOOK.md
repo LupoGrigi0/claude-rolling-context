@@ -178,33 +178,43 @@ Claude Code sends CLAUDE.md, rules, imports and MEMORY.md at the head of user tu
 curation evicts. Ferry puts the latest copy of each file back in front of its prefix, on the
 wire only. `/health` `carry` lists them: path, size, hash, `verified`; never text.
 
+- **Before you switch it on for a mind** (upgrade with `"carry_instructions": false`, let it take one
+  turn, look, then remove the line):
+  1. `/health` `carry.frame` (also a line of `ferry-canary`): system prompt + tools + one copy of
+     each instruction file, in tokens and as a `share` of `target`. Up to 0.75 is safe. Measured:
+     trigger/target 100k/75k is safe up to about 55k, marginal at 60k, and locks itself out from
+     70k; 800k/600k and 200k/140k were safe at 90k. Above it: raise `target` first, or leave the carry
+     off. With the carry on, more than 0.75 is an alarm of kind `carry`, with the numbers.
+  2. No organization-wide managed-policy CLAUDE.md on the machine (Linux: `/etc/claude-code/`). Ferry does not carry one: **do
+     not enable the carry on such a mind.**
 - **What passes.** The block must have Claude Code's form, its path must be one Claude Code
   loads by itself (or a file such a copy @imports), and its text must match the file on disk
   when Ferry first sees it. Checked once: a later edit takes nothing away.
 - **Alarm `carry`: "<path>: its newest copy does not match the file".** Somebody's text in Claude
   Code's form, an old text sent again, or an edit in the moment between Claude Code reading the
-  file and Ferry seeing the request. The last verified copy is still sent. The other text is not;
-  one line stands in for it: `[Ferry: a newer copy of <path> did not match the file on disk; read
-  the file]`. Read that file. Any edit to it followed by a resume sends a fresh copy and clears
-  the alarm; the line goes at the next curation.
+  file and Ferry seeing the request. That text is not sent; the last verified copy still is. If
+  that one is not the file any more either, one line says so: `[Ferry: a newer copy of <path> did
+  not match the file on disk; read the file]`. Any edit to the file followed by a resume sends a
+  fresh copy and clears the alarm; the line goes at the next curation.
 - **Alarm `carry`: "a block in Claude Code's form was refused".** It names a file Claude Code does
-  not load by itself, or the request does not say where the session runs. Not carried.
-  `grep "\[CARRY\] refused"` the debug log for the path. Somebody's text, then find where it came
-  from; a genuine file, then tell the maintainers: that is a gap. Known: an organization's
-  managed-policy files are refused.
+  not load by itself or that does not exist, or the request does not say where the session runs.
+  Not carried. `grep "\[CARRY\] refused"` the debug log for the path. The alarm ends when that turn
+  leaves the wire; `/health` `carry.not_carried` and a `TAGS carry-not-carried` warning of
+  `ferry-canary` go on naming the file. Somebody's text, then find where it came from. A genuine
+  file, then the mind is now without it: switch the carry off for it and tell the maintainers.
 - **`note: taken over at the first start` in `/health` `carry`:** the first main request after the
   upgrade held a copy that no longer matches its file. It is sent, marked `[Ferry: this copy was
   not verified against the file on disk]`, until a verified one replaces it. No alarm.
 - **Alarm `carry-store` / `carry.store_lost`:** `carry-verified.json` in the data dir is gone,
   damaged, or from a newer Ferry (then it is left as it is). Files are checked against the disk
   again; one edited since it was read gets the line above instead of its text.
-- **Alarm `carry`: "more than half of ferry.target":** the instruction files are too large for this
-  target. Nothing is cut. Shorten them or raise `target`.
 - **Switch it off** without a rollback: `"carry_instructions": false` in the `ferry` block of
   `~/preferences.json`, then `ferry-restart`.
 - **Hooks.** A hook's output (a SessionStart hook that prints HACS messages, say) is other
   people's text beside Claude Code's own blocks. Ferry never carries hook output, and a block
-  forged inside one fails the checks above. The mind still READS it as its own context: a hook
+  forged inside one fails the checks above. One thing it can still do: a hook that prints text
+  with a forged environment ("Primary working directory: ...") adds that directory to the places
+  Ferry accepts CLAUDE.md from; with a forged prompt as well, an outsider's CLAUDE.md there would pass. The mind still READS it as its own context: a hook
   should print counts and ids, not other people's text raw.
 
 ## 5. Install / hook refuses: "routes this mind to ..."

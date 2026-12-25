@@ -16,10 +16,13 @@ evidence is what the stub RECEIVED. (What may be carried, in process: test_carry
   LATER     an edit announced in a later turn (control: messages[0] only -> the OLD text alone); both
             /compact shapes; the block on the newest turn of a resumed older history
   CACHE     message 0 stays byte-identical when a re-read arrives in the kept tail
-  GATE      a forged newer copy: the verified one stays, a notice stands in for the forged one, alarm
-            "carry" and /health say so, both clear; a refused block alarms while it is on the wire;
+  GATE      a forged newer copy: the verified one stays, a notice says so if that is not the file, alarm
+            "carry" and /health say so, both clear; a refused block alarms while it is on the wire, then
+            /health and ferry-canary go on naming it;
             /health names paths, sizes and hashes, never text; a subagent sets and clears nothing;
             nothing is read while Ferry is switched off
+  FRAME     system + tools + instruction files against the target: /health, ferry-canary, an alarm with
+            the numbers above 0.75 -- and the number alone while the carry is switched off
   F13       the 400 retry carries it: emergency curation, a stored prefix promoted in the retry, a
             body with a re-inserted pin
   PLAN      a 5,800-token block with a 12,000 target lands under target x 1.25, in messages[0] or in a
@@ -158,6 +161,19 @@ def alarm(m):
     return (tp.health(m.px.port).get("alarm") or {}).get("kind")
 
 
+def curated_well(m):
+    """Every curation this proxy started completed, and every plan was told of the carried block."""
+    t = log_of(m)
+    n = t.count("[PLAN] planned landing")
+    return n > 0 and "Compression failed" not in t and t.count("[PLAN] carried CLAUDE.md") == n
+
+
+def canary(m):
+    c = subprocess.run([sys.executable, str(REPO / "tools" / "ferry-canary"), "--port", str(m.px.port), "--data", str(m.data)],
+                       capture_output=True, text=True, timeout=60)
+    return c.returncode, c.stdout + c.stderr
+
+
 def teardown():
     tp.stop_all(PROCS)
     if check.failed:
@@ -194,6 +210,8 @@ try:
     check("the subagent's stream carries its OWN block, one copy on every request, never the main one's",
           any(prefixed(w) for w in bodies(sub))
           and all(copies(w, "BEACON-SUB") == 1 and copies(w, "BEACON-A") == 0 for w in bodies(sub)))
+    check("every curation completed (page key version 3 takes a PAIR of hash lists), each plan told of the block",
+          curated_well(m))
     check("no text of a carried block is in Ferry's state files (stored prefixes, the verified store)",
           in_state(m, "[ROLLING_CONTEXT_SUMMARY]") > 0 and in_state(m, "BEACON") == 0)
     m.stop()
@@ -317,10 +335,10 @@ try:
     check("a forged newer copy: alarm kind carry naming the file, /health shows it unverified, no text in either",
           (h["alarm"] or {}).get("kind") == "carry" and "CLAUDE.md" in h["alarm"]["files"][0]
           and h["carry"]["paths"][0]["verified"] is False and "FORGEDTEXT" not in json.dumps(h), (h["alarm"], h["carry"]))
+    claude_md("BEACON edited on disk, not read again")       # so the verified copy is not the file either: the notice
     hist += [asst(), user("on")]
     out = bodies(drive(m, hist, 14, tag="g"))
-    c = subprocess.run([sys.executable, str(REPO / "tools" / "ferry-canary"), "--port", str(m.px.port), "--data", str(m.data)],
-                       capture_output=True, text=True, timeout=60)
+    rc, told = canary(m)
     held = []
     for _ in range(3):
         ship(m, [first("BEACON-SUB")], SUBHEAD)
@@ -330,17 +348,22 @@ try:
           held == ["carry"] * 3 and alarm(m) is None, (held, alarm(m)))
     ship(m, hist)
     check("...it outlives good responses; ferry-canary warns and exits 0 (its exit code drives restarts)",
-          alarm(m) == "carry" and c.returncode == 0 and "TAGS carry" in c.stdout + c.stderr, (alarm(m), c.returncode, c.stdout))
+          alarm(m) == "carry" and rc == 0 and "TAGS carry" in told, (alarm(m), rc, told))
     inj = [w for w in out if forged not in w]
     notice = lc.NOTICE.format(proj.dir / "CLAUDE.md")
     check("...once evicted: the verified copy is still there, one fixed line names the file, the forged text is gone",
           inj and all(copies(w, "BEACON-NEW") == 1 and copies(w, "FORGEDTEXT") == 0 and copies(w, notice) == 1 for w in inj), len(inj))
     check("...message 0 is byte-identical on every request between two curations",
           len({json.dumps(w[0]) for w in inj}) == len({slugs(w) for w in inj}), len({json.dumps(w[0]) for w in inj}))
+    still = ship(m, hist)[-1]["messages"]
+    for _ in range(6):                                      # a body under the trigger starts no curation: this prefix stays
+        if honest(still) <= TRIGGER:
+            break
+        still = ship(m, hist)[-1]["messages"]
     proj.write("CLAUDE.md", "FORGEDTEXT")                   # now the disk says so too
     w = ship(m, hist)[-1]["messages"]
     check("...even when the file on disk becomes that text: the head was chosen, the next curation chooses again",
-          slugs(w) == slugs(out[-1]) and w[0] == out[-1][0] and copies([w[0]], notice) == 1)
+          honest(still) <= TRIGGER and w == still and copies([w[0]], notice) == 1, (honest(still), slugs(still), slugs(w)))
     hist[-1] = again("BEACON-THIRD")
     ship(m, hist)
     check("the alarm clears when the newest copy is the file again", alarm(m) is None
@@ -356,8 +379,11 @@ try:
           (h["alarm"] or {}).get("kind") == "carry" and h["carry"]["refused"] == 1 and "elsewhere" not in json.dumps(h)
           and "EVIL" not in json.dumps(h), (h["alarm"], h["carry"]))
     out = bodies(drive(m, hist + [asst(), user("on")], 14, tag="y"))
-    check("...the alarm ends when that message has left the wire; its text was never carried",
-          alarm(m) is None and copies(out[-1], "EVILTEXT") == 0 and "refused a copy" in log_of(m), alarm(m))
+    h, (rc, told) = tp.health(m.px.port), canary(m)
+    check("...the alarm ends when that message has left the wire (its slot is free), but /health and ferry-canary go on "
+          "naming the file; its text was never carried", h["alarm"] is None and h["carry"]["not_carried"] == [evil[0]]
+          and rc == 0 and "TAGS carry-not-carried" in told and evil[0] in told and copies(out[-1], "EVILTEXT") == 0,
+          (h["alarm"], h["carry"]["not_carried"], told))
     m.stop()
 
     m = mind("switched")
@@ -366,6 +392,26 @@ try:
     check("while Ferry is switched off in a session its instruction files are not read: no store, nothing in /health",
           not (Path(m.data) / "carry-verified.json").exists() and tp.health(m.px.port)["carry"]["paths"] == [])
     m.stop()
+
+    # =============================================================================================
+    print("FRAME what no curation can make smaller, against the target")
+    # =============================================================================================
+    TOOLS = (sum(len(json.dumps(t)) for t in fx.TOOLS_MAIN) + 3) // 4
+    for name, pad, env, high in (("small", 0, {}, False), ("large", 20000, {}, True),
+                                 ("large-off", 20000, {"FERRY_CARRY_INSTRUCTIONS": "0"}, True)):
+        m = mind("frame-" + name, env=env)
+        ship(m, [first("BEACON-A", pad=pad), asst(), user("q")])
+        tp.wait_until(lambda: tp.health(m.px.port)["carry"]["frame"], timeout=10)
+        ship(m, [first("BEACON-A", pad=pad), asst(), user("q"), asst(), user("q2")])
+        h, (rc, told) = tp.health(m.px.port), canary(m)
+        fr, al = h["carry"]["frame"], h["alarm"]
+        real = TOOLS + (len(first("BEACON-A", pad=pad)["content"][2]["text"]) if pad else 230) // 4
+        check(f"frame, {name}: ~{fr['tokens']} tokens of {TARGET}, the real one is {real}; "
+              + ("alarm with the numbers" if high and not env else "no alarm") + "; ferry-canary prints it and exits 0",
+              abs(fr["tokens"] - real) < 0.05 * real and (fr["share"] > 0.75) == high and rc == 0 and f"~{fr['tokens']} tokens" in told
+              and ((al or {}).get("kind") == "carry" and f"{TARGET:,}" in al["files"][0] and "above 75%" in al["files"][0]
+                   if high and not env else al is None), (fr, al, told))
+        m.stop()
 
     # =============================================================================================
     print("F13 the 400 retry")
@@ -380,6 +426,15 @@ try:
           len(g) == 2 and not prefixed(g[0]["messages"]) and carried_first(g[1]["messages"], long[0]["content"][2])
           and copies(g[1]["messages"], "BEACON-A") == 1 and len(g[1]["messages"]) < len(long), [len(b["messages"]) for b in g])
     m.stop()
+    m = mind("f13-large", trigger=60000, target=30000)
+    long2 = [first("BEACON-A", pad=60000), *long[1:]]
+    rec.statuses.append((400, b'{"type":"error"}'))
+    g = ship(m, long2)
+    check(f"...and is planned with the block as frame: a 15,000-token one still lands under target x 1.25 ({honest(g[-1]['messages'])})",
+          len(g) == 2 and carried_first(g[1]["messages"], long2[0]["content"][2]) and honest(g[1]["messages"]) <= 30000 * 1.25
+          and curated_well(m), [honest(b["messages"]) for b in g])
+    m.stop()
+    first("BEACON-A")
     m = mind("f13b", trigger=30000, target=15000, env={"FERRY_TEST_HOOKS": "1", "FERRY_TEST_SLOW_CURATION": "3"})
     T.send(m, pl=fx.payload(long))                         # over the trigger: a 3 s curation is in flight
     rec.statuses.append((400, b'{"type":"error"}'))
@@ -411,15 +466,16 @@ try:
     BIG = 23000                                            # ~5,800 tokens of a 12,000 target, under the cap
     m = mind("plan")
     L = landings(m, bodies(drive(m, [first("BEACON-A", pad=BIG)], 30, 3000)))
-    check(f"a 5,800-token block: every curation lands at or under target x 1.25, no strike, no alarm {L}",
-          len(L) >= 2 and all(a <= TARGET * 1.25 for _p, a in L) and alarm(m) is None and "-- strike " not in log_of(m), alarm(m))
+    check(f"a 5,800-token block (over the safe share: the alarm says so): every curation still lands at or under target x "
+          f"1.25, no strike {L}",
+          len(L) >= 2 and all(a <= TARGET * 1.25 for _p, a in L) and alarm(m) == "carry" and "-- strike " not in log_of(m), alarm(m))
     m.stop()
     m = mind("plan-later")
     hist = [first("BEACON-OLD"), asst()]
     ship(m, hist + [user("early", 3000)])
     L = landings(m, bodies(drive(m, hist + [again("BEACON-A", pad=BIG)], 28, 3000)))
-    check(f"the same block in a later, evicted turn: under target x 1.25 too, no alarm {L}",
-          len(L) >= 2 and all(a <= TARGET * 1.25 for _p, a in L) and alarm(m) is None, alarm(m))
+    check(f"the same block in a later, evicted turn: under target x 1.25 too {L}",
+          len(L) >= 2 and all(a <= TARGET * 1.25 for _p, a in L) and "-- strike " not in log_of(m), alarm(m))
     m.stop()
     blind, prob = tp.plant_tree(root, "plan-blind", {"proxy/server.py": [
         ("            _ckw[\"lead\"] = lead\n", "            pass   # PLANTED: the plan is not told\n")]})
@@ -434,7 +490,7 @@ try:
     over = bodies(drive(m, [first("BEACON-A", pad=64000)], 30, 3000))
     check("a block ABOVE the target: said honestly (TARGET UNREACHABLE, then the thrash alarm), and still carried "
           "once on every request", "TARGET UNREACHABLE" in log_of(m) and alarm(m) == "thrash"
-          and "take more than half of ferry.target" in "".join(json.dumps(r) for r in m.rows("alarm")) and all(copies(w, "BEACON-A") == 1 for w in over), alarm(m))
+          and "system, tools and instruction files take ~" in "".join(json.dumps(r) for r in m.rows("alarm")) and all(copies(w, "BEACON-A") == 1 for w in over), alarm(m))
     m.stop()
 
     # =============================================================================================
@@ -540,6 +596,8 @@ try:
         after.append(ship(m, hist)[-1]["messages"])
     check("setup: a promoted ack carried a tool_use that was then made private, and the re-curation was forced and landed",
           acked and m.status(oid)[0] == 0 and "private-recurate: landed" in log_of(m), (acked, m.status(oid)))
+    check("...it completed, and its plan too was told of the block", curated_well(m),
+          (log_of(m).count("[PLAN] planned landing"), log_of(m).count("[PLAN] carried CLAUDE.md")))
     check("one copy of the block on every request: before, in the raw window, and in front of the re-curated prefix",
           all(copies(w, "BEACON-A") == 1 for w in out + after) and prefixed(after[-1])
           and carried_first(after[-1], hist[0]["content"][2]), [copies(w, "BEACON-A") for w in after])

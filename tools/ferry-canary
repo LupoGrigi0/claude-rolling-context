@@ -210,6 +210,16 @@ def main():
     if isinstance(_al, dict) and str(_al.get("kind") or "").startswith("carry"):
         warn(str(_al["kind"]), f"{_al.get('alarm')}: {'; '.join(_al.get('files') or [str(_al.get('reason'))])} "
                                f"(RUNBOOK section 4b)")
+    # Files Claude Code showed that Ferry will not carry past a curation (a managed-policy file is
+    # one), after their turn has left the wire: no alarm any more, but the mind is without them.
+    _cy = health.get("carry") if isinstance(health.get("carry"), dict) else {}
+    if _cy.get("not_carried"):
+        warn("carry-not-carried", f"not carried past the last curation: {', '.join(_cy['not_carried'])} -- a genuine "
+                                  f"file, then switch the carry off for this mind (RUNBOOK section 4b)")
+    _fr = _cy.get("frame")
+    if isinstance(_fr, dict):
+        print(f"ferry-canary: system + tools + instruction files ~{_fr.get('tokens')} tokens = {_fr.get('share')} of target "
+              f"{_fr.get('target')} (carry safe up to {_fr.get('limit')})")
     # Up and forwarding is not enough: a proxy NOT in ferry mode SUMMARISES the
     # mind's oldest turns -- a paraphrase. First production install, 2026-11-16:
     # nothing could tell which mode a live proxy was in.

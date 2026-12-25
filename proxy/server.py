@@ -54,7 +54,7 @@ try:
     import metrics
 except Exception:                                   # pragma: no cover
     metrics = None
-from compressor import RollingCompressor, CURATION_MODE
+from compressor import RollingCompressor, CURATION_MODE, measured_split, scaffolding_chars
 
 # The debug log ROTATES (ship item S9). It is DEBUG-level and a proxy can
 # run for weeks; an unbounded file in a mind's home is a disk-full waiting for
@@ -2235,9 +2235,13 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
 # CARRIED INSTRUCTION FILES (lead_context.py, lead_gate.py). Ferry mode only; switched off by
 # ferry.carry_instructions false (env FERRY_CARRY_INSTRUCTIONS=0).
 _carry_gate = None
-_carry_state = {"enabled": False, "paths": [], "refused": 0, "store_lost": None, "chars": 0}
+_carry_state = {"enabled": False, "paths": [], "not_carried": [], "refused": 0, "store_lost": None, "chars": 0,
+                "frame": None}
+_carry_why = {"files": [], "frame": []}       # the two halves of the one alarm of kind "carry"
 _carry_choices = {}       # what stands at the head for one curated prefix (lead_context.place)
-CARRY_ALARM_CHARS = TARGET_TOKENS * 4 // 2     # carried text above half of `target`: an alarm, never a cut
+# system + tools + one copy of each instruction file, as a share of `target`. Measured (review of
+# 591cc75): above it curation has too little room and ends in the thrash lockout. RUNBOOK 4b.
+CARRY_FRAME_LIMIT = 0.75
 if _ferry_curation and (os.environ.get("FERRY_CARRY_INSTRUCTIONS") or "1") != "0":
     try:
         _carry_gate = lead_gate.Gate(_ferry_data, endpoints.config_dir())
@@ -2258,25 +2262,47 @@ def _carry_read(messages, system, main):
         return _carry_gate.judge(messages, system, main)
     except Exception as e:
         log.error(f"[CARRY] reading the instruction files failed: {type(e).__name__}: {e}", exc_info=True)
-        return [], [(None, f"reading them failed: {type(e).__name__}")]
+        return [], [(None, f"reading them failed: {type(e).__name__}", None)]
 
 
 def _carry_report(sections, why, end, placed):
     """/health "carry" and the alarm, from a MAIN request whose first `end` messages left the wire.
-    Never text: paths that Claude Code loads, sizes, hashes."""
+    Never text: paths, sizes, hashes. A refused copy is an alarm while it is on the wire; after
+    that it is only listed, so that it does not hold the one alarm slot."""
     if _carry_gate is None:
         return
     said = {lead_context.ACCEPTED: "taken over at the first start", lead_context.UNMATCHED: "does not match the file",
             lead_context.UNREAD: "not checked yet"}
-    _carry_state.update(refused=len(_carry_gate.refused), chars=placed, paths=[
-        {"path": s.path, "chars": s.end - s.start, "sha": s.sha, "verified": s.rank > 0, "removed": s.gone,
-         **({"note": said[s.rank]} if s.rank in said else {})} for s in {s.path: s for s in sections}.values()])
-    why = sorted({r for i, r in why if i is None or i >= end})
-    if placed > CARRY_ALARM_CHARS:
-        why.append("the instruction files take more than half of ferry.target")
-    kind = (_alarm or {}).get("kind")
+    _carry_state.update(
+        refused=len(_carry_gate.refused), chars=placed,
+        not_carried=sorted({lead_context.shown(p) for i, _r, p in why if p and i is not None and i < end})[:20],
+        paths=[{"path": s.path, "chars": s.end - s.start, "sha": s.sha, "verified": s.rank > 0, "removed": s.gone,
+                **({"note": said[s.rank]} if s.rank in said else {})} for s in {s.path: s for s in sections}.values()])
+    _carry_why["files"] = sorted({r for i, r, _p in why if i is None or i >= end})
+    _carry_alarm()
+
+
+def _carry_frame(payload, messages, total_input, sent_chars):
+    """The frame no curation can make smaller, in tokens, on a MAIN request's own ruler: system,
+    tools and one copy of each instruction file. Reported with the carry off too, so that it can
+    be read before the carry is switched on."""
+    msg_tokens, scaffolding, source = measured_split(total_input, sent_chars, payload)
+    tokens = scaffolding if source.startswith("measured") else sum(scaffolding_chars(payload)[:2]) // 4
+    tokens += int(lead_context.newest_chars(messages) * (msg_tokens / sent_chars if sent_chars else 0.25))
+    share = round(tokens / TARGET_TOKENS, 2)
+    _carry_state["frame"] = {"tokens": tokens, "target": TARGET_TOKENS, "share": share, "limit": CARRY_FRAME_LIMIT}
+    if _carry_gate is None or share <= CARRY_FRAME_LIMIT:
+        _carry_why["frame"] = []
+    elif not _carry_why["frame"]:             # the numbers of the first time; /health has today's
+        _carry_why["frame"] = [f"system, tools and instruction files take ~{tokens:,} tokens, {share:.0%} of "
+                               f"ferry.target {TARGET_TOKENS:,}; above {CARRY_FRAME_LIMIT:.0%} curation may lock itself out"]
+    _carry_alarm()
+
+
+def _carry_alarm():
+    why, kind = _carry_why["files"] + _carry_why["frame"], (_alarm or {}).get("kind")
     if why and (_alarm is None or kind == "carry") and (_alarm or {}).get("files") != why:
-        _raise_alarm("carry: an instruction file needs a look", kind="carry", files=why,
+        _raise_alarm("carry: the instruction files need a look", kind="carry", files=why,
                      step="look at /health carry (RUNBOOK section 4b)")
     elif not why and kind == "carry":
         _clear_alarm()
@@ -2849,8 +2875,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # Read from THIS request, so a subagent carries its own.
         _carry_main = _is_main_request(self.path, self.headers.get("x-claude-code-agent-id") or "",
                                        len(payload.get("tools") or []), is_streaming, session_id)
-        _sections, _carry_why = (_carry_read(messages, payload.get("system"), _carry_main) if not disabled
-                                 else ([], []))
+        _sections, _reasons = (_carry_read(messages, payload.get("system"), _carry_main) if not disabled
+                               else ([], []))
         _lead_at = None        # (the injected prefix's first message, messages it replaced)
 
         # PRIVATE-RECURATE (Forge's stricter window, Hark's guard): the matched prefix's ack carries
@@ -2954,7 +2980,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         _plan_wire = payload.get("messages")
         _lead_placed = _carry_lead(payload, messages, None if _is_min else _lead_at, _sections)
         if _carry_main and not disabled:
-            _carry_report(_sections, _carry_why, _lead_at[1] if _lead_at else 0, _lead_placed)
+            _carry_report(_sections, _reasons, _lead_at[1] if _lead_at else 0, _lead_placed)
         if wire_chars is not None:
             wire_chars += _lead_placed
 
@@ -3328,6 +3354,12 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     f"[MSG] No tokens from SSE, estimating from chars: "
                     f"{_sent_chars:,} chars -> ~{total_input:,} tokens"
                 )
+
+            if _carry_main and _ferry_curation and not estimated and not _is_min and total_input > 0:
+                try:
+                    _carry_frame(payload, messages, total_input, _sent_chars)
+                except Exception as e:
+                    log.error(f"[CARRY] the frame was not measured: {type(e).__name__}: {e}")
 
             # Ferry metrics: the REAL input tokens, as reported upstream. Note
             # says how we know them — an estimated row and a measured row must

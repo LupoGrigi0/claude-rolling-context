@@ -22,9 +22,9 @@ reminder with a known opening, nothing but reminders stands before it, and it is
 block: the last one is the prompt, whoever wrote it. The rest is a human's, a hook's, a tool's.
 
 CHOICE (select), per path, among the copies that are not on the wire: the one the disk confirmed
-last. If the newest copy in the request is not that one, its text is not sent: one fixed line says
-so (stale, NOTICE). The choice is made once per curated prefix, so message 0 changes only when a
-curation does.
+last. If the newest copy in the request is not that one, its text is not sent (stale: an alarm);
+and if the confirmed one is not the file any more either, one fixed line says so (NOTICE). The
+choice is made once per curated prefix, so message 0 changes only when a curation does.
 """
 import hashlib
 import logging
@@ -56,7 +56,8 @@ _NAMES_A_FILE = re.compile(r"(?:^|\n)Contents of " + _ABS)
 
 # One file's part of one block: block["text"][start:end]. `sha` identifies that text. `rank`:
 # the order in which the disk confirmed the copies of this path (1, 2, ...), or one of these.
-Section = namedtuple("Section", "index block path gone start end sha rank")
+# `current`: the copy confirmed last is still the file (looked at only for a stale path).
+Section = namedtuple("Section", "index block path gone start end sha rank current", defaults=(False,))
 ACCEPTED, UNMATCHED, UNREAD = 0, -1, -2   # taken over at the first start; not the file; not looked at yet
 
 _cuts = {}          # sha of a block's text -> its cuts. Offsets and paths only, no text.
@@ -64,6 +65,13 @@ _cuts = {}          # sha of a block's text -> its cuts. Offsets and paths only,
 
 def sha(text):
     return hashlib.blake2b(text.encode("utf-8", "surrogatepass"), digest_size=16).hexdigest()
+
+
+def shown(path):
+    """A path as Ferry prints it on the wire, in /health and in an alarm: somebody may have chosen
+    the name. One line of printable characters, at most 160."""
+    path = "".join(c if c.isprintable() else "?" for c in path)
+    return path if len(path) <= 160 else path[:159] + "…"
 
 
 def reminders(message):
@@ -136,10 +144,16 @@ def select(copies):
 
 
 def stale(sections):
-    """The paths whose newest copy in the request is not the one the disk confirmed last: the
-    alarm, and the NOTICE when a head is chosen."""
+    """The paths whose newest copy in the request is not the one the disk confirmed last."""
     return [path for path, group in _by_path(sections).items() if group[-1].rank != UNREAD
             and (group[-1].rank == UNMATCHED or group[-1].rank < max(s.rank for s in group))]
+
+
+def notices(sections, copies):
+    """The paths a new head names in a NOTICE: stale, one of the copies to choose from, and the
+    copy confirmed last is not the file."""
+    there, current = {s.path for s in copies}, {s.path for s in sections if s.current}
+    return [p for p in stale(sections) if p in there and p not in current]
 
 
 def build(sections, keep, end):
@@ -193,7 +207,7 @@ def place(wire, head, messages, end, sections, choices=None):
     if choices is not None and key in choices:
         keep, told = choices[key]
     else:
-        keep, told = select(copies), [p for p in stale(sections) if p in {s.path for s in copies}]
+        keep, told = select(copies), [shown(p) for p in notices(sections, copies)]
         if told:
             log.warning(f"[CARRY] notice in place of a copy that is not the file: {', '.join(told)}")
         if choices is not None and all(s.rank != UNREAD for s in copies):

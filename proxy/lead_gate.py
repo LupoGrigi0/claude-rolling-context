@@ -11,11 +11,14 @@ never takes away the copy a history holds. An older text that comes again as the
 must match the disk again to count as the current one: a replay does not, a real revert does.
 
 A copy that fails is
-  UNMATCHED when its path passes 1: its text is not sent, a fixed line names the file, alarm;
-  REFUSED when it does not: nothing is sent, alarm, counted, the path only in the debug log.
+  UNMATCHED when its path passes 1: its text is not sent, a fixed line may name the file, alarm;
+  REFUSED when it does not, or when the path was never verified and is not on disk (its NAME
+    could be a message): nothing is sent, alarm while it is on the wire, counted; after that
+    /health "carry" goes on listing it.
 The first main request with instructions after this gate is installed is the FIRST START
 (carry-first-start.json): files may have changed since they were read, so where a path has no
-verified copy its newest text is ACCEPTED: carried, marked. If carry-verified.json is gone later,
+verified copy its newest text is ACCEPTED: carried, marked. It takes more than one request only
+if there are more newest copies than one request compares. If carry-verified.json is gone later,
 that is an alarm, not a second first start.
 
 renders(), measured on Claude Code 2.1.285 and 2.1.353: front matter and HTML comments that
@@ -45,7 +48,8 @@ from lead_context import ACCEPTED, UNMATCHED, UNREAD, Section, log
 
 VERSION = 1
 MAX_FILE = 1 << 20            # bytes; Claude Code sent two 300 kB files whole
-MAX_READS = 64                # files read per request; the rest wait for the next one
+MAX_READS = 64                # copies compared with the disk per request, the newest of each path
+                              # first; the rest wait for the next request
 QUOTED = "[text of this file, not a heading from Claude Code] "
 EACH_LINE = "Each line's leading \"> \" was added here"
 CUT_SHORT = re.compile(r"(?:> )?WARNING: .* Only part of it was loaded: ")
@@ -218,44 +222,59 @@ class Gate:
         return out
 
     # ---- one copy ------------------------------------------------------------------------------
-    def _matches(self, path, gone, text, sha, budget):
-        """Is this copy the file on disk now? None when this request has read enough files already."""
+    def _matches(self, path, gone, text, sha, work):
+        """-> (is this copy the file on disk now, could a longer cut be). (None, False) when this
+        request has compared enough. `work`: {"left": comparisons, path: the file's text}."""
         st = _stat(path)
         if gone:
-            return st is None and "\n" not in text.strip()
+            return st is None and "\n" not in text.strip(), False
         if st is None or not st[1]:
-            return False
+            return False, False
         was = self.seen.get((path, sha))
         if was and was[0] == st[0]:
-            return was[1]
-        if budget[0] <= 0:
-            return None
-        budget[0] -= 1
+            return was[1:]
+        if work["left"] <= 0:
+            return None, False
+        work["left"] -= 1
         try:
-            ok = renders(_read(path), lead_context.body(text))
+            if path not in work:
+                work[path] = _read(path)
+            ok = renders(work[path], lead_context.body(text))
+            longer = not ok and ("Contents of " in work[path] or "Instructions no longer present: " in work[path])
         except OSError:
-            ok = False
+            ok = longer = False
         if len(self.seen) > 4096:
             self.seen.clear()
-        self.seen[(path, sha)] = (st[0], ok)
-        return ok
+        self.seen[(path, sha)] = (st[0], ok, longer)
+        return ok, longer
 
     def judge(self, messages, system=None, main=True):
         """-> the Sections of a request, in order, with their rank, refused ones left out; and
-        [(index or None, reason)] for an alarm: a refused copy matters while message `index` is on
-        the wire, an unmatched newest one always. Called on every request, so a file is compared
-        when its copy first appears, not when it is evicted. `main`: may be the first start."""
+        [(index or None, reason, path or None)] for an alarm: a refused copy matters while message
+        `index` is on the wire (`path`: to be listed after that), an unmatched newest one always.
+        Called on every request, so a file is compared when its copy first appears, not when it is
+        evicted. `main`: may be the first start."""
         found = lead_context.read(messages)
         if not found:
             return [], []
-        dirs, imports, budget, rows, why = project_dirs(messages, system), set(), [MAX_READS], [], []
+        dirs, imports, work, rows, why = project_dirs(messages, system), set(), {"left": MAX_READS}, [], []
         first = main and self.first_start
+        newest = {}
+        for _i, block, cuts in found:
+            for path, gone, start, end in cuts:
+                newest.pop(path, None)
+                newest[path] = (block["text"][start:end], gone)
+        for path, (part, gone) in newest.items():       # these get the comparisons before any older copy
+            sha = lead_context.sha(part)
+            if sha in self.verified.get(path, ()) or self._may(path, dirs, imports) and (
+                    self._matches(path, gone, part, sha, work)[0] or first):
+                imports |= self._imports(path, part)
         for index, block, cuts in found:
             text, k = block["text"], 0
             while k < len(cuts):
                 path, gone, start, end = cuts[k]
                 own = sha = lead_context.sha(text[start:end])
-                rank, may, step = None, None, 1
+                rank, may, step, longer, listed = None, None, 1, True, path
                 # A 285 file may quote a heading: if this cut is not its file, is it with the next?
                 for j in range(k, min(k + 8, len(cuts))):
                     part = text[start:cuts[j][3]]
@@ -264,9 +283,10 @@ class Gate:
                         rank = 1
                     else:
                         may = self._may(path, dirs, imports) if j == k else may
-                        ok = may and self._matches(path, gone, part, sha, budget)
-                        rank = 1 if ok else UNREAD if may and ok is None else None
-                    if rank or gone or not may:
+                        if may and longer:
+                            ok, longer = self._matches(path, gone, part, sha, work)
+                            rank = 1 if ok else UNREAD if ok is None else None
+                    if rank == 1 or gone or not may:
                         break
                 if rank == 1:
                     end, step = cuts[j][3], j - k + 1
@@ -278,26 +298,29 @@ class Gate:
                 if rank == 1 or first and may is not False:
                     imports |= self._imports(path, text[start:end])
                     rank = UNMATCHED if rank is None else rank
+                if not first and (gone or rank == UNMATCHED) and path not in self.verified \
+                        and path not in self.accepted and _stat(path) is None:
+                    rank, may, listed = None, False, None    # no such file, and nobody ever verified one
                 if rank is None:
                     if sha not in self.refused:
                         self.refused.add(sha)
                         log.warning(f"[CARRY] refused a copy of {path[:300]!r}: " + (
+                            "there is no such file" if listed is None else
                             "Claude Code does not load that path by itself" if may is False else
                             "the request does not say where the session runs"))
                     why.append((index if may is False else None, "a block in Claude Code's form was refused: see "
-                                "\"[CARRY] refused\" in the debug log"))
+                                "\"[CARRY] refused\" in the debug log", listed))
                 else:
                     rows.append(Section(index, block, path, gone, start, end, sha, rank))
-        return self._settle(rows, why, first, budget)
+        return self._settle(rows, why, first, work)
 
-    def _settle(self, rows, why, first, budget):
+    def _settle(self, rows, why, first, work):
         """Bring the books up to date with what was found, and rank the copies by them."""
         newest = {s.path: s for s in rows}
         confirmed = []
         for s in newest.values():                       # an older text again: a revert, or a replay?
             book = self.verified.get(s.path, [None])
-            if s.rank == 1 and s.sha != book[-1] and (s.sha not in book or self._matches(
-                    s.path, s.gone, s.block["text"][s.start:s.end], s.sha, budget)):
+            if s.rank == 1 and s.sha != book[-1] and (s.sha not in book or self._is_file(s, work)):
                 confirmed.append(s)
         with self.lock:
             changed = first
@@ -306,14 +329,22 @@ class Gate:
                 self.verified[s.path] = [x for x in self.verified.get(s.path, []) if x != s.sha][-199:] + [s.sha]
                 changed = True
             if first:
-                self.first_start = False
                 for path, s in newest.items():
-                    if s.rank == UNMATCHED and path not in self.verified:
+                    if s.rank == UNMATCHED and path not in self.verified and path not in self.accepted:
                         self.accepted[path] = [s.sha]
-                self._write(self.started, {"version": VERSION, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+                if not any(s.rank == UNREAD for s in newest.values()):
+                    self.first_start = False
+                    self._write(self.started, {"version": VERSION, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
             if changed and not self.newer:
                 self._write(self.path, {"version": VERSION, "verified": self.verified, "accepted": self.accepted})
             ranks = {p: {sha: i + 1 for i, sha in enumerate(v)} for p, v in self.verified.items()}
         rows = [s._replace(rank=ranks.get(s.path, {}).get(s.sha) or (
             ACCEPTED if s.sha in self.accepted.get(s.path, ()) else s.rank)) for s in rows]
-        return rows, why + [(None, f"{p}: its newest copy does not match the file") for p in lead_context.stale(rows)]
+        stale = lead_context.stale(rows)
+        for p in stale:
+            k = max((k for k, s in enumerate(rows) if s.path == p), key=lambda k: (rows[k].rank, k))
+            rows[k] = rows[k]._replace(current=rows[k].rank > 0 and bool(self._is_file(rows[k], {"left": 1})))
+        return rows, why + [(None, f"{lead_context.shown(p)}: its newest copy does not match the file", None) for p in stale]
+
+    def _is_file(self, s, work):
+        return self._matches(s.path, s.gone, s.block["text"][s.start:s.end], s.sha, work)[0]
