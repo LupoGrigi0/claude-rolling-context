@@ -195,19 +195,26 @@ names the floor. Fix: raise `target` in the `ferry` block above it, then
 ## 4b. Instruction files (CLAUDE.md) after a curation
 
 Claude Code sends CLAUDE.md, rules, imports and MEMORY.md at the head of user turns, which a
-curation evicts. Ferry puts the latest copy of each file back in front of its prefix, on the
-wire only. `/health` `carry` lists them: path, size, hash, `verified`; never text.
+curation evicts. Ferry can put the latest copy of each file back in front of its prefix, on the
+wire only. **This is OFF by default**, also after an upgrade: a mind then loses these files at its first
+curation, as it always did, until it resumes or compacts. It is switched on mind by mind. While it is off,
+`/health` says `carry.enabled: false`, nothing is read or stored for it and it raises no alarm; only `carry.frame`
+is measured. While it is on, `/health` `carry` lists the files: path, size, hash, `verified`; never text.
 
-- **Before you switch it on for a mind** (upgrade with `"carry_instructions": false`, let it take one
-  turn, look, then remove the line):
-  1. `/health` `carry.frame` (also at the end of `ferry-canary`'s OK line): system prompt + tools + one copy of
+- **To switch it on for a mind:** first the check in 1. Then `"carry_instructions": true` in the `ferry` block of
+  `~/preferences.json` (the JSON value `true`; anything else, `"true"` too, is off) and `ferry-restart`. Then the
+  checks in 2 and 3. Watch the first mind for a day before the next one.
+  1. **Before: the frame.** After one turn, `/health` `carry.frame` (also at the end of `ferry-canary`'s OK line): system prompt + tools + one copy of
      each instruction file, in tokens and as a `share` of `target`. Up to 0.75 is safe. Measured:
      trigger/target 100k/75k is safe up to about 55k, marginal at 60k, and locks itself out from
-     70k; 800k/600k and 200k/140k were safe at 90k. Above it: raise `target` first, or leave the carry
+     70k; 800k/600k and 200k/140k were safe at 90k. Above it: raise `target` first, or leave it
      off. With the carry on, more than 0.75 is an alarm of kind `carry`, with the numbers; it ends below 0.72.
-  2. `/health` `carry.not_carried` after the first curation, or a `TAGS carry-not-carried` warning of
-     `ferry-canary`: files whose text is not carried because the session is older than Claude Code's
-     records (next point). See "A file without a record".
+  2. **After its next turn: the transcript.** `/health` `carry.enabled` is `true` and `carry.transcript.state` is
+     `ok`. `no record in it`: a session older than Claude Code's records (next point). `not found`: see
+     "A file without a record".
+  3. **After the first curation: the files.** In `/health` `carry.paths` the mind's CLAUDE.md has `verified: true`,
+     `carry.not_carried` is empty (`ferry-canary`: no `TAGS carry-not-carried` warning) and there is no alarm.
+     Then ask the mind for a line of its CLAUDE.md.
 - **What passes.** Claude Code writes down, in the session's transcript
   (`<config dir>/projects/<folder>/<session id>.jsonl`), which instruction files it sent and with
   what text. Ferry carries a copy only if that record has the same path and text. Nothing a prompt or
@@ -263,8 +270,8 @@ wire only. `/health` `carry` lists them: path, size, hash, `verified`; never tex
 - **Outdated text and no word about it**, in two cases, until the next resume: a file removed and then
   put back while the session runs; a file edited while the session runs, which Claude Code announces
   only at a resume.
-- **Switch it off** without a rollback: `"carry_instructions": false` in the `ferry` block of
-  `~/preferences.json`, then `ferry-restart`.
+- **Switch it off** again: take `"carry_instructions"` out of the `ferry` block of `~/preferences.json` (or set it to
+  `false`), then `ferry-restart`. An alarm of kind `carry` ends with it.
 - **Hooks.** A hook's output (a SessionStart hook that prints HACS messages, say) is other
   people's text beside Claude Code's own blocks. Ferry never carries hook output, and a block
   forged inside one has no record, whatever it says about where the session runs. The mind still READS it as its own context: a hook

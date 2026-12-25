@@ -101,6 +101,7 @@ never writes this file.
 | `trigger` | `800000` | Curate when context passes this many tokens (production minds run 1M windows) |
 | `target` | `600000` | ...down to about this. Must be below `trigger` |
 | `settings` | the user `settings.json` | Absolute path of the ONE settings file Ferry writes its route and hook into. On a single-user Windows box (one OS user running more than this mind) set it to the launch directory's `.claude/settings.local.json`, so only sessions launched there go through Ferry; install then moves Ferry's old entries out of the user file, and refuses if the user file still holds a non-Anthropic route or key and `upstream` is not declared |
+| `carry_instructions` | **off** | Only `true` switches it on: Ferry puts the mind's CLAUDE.md, rules and MEMORY.md back in front of the context after a curation has evicted them. Check first: [docs/RUNBOOK.md](docs/RUNBOOK.md), section 4b |
 
 Curation mode is always `ferry`. Env vars and `settings.json` are **not** config
 sources; the hook only uses env vars to hand these values to the proxy it starts.

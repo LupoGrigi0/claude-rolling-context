@@ -2267,8 +2267,9 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
             _tagger.recurate_failed(False, f"the forced re-curation failed: {type(e).__name__}")
 
 
-# CARRIED INSTRUCTION FILES (lead_context.py, lead_gate.py). Ferry mode only; switched off by
-# ferry.carry_instructions false (env FERRY_CARRY_INSTRUCTIONS=0).
+# CARRIED INSTRUCTION FILES (lead_context.py, lead_gate.py). Ferry mode only, and OFF unless
+# ferry.carry_instructions is true (env FERRY_CARRY_INSTRUCTIONS=1): switched on mind by mind (RUNBOOK 4b).
+# Off: no gate, so no block is placed, no store and no transcript is read, no alarm; only the frame is measured.
 _carry_gate = None
 _carry_state = {"enabled": False, "paths": [], "not_carried": [], "store_lost": None, "chars": 0,
                 "transcript": None, "other_words": None, "frame": None}
@@ -2291,7 +2292,7 @@ _carry_choices = {}       # what stands at the head for one curated prefix (lead
 CARRY_FRAME_LIMIT = 0.75
 CARRY_FRAME_CLEAR = 0.72        # the alarm ends below this, so that it does not flicker at the limit
 _carry_broken = ""              # why the gate did not start
-if _ferry_curation and (os.environ.get("FERRY_CARRY_INSTRUCTIONS") or "1") != "0":
+if _ferry_curation and (os.environ.get("FERRY_CARRY_INSTRUCTIONS") or "").strip() == "1":
     try:
         _carry_gate = lead_gate.Gate(_ferry_data, endpoints.config_dir())
         _carry_state.update(enabled=True, store_lost=_carry_gate.lost)

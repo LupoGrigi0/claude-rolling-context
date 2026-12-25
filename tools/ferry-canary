@@ -219,7 +219,8 @@ def main():
                                   f"gives it one (RUNBOOK section 4b)")
     _fr = _cy.get("frame")
     frame = (f"; system + tools + instruction files ~{_fr.get('tokens')} tokens = {_fr.get('share')} of target "
-             f"{_fr.get('target')} (carry safe up to {_fr.get('limit')})") if isinstance(_fr, dict) else ""
+             f"{_fr.get('target')} (carry {'on' if _cy.get('enabled') else 'off'}; safe up to {_fr.get('limit')})"
+             ) if isinstance(_fr, dict) else ""
     # Up and forwarding is not enough: a proxy NOT in ferry mode SUMMARISES the
     # mind's oldest turns -- a paraphrase. First production install, 2026-11-16:
     # nothing could tell which mode a live proxy was in.

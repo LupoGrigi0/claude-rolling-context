@@ -1104,6 +1104,13 @@ try:
             check(f"two blocks of one message with their first section at one offset, {desc}, {len(order_)} blocks, "
                   f"{'genuine' if order_[0] is good_ else 'forged'} first: only the proven one, once",
                   len({s_.start for s_ in sections}) == 1 and "EVIL" not in h_ and h_.count("mem two" if "memory" in desc else "BEACON project") == 1, h_)
+    ms = [said(block(evil_)), asst()]
+    sections = gate(tw).judge(ms, tw.sid)[0]
+    check("a section that is not proven is never composed, whoever put it on the list", sections and lc.build(sections, set(map(lc.who, sections))) == [])
+    two_b = [said(ENV, block(U, P), memory(*TWM)), asst()]
+    tb = Transcript(home, tw.path.parent.name).start().record(U, P, TWM)
+    got = carried(gate(tb), two_b)
+    check("two proven blocks of one message (353: files, then memory) stay two, each byte for byte", got == [(0, block(U, P)["text"]), (0, memory(*TWM)["text"])], got)
     both_ = [said(ENV, I0), asst()]
     fork, shared_ = Transcript(home).start(), {}
     ga, gb = gate(first_), gate(fork)
@@ -1168,6 +1175,8 @@ try:
         t.record(*fs)
         big += [said(block(*fs, opening=AGAIN)), asst()]
     g = gate(t)
+    while not g.transcripts.look(t.sid).ready():             # (so that only this request's work is counted, however busy the machine)
+        time.sleep(0.05)
     calls, real_normal, real_cut = [0], lr.normal, lc._CUT
 
     class Counting:
@@ -1190,8 +1199,8 @@ try:
     each = (time.monotonic() - t0) / 3
     b = (Counting.cuts, calls[0], len(SAID))
     lc._CUT, lr.normal = real_cut, real_normal
-    check(f"200 re-reads of 15 files: every block cut, every copy and every record hashed once however often it is sent ({each * 1000:.0f} ms per later request), "
-          "nothing logged", a == (201, 2 * 201 * 15) and b == (*a, 0) and len(got) == 2 and "v199 f14" in str(got) and "v198" not in str(got), (a, b, len(got)))
+    check(f"200 re-reads of 15 files: every block cut and every copy hashed once however often it is sent ({each * 1000:.0f} ms per later request), "
+          "nothing logged", a == (201, 201 * 15) and b == (*a, 0) and len(got) == 2 and "v199 f14" in str(got) and "v198" not in str(got), (a, b, len(got)))
     rules_ = [(str(home / "rules" / f"g{k}.md"), "x") for k in range(300)]
     for f in rules_:
         proj.write(*f)

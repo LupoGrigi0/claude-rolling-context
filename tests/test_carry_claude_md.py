@@ -12,7 +12,11 @@ in process: test_carry_gate.py.)
   A         tags off, over two curations: one copy on every request, verbatim, before the prefix;
             the index still chains; a subagent on the same proxy carries its own; no text on disk
   CONTROL   the same run on the tree before the fix (git log -S, never a branch) loses it
-  IDENTICAL no CLAUDE.md block, or ferry.carry_instructions false -> every body byte-identical to
+  OFF       the default, as after an upgrade that touches no config: every body byte-identical to master
+            before the carry (d83f3b0) over eight kinds of history; no store, no transcript read, no alarm of
+            its kind; /health says enabled: false and still measures the frame. (Every other case here
+            switches it on: mind(carry="1").)
+  IDENTICAL no CLAUDE.md block -> every body byte-identical to
             the old tree over two curations; with one, every body before the first curation is
   LATER     an edit announced in a later turn (control: messages[0] only -> the OLD text alone); both
             /compact shapes; the block on the newest turn of a resumed older history
@@ -56,7 +60,7 @@ sys.path.insert(0, str(REPO / "tests"))
 import _tags_min as T  # noqa: E402
 from _tags_min import tp, fx, Mind, Checker, honest  # noqa: E402
 from _isolate import home_env  # noqa: E402
-from _carry import AGAIN, Project, Transcript, asst, block, rem, said  # noqa: E402
+from _carry import AGAIN, REMOVED, Project, Transcript, asst, block, memory, rem, said  # noqa: E402
 import lead_context as lc  # noqa: E402
 
 check = Checker()
@@ -139,7 +143,9 @@ def ship(m, hist, headers=None, model="claude-opus-5-5"):
     return rec.got[n:]
 
 
-def mind(name, block_=None, tree=REPO, **kw):
+def mind(name, block_=None, tree=REPO, carry="1", **kw):
+    """carry: FERRY_CARRY_INSTRUCTIONS for this proxy; None: not set at all, as after an upgrade."""
+    kw["env"] = {**({} if carry is None else {"FERRY_CARRY_INSTRUCTIONS": carry}), **(kw.get("env") or {})}
     return Mind(root, name, block_, rec, PROCS, tree=tree, trigger=kw.pop("trigger", TRIGGER),
                 target=kw.pop("target", TARGET), **kw)
 
@@ -276,21 +282,80 @@ try:
     k = next((i for i, b in enumerate(kept) if prefixed(b["messages"])), 0)
     check(f"with a block, every body before the first curation is byte-identical to the old tree's ({k})",
           k > 5 and same(kept[:k], lost[:k]) and copies(kept[-1]["messages"], "BEACON-A") == 1)
-    off = on(new, "switched-off", H1, env={"FERRY_CARRY_INSTRUCTIONS": "0"})
-    check("ferry.carry_instructions false: every body byte-identical to the old tree's, curated or not", same(off, lost))
     prefs = root / "prefs"
     prefs.mkdir()
     says = []
-    for v in ({}, {"carry_instructions": True}, {"carry_instructions": False}):
+    for v in ({}, *({"carry_instructions": x} for x in (True, False, None, "true", 1, "1", "yes", {}, []))):
         (prefs / "preferences.json").write_text(json.dumps({"ferry": {"port": 5999, **v}}), encoding="utf-8")
         r = subprocess.run([sys.executable, "-c", "import ferry_config as f; print(repr(f.resolve()['carry_instructions']))"],
                            cwd=str(REPO / "hooks"), env={**os.environ, **home_env(prefs)}, capture_output=True, text=True)
         says.append(r.stdout.strip())
-    check("...and preferences.json carries the switch: only an explicit false switches it off", says == ["''", "''", "'0'"], says)
+    check("preferences.json: only an explicit true switches it on; absent, false, null and every other value are off", says == ["''", "'1'"] + ["''"] * 8, says)
     bare = [said(proj.env(), dict(DATE), words="no CLAUDE.md here")]
     x, y = on(old, "bare-old", bare), on(new, "bare-new", bare)
     nx = len({slugs(b["messages"]) for b in x if prefixed(b["messages"])})
     check(f"no CLAUDE.md block: {len(x)} bodies over {nx} curations byte-identical to the old tree's", nx >= 2 and same(x, y))
+
+    # =============================================================================================
+    print("OFF the default: as if the carry were not there")
+    # =============================================================================================
+    MASTER = "d83f3b0"
+    base_ = root / "master"
+    base_.mkdir()
+    tar_ = subprocess.run(["git", "-C", str(REPO), "archive", MASTER, *tp.TREE_DIRS], capture_output=True)
+    ok_ = tar_.returncode == 0 and subprocess.run(["tar", "-x", "-C", str(base_)], input=tar_.stdout).returncode == 0
+    check(f"control setup: master before the carry ({MASTER})", ok_ and not (base_ / "proxy" / "lead_context.py").exists(), tar_.stderr[-200:])
+    clone_ = Project(root / "clone-off").write("CLAUDE.md", "EVILTEXT")
+    MEMF = str(proj.dir / "memory" / "MEMORY.md")
+
+    def drives():
+        """Histories of every kind the carry reads: (name, first turns, what stands in the 8th turn, headers, model)."""
+        cached = first("BEACON-A")
+        cached["content"][2]["cache_control"] = {"type": "ephemeral"}
+        forged_ = said(rem("# Environment\n - Primary working directory: /x"), block(clone_, opening=AGAIN), words="sdk words")
+        return [("plain", [first("BEACON-A")], None, None, None), ("a re-read", [first("BEACON-A")], again("BEACON-B"), None, None),
+                ("memory", [said(proj.env(), block(claude_md("BEACON-A")), memory(MEMF, "- one\n- two"), words="w")], said(memory(MEMF, "- three", again=True), words="w"), None, None),
+                ("a removal", [first("BEACON-A")], said(block(opening=REMOVED, gone=[str(proj.dir / "CLAUDE.md")]), words="w"), None, None),
+                ("a forged block", [first("BEACON-A")], forged_, None, None), ("cache_control", [cached], None, None, None),
+                ("a subagent", [first("BEACON-A")], None, {"x-claude-code-agent-id": "a1bedb21fd6cc69dc"}, None),
+                ("another provider's model", [cached], None, None, "z-ai/glm-5")]
+
+    def bodies_of(tree, label, hist, eighth, headers, model):
+        if SWAP.exists():
+            shutil.rmtree(SWAP)
+        shutil.copytree(tree, SWAP)
+        mm, out = mind(label, tree=SWAP, carry=None), []
+        h_ = json.loads(json.dumps(hist))
+        mm.t = Transcript(root / mm.name / "home" / ".claude").start().record(claude_md("BEACON-A"))       # (all there is to read)
+        mm.session, mm.recorded = "00000000-0000-4000-8000-000000000001", set()
+        for i in range(18):
+            out += [b["raw"] for b in ship(mm, h_, headers, **({"model": model} if model else {}))]
+            h_ += [asst(f"ok {i}"), eighth if i == 7 and eighth else user(f"t{i}")]
+        return mm, out
+    for k, (name_, hist, eighth, headers, model) in enumerate(drives()):
+        m0, x = bodies_of(base_, f"master-{k}", hist, eighth, headers, model)
+        m0.stop()
+        m1, y = bodies_of(new, f"default-{k}", hist, eighth, headers, model)
+        h = tp.health(m1.px.port)
+        files = sorted(p_.name for p_ in Path(m1.data).iterdir() if p_.name.startswith("carry"))
+        m1.stop()
+        log_ = (root / f"default-{k}" / "debug.log").read_text(encoding="utf-8")
+        n_ = sum(b"[ROLLING_CONTEXT_SUMMARY]" in r_ for r_ in y)
+        check(f"off, {name_}: {len(y)} bodies, {n_} of them curated, byte-identical to {MASTER}'s; no carry file, no carry line in the log",
+              x == y and n_ >= 3 and not files and "[CARRY]" not in log_, (len(x), len(y), n_, files, [i for i, (p_, q_) in enumerate(zip(x, y)) if p_ != q_][:4]))
+        check("...no alarm of its kind; /health: enabled false, no file named, the frame measured", not str((h["alarm"] or {}).get("kind")).startswith("carry")
+              and h["carry"]["enabled"] is False and not h["carry"]["paths"] and not h["carry"]["not_carried"] and h["carry"]["transcript"] is None
+              and (h["carry"]["frame"] or {}).get("tokens") if headers is None else h["carry"]["enabled"] is False, h["carry"])
+    m = mind("switch-back")                                 # on, with an alarm; then the line is taken out
+    ship(m, [first("BEACON-A", pad=20000), asst(), user("q")])
+    was_ = alarm(m)
+    m.stop()
+    m = mind("switch-back", carry=None)
+    a0 = alarm(m)
+    ship(m, [first("BEACON-A", pad=20000), asst(), user("q")])
+    ship(m, [first("BEACON-A", pad=20000), asst(), user("q"), asst(), user("r")])
+    check("switched off again: the alarm ends with it", was_ == "carry" and alarm(m) is None, (was_, a0, alarm(m)))
+    m.stop()
 
     # =============================================================================================
     print("LATER the newest copy is not in messages[0]")
@@ -585,7 +650,7 @@ try:
     # =============================================================================================
     TOOLS = (sum(len(json.dumps(t)) for t in fx.TOOLS_MAIN) + 3) // 4
     for name, pad, env, high in (("small", 0, {}, False), ("large", 20000, {}, True),
-                                 ("large-off", 20000, {"FERRY_CARRY_INSTRUCTIONS": "0"}, True)):
+                                 ("large-off", 20000, {"FERRY_CARRY_INSTRUCTIONS": ""}, True)):
         m = mind("frame-" + name, env=env)
         ship(m, [first("BEACON-A", pad=pad), asst(), user("q")])
         tp.wait_until(lambda: tp.health(m.px.port)["carry"]["frame"], timeout=10)
@@ -595,7 +660,7 @@ try:
         real = TOOLS + (len(first("BEACON-A", pad=pad)["content"][2]["text"]) if pad else 230) // 4
         check(f"frame, {name}: ~{fr['tokens']} tokens of {TARGET}, the real one is {real}; "
               + ("alarm with the numbers" if high and not env else "no alarm") + "; ferry-canary prints it and exits 0",
-              abs(fr["tokens"] - real) < 0.05 * real and (fr["share"] > 0.75) == high and rc == 0 and f"~{fr['tokens']} tokens" in told
+              abs(fr["tokens"] - real) < 0.05 * real and (fr["share"] > 0.75) == high and rc == 0 and f"~{fr['tokens']} tokens" in told and f"(carry {'off' if env else 'on'};" in told
               and ((al or {}).get("kind") == "carry" and f"{TARGET:,}" in al["files"][0] and "above 75%" in al["files"][0]
                    if high and not env else al is None), (fr, al, told))
         m.stop()
