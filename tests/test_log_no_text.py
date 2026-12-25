@@ -23,8 +23,10 @@ Synthetic text only. Private temp root. Hark, 2026-12-25.
 import http.client
 import importlib.util
 import json
+import os
 import secrets
 import shutil
+import signal
 import sys
 import tempfile
 import threading
@@ -284,6 +286,21 @@ try:
         check("CONTROL (must FAIL it): before, the secret was in the debug log and the proxy log",
               oc["failed"] and oc["secret"] == ["debug.log", "proxy.log"], (oc["failed"], oc["secret"]))
 
+    if hasattr(signal, "SIGUSR1"):
+        stub = Stub()
+        px = tp.start_proxy(root, "sum-usr1", None, stub.port, PROCS, extra_env={"ROLLING_CONTEXT_CURATION": ""})
+        os.kill(px.proc.pid, signal.SIGUSR1)
+        time.sleep(1)
+        alive = px.proc.poll() is None and ask(px.port, "/v1/messages?beta=true", fx.payload([mn.u("hello")])) == 200
+        dump = (root / "sum-usr1" / "proxy.log").read_text(encoding="utf-8", errors="replace")
+        px.stop()
+        check("summarize mode: SIGUSR1 writes the threads' stacks to the proxy log and the proxy goes on; no ~/ferry-data for it",
+              alive and "hread 0x" in dump and not (root / "sum-usr1" / "home" / "ferry-data").exists(), (px.proc.poll(), dump[-300:]))
+        oc = tp.start_proxy(root, "ctl-usr1", None, stub.port, PROCS, tree=OLD, extra_env={"ROLLING_CONTEXT_CURATION": ""})
+        os.kill(oc.proc.pid, signal.SIGUSR1)
+        time.sleep(1)
+        check("CONTROL (must FAIL it): before, the signal ended the process", oc.proc.poll() == -signal.SIGUSR1, oc.proc.poll())
+
     print("OPT")
 
     def opt(name, env):
@@ -363,6 +380,15 @@ try:
                                                  b"[" * 200000)]
     check("empty, broken and odd bodies: never an exception, never a word", all(x.startswith("status 500, type unknown, ") and SECRET not in x
                                                                            for x in odd), odd)
+    good = [("Request-Id", "req_011CSHoEeqs5C35K2UUqR7Fy"), ("x-request-id", "0f8fad5b-d9cb-469f-a165-70867728950e"), ("Retry-After", "30"),
+            ("Date", "Fri, 25 Dec 2026 05:34:56 GMT"), ("Content-Type", "text/event-stream; charset=utf-8"), ("content-length", "312"),
+            ("anthropic-ratelimit-tokens-remaining", "12000"), ("anthropic-ratelimit-requests-reset", "2026-12-25T05:34:56Z")]
+    check("response headers: the known ones with their values", ue.headers_view(good) == ", ".join(f"{k.lower()}: {x}" for k, x in good),
+          ue.headers_view(good))
+    evil = [(k, x) for k, _x in good for x in (SECRET, f"30 {SECRET}", f"req_{SECRET[:4]} {SECRET}")]
+    line = ue.headers_view(evil + [(f"X-{SECRET}", "1"), ("X-Echo", SECRET), (f"anthropic-ratelimit-{SECRET}-limit", "5")])
+    check("...a value that does not look like its header's is withheld, an unknown name is only counted", SECRET.lower() not in line.lower()
+          and line.count("(value withheld)") == len(evil) and line.endswith(", 3 others"), line)
     v = [ValueError(f"invalid literal: {SECRET}"), http.client.BadStatusLine(SECRET), KeyError(SECRET), json.JSONDecodeError(SECRET, SECRET, 0)]
     try:
         try:

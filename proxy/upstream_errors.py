@@ -170,14 +170,28 @@ def reason(status):
     return http.client.responses.get(status, "")
 
 
-_SAFE_HEADER = re.compile(r"(?:x-)?request-id|x-generation-id|cf-ray|retry-after|content-(?:type|length|encoding)|date"
-                          r"|transfer-encoding|connection|(?:anthropic|x)-ratelimit-[a-z0-9-]{1,60}")
+_DATE = r"[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT"
+_ID = r"(?:req|gen|msg|chatcmpl)[_-][A-Za-z0-9-]{8,48}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{16,32}"
+_HEADERS = [(re.compile(name), re.compile(value)) for name, value in (       # a known name -> what its value may look like
+    (r"(?:x-)?request-id|x-generation-id", _ID), (r"cf-ray", r"[0-9a-f]{16}(?:-[A-Z]{3})?"),
+    (r"retry-after", r"\d{1,6}|" + _DATE), (r"date", _DATE), (r"content-length", r"\d{1,12}"),
+    (r"content-type", r"(?:application/(?:json|problem\+json|octet-stream)|text/(?:event-stream|plain|html))(?:; ?charset=[A-Za-z0-9-]{3,12})?"),
+    (r"content-encoding", r"gzip|br|zstd|deflate|identity"), (r"transfer-encoding", r"chunked"), (r"connection", r"close|keep-alive"),
+    (r"(?:anthropic|x)-ratelimit-(?:(?:requests|tokens|input-tokens|output-tokens|unified(?:-5h|-7d)?)-)?(?:limit|remaining|reset|status)",
+     r"\d{1,12}(?:\.\d{1,6})?|\d{4}-\d\d-\d\dT[\d:.]{8,15}Z|allowed(?:_warning)?|rejected"))]
 
 
 def headers_view(headers):
-    """A provider's response headers for the debug log: every name, the value only of the known harmless ones."""
-    return ", ".join(f"{k.lower()}: {v}" if _SAFE_HEADER.fullmatch(k.lower()) and re.fullmatch(r"[\w.,:;/=+ -]{0,100}", v)
-                     else k.lower() for k, v in headers if re.fullmatch(r"[A-Za-z0-9-]{1,64}", k))
+    """A provider's response headers for the debug log: the known names, a value only where it looks as that header's does,
+    and how many others there were."""
+    out, others = [], 0
+    for k, v in headers:
+        value = next((rx for name, rx in _HEADERS if name.fullmatch(k.lower())), None)
+        if value is None:
+            others += 1
+        else:
+            out.append(f"{k.lower()}: {v}" if value.fullmatch(v) else f"{k.lower()} (value withheld)")
+    return ", ".join(out + ([f"{others} others"] if others else []))
 
 
 def role_of(message):

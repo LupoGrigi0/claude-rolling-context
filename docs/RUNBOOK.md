@@ -26,7 +26,9 @@ A file written by an older Ferry may still hold text: debug logs from before 202
 and which KNOWN phrase it contains (`prompt is too long (250,000 > 200,000 tokens)`, `unexpected or unsupported beta`, ...), or
 `message withheld, N chars`. To read one in full while you look for a fault: start the proxy with `FERRY_LOG_ERROR_BODY=1` in
 its environment (`FERRY_LOG_ERROR_BODY=1 bin/ferry-restart`). The first 500 characters of each error then go to the debug log,
-private pages included, and `/health` says `log_error_body: true`. Restart without it when you are done.
+private pages included, and `/health` says `log_error_body: true`. Restart without it when you are done, and then
+**delete the debug log and its rotated copies** (`~/.claude/rolling-context-debug-<data dir name>.log` and `.log.1` to `.log.3`, or what
+`ROLLING_CONTEXT_LOG` names): what was written stays there until the log has rotated three times.
 
 ## 1. Is Ferry broken for this mind?
 

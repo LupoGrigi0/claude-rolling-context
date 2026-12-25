@@ -1230,6 +1230,8 @@ if _persist_path:
 # $FERRY_DATA/stacks.log (0600). tools/ferry-watchdog sends it before it restarts a
 # proxy whose /health is dead, and ONLY then: the all-threads dump is a last resort and
 # can rarely kill the process after writing (measured ~2/10). POSIX only.
+# In summarize mode, which writes no ~/ferry-data, the dump goes to stderr (the hook's proxy log):
+# without a handler there the signal's default action ends the process.
 _stacks_file = None
 try:
     import faulthandler
@@ -1240,6 +1242,9 @@ try:
                       os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         _stacks_file = os.fdopen(_fd, "a", buffering=1)
         faulthandler.register(signal.SIGUSR1, file=_stacks_file, all_threads=True, chain=False)
+    elif hasattr(signal, "SIGUSR1"):
+        signal.signal(signal.SIGUSR1, signal.SIG_IGN)      # stays, if stderr cannot take a dump
+        faulthandler.register(signal.SIGUSR1, file=sys.stderr, all_threads=True, chain=False)
 except Exception as _e:
     _stacks_file = None
     logging.getLogger(__name__).warning(f"[FERRY] stack-dump handler not installed: {_e!r}")
