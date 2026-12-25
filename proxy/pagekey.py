@@ -26,9 +26,11 @@ where:
   the page having changed (see VOLATILE_TAGS_RE and the function):
     - every `cache_control` key, at any block depth, is dropped;
     - every `thinking` and `redacted_thinking` block is dropped (2026-12-24).
-      Claude Code strips the previous model's thinking from the whole history
-      when a session changes model (`--model`, `--fallback-model`) and sends it
-      again when the session returns to that model: the page is the same page.
+      Between claude-opus-5-5 and claude-opus-5-6 Claude Code (2.1.353) strips
+      the previous model's thinking from the whole history and sends it again
+      on the way back: the page is the same page. That is the ONLY pair for
+      which dropping thinking is enough. To other models it rewrites more (see
+      OTHER MODELS below), and the keys of the rewritten pages change.
       A message that held only thinking hashes as an empty list, `[]`;
     - `<system-reminder>…</system-reminder>`, `<local-command-caveat>…</…>`,
       `<local-command-stdout>…</…>` and `<available-deferred-tools>…</…>`
@@ -61,6 +63,26 @@ thinking, and a history not seen since the upgrade is still version 1. So for
 one full message list, look a recorded key up in page_keys(messages) first and
 then in legacy_page_keys(messages). Both are positional: index i of either list
 is message i.
+
+OTHER MODELS (measured 2026-12-25; not handled, a decision for Crossing). To
+sonnet-5 the `system` message at index 1 is reworded. To haiku-4-5, sonnet-4-6
+and opus-4-6 every `system` message is folded away and messages[0] goes from 3
+blocks to 9. A hash of a CANONICAL form (system messages skipped, a str as one
+text block, text trimmed, empty blocks dropped, neighbours of one role joined)
+would match across those, but then one canonical message is no longer one raw
+message, and everything here assumes it is. It would need a raw-position map:
+for each canonical message the span of raw messages it came from, on both sides.
+The end of a match must be translated through it and must fall on a raw message
+boundary on both sides, or the match refused. The same map must serve the stored
+chain, the lineage (end position and digest), the page keys and their ordinals,
+and the tag overlays, which place raw messages by identity. If it is wrong by
+one: too far, and a message no curation saw leaves the wire and is in no archive;
+too short, and a turn is sent twice, or the tail starts with a tool_result whose
+tool_use is behind the prefix, and server._validate_tool_pairs then drops
+everything before it, the prefix included. For tags, a private page joined to its
+neighbour is no longer a page of its own: undecidable must mean private. And two
+histories that differ only in system messages would become one. It is version 3
+of the key, with version 2 as another legacy form to match and convert.
 
 Test vectors: tests/fixtures/pagekey_vectors.json, recorded from master
 2091138 before this module existed (the thinking vectors were added with the
@@ -98,7 +120,7 @@ VOLATILE_TAGS_RE = re.compile(
 )
 
 
-# Bound to the model that wrote them; Claude Code drops them at a model change.
+# Bound to the model that wrote them; Claude Code drops them when it sends the history to another.
 THINKING_TYPES = ("thinking", "redacted_thinking")
 
 

@@ -742,8 +742,9 @@ class CompressionStore:
     match a stored compression, replaces them with the prefix.
 
     TWO HASH LISTS PER ENTRY (2026-12-24). `match_hashes` ignores thinking blocks
-    (pagekey.hash_message): it is what survives a model change, when Claude Code strips the
-    old model's thinking from the history. `original_hashes` keeps the thinking-inclusive
+    (pagekey.hash_message): it is what survives a change between claude-opus-5-5 and
+    claude-opus-5-6, when Claude Code strips the old model's thinking from the history. (To other
+    models it rewrites more, and no hash here survives that: docs/RUNBOOK.md.) `original_hashes` keeps the thinking-inclusive
     hashes every earlier Ferry wrote, for the two moments when only they can match:
       * after an UPGRADE: an entry written by an older Ferry has no `match_hashes`. It still
         matches by its own hashes and is converted the first time it does (or at load, from
@@ -2478,7 +2479,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
             "total_tokens_saved": compressor.total_tokens_saved,
             "stored_compressions": len(store.compressions),
             "active_compressions": active,
-            # 2 = a model change keeps the stored prefix (docs/RUNBOOK.md, "Changing models").
+            # 2 = thinking is not in the match hash: opus-5-5 <-> opus-5-6 can keep the stored prefix.
+            # Not any model change, and not "the chains are converted" (docs/RUNBOOK.md, "Changing models").
             "page_key_version": PAGE_KEY_VERSION,
             "curation_locked_out": _convergence["locked_out"],
             # The smallest real context this proxy has recorded (ROLLING_CONTEXT_OBSERVED_FLOOR=1;

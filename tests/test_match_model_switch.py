@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""A model change must not lose the stored prefix.
+"""A change between claude-opus-5-5 and claude-opus-5-6 must not lose the stored prefix.
 
-THE INCIDENT (2026-12-24). Claude Code strips the previous model's thinking blocks from
-the whole history when a session changes model. Ferry's message hash covered them, so
+THE INCIDENT (2026-12-24). Between these two Claude Code strips the previous model's
+thinking blocks from the whole history. Ferry's message hash covered them, so
 every assistant hash changed, no stored chain matched, and the full raw history went out:
 60k injected, then 173k raw on the first request after the change (and, on a long session,
 past the window: 1,097,681 tokens).
 
 MEASURED with real Claude Code 2.1.353 against a stub (`--model` on a resume, and
 `--fallback-model` after 529 / 404, which changes model inside one process):
-  * the change drops `thinking` and `redacted_thinking` blocks and NOTHING else: same
-    message count, same order, no message dropped or merged, content stays a list;
+  * claude-opus-5-5 <-> claude-opus-5-6 drops `thinking` and `redacted_thinking` blocks and
+    nothing else: same message count, same order, no message dropped or merged, content stays
+    a list. ONLY this pair: to sonnet-5 a system message is reworded, to haiku-4-5, sonnet-4-6
+    and opus-4-6 system messages are folded away and messages[0] is split differently. No
+    stored prefix is expected to survive those, and nothing here claims it (docs/RUNBOOK.md);
   * back on the first model the same thinking blocks are sent again (and the second
     model's are dropped);
   * a reply that held only thinking is never sent, before or after: Claude Code leaves it
@@ -88,7 +91,7 @@ def turns(n, tag, think=True, tools=True):
 
 
 def strip(hist):
-    """What Claude Code sends after a model change (measured): the same messages, no thinking."""
+    """What Claude Code sends after opus-5-5 <-> opus-5-6 (measured): the same messages, no thinking."""
     return [dict(m, content=[b for b in m["content"] if b.get("type") not in pagekey.THINKING_TYPES])
             if isinstance(m.get("content"), list) else m for m in hist]
 
