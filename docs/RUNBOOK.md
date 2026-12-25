@@ -211,12 +211,20 @@ wire only. `/health` `carry` lists them: path, size, hash, `verified`; never tex
 - **What passes.** Claude Code writes down, in the session's transcript
   (`<config dir>/projects/<folder>/<session id>.jsonl`), which instruction files it sent and with
   what text. Ferry carries a copy only if that record has the same path and text. Nothing a prompt or
-  a hook says can take its place. Without a record four kinds of file still pass, if the file on disk says
+  a hook says can take its place. Only that text is copied: the words around it (opening line, label, removal line)
+  Ferry writes itself, as Claude Code does. Without a record four kinds of file still pass, if the file on disk says
   what the copy says: `<config dir>/CLAUDE.md`, `<config dir>/rules/*.md`, `$HOME/CLAUDE.md` and this session's
   `memory/MEMORY.md`; not through a link that leads elsewhere, not what they @import, and only a file that
   belongs to the mind's user and that not everyone may write (0664 is fine, 0666 is not). Whoever can write
   into `~/.claude` as this user can write a record too: this protects against text, not against the account.
-- **A file without a record** is not an error and raises no alarm. Its text is not carried. A line at
+- **A file without a record**: its text is not carried. In a session whose transcript has records this is
+  an ordinary case and no alarm. If the transcript is missing, unread or has none at all, the mind has lost
+  its instructions without noticing: after three requests that is the alarm `carry`, "N instruction file(s) left
+  the wire and are not carried: ...", which stays until it is mended. "not under Ferry's config dir": Claude Code
+  runs with another `CLAUDE_CONFIG_DIR` than Ferry, or with `--no-session-persistence` (Ferry cannot tell them
+  apart, and the loss is the same): give both the same one, or switch the carry off for that mind. "has no
+  record of them": the step below. "still not read to its end": a slow disk. "a link to another user's": the
+  project's folder under `projects/` must belong to the mind's user. A line at
   the head says so. It names the file only if it is one of the mind's own (the four kinds above, or a
   path this session's records know): `[Ferry: instructions from <path> were in the turns left out here;
   that text is not carried. Read the file if you need it.]`. All others are only counted, `[Ferry:
@@ -237,7 +245,11 @@ wire only. `/health` `carry` lists them: path, size, hash, `verified`; never tex
   maintainers, with the client's version.
 - **`/health` `carry.transcript`:** `ok`; `no record in it` (an old session); `not found` (another
   config dir than Ferry's, `--no-session-persistence`); `reading` (a big file, or a slow disk: the next request
-  goes on; `read_to` of `bytes`); `no session id in the request` (another client).
+  goes on; `read_to` of `bytes`); `no session id in the request` (another client); `a project folder that is a
+  link to another user's`. `skipped_lines`: lines over 32 MB, not parsed.
+- **`/health` `carry.other_words`** above 0: Claude Code's opening line or label was not one Ferry knows, so
+  Ferry's own went out. The mind loses nothing. A new client, most likely: tell the maintainers its version
+  (the constants are in `proxy/lead_context.py`).
 - **Alarm `carry-store` / `carry.store_lost`:** `carry-verified.json` in the data dir is damaged, or from
   a newer Ferry (then it is left as it is). It holds which of the four kinds of file above were found
   equal to the disk; they are checked again, and one edited since gets the line instead of its text.

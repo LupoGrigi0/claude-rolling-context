@@ -4,8 +4,14 @@ Claude Code does NOT put CLAUDE.md in the system prompt. It sends it as <system-
 blocks at the head of USER messages: every file in messages[0]; then, when files changed, a
 block with only those at the head of a later turn, messages[0] keeping the OLD text. Ferry
 evicts these messages like any turn. So on each request the current copy of each file is taken
-from the turns that left the wire, if it is proven to be Claude Code's (lead_gate.py), and placed,
-verbatim, at the head of the injected prefix. Wire only: no text is stored.
+from the turns that left the wire, if it is proven to be Claude Code's (lead_gate.py), and placed
+at the head of the injected prefix. Wire only: no text is stored.
+
+NOTHING BUT A FILE'S PROVEN TEXT IS COPIED from a request. What stands around it, the opening line,
+the heading with its label, the memory line, a removal line, may be anybody's: Ferry writes those
+itself (compose, build), in the words it knows of Claude Code. For a genuine block that is the same
+text byte for byte. Words Ferry does not know are replaced by the nearest it knows, and counted
+(lead_gate.py, /health "carry" other_words): then the client is a new one.
 
 MEASURED (Claude Code 2.1.285, 2.1.353; a stub upstream, synthetic files). A block is
     <system-reminder> \\n one opening line
@@ -24,7 +30,8 @@ block: the last one is the prompt, whoever wrote it. The rest is a human's, a ho
 CHOICE (select), per path, among the copies that are not on the wire: the proven one of the highest
 rank. If the newest copy in the request is not proven or not that one, its text is not sent; and
 if what is sent is not the file either, one fixed line names the file (NOTICE), but only a file that
-is proven to be one of the mind's own; any others are only counted (OTHERS). The choice is made once per curated prefix, so message 0 changes only when a curation does.
+is proven to be one of the mind's own; any others are only counted (OTHERS). The choice is made
+once per curated prefix, so message 0 changes only when a curation does.
 """
 import hashlib
 import logging
@@ -34,24 +41,42 @@ from collections import namedtuple
 log = logging.getLogger("rolling-context")
 
 OPEN, CLOSE = "<system-reminder>", "</system-reminder>"
-# The words common to every variant of an opening line. Seen on the wire (285, 353):
-#   "Codebase and user instructions are shown below. Be sure to adhere to these instructions. ..."
-#   "Instruction files were re-read when this session started; these differ from their earlier
-#    copies — each replaces its earlier copy, ..." and, removals only, "... session started."
-# Seen on the wire (353): "Auto-memory is shown below."
-# Read from 353's strings only, other reasons after "were re-read": "after settings were synced
-#   onto this machine", "after a working directory was added" / "removed", "after the
-#   organization's managed settings changed", "after memory was paused / resumed for this
-#   session", "after auto-memory was turned off / back on for this session", and ten more.
-INSTRUCTIONS = "Codebase and user instructions are shown below"
-OPENINGS = (INSTRUCTIONS, "Instruction files were re-read", "Auto-memory is shown below")
+# CLAUDE CODE'S WORDS AROUND A FILE'S TEXT. What is carried is composed of these, never copied.
+INSTRUCTIONS, REREAD, MEMORY = ("Codebase and user instructions are shown below", "Instruction files were re-read",
+                                "Auto-memory is shown below")
+OPENINGS = (INSTRUCTIONS, REREAD, MEMORY)          # what every variant of an opening line begins with
+FULL = INSTRUCTIONS + (". Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior "
+                       "and you MUST follow them exactly as written.")
+# Seen on the wire (285, 353): the first. The others are read from 353's strings.
+REASONS = ("when this session started", "after a working directory was added", "after a working directory was removed",
+           "after the organization's managed settings changed", "after the organization's policy arrived",
+           "after memory was paused for this session", "after memory was resumed for this session",
+           "after auto-memory was turned off for this session", "after auto-memory was turned back on for this session",
+           "after a plugin had the context re-read", "after settings were synced onto this machine",
+           "after the choice on instruction files from outside the project changed", "after a check of this machine's managed folder",
+           "after this chat was moved out of its claude.ai Project, which no longer applies", "after this chat's claude.ai Project changed",
+           "after an earlier read of the attached claude.ai Project failed", "after the memory folder went out of use",
+           "after notes came back to the memory folder")
+REPLACES = ("; these differ from their earlier copies \u2014 each replaces its earlier copy, and the instructions preamble above still "
+            "applies:")
+LINES = {FULL, MEMORY + ".", *(f"{REREAD} {r}{end}" for r in REASONS for end in (REPLACES, "."))}
+AGAIN = "This replaces any earlier copy of the file.\n"
+GONE = "Instructions no longer present: "
+LABELS = {"User": "user's private global instructions for all projects", "Project": "project instructions, checked into the codebase",
+          "Local": "user's private project instructions, not checked in", "AutoMem": "user's auto-memory, persists across conversations",
+          "Managed": "organization-managed policy instructions"}          # by the record's `type`; any other: "instructions"
+QUOTED = "[text of this file, not a heading from Claude Code] "
+MARKED = re.compile("^" + re.escape(QUOTED) + r"(?=Contents of |Instructions no longer present: )", re.M)
+EACH_LINE = "Each line's leading \"> \" was added here: leave it out of edits to the file."
+CUT_SHORT = re.compile(r"(?:> )?WARNING: .* Only part of it was loaded: ")
+SHORT = "> WARNING: only the first part of this file was loaded."
 
 NOTICE = "[Ferry: instructions from {} were in the turns left out here; that text is not carried. Read the file if you need it.]"
 OTHERS = ("[Ferry: instructions from {} other file(s) were in the turns left out here; they are not carried, because nothing "
           "shows that Claude Code sent them. Ferry's /health lists them.]")
 MAX_NOTICES = 10
 _ABS = r"(?:/|[A-Za-z]:[\\/]|\\\\)"
-_CUT = re.compile(r"\n\n(?:This replaces any earlier copy of the file\.\n)?"
+_CUT = re.compile(r"\n\n(?P<again>This replaces any earlier copy of the file\.\n)?"
                   r"(?:Contents of (?P<file>" + _ABS + r"[^\n]*) \([^\n]*\):(?=\r?\n)"
                   r"|Instructions no longer present: (?P<gone>" + _ABS + r"[^\n]*))")
 _NAMES_A_FILE = re.compile(r"(?:^|\n)Contents of " + _ABS)
@@ -59,8 +84,8 @@ _NAMES_A_FILE = re.compile(r"(?:^|\n)Contents of " + _ABS)
 # One file's part of one block: block["text"][start:end]. `sha` identifies that text. `rank`: of
 # two proven copies the current one has the higher (1, 2, ...); or one of these. `tell` (looked at only
 # for a stale path): "name" it in a NOTICE, "count" it among the OTHERS, or "": the copy that is sent
-# is the file, or there is no file.
-Section = namedtuple("Section", "index block path gone start end sha rank tell", defaults=("",))
+# is the file, or there is no file. `kind`: a key of LABELS. `disk`: proven by the disk, not by a record.
+Section = namedtuple("Section", "index block path gone start end sha rank kind disk tell", defaults=("", False, ""))
 UNPROVEN, UNREAD = -1, -2                 # not Claude Code's as far as Ferry can tell; cannot tell yet
 
 _cuts = {}          # sha of a block's text -> its cuts. Offsets and paths only, no text.
@@ -167,24 +192,55 @@ def notices(sections, copies):
     return named, len(told) - len(named)
 
 
-def build(sections, keep, end):
-    """[(index, block)]: the kept sections. A block kept whole goes by identity, else its opening,
-    the kept spans and its closing tag, verbatim. The last instructions opening among
-    messages[:end] always goes: re-reads say its preamble "still applies"."""
-    groups, opening = {}, None
+def heading(s):
+    """What Claude Code writes before a file's text, or for one that is gone; from what is proven alone."""
+    if s.gone:
+        return f"\n\n{GONE}{s.path}"
+    again = AGAIN if _CUT.match(s.block["text"], s.start)["again"] else ""
+    return f"\n\n{again}Contents of {s.path} ({LABELS.get(s.kind, 'instructions')}):"
+
+
+def compose(s):
+    """One section as it is carried: heading() and the proven text."""
+    if s.gone:
+        return heading(s)
+    text = body(s.block["text"][s.start:s.end]).strip()
+    if text.startswith(EACH_LINE + "\n"):
+        lines = text[len(EACH_LINE):].strip("\n").split("\n")
+        text = EACH_LINE + "\n\n" + "\n".join(ln if ln.startswith(">") else "> " + ln for ln in lines)
+    if s.disk:                                  # (a record holds the notice of a cut; on the disk it is not)
+        rest, _nl, last = text.rpartition("\n")
+        if CUT_SHORT.match(last):
+            text = f"{rest}\n{SHORT}"
+    return f"{heading(s)}\n\n{text}"
+
+
+def opening(block):
+    """The opening line of a block as it stands in the request."""
+    text = block["text"].lstrip()
+    return text[len(OPEN):cuts(block["text"])[0][2] - len(block["text"]) + len(text)].strip()
+
+
+def _block(line, spans="", end=""):
+    return {"type": "text", "text": f"{OPEN}\n{line}{spans}\n{CLOSE}{end}"}
+
+
+def build(sections, keep, held=()):
+    """[(index, block)]: the kept sections, composed. A re-read says that the "preamble above still applies": where no block
+    with it is kept before it, nor stands on the wire in an older message (`held`), it goes first, alone."""
+    groups, out, full = {}, [], False
     for s in sections:
-        groups.setdefault(id(s.block), []).append(s)
-        if s.index < end and s.block["text"].lstrip()[len(OPEN):].lstrip().startswith(INSTRUCTIONS):
-            opening = id(s.block)
-    out = []
-    for key, group in groups.items():
-        mine = [s for s in group if (s.index, s.start) in keep]
-        if not mine and not (keep and key == opening):
-            continue
-        b, t = group[0].block, group[0].block["text"]
-        if sum(s.end - s.start for s in mine) != cuts(t)[-1][3] - cuts(t)[0][2]:
-            b = dict(b, text=t[:cuts(t)[0][2]] + "".join(t[s.start:s.end] for s in mine) + "\n" + CLOSE)
-        out.append((group[0].index, b))
+        if (s.index, s.start) in keep:
+            groups.setdefault(id(s.block), []).append(s)
+    for group in groups.values():
+        index, b, line = group[0].index, group[0].block, opening(group[0].block)
+        if line not in LINES:
+            line = FULL if line.startswith(INSTRUCTIONS) else MEMORY + "." if line.startswith(MEMORY) else (
+                f"{REREAD} {REASONS[0]}" + ("." if all(s.gone for s in group) else REPLACES))
+        if line.endswith(REPLACES) and not full and not any(h < index for h in held):
+            out.append((index, _block(FULL)))
+        full = full or line == FULL or line.endswith(REPLACES)
+        out.append((index, _block(line, "".join(map(compose, group)), "\n" if b["text"].endswith("\n") else "")))
     return out
 
 
@@ -225,7 +281,7 @@ def place(wire, head, messages, end, sections, choices=None):
             choices[key] = keep, told
     holds = {s.index for s in sections} & set(where)
     out, added = list(wire), {}
-    for i, b in build(sections, keep, end):
+    for i, b in build(sections, keep, holds):
         if i in holds:
             continue
         behind = max((where[h] for h in holds if h < i), default=None)

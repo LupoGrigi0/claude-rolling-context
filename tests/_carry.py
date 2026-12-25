@@ -2,6 +2,7 @@
 2.1.285 and 2.1.353, synthetic text), over REAL files in a temp project directory; and the
 transcript lines Claude Code writes beside them."""
 import json
+import os
 import uuid
 from pathlib import Path
 
@@ -10,9 +11,18 @@ FULL = ("Codebase and user instructions are shown below. Be sure to adhere to th
 AGAIN = ("Instruction files were re-read when this session started; these differ from their earlier copies — "
          "each replaces its earlier copy, and the instructions preamble above still applies:")
 REMOVED = "Instruction files were re-read when this session started."
-LABELS = {"CLAUDE.md": "project instructions, checked into the codebase",
-          "CLAUDE.local.md": "user's private project instructions, not checked in",
-          "MEMORY.md": "user's auto-memory, persists across conversations"}
+LABELS = {"Project": "project instructions, checked into the codebase", "Local": "user's private project instructions, not checked in",
+          "User": "user's private global instructions for all projects", "AutoMem": "user's auto-memory, persists across conversations"}
+CONFIG = {"dir": None}                    # the user's config dir, where a suite has one: its files are of another kind
+
+
+def kind(path):
+    """The `type` Claude Code gives a file in its record; its label on the wire goes by it."""
+    folder, name = os.path.split(str(path))
+    if CONFIG["dir"] and (os.path.realpath(folder) + os.sep).startswith(os.path.join(str(CONFIG["dir"]), "rules") + os.sep) or (
+            CONFIG["dir"] and name == "CLAUDE.md" and os.path.realpath(folder) == str(CONFIG["dir"])):
+        return "User"
+    return {"MEMORY.md": "AutoMem", "CLAUDE.local.md": "Local"}.get(name, "Project")
 
 
 def rem(text, end=""):
@@ -20,7 +30,7 @@ def rem(text, end=""):
 
 
 def heading(path):
-    return f"Contents of {path} ({LABELS.get(Path(path).name, LABELS['CLAUDE.md'])}):"
+    return f"Contents of {path} ({LABELS[kind(path)]}):"
 
 
 def block(*files, opening=FULL, gone=()):
@@ -73,7 +83,7 @@ class Transcript:
 
     def of(self, *files, gone=()):
         return self.line("attachment", attachment={
-            "type": "instructions", "files": [{"path": p, "type": "Project", "content": t} for p, t in files],
+            "type": "instructions", "files": [{"path": p, "type": kind(p), "content": t} for p, t in files],
             **({"removed": list(gone), "changed": True} if gone else {})})
 
     def record(self, *files, gone=()):

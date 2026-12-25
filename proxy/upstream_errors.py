@@ -230,7 +230,7 @@ def on_disk(path):
     kind = there[0] if there else ""
     if len(_paths) > 4096:
         _paths.clear()
-    _paths[path] = (float("inf") if kind else now + (5 if there else 60), kind)
+    _paths[path] = (float("inf") if kind else now + (30 if there else 60), kind)
     return kind
 
 

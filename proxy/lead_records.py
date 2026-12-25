@@ -11,7 +11,8 @@ line. A subagent's request carries its parent's session id and the same texts. A
 may have no such line for its first part (one had the first at line 14,934 of 16,364, with the
 other typed attachments from line 7): that is not a changed client.
 
-Reading: each transcript once, then only what was appended: whole lines, from a kept offset. From
+Reading: each transcript once, then only what was appended: whole lines, from a kept offset. A run
+does not stop inside a line. One longer than MAX_LINE is not parsed, only counted. From
 the start again only when the inode changed, the file shrank, or the block before the offset is
 not the one that was read (an in-place rewrite; on Windows this and the size alone, inodes are not
 stable there). In a thread beside the request, which waits WAIT for it; one run lasts at most
@@ -19,7 +20,8 @@ RUN and the next request goes on from there. The offsets and results are kept in
 carry-transcripts.json, so a restart of Ferry does not read again. Paths and hashes, never text.
 One session may have two files (a transcript copied to another project's folder and resumed
 there): Claude Code wrote both, so both count, in the order of the lines' own timestamps. A
-transcript that moved (EnterWorktree) is found again, and what was read of it stays.
+transcript that moved (EnterWorktree) is found again, and what was read of it stays. A project
+folder that is a link is followed if where it leads belongs to this user.
 """
 import hashlib
 import json
@@ -29,17 +31,18 @@ import stat
 import threading
 import time
 
-from lead_context import log
+from lead_context import EACH_LINE, LABELS, MARKED, log
 
-VERSION = 1
+VERSION = 2
 SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 WAIT, RUN = 0.25, 2.0         # seconds: a request waits for the reader; one run of the reader
 CHUNK, BLOCK = 1 << 20, 1024
 LOOK_AGAIN = 5.0              # seconds between two looks for a second or moved file of a session
 SAVE_EVERY = 4 << 20          # bytes read without a new result before the offset is written down
 KEPT = 64                     # transcripts remembered
-QUOTED = "[text of this file, not a heading from Claude Code] "
-EACH_LINE = "Each line's leading \"> \" was added here"
+MAX_LINE = 32 << 20           # bytes
+MAX_TEXTS = 10000             # hashes remembered of one transcript
+RECORD = re.compile(rb'"type"\s*:\s*"instructions"')
 
 
 def write_json(path, data):
@@ -59,15 +62,17 @@ def _hash(kind, text):
 
 
 def _unquoted(text):
-    return "\n".join(re.sub(r"^> ?", "", ln).rstrip() for ln in text.split("\n")).strip()
+    return "\n".join(re.sub(r"^> ?", "", ln) for ln in text.split("\n")).strip()
 
 
 def normal(text):
-    """The hash of a copy as it stands on the wire (without its heading), Claude Code's marks removed."""
-    text = text.replace(QUOTED, "").strip()
-    if text.startswith(EACH_LINE):                       # MEMORY.md on 2.1.353: "> " before each line
-        return _hash("m", _unquoted(text.partition("\n")[2]))
-    return _hash("t", text)
+    """The hashes, one of which a record of this copy has. `text`: as it stands on the wire, without its heading. Only marks
+    that lead_context.compose() writes itself are left out of account."""
+    text = text.strip()
+    if text.startswith(EACH_LINE + "\n"):                # MEMORY.md on 2.1.353: "> " before each line
+        return (_hash("m", MARKED.sub("", _unquoted(text[len(EACH_LINE):]))),)
+    plain = MARKED.sub("", text)
+    return (_hash("t", text),) if plain == text else (_hash("t", text), _hash("t", plain))
 
 
 class _File:
@@ -76,28 +81,29 @@ class _File:
     def __init__(self, path, kept=None):
         self.path, self.there, self.ino, self.offset, self.block = path, True, 0, 0, ""
         self.first, self.typed, self.bad, self.lines = "", False, False, 0      # lines: `instructions` records
-        self.texts, self.gone = {}, {}                   # (path, hash) -> timestamp; path -> timestamp
-        self.size = self.read_bytes = self.saved = 0
+        self.texts, self.gone, self.kinds = {}, {}, {}   # (path, hash) -> timestamp; path -> timestamp; path -> type
+        self.size = self.read_bytes = self.saved = self.skipped = 0      # skipped: lines longer than MAX_LINE
         if kept:
             self.ino, self.offset, self.block, self.first, self.typed, self.bad, self.lines = (
                 int(kept["ino"]), int(kept["offset"]), str(kept["block"]), str(kept["first"]), bool(kept["typed"]),
                 bool(kept["bad"]), int(kept["lines"]))
             self.texts = {(str(p), str(h)): str(t) for p, h, t in kept["texts"]}
             self.gone = {str(p): str(t) for p, t in kept["gone"]}
+            self.kinds, self.skipped = {str(p): str(k) for p, k in kept["kinds"]}, int(kept["skipped"])
             self.saved = self.offset
 
     def kept(self):
-        return {**{k: getattr(self, k) for k in ("ino", "offset", "block", "first", "typed", "bad", "lines")},
-                "texts": [[p, h, t] for (p, h), t in self.texts.items()], "gone": list(self.gone.items())}
+        return {**{k: getattr(self, k) for k in ("ino", "offset", "block", "first", "typed", "bad", "lines", "skipped")},
+                "kinds": list(self.kinds.items()), "texts": [[p, h, t] for (p, h), t in self.texts.items()], "gone": list(self.gone.items())}
 
     def _goes_on(self, h, st):
-        """Is this still the file that was read up to self.offset?"""
+        """Is this still the file that was read up to self.offset? -> the block before it, or None."""
         if st.st_size < self.offset or os.name != "nt" and st.st_ino != self.ino:
-            return False
+            return None
         h.seek(max(0, self.offset - BLOCK))
         block = h.read(min(BLOCK, self.offset))
         self.read_bytes += len(block)
-        return hashlib.blake2b(block, digest_size=16).hexdigest() == self.block
+        return block if hashlib.blake2b(block, digest_size=16).hexdigest() == self.block else None
 
     def read(self, stop):
         """What was appended. -> read to the end? False when there is no file, or `stop` came first."""
@@ -113,12 +119,13 @@ class _File:
             self.there, self.size = stat.S_ISREG(st.st_mode), st.st_size
             if not self.there:
                 return False
-            if self.offset and not self._goes_on(h, st):
+            recent = self._goes_on(h, st) if self.offset else b""    # the last BLOCK bytes read
+            if recent is None:
                 log.info(f"[CARRY] a transcript was replaced or rewritten: read again from the start ({st.st_size:,} bytes)")
-                self.offset = 0                          # (what its records said stays: Claude Code wrote them)
+                self.offset, recent = 0, b""             # (what its records said stays: Claude Code wrote them)
             self.ino = st.st_ino
             h.seek(self.offset)
-            part, tail = [], b""                         # of a line whose end has not come yet; the last whole lines
+            part, pending, skip = [], 0, False           # of a line whose end has not come yet; its length; too long
             while True:
                 data = h.read(CHUNK)
                 if not data:
@@ -126,21 +133,18 @@ class _File:
                 self.read_bytes += len(data)
                 cut = data.rfind(b"\n") + 1
                 if cut:
-                    whole = b"".join(part) + data[:cut]
-                    part = []
-                    self._take(whole)
-                    tail = (tail + whole[-BLOCK:])[-BLOCK:]
-                    if len(tail) < min(BLOCK, self.offset + len(whole)):         # little was appended: from the file
-                        at = h.tell()
-                        h.seek(max(0, self.offset + len(whole) - BLOCK))
-                        tail = h.read(min(BLOCK, self.offset + len(whole)))
-                        self.read_bytes += len(tail)
-                        h.seek(at)
-                    self.offset += len(whole)
-                    self.block = hashlib.blake2b(tail, digest_size=16).hexdigest()
-                if data[cut:]:
+                    self._take(data[data.find(b"\n") + 1:cut] if skip else b"".join(part) + data[:cut])
+                    self.skipped += skip
+                    self.offset += pending + cut
+                    self.block = hashlib.blake2b((recent + data[:cut])[-BLOCK:], digest_size=16).hexdigest()
+                    part, pending, skip = [], 0, False
+                recent = (recent + data)[-BLOCK:]
+                pending += len(data) - cut
+                if pending > MAX_LINE:
+                    part, skip = [], True
+                elif data[cut:]:
                     part.append(data[cut:])
-                if time.monotonic() > stop:
+                if cut and time.monotonic() > stop:      # never inside a line: the next run would begin it again
                     return False
 
     def _take(self, data):
@@ -148,9 +152,9 @@ class _File:
             m = re.search(rb'"timestamp":"([0-9TZ:.+-]{10,40})"', data)
             self.first = m.group(1).decode() if m else ""
         self.typed = self.typed or b'"type":"environment"' in data
-        if b'"instructions"' in data:
+        if RECORD.search(data):
             for line in data.split(b"\n"):
-                if b'"instructions"' in line:
+                if RECORD.search(line):
                     self._record(line)
 
     def _record(self, line):
@@ -169,12 +173,13 @@ class _File:
             return
         self.bad, self.lines = False, self.lines + 1
         for f in files:
-            text = f["content"].replace(QUOTED, "").strip()
+            text = f["content"].strip()
+            self.kinds[f["path"]] = f["type"] if f.get("type") in LABELS else ""
             for h in (_hash("t", text), _hash("m", _unquoted(text))):
                 self.texts.pop((f["path"], h), None)
                 self.texts[(f["path"], h)] = when
         self.gone.update({p: when for p in gone})
-        while len(self.texts) > 10000:
+        while len(self.texts) > MAX_TEXTS:
             self.texts.pop(next(iter(self.texts)))
 
 
@@ -183,10 +188,12 @@ class Session:
 
     def __init__(self, sid):
         self.sid, self.files, self.thread, self.looked, self.want = sid, [], None, 0.0, False
+        self.running, self.done = False, threading.Event()       # a run is reading; it has stopped reading
         self.ended, self.slow = False, False             # the last run read to the end; a request waited in vain
+        self.strange = False                             # its folder is a link to somewhere that is not this user's
 
     def ready(self):
-        return not self.sid or self.ended and not self.thread.is_alive()
+        return not self.sid or self.ended and not self.running
 
     def index(self):
         """-> (path -> {hash or None (removed): timestamp})."""
@@ -197,6 +204,9 @@ class Session:
                 was[h] = max(when, was.get(h, ""))
         return out
 
+    def kind(self, path):
+        return next((f.kinds[path] for f in reversed(list(self.files)) if path in f.kinds), "")
+
     def folders(self):
         return [os.path.dirname(f.path) for f in list(self.files) if f.there]
 
@@ -204,10 +214,12 @@ class Session:
         """For /health. Sizes and a state."""
         there = [f for f in list(self.files) if f.there]
         state = ("no session id in the request" if not self.sid else "reading" if not self.ready() else
+                 "a project folder that is a link to another user's" if not there and self.strange else
                  "not found" if not there else "a record Ferry cannot read" if any(f.bad for f in there) else
                  "ok" if any(f.lines for f in there) else "no record in it")
         return {"state": state, "records": sum(f.lines for f in there), "bytes": sum(f.size for f in there),
-                "read_to": sum(f.offset for f in there), "last_read_bytes": sum(f.read_bytes for f in there)}
+                "read_to": sum(f.offset for f in there), "last_read_bytes": sum(f.read_bytes for f in there),
+                "skipped_lines": sum(f.skipped for f in there)}
 
 
 class Transcripts:
@@ -215,6 +227,7 @@ class Transcripts:
         self.top = os.path.join(os.path.realpath(os.path.expanduser(config_dir)), "projects")
         self.path = os.path.join(data_dir, "carry-transcripts.json")
         self.lock, self.sessions, self.unwritten = threading.Lock(), {}, ""
+        self.writing, self.dirty = threading.Lock(), False         # held over the write; `lock` never is
         self.since, self.kept = "", {}                   # the first record ever seen here; path -> _File.kept()
         try:
             with open(self.path, encoding="utf-8") as f:
@@ -234,11 +247,12 @@ class Transcripts:
             self.sessions[sid] = s                       # last used last
             while len(self.sessions) > KEPT:
                 self.sessions.pop(next(iter(self.sessions)))
-            if s.thread is None or not s.thread.is_alive():
-                s.ended = False
+            if not s.running:
+                s.running, s.ended = True, False
+                s.done.clear()
                 s.thread = threading.Thread(target=self._run, args=(s,), daemon=True)
                 s.thread.start()
-        s.thread.join(0.02 if s.slow else WAIT)
+        s.done.wait(0.02 if s.slow else WAIT)
         slow = not s.ready()
         if slow and not s.slow:
             a = s.about()
@@ -261,25 +275,33 @@ class Transcripts:
             if any(not f.there for f in were):           # it moved, or was deleted
                 self._find(s)
                 done = [f.read(stop) for f in s.files if f.there]
-            s.ended = all(done)
             self._keep(s)
+            s.ended = all(done)
         except Exception as e:
             log.error(f"[CARRY] reading a transcript failed: {type(e).__name__}")
             s.ended = True
+        s.running = False
+        s.done.set()
+        self._write()                                    # nobody waits for it
 
     def _find(self, s):
         """The transcripts of this session: regular files right inside the folders of projects/."""
-        s.looked, have = time.monotonic(), {f.path: f for f in s.files}
+        s.looked, s.strange, have = time.monotonic(), False, {f.path: f for f in s.files}
         try:
-            folders = [e.path for e in os.scandir(self.top) if e.is_dir(follow_symlinks=False)]
+            folders = {(os.path.realpath(e.path), e.is_symlink()) for e in os.scandir(self.top) if e.is_dir()}
         except OSError:
             return
-        for path in (os.path.join(d, s.sid + ".jsonl") for d in folders):
+        for d, link in sorted(folders):
+            path = os.path.join(d, s.sid + ".jsonl")
             try:
                 st = os.lstat(path)
+                theirs = link and os.name != "nt" and {os.stat(d).st_uid, st.st_uid} != {os.getuid()}
             except OSError:
                 continue
             if not stat.S_ISREG(st.st_mode):
+                continue
+            if theirs:
+                s.strange = True
                 continue
             if path in have:
                 have[path].there = True
@@ -291,20 +313,25 @@ class Transcripts:
                 s.files = [*s.files, _File(path, self.kept.get(path))]
 
     def _keep(self, s):
-        """Write offsets and results down when there is something new to lose."""
+        """Note offsets and results when there is something new to lose; _write() writes them down."""
         with self.lock:
-            changed = bool(self.unwritten)
             for f in s.files:
                 was = self.kept.get(f.path)
                 if f.there and (was is None or was["lines"] != f.lines or was["bad"] != f.bad or f.offset < f.saved
                                 or f.offset - f.saved > SAVE_EVERY):
                     self.kept.pop(f.path, None)
-                    self.kept[f.path], f.saved, changed = f.kept(), f.offset, True
+                    self.kept[f.path], f.saved, self.dirty = f.kept(), f.offset, True
                     self.since = min(x for x in (self.since, *f.texts.values(), *f.gone.values()) if x) if f.lines else self.since
             while len(self.kept) > KEPT:
                 self.kept.pop(next(iter(self.kept)))
-            if changed:
-                self.unwritten = write_json(self.path, {"version": VERSION, "since": self.since, "files": self.kept})
+
+    def _write(self):
+        with self.writing:
+            with self.lock:
+                if not self.dirty and not self.unwritten:
+                    return
+                self.dirty, data = False, {"version": VERSION, "since": self.since, "files": dict(self.kept)}
+            self.unwritten = write_json(self.path, data)
 
     def changed(self, s):
         """Does the client seem to have changed its records? -> why, or "". Only for a session whose transcript was read:

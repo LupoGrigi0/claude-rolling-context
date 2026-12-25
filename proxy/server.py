@@ -2271,8 +2271,17 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
 # ferry.carry_instructions false (env FERRY_CARRY_INSTRUCTIONS=0).
 _carry_gate = None
 _carry_state = {"enabled": False, "paths": [], "not_carried": [], "store_lost": None, "chars": 0,
-                "transcript": None, "frame": None}
-_carry_why = {"files": [], "frame": []}       # the two halves of the one alarm of kind "carry"
+                "transcript": None, "other_words": None, "frame": None}
+_carry_why = {"files": [], "lost": [], "frame": []}       # the parts of the one alarm of kind "carry"
+# A mind that loses its CLAUDE.md does not notice: after this many main requests of a session in a row without
+# it, for a reason that lies in the transcript, it is an alarm. (By lead_records.Session.about()'s state.)
+CARRY_LOST_AFTER = 3
+CARRY_LOST = {"not found": "this session's transcript is not under Ferry's config dir (another CLAUDE_CONFIG_DIR, or --no-session-persistence)",
+              "no record in it": "this session's transcript has no record of them (it is older than those records)",
+              "reading": "this session's transcript is still not read to its end",
+              "a project folder that is a link to another user's": "this session's project folder is a link to another user's",
+              "no session id in the request": "the requests carry no session id Ferry can use"}
+_carry_lost = {"session": None, "turns": 0}
 _carry_choices = {}       # what stands at the head for one curated prefix (lead_context.place)
 # system + tools + one copy of each instruction file, as a share of `target`. Measured (review of
 # 591cc75): above it curation has too little room and ends in the thrash lockout. RUNBOOK 4b.
@@ -2319,13 +2328,22 @@ def _carry_report(sections, why, end, placed, session_id):
         return
     said = {lead_context.UNPROVEN: "unproven: no record of it in this session's transcript",
             lead_context.UNREAD: "not checked yet"}
-    away = {s.path: s for s in sections if s.index < end}
+    away, newest = {s.path: s for s in sections if s.index < end}, {s.path: s for s in sections}
     _carry_state.update(
-        chars=placed, transcript=_carry_gate.transcripts.about(session_id),
-        not_carried=sorted({upstream_errors.path_shown(p) for p, s in away.items() if s.rank == lead_context.UNPROVEN})[:20],
+        chars=placed, transcript=_carry_gate.transcripts.about(session_id), other_words=_carry_gate.other_words(),
+        not_carried=sorted(upstream_errors.path_shown(p) for p in sorted(
+            p for p, s in away.items() if s.rank == lead_context.UNPROVEN)[:20]),
         paths=[{"path": upstream_errors.path_shown(s.path), "chars": s.end - s.start, "sha": s.sha, "verified": s.rank > 0, "removed": s.gone,
-                **({"note": said[s.rank]} if s.rank in said else {})} for s in {s.path: s for s in sections}.values()])
+                **({"note": said[s.rank]} if s.rank in said else {})} for s in list(newest.values())[:100]], more_paths=max(0, len(newest) - 100))
     _carry_why["files"] = sorted(set(why))
+    lost = len({p for p, s in away.items() if not s.gone} - {s.path for s in sections if s.index < end and s.rank > 0})
+    reason = CARRY_LOST.get(_carry_state["transcript"]["state"]) if lost else None
+    _carry_lost.update(session=session_id, turns=(_carry_lost["turns"] + 1 if _carry_lost["session"] == session_id else 1) if reason else 0)
+    if _carry_lost["turns"] < CARRY_LOST_AFTER:
+        _carry_why["lost"] = []
+    elif not _carry_why["lost"]:
+        _carry_why["lost"] = [f"{lost} instruction file(s) left the wire and are not carried: {reason}. RUNBOOK 4b, "
+                              f"\"A file without a record\""]
     _carry_alarm()
 
 
@@ -2347,7 +2365,7 @@ def _carry_frame(payload, messages, total_input, sent_chars):
 
 
 def _carry_alarm():
-    why, kind = _carry_why["files"] + _carry_why["frame"], (_alarm or {}).get("kind")
+    why, kind = _carry_why["files"] + _carry_why["lost"] + _carry_why["frame"], (_alarm or {}).get("kind")
     if why and (_alarm is None or kind == "carry") and (_alarm or {}).get("files") != why:
         _raise_alarm("carry: the instruction files need a look", kind="carry", files=why,
                      step="look at /health carry (RUNBOOK section 4b)")
@@ -2383,7 +2401,7 @@ def _lead_frame(messages, to_curate, placed, sections):
     chars per index of to_curate that stay on the wire whichever side of the cut they fall, and
     `extra`, chars on the wire now but not in to_curate."""
     at, inside = {id(m): i for i, m in enumerate(to_curate)}, {}
-    for i, b in lead_context.build(sections, lead_context.select(sections), len(messages)):
+    for i, b in lead_context.build(sections, lead_context.select(sections)):
         k = at.get(id(messages[i]))
         if k is not None:
             inside[k] = inside.get(k, 0) + len(b["text"])

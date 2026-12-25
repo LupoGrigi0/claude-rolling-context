@@ -27,6 +27,7 @@ in process: test_carry_gate.py.)
   FRAME     system + tools + instruction files against the target: /health, ferry-canary, an alarm with
             the numbers above 0.75 -- and the number alone while the carry is switched off
   ALARMS    model-leak takes the slot from a carry alarm, which comes back; a store that cannot be written
+  LOST      no transcript, or none with a record, and a file left the wire: after three requests an alarm
   F13       the 400 retry carries it: emergency curation, a stored prefix promoted in the retry, a
             body with a re-inserted pin
   PLAN      a 5,800-token block with a 12,000 target lands under target x 1.25, in messages[0] or in a
@@ -381,6 +382,36 @@ try:
         else:
             check("CONTROL: the same file, writable for everyone: not carried, counted", out and all(copies(w, "BEACON-HOME") == 0
                   and copies(w, lc.OTHERS.format(1)) == 1 for w in out), len(out))
+
+    # =============================================================================================
+    print("LOST a mind without its CLAUDE.md is an alarm, not a line in /health")
+    # =============================================================================================
+    for label, about in (("none", "is not under Ferry's config dir"), ("old", "has no record of them")):
+        m = mind(f"lost-{label}")
+        m.t = Transcript(root / m.name / "home" / ".claude")
+        if label == "old":
+            m.t.start()
+        m.session, m.recorded = m.t.sid, set()
+        f = claude_md(f"BEACON-LOST {label}")
+        hist = [said(proj.env(), block(f), dict(DATE), words="old session"), asst(), user("on")]
+        gone_at = None
+        for k, w in enumerate(bodies(drive(m, hist, 16, tag="o"))):
+            if prefixed(w) and gone_at is None:
+                gone_at = k
+        al = tp.health(m.px.port)["alarm"]
+        rc, told = canary(m)
+        check(f"transcript {label}: the file's turn left the wire at request {gone_at}, and the alarm says why and where to read", gone_at is not None
+              and (al or {}).get("kind") == "carry" and about in al["files"][0] and "RUNBOOK 4b" in al["files"][0] and rc == 0 and "TAGS carry" in told, (al, told))
+        ship(m, hist, {"x-claude-code-agent-id": "agent-1"})
+        n_rows = len(m.rows("alarm"))
+        kept_ = alarm(m)
+        m.t.start().record(f)
+        hist = [*hist, asst(), user("one more")]
+        ship(m, hist)
+        ship(m, hist)
+        check("...it outlives good responses and a subagent, is raised once, and ends when there is a record", kept_ == "carry" and alarm(m) is None
+              and n_rows == 1, (kept_, alarm(m), n_rows))
+        m.stop()
 
     # =============================================================================================
     print("CACHE and GATE")
@@ -764,9 +795,9 @@ try:
     drive(m, hist, 16)
     g1 = ship(m, hist, model="z-ai/glm-5")[-1]["messages"]
     g2 = ship(m, hist)[-1]["messages"]
-    check("the carried block loses cache_control for a non-Claude model and keeps its own for a Claude model",
+    check("a carried block never has the request's cache_control (nothing beside the proven text is copied): for no model",
           prefixed(g1) and copies(g1, "BEACON-A") == 1 and copies(g1, "cache_control") == 0
-          and prefixed(g2) and g2[0]["content"][0] == hist[0]["content"][2], copies(g1, "cache_control"))
+          and prefixed(g2) and g2[0]["content"][0] == {"type": "text", "text": hist[0]["content"][2]["text"]}, copies(g1, "cache_control"))
     m.stop()
 finally:
     teardown()

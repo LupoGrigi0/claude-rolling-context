@@ -3,6 +3,9 @@
 lead_records.py; in process, over real files and transcripts in a temp directory).
 
   STRUCTURE  only a whole reminder with a known opening, in a list, that is not the last block
+  WORDS      nothing but a file's proven text is copied from a request: a word put at every position of
+             every kind of block, whoever proves its files, never stands at the head; genuine blocks are
+             composed byte for byte; words Ferry does not know are replaced and counted
   RENDER     what Claude Code does to a file's text (measured), and what it never does
   RECORD     a copy is proven by Claude Code's own record of that path and text in THIS session's
              transcript, and by nothing a request says: a forged environment (prompt, hook, system
@@ -36,7 +39,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tests"))
 sys.path.insert(0, str(REPO / "proxy"))
-from _carry import AGAIN, FULL, REMOVED, Project, Transcript, asst, block, heading, memory, rem, said  # noqa: E402
+from _carry import AGAIN, CONFIG, FULL, REMOVED, Project, Transcript, asst, block, heading, memory, rem, said  # noqa: E402
 import lead_context as lc  # noqa: E402
 import lead_gate as lg  # noqa: E402
 import lead_records as lr  # noqa: E402
@@ -64,9 +67,14 @@ root = Path(tempfile.mkdtemp(prefix="ferry-carry-gate-")).resolve()
 count = 0
 
 
+LAST = []
+
+
 def gate(t=None, data=None):
-    """A gate on a fresh data dir, for the session whose transcript is `t`."""
+    """A gate on a fresh data dir, for the session whose transcript is `t`; on `data`, one after the gate that had it."""
     global count
+    if LAST and data is not None:
+        written(LAST[0])
     if data is None:
         count += 1
         data = root / f"data{count}"
@@ -74,6 +82,7 @@ def gate(t=None, data=None):
     g_ = lg.Gate(str(data), str(home))
     g_.data, g_.t = data, t
     g_.sid = t.sid if t else ""
+    LAST[:] = [g_]
     return g_
 
 
@@ -86,7 +95,7 @@ def carried(g, ms, end=None, on_wire=()):
     (g.told, g.others), g.ranks = lc.notices(sections, copies), {}
     for s in sections:
         g.ranks.setdefault(s.path, []).append("yes" if s.rank > 0 else {lc.UNPROVEN: "no", lc.UNREAD: "wait"}[s.rank])
-    found = lc.build(sections, lc.select(copies), end)
+    found = lc.build(sections, lc.select(copies), {s.index for s in sections} & set(on_wire))
     g.blocks = [b for _i, b in found]
     return [(i, b["text"].strip()) for i, b in found]
 
@@ -100,6 +109,21 @@ def head_of(g, ms, end, choices=None, prefix=HEAD):
     return json.dumps(lc.place([prefix, asst("ack"), *ms[end:]], prefix, ms, end, sections, choices)[0][0])
 
 
+def written(x):
+    """Wait until what the reader or the gate has to write down is written: nobody waits for it in a request."""
+    for _ in range(400):
+        with x.writing:
+            if not x.dirty:
+                return
+        time.sleep(0.02)
+
+
+def plant(path, text):
+    """Put a store file there by hand, once the last gate has written its own."""
+    written(LAST[0])
+    Path(path).write_text(text, encoding="utf-8")
+
+
 def old():
     """A session older than the records."""
     return Transcript(home).start()
@@ -108,6 +132,7 @@ def old():
 try:
     home = root / "home" / ".claude"
     os.environ["USERPROFILE" if os.name == "nt" else "HOME"] = str(home.parent)
+    CONFIG["dir"] = home
     proj = Project(root / "work" / "proj")
     U = proj.write(home / "CLAUDE.md", "user rules\nline two")
     P = proj.write("CLAUDE.md", "BEACON project rules\nline two")
@@ -120,7 +145,7 @@ try:
     print("STRUCTURE")
     # =============================================================================================
     g = gate(first_)
-    check("a genuine block, both files recorded: carried by identity", carried(g, turn) == [(0, I0["text"])] and g.blocks[0] is I0, g.why)
+    check("a genuine block, both files recorded: carried byte for byte", carried(g, turn) == [(0, I0["text"])] and g.blocks[0] == I0, g.why)
 
     def none(desc, message):
         got = carried(g, turn + [message, asst()])
@@ -146,6 +171,84 @@ try:
           len(SAID) == 1 and "not carried" in SAID[0] and "SECRETTEXT" not in SAID[0], SAID)
 
     # =============================================================================================
+    print("WORDS")
+    # =============================================================================================
+    wt = old()
+    WM = proj.write(wt.path.parent / "memory" / "MEMORY.md", "- one\n\n> quoted\n- two")
+    WR = proj.write(home / "rules" / "w.md", "a rule\nof two lines")
+    WH = proj.write(home.parent / "CLAUDE.md", "home rules")
+    went = str(proj.dir / "went.md")
+    wt.record(U, P, WM, WR, WH, (went, "x")).record(P, WM, gone=[went])
+    by_disk_t = Transcript(home, wt.path.parent.name).start()
+    mem_ = memory(*WM)
+    mem_["text"] = mem_["text"].replace("> > ", "> ")
+    mem2 = memory(*WM, again=True)
+    mem2["text"] = mem2["text"].replace("> > ", "> ")
+    kinds_ = {"the first block": block(U, P, WR), "a re-read": block(P, opening=AGAIN), "a removal": block(opening=REMOVED, gone=[went]),
+              "a re-read with a removal": block(P, opening=AGAIN, gone=[went]), "memory": mem_, "memory again": mem2}
+    disk_ = {"the first block": block(U, WR, WH), "a re-read": block(U, opening=AGAIN), "memory": mem_, "memory as plain text": block(WM)}
+    for who, t_, blocks_ in (("a record", wt, kinds_), ("the disk", by_disk_t, disk_)):
+        g = gate(t_)
+        for desc, b_ in blocks_.items():
+            sections, _w = g.judge([said(dict(b_)), asst()], g.sid)
+            got = lc.build(sections, lc.select(sections))
+            check(f"proven by {who}, {desc}: composed byte for byte", got and got[-1][1] == b_ and all(s_.rank > 0 for s_ in sections), (got, b_))
+        check(f"...no unknown words in them ({who})", g.other_words() == {"opening": 0, "heading": 0}, g.other_words())
+        reached, tried = [], 0
+        for desc, b_ in blocks_.items():
+            for pos in range(len(b_["text"]) + 1):
+                for form in (" QXWORD ", "\nQXWORD\n", "\n\nQXWORD\n\n") if pos % 5 == 0 or b_["text"][max(0, pos - 1):pos + 1].strip() == "" else ("QXWORD",):
+                    for rest in (pos, pos + len(form)):       # put in between, and written over what stood there
+                        tried += 1
+                        bad_ = {"type": "text", "text": b_["text"][:pos] + form + b_["text"][rest:], "note": "QXWORD"}
+                        ms_ = [said(bad_), asst()]
+                        h_ = json.dumps(lc.place([HEAD, asst("ack")], HEAD, ms_, 2, g.judge(ms_, g.sid)[0])[0][0])
+                        if "QXWORD" in h_:
+                            reached.append((desc, pos, rest, form, b_["text"][max(0, pos - 30):pos]))
+        check(f"a word at every position of every block, put in or written over ({tried} tries), files proven by {who}: never at the head", not reached and tried > 1500,
+              (len(reached), reached[:4]))
+        g.said.clear()
+    for who, t_, f in (("a record", wt, P), ("the disk", by_disk_t, U)):
+        got = [carried(gate(t_), [said(block((f[0], x))), asst()]) for x in (lc.QUOTED + f[1], f[1].replace("\n", "\n" + lc.QUOTED))]
+        check(f"353's mark for a quoted heading, before a line that is none ({who}): not the file", got == [[], []], got)
+    del SAID[:]
+    g = gate(wt)
+    new_open = AGAIN.replace("when this session started", "because NEWREASON")
+    odd_ = {"type": "text", "text": block(P, opening=new_open)["text"].replace("project instructions, checked", "NEWLABEL, checked")}
+    for _ in range(3):
+        got = carried(g, turn + [said(odd_), asst()])
+    check("an opening and a label Ferry does not know (a new client): sent in the nearest it knows, counted once each, said in the log without them",
+          got[-1][1] == block(P, opening=AGAIN)["text"] and g.other_words() == {"opening": 1, "heading": 1} and len(SAID) == 2
+          and "NEW" not in " ".join(SAID) + str(got), (got, g.other_words(), SAID))
+    tk = old()
+    tk.write(tk.line("attachment", attachment={"type": "instructions", "files": [{"path": P[0], "type": "NEWKIND", "content": P[1]}]}))
+    got = carried(gate(tk), turn)
+    check("a kind of file Ferry does not know: a neutral label", got and f"Contents of {P[0]} (instructions):" in got[0][1] and "NEWKIND" not in str(got), got)
+    for reason in lc.REASONS[1:]:
+        b_ = block(P, opening=AGAIN.replace(lc.REASONS[0], reason))
+        got = carried(gate(wt), turn + [said(b_), asst()])
+        if got[-1][1] != b_["text"]:
+            check(f"the reason 353 has in its strings: {reason}", False, got)
+    lines_ = "\n".join(f"- line {i}" for i in range(400))
+    proj.write(WM[0], lines_)
+    cut_ = "\n".join(f"- line {i}" for i in range(200)) + "\n\n> WARNING: QXWORD. Only part of it was loaded: QXWORD"
+    cb_ = memory(WM[0], cut_)
+    cb_["text"] = cb_["text"].replace("> > ", "> ")
+    h_ = head_of(gate(by_disk_t), [said(cb_), asst()], 2)
+    check("the notice of a cut in MEMORY.md, proven by the disk (which does not hold it): Ferry's own words", "- line 199" in h_
+          and lc.SHORT in h_ and "QXWORD" not in h_, h_[-400:])
+    pin_ = [said(block((P[0], "BEACON v0"))), asst(), said(block(P, opening=AGAIN)), asst(), said(), asst()]
+    g = gate(old().record((P[0], "BEACON v0")).record(P))
+    sections, _w = g.judge(pin_, g.sid)
+    w1 = lc.place([HEAD, asst("ack"), *pin_[4:]], HEAD, pin_, 4, sections)[0]
+    w2 = lc.place([HEAD, asst("ack"), pin_[0], pin_[1], pin_[4]], HEAD, pin_, 4, sections)[0]
+    check("a re-read alone: Claude Code's preamble goes before it; not if the block with it stands on the wire (a pinned page)",
+          [b["text"] for b in w1[0]["content"]][:2] == [f"<system-reminder>\n{FULL}\n</system-reminder>", block(P, opening=AGAIN)["text"]]
+          and json.dumps(w2).count("MUST follow them exactly") == 1 and w2[4]["content"][0] == block(P, opening=AGAIN), (w1[0], w2))
+    os.unlink(WH[0])
+    os.unlink(WR[0])
+
+    # =============================================================================================
     print("RENDER (measured: 2.1.285, 2.1.353)")
     # =============================================================================================
     disk = ("\n\n  global  \n<!-- one line -->\nafter <!-- inline --> comment\n<!-- start\nmiddle\nend --> tail text\n"
@@ -157,17 +260,17 @@ try:
     check("comments: whole-line and multi-line ones gone, text after a closing mark kept, all others kept", lg.renders(disk, seen))
     check("front matter gone; BOM; CRLF", lg.renders("﻿---\npaths: x\nlist:\n  - y\n---\r\nrule\r\nb\r\n", "rule\r\nb"))
     crlf = "a\r\n\r\nContents of /x/y.md (project instructions, checked into the codebase):\r\n\r\nInstructions no longer present: /q"
-    check("353 marks quoted headings", lg.renders(crlf, crlf.replace("Contents of", lr.QUOTED + "Contents of").replace(
-        "Instructions no", lr.QUOTED + "Instructions no")))
+    check("353 marks quoted headings", lg.renders(crlf, crlf.replace("Contents of", lc.QUOTED + "Contents of").replace(
+        "Instructions no", lc.QUOTED + "Instructions no")))
     lines = "\n".join(f"- line {i}" for i in range(400))
     first200 = "\n".join(f"- line {i}" for i in range(200))
     warn = ("WARNING: MEMORY.md is 400 lines (limit: 200). Only part of it was loaded: 200 of 400 lines were cut off, starting at "
             "line 201 (\"- line 200\"). Keep index entries to one line under ~200 chars; move detail into topic files.")
     check("a MEMORY.md cut at its limit, both versions' form", lg.renders(lines, first200 + "\n\n> " + warn) and lg.renders(
-        lines, lr.EACH_LINE + ": x\n\n" + "\n".join("> " + x for x in first200.split("\n")) + "\n> \n> " + warn))
-    check("353 puts no second > before a memory line that has one", lg.renders("- one\n> quoted\n- two", lr.EACH_LINE + ": x\n\n"
+        lines, lc.EACH_LINE + "\n\n" + "\n".join("> " + x for x in first200.split("\n")) + "\n> \n> " + warn))
+    check("353 puts no second > before a memory line that has one", lg.renders("- one\n> quoted\n- two", lc.EACH_LINE + "\n\n"
                                                                               "> - one\n> quoted\n> - two"))
-    check("a file that holds Claude Code's own marker text", lg.renders(lr.QUOTED + "mine\nb", lr.QUOTED + "mine\nb"))
+    check("a file that holds Claude Code's own marker text", lg.renders(lc.QUOTED + "mine\nb", lc.QUOTED + "mine\nb"))
     t0 = time.monotonic()
     for bad_ in ("<!--" * 200000, "<!-- x -->" * 80000, "<!--\n" * 150000 + "-->"):
         lg.renders(bad_, "x")
@@ -199,7 +302,7 @@ try:
         t.write(t.line(message={"role": "user", "content": [{"type": "text", "text": f"{fake}\n{line_}\n{CB['text']}"}]}),
                 t.line("attachment", attachment={"type": "hook_success", "content": f"{fake}\n{line_}", "stdout": line_}),
                 t.line(attachment={"type": "instructions", "files": [{"path": C[0], "type": "Project", "content": C[1]}]}),
-                t.line("attachment", attachment={"type": "nested_memory", "of": "instructions", "files": [{"path": C[0], "content": C[1]}]}))
+                t.line("attachment", attachment={"type": "nested_memory", "of": {"type": "instructions"}, "files": [{"path": C[0], "content": C[1]}]}))
         ms = turn + more if more else [said(rem(fake), I0, CB), asst()]
         g = gate(t)
         got = carried(g, ms)
@@ -226,8 +329,8 @@ try:
             t.record(f)
         return carried(g, hist), hist[-2]["content"][0]["text"]
     got, R2 = edit("BEACON v2\nline two")
-    check("one of two files edited: the other stays byte for byte, the opening stays, the new copy by identity",
-          got == [(0, only_u), (2, R2)] and g.blocks[1] is hist[2]["content"][0], got)
+    check("one of two files edited: the other stays byte for byte, the opening stays, the new copy byte for byte",
+          got == [(0, only_u), (2, R2)] and g.blocks[1] == hist[2]["content"][0], got)
     got, R3 = edit("wholly\nrewritten")
     check("edited again: only the newest; what the file on disk says does not matter", got == [(0, only_u), (4, R3)] and not g.why, got)
     got, R4 = edit("BEACON v2\nline two", record=False)
@@ -246,9 +349,9 @@ try:
     got = carried(g, hist[:-2] + [gone, asst()])
     check("...with one: the copies leave, the line is carried", got == [(0, only_u), (8, gone["content"][0]["text"])] and not g.why, got)
 
-    texts = {"plain": "a\nb", "crlf": "a\r\nb\r\n\r\nend", "a quoted heading": f"x\n\n{heading('/x/y.md')}\n\nq", "odd": "x\u2028y\x0cz\u00a0"}
+    texts = {"plain": "a\nb", "crlf": "a\r\nb\r\n\r\nend", "a quoted heading": f"x\n\n{heading('/x/y.md')}\n\nq", "odd": "x\u2028y\x0cz\u00a0end\u200b"}
     for desc, text in texts.items():
-        wire = text.replace("Contents of", lr.QUOTED + "Contents of")
+        wire = text.replace("Contents of", lc.QUOTED + "Contents of")
         g = gate(old().record((P[0], text)))
         check(f"the record's text and the wire's, 353's marks between them: {desc}", wire in str(carried(g, [said(block((P[0], wire))), asst()])[0][1]))
     MEM_T = old()
@@ -301,6 +404,12 @@ try:
         check(f"...HOME {desc}: no", not off and rule == (val if desc == "another directory" else ""), (off, rule))
     os.chdir(here_)
     M1 = proj.write(tm.path.parent / "memory" / "MEMORY.md", "- mem")
+    g = gate(tm)
+    g.sid = Transcript(home, "-one-more-proj").start().sid
+    carried(g, [said(block(M1)), asst()])
+    r1, g.sid = g.ranks[M1[0]], tm.sid
+    carried(g, [said(block(M1)), asst()])
+    check("...two sessions on one Ferry: what is not the one's own memory is the other's", r1 == ["no"] and g.ranks[M1[0]] == ["yes"], (r1, g.ranks))
     check("...the last only for the session whose transcript lies beside it", by_disk(M1, tm) and not by_disk(
         M1, Transcript(home, "-another-proj").start()))
     if os.name != "nt":
@@ -439,7 +548,7 @@ try:
                 time.sleep(0.05)
                 s_ = ts.look(t_.sid)
             f_ = next((f for f in s_.files if f.there), None)
-            return f_.read_bytes if f_ else 0, lr.normal(want[1]) in s_.index().get(want[0], {}), f_
+            return f_.read_bytes if f_ else 0, any(h in s_.index().get(want[0], {}) for h in lr.normal(want[1])), f_
         return ts, look
     t = old()
     pad = t.line(message={"role": "user", "content": "p" * 5000})
@@ -500,6 +609,7 @@ try:
     t.write(*[pad] * 2000)
     t.record(V2)
     look()
+    written(ts)
     kept = (ts.data / "carry-transcripts.json").read_text(encoding="utf-8")
     ts2, look2 = reader(t, ts.data)
     n7, ok7, _f = look2(V2)
@@ -593,7 +703,7 @@ try:
     h_ = head_of(g, ms, 2, choices)
     lr._File.read = real_read
     check(f"a reader that hangs: ten requests waited {waited:.2f} s together, no text, no line, no head settled, said once and in /health; "
-          "then the text", waited < 3 and all("BEACON" not in h and "not carried" not in h for h in hs) and state == "reading"
+          "then the text", waited < 1.5 and all("BEACON" not in h and "not carried" not in h for h in hs) and state == "reading"
           and "BEACON" in h_ and sum("still being read" in x for x in SAID) == 1, (waited, state, SAID))
     lr.RUN, keep_ = -1.0, lr.RUN                             # a run that may read one chunk only
     lr.CHUNK, chunk_ = 1000, lr.CHUNK
@@ -607,6 +717,85 @@ try:
     lr.RUN, lr.CHUNK = keep_, chunk_
     check(f"a run that is over before the end goes on from there at the next request ({n} runs)", 1 <= n < 20 and g.ranks[P[0]] == ["yes"], (n, g.ranks))
 
+    lr.RUN, lr.CHUNK, keep_ = -1.0, 1000, (lr.RUN, lr.CHUNK)
+    t = old()
+    t.write(t.line(message={"role": "user", "content": "L" * 60000}))
+    t.record(U, P)
+    g, n = gate(t), 0
+    while carried(g, turn) != [(0, I0["text"])] and n < 50:
+        n += 1
+    check(f"a line sixty times as long as what one run may read: a run does not stop inside it ({n} runs)", n < 5, n)
+    lr.RUN, lr.CHUNK = keep_
+    lr.CHUNK, lr.MAX_LINE, keep_ = 1000, 5000, (lr.CHUNK, lr.MAX_LINE)
+    t = old()
+    long_line = t.of((P[0], "in a line too long"))
+    long_line["pad"] = "L" * 20000
+    t.write(long_line)
+    t.record(U, P)
+    t.write(t.line(message={"role": "user", "content": "L" * 4000}))
+    g = gate(t)
+    got = carried(g, turn)
+    ab = g.transcripts.about(t.sid)
+    lr.CHUNK, lr.MAX_LINE = keep_
+    check("a line longer than MAX_LINE is not parsed, only counted; the record behind it counts", got == [(0, I0["text"])] and ab["skipped_lines"] == 1
+          and ab["read_to"] == ab["bytes"] and not any(h in g.transcripts.sessions[t.sid].index()[P[0]] for h in lr.normal("in a line too long")), ab)
+
+    if os.name != "nt":
+        far = root / "far-folder"
+        far.mkdir()
+        os.symlink(far, home / "projects" / "-linked-folder")
+        t = Transcript(home, "-linked-folder").start()
+        fm = proj.write(far / "memory" / "MEMORY.md", "- far mem")
+        fm = (str(home / "projects" / "-linked-folder" / "memory" / "MEMORY.md"), fm[1])
+        t.record(U, P)
+        g = gate(t)
+        got = carried(g, [said(block(U, P, fm)), asst()])
+        check("a project folder that is a link to a place of this user's: followed, and its MEMORY.md by the disk", "BEACON" in str(got)
+              and g.ranks[fm[0]] == ["no"] or "far mem" in str(got), (got, g.ranks))
+        uid, st_ = os.getuid(), os.stat
+        os.getuid = lambda: uid + 1
+        g = gate(t)
+        carried(g, turn)
+        os.getuid = lambda: uid
+        check("...to somebody else's: not followed, and /health says so", g.ranks[P[0]] == ["no"] and "another user" in
+              g.transcripts.about(t.sid)["state"], (g.ranks, g.transcripts.about(t.sid)))
+
+    real_write, slow_w = lr.write_json, threading.Event()
+    lr.write_json = lambda p_, d_: (slow_w.wait(5), real_write(p_, d_))[1]
+    ta, tb = old().record(U, P), old().record(U, P)
+    g = gate(ta)
+    t0 = time.monotonic()
+    first3 = [carried(g, turn) for _ in range(3)]
+    g.sid = tb.sid
+    other_ = carried(g, turn)
+    ta.record((P[0], "BEACON v9"))
+    g.sid = ta.sid
+    more_ = carried(g, turn + [said(block((P[0], "BEACON v9"), opening=AGAIN)), asst()])
+    took_ = time.monotonic() - t0
+    hold_ = threading.Thread(target=lambda: g.judge([said(block(U)), asst()], old().sid), daemon=True)      # proven by the disk: writes the book
+    hold_.start()
+    time.sleep(0.3)
+    t0 = time.monotonic()
+    carried(g, turn)
+    g.judge([said(block(U)), asst(), said(block((R[0], R[1]), opening=AGAIN)), asst()], old().sid)
+    took2 = time.monotonic() - t0
+    slow_w.set()
+    hold_.join(20)
+    lr.write_json = real_write
+    check(f"a data dir where each write takes seconds: no request waits for the offsets ({took_:.2f} s for five), none for the book, its own or another's ({took2:.2f} s)",
+          took_ < 1.5 and took2 < 0.5 and first3 == [[(0, I0["text"])]] * 3 and other_ == first3[0] and "v9" in str(more_), (took_, took2))
+
+    lr.MAX_TEXTS, keep_ = 6, lr.MAX_TEXTS
+    t = old().record(P).record((P[0], "filler 0")).record(P).record((P[0], "filler 1")).record((P[0], "filler 2"))     # two hashes each
+    g = gate(t)
+    got = carried(g, turn)
+    lr.MAX_TEXTS = keep_
+    f_ = g.transcripts.sessions[t.sid].files[0]
+    check("a bounded number of texts is remembered, the last recorded ones", len(f_.texts) <= 6 and "BEACON" in str(got), (len(f_.texts), got))
+    for _ in range(lr.KEPT + 10):
+        g.transcripts.look(Transcript(home).sid)
+    check("...and of sessions", len(g.transcripts.sessions) <= lr.KEPT)
+
     # =============================================================================================
     print("STORE")
     # =============================================================================================
@@ -614,6 +803,7 @@ try:
     mine = [said(ENV, block(U)), asst()]
     g = gate(ot)
     carried(g, mine)
+    written(g)
     raw = Path(g.path).read_text(encoding="utf-8")
     check("the store holds paths and hashes, no text, owner-only; and nothing a record proved", json.dumps(U[0]) in raw and "user rules" not in raw
           and (os.name == "nt" or os.stat(g.path).st_mode & 0o777 == 0o600) and carried(gate(first_, g.data), turn) and P[0] not in
@@ -622,19 +812,25 @@ try:
     v1 = {"version": 1, "verified": {}, "accepted": {}}
     for s_ in g.judge(was_, "")[0]:
         v1["verified"].setdefault(s_.path, []).append(s_.sha)
-    Path(g.path).write_text(json.dumps(v1), encoding="utf-8")
+    plant(g.path, json.dumps(v1))
     g = gate(ot, g.data)
     got = carried(g, was_)
+    written(g)
+    v2 = {"version": 2, "verified": v1["verified"]}
+    plant(g.path, json.dumps(v2))
+    g2_ = gate(ot, g.data)
+    check("...and one of version 2 (it did not look at the words around a text)", carried(g2_, was_) == [(0, only_u)] and g2_.lost is None, g2_.lost)
+    written(g2_)
     check("a store of version 1 (a directory named in a text was enough): its entries count no more, checked again, no alarm about it",
-          got == [(0, only_u)] and g.lost is None and json.loads(Path(g.path).read_text(encoding="utf-8"))["version"] == 2, (got, g.lost))
+          got == [(0, only_u)] and g.lost is None and json.loads(Path(g.path).read_text(encoding="utf-8"))["version"] == 3, (got, g.lost))
     good = json.loads(Path(g.path).read_text(encoding="utf-8"))
     for desc, data_ in (("not json", None), ("a list", []), ("verified is a list", {**good, "verified": []}),
-                        ("a string for hashes", {**good, "verified": {U[0]: "abc"}}), ("a key missing", {"version": 2})):
-        Path(g.path).write_text("{oops" if data_ is None else json.dumps(data_), encoding="utf-8")
+                        ("a string for hashes", {**good, "verified": {U[0]: "abc"}}), ("a key missing", {"version": 3})):
+        plant(g.path, "{oops" if data_ is None else json.dumps(data_))
         gx = gate(ot, g.data)
         check(f"a damaged store ({desc}): said, and files are still verified and carried", gx.lost and carried(gx, mine), gx.lost)
-    later = json.dumps({**good, "version": 3, "more": 1})
-    Path(g.path).write_text(later, encoding="utf-8")
+    later = json.dumps({**good, "version": 4, "more": 1})
+    plant(g.path, later)
     gx = gate(ot, g.data)
     check("a store from a newer Ferry: said, files are still verified, and it is not overwritten",
           gx.lost and carried(gx, mine) and Path(g.path).read_text(encoding="utf-8") == later)
@@ -643,13 +839,17 @@ try:
         os.chmod(gx.data, 0o500)
         n0 = len(SAID)
         got = [carried(gx, mine) for _ in range(3)]
+        written(gx.transcripts)
+        written(gx)
         bad_ = gx.unwritten()
         check("a data dir that cannot be written: carried all the same, the gate says which files, the log once", len(got[2]) == 1 and got[0] == got[2]
               and sorted(bad_) == ["carry-transcripts.json: PermissionError", "carry-verified.json: PermissionError"]
               and sum("not written" in x for x in SAID[n0:]) == 1, (bad_, SAID[n0:]))
         os.chmod(gx.data, 0o700)
         carried(gx, mine)
-        carried(gx, mine)
+        time.sleep(0.3)
+        written(gx.transcripts)
+        written(gx)
         check("...writable again: the next request writes them", not gx.unwritten(), gx.unwritten())
     proj.write(U[0], "user rules, now on disk")
     g = gate(old().record(U))
@@ -742,7 +942,7 @@ try:
           and [b["text"] for b in w[0]["content"]] == [only_u, texts_[2], head["content"]] and w[1:] == wire[1:] and n > 0, w[0])
     w, _n = lc.place([head, asst("ack"), raw[0], raw[1], raw[6]], head, raw, 6, sections)
     check("place: an older page pinned back on the wire keeps its text, the newer copy is read after it",
-          w[0] is head and w[2] is raw[0] and w[4]["content"][0] is raw[4]["content"][0], w)
+          w[0] is head and w[2] is raw[0] and w[4]["content"][0] == raw[4]["content"][0] and len(w[4]["content"]) == len(raw[6]["content"] if isinstance(raw[6]["content"], list) else [0]) + 1, w)
     check("place: nothing on a body that does not start with the prefix", lc.place(wire[1:], head, raw, 6, sections)[1] == 0)
     S1, S2 = (P[0], "solo one"), (P[0], "solo two")
     g = gate(old().record(S1).record(S2).record(U))
@@ -805,8 +1005,8 @@ try:
             Counting.cuts += 1
             return real_cut.finditer(x)
 
-        def match(self, x):
-            return real_cut.match(x)
+        def match(self, *x):
+            return real_cut.match(*x)
     lc._CUT = Counting()
     lr.normal = lambda x: (calls.__setitem__(0, calls[0] + 1), real_normal(x))[1]
     del SAID[:]
@@ -834,6 +1034,21 @@ try:
     lg._read = real_read
     check(f"by the disk at most {lg.MAX_READS} files per request, the others wait {ranks}", all(r[0] <= lg.MAX_READS for r in ranks)
           and ranks[0][1] == lg.MAX_READS and ranks[1][1] == 2 * lg.MAX_READS and not g.why, ranks)
+
+    lie_ = [said(ENV, I0), asst(), said(block(*[(f"/nowhere/{k}/CLAUDE.md", "x") for k in range(5000)], opening=AGAIN)), asst()]
+    g, looks, real_on = gate(first_), [0], ue.on_disk
+    del SAID[:]
+    ue.on_disk = lambda p_: (looks.__setitem__(0, looks[0] + 1), real_on(p_))[1]
+    t0 = time.monotonic()
+    h1 = head_of(g, lie_, 4)
+    t1, n1, t0 = time.monotonic() - t0, looks[0], time.monotonic()
+    for _ in range(3):
+        h2 = head_of(g, lie_, 4)
+    each, n2 = (time.monotonic() - t0) / 3, looks[0] - n1
+    ue.on_disk = real_on
+    check(f"a block of 5,000 forged paths: {n1} lookups and {t1 * 1000:.0f} ms at first, {n2} and {each * 1000:.0f} ms on every later request, "
+          f"{len(SAID)} lines in the log, one count at the head", n1 <= 256 + 60 and n2 <= lg.MAX_PATHS and each < 0.2 and len(SAID) < 30 and h1 == h2
+          and lc.OTHERS.format(5000) in h1, (n1, n2, each, len(SAID)))
 
     ths, wrong = [], []
 
