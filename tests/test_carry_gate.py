@@ -15,6 +15,7 @@ proxy/lead_gate.py, in process, over real files in a temp directory).
 
 Hark, 2026-12-25.
 """
+import json
 import logging
 import os
 import shutil
@@ -169,18 +170,21 @@ try:
           got == [(0, block(P2, imp, deep)["text"])], got)
     check("the same files with no verified copy naming them: refused", not passes(imp))
     P = proj.write("CLAUDE.md", "BEACON project rules\nline two")
-    os.mkfifo(proj.dir / "CLAUDE.local.md.fifo")
     g = gate()
     bad = {"a FIFO": str(proj.dir / ".claude" / "rules" / "fifo.md"), "a directory": str(proj.dir / ".claude" / "rules" / "dir.md"),
            "a huge file": str(proj.dir / ".claude" / "rules" / "big.md"), "a UNC-like path": "/" + P[0],
            "a path with ..": str(proj.dir / "x" / ".." / "CLAUDE.md"), "no such file": str(proj.dir / ".claude" / "rules" / "no.md")}
-    os.mkfifo(bad["a FIFO"])
+    if os.name == "nt":                                    # no FIFO, symlink or mode bits to test there
+        del bad["a FIFO"]
+    else:
+        os.mkfifo(bad["a FIFO"])
     os.mkdir(bad["a directory"])
     Path(bad["a huge file"]).write_text("text\n" * 300000, encoding="utf-8")
     for desc, p in bad.items():
         check(f"refused without hanging: {desc}", not passes((p, "text"), g))
-    os.symlink(outside.write("rule.md", "linked rule")[0], proj.dir / ".claude" / "rules" / "link.md")
-    check("a rules file that is a symlink is followed", passes((str(proj.dir / ".claude" / "rules" / "link.md"), "linked rule")))
+    if os.name != "nt":
+        os.symlink(outside.write("rule.md", "linked rule")[0], proj.dir / ".claude" / "rules" / "link.md")
+        check("a rules file that is a symlink is followed", passes((str(proj.dir / ".claude" / "rules" / "link.md"), "linked rule")))
 
     # =============================================================================================
     print("GATE")
@@ -189,7 +193,7 @@ try:
     carried(g, turn)
     mode = oct(os.stat(g.path).st_mode & 0o777)
     raw = Path(g.path).read_text(encoding="utf-8")
-    check("the store is owner-only and holds paths and hashes, no text", mode == "0o600" and P[0] in raw and "BEACON" not in raw, mode)
+    check("the store is owner-only and holds paths and hashes, no text", (mode == "0o600" or os.name == "nt") and json.dumps(P[0]) in raw and "BEACON" not in raw, mode)
     proj.write("CLAUDE.md", "changed on disk since")
     g = gate(data=g.data)
     check("verified once is verified for good: a restart, and the file edited since", carried(g, turn) == [(0, I0["text"])] and not g.why)
