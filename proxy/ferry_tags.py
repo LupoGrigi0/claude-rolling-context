@@ -3721,6 +3721,13 @@ class Tags:
             # the first request after the landing.
             r.update(outcome="queued", note="curation in flight: applied after it lands")
             return r
+        if verb in SET_MOVE_VERBS and op.get("set") and any(
+                h.get("set") == op["set"] and h.get("op") in SET_MOVE_VERBS and self._owner_matches(d, h)
+                for h in self.state.get("held_ops") or []):
+            # IN THE ORDER THEY WERE ASKED (review S2): "re-thunk, then ka-thunk" ended with the set on the wire
+            # when only the re-thunk had to wait. held_ops holds what is still waiting before this op.
+            r.update(outcome="queued", note=f"an earlier op on set {op['set']} is held: applied after it")
+            return r
         if verb in ("set-open", "set-close", "ka-thunk", "re-thunk"):
             return self._set_verb(d, r, op, payload)
         tag = op.get("tag")

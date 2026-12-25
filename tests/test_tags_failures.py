@@ -45,6 +45,8 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
   H   that wait ends: after three holds the re-thunk is decided from the newest main record, says so, and what it
       says came back is on the wire even when that record was of another history.
 
+  O   two ops on one set are applied in the order they were asked, also when the first has to wait.
+
 In process: the module's four hook calls in the handler's order, on a request parsed from JSON each time, with
 the files read back from disk. Private temp root. Hark, 2026-12-25.
 """
@@ -1019,6 +1021,31 @@ try:
         oc = [h_run(old, how) for how in ("sessions", "page 1", "alternating")]
         check("CONTROL (must FAIL H): before, still held after six requests, in all three", all(o["at"] is None and o["held"] == 1
               for o in oc), oc)
+
+    # =====================================================================================
+    print("O ops on one set keep their order when the first is held")
+    # =====================================================================================
+    def o_run(mod):
+        """No record of the session: `re-thunk lore` waits; `ka-thunk lore` and a move of another set come with it."""
+        m, h = lore_mind(mod, new_dir("order"))
+        m.req(h + [u("other set")], cut=16, op={"op": "add", "tag": "side", "selector": {"grep": "turn 9"}})
+        h = h + [u("other set"), a("k")]
+        ids = [m.queue(x) for x in (RT, {"op": "ka-thunk", "set": "lore"}, {"op": "ka-thunk", "set": "side"})]
+        m.req(h + [u("go")], cut=0, sess="S-new")
+        first = [m.outcome(x) for x in ids]
+        m.req(h + [u("go"), a("k"), u("on")], cut=0, sess="S-new")
+        order = [r["op_id"] for r in m.receipts() if r.get("op_id") in ids and r["outcome"] == "applied"]
+        return {"first": first, "then": [m.outcome(x) for x in ids], "in_order": order.index(ids[0]) < order.index(ids[1]),
+                "on": lore_on(m.wire), "held": len(m.t.state.get("held_ops") or [])}
+    o = o_run(NOW)
+    check("O: the ka-thunk asked after a held re-thunk waits behind it; another set's op does not; both apply on the next request, "
+          "in order: the set ends hidden, as asked last", o["first"] == ["queued", "queued", "applied"]
+          and o["then"] == ["applied"] * 3 and o["in_order"] and o["on"] == 0 and not o["held"], o)
+    old = before("IN THE ORDER THEY WERE ASKED")
+    if old:
+        oc = o_run(old)
+        check("CONTROL (must FAIL O): before, the ka-thunk overtakes the re-thunk and the set ends on the wire",
+              oc["first"][1] == "applied" and not oc["in_order"] and oc["on"] == 8, oc)
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")
