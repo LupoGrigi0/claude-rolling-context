@@ -748,8 +748,10 @@ def _anchored(chain):
 
 
 def _debug_view(messages):
-    """The part of each message find_match's mismatch DEBUG line prints, nothing more."""
-    return [{"role": m.get("role"), "content": str(m.get("content", ""))[:500]}
+    """The part of each message find_match's mismatch DEBUG line prints: role and size. NEVER TEXT
+    (2026-12-25): the line used to print 500 characters of the page, a private one's too, and a page
+    can be made private after a log line about it was written."""
+    return [{"role": m.get("role"), "chars": len(str(m.get("content", "")))}
             for m in messages if isinstance(m, dict)]
 
 
@@ -1039,22 +1041,16 @@ class CompressionStore:
                         f"mismatches={len(mismatches)} at positions: "
                         f"{mismatches[:10]}{'...' if len(mismatches) > 10 else ''}"
                     )
-                    # Dump content of first mismatched message for debugging
+                    # The first mismatched message, by role and size (_debug_view: never its text)
                     if mismatches and messages and entry.get("_debug_messages"):
                         idx = mismatches[0]
                         stored_msg = entry["_debug_messages"][idx] if idx < len(entry["_debug_messages"]) else None
                         incoming_msg = messages[idx] if idx < len(messages) else None
                         if stored_msg and incoming_msg:
-                            s_content = stored_msg.get("content", "")[:500]
-                            i_content = str(incoming_msg.get("content", ""))[:500]
-                            # Same reasoning as above, and worse: this one
-                            # attaches up to 1,000 chars of conversation to each
-                            # expected negative. 197 MB of debug logs on a volume
-                            # at 84%.
                             log.debug(
-                                f"[MATCH] Mismatch at [{idx}] role={stored_msg.get('role')}:\n"
-                                f"  STORED:   {s_content}\n"
-                                f"  INCOMING: {i_content}"
+                                f"[MATCH] Mismatch at [{idx}]: stored {stored_msg.get('role')}, {stored_msg.get('chars')} "
+                                f"chars; incoming {incoming_msg.get('role')}, "
+                                f"{len(str(incoming_msg.get('content', '')))} chars"
                             )
             took, stored = time.perf_counter() - t0, len(self._compressions)
             if best is not None:
@@ -2185,8 +2181,8 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
             entry["pending_match"] = match_hashes
             entry["pending_v3"] = v3_hashes
             entry["pending_lineage"], entry["pending_v3_lineage"] = lineages
-            # For mismatch debugging: ONLY what find_match's DEBUG line reads (role and the
-            # first 500 chars of str(content)). Holding the message dicts themselves kept every
+            # For mismatch debugging: ONLY what find_match's DEBUG line reads (role and size,
+            # never text). Holding the message dicts themselves kept every
             # curation's evicted turns alive for the life of the process (~90 KB per stored
             # compression, the largest growing site under tracemalloc; Hark, 2026-12-20).
             entry["_debug_messages"] = _debug_view(summarized[start:])
