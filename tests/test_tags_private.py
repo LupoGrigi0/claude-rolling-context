@@ -642,13 +642,24 @@ try:
         check("[schema at start] FAIL CLOSED for gists: every new index line is `[private, N tokens]`, zero gists (the "
               "untagged page included); neither text on the wire", private_lines(s) and not gist_lines(s)
               and PUBLIC not in json.dumps(rs["wire"]) and BEACON not in json.dumps(rs["wire"]), gist_lines(s)[:3])
-        tree_so, prob = tp.plant_tree(root, "plant-schema-open", {"proxy/ferry_tags.py": [(
-            "        if self.off:\n            return (\"unreadable\", f\"{self.off}: set aside at start",
-            "        if False:  # PLANTED: a store set aside at start is not `bad`\n"
-            "            return (\"unreadable\", f\"{self.off}: set aside at start")]})
+        BAD = '            bad = self.store_bad or (("unreadable", self.off) if self.off else None)\n'
+        NO_BAD = "            bad = self.store_bad                          # PLANTED: `off` is not looked at\n"
+        DEC = "    def _curation_private(self, raw, hashes, current_messages):\n        with self.lock:\n"
+        REC = "    def _reconcile(self, batch, page_keys, batch_tokens, decided, land, ack_ids=None):\n        with self.lock:\n"
+        CHK = ("        if self.off:\n            return (\"unreadable\", f\"{self.off}: set aside at start",
+               "        if self.off:  # PLANTED: a store set aside at start is not `bad`\n            return None\n"
+               "            return (\"unreadable\", f\"{self.off}: set aside at start")
+        tree_s1, prob = tp.plant_tree(root, "plant-schema-one", {"proxy/ferry_tags.py": [CHK]})
+        rs1 = schema_start_run("schema-start-one", tree_s1)
+        check("SECOND LINE: with only the store check planted out (a set-aside store is not `bad`) the privacy decision "
+              "still reads `off` and fails closed: zero gists", not prob and rs1["curated"]
+              and private_lines(rs1["summary"]) and not gist_lines(rs1["summary"]), (prob, gist_lines(rs1["summary"])[:3]))
+        tree_so, prob = tp.plant_tree(root, "plant-schema-open", {"proxy/ferry_tags.py": [
+            CHK, (DEC + BAD, DEC + NO_BAD), (REC + BAD, REC + NO_BAD)]})
         rsp = schema_start_run("schema-start-plant", tree_so)
-        check("CONTROL (must FAIL the claim): with a set-aside store not counted as bad, the curation gists the untagged "
-              "page", not prob and rsp["curated"] and any(PUBLIC in ln for ln in gist_lines(rsp["summary"])),
+        check("CONTROL (must FAIL the claim): with a set-aside store counted as bad nowhere (the store check, the privacy "
+              "decision, the end-of-curation reconcile) the curation gists the untagged page",
+              not prob and rsp["curated"] and any(PUBLIC in ln for ln in gist_lines(rsp["summary"])),
               (prob, rsp["curated"], gist_lines(rsp["summary"])[:3]))
 
         # =========================================================================================

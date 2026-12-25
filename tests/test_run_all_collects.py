@@ -7,7 +7,7 @@
      a green core suite is run and counted; a core suite with a SYNTAX ERROR and one whose
      import fails each make the run exit non-zero and are named under NOT GREEN.
   CONTROL (must fail the claim), from HISTORY: run_all.py at the parent of the commit that
-     brought `def collect(` in (git log -S; HEAD while uncommitted), run on the same throwaway
+     brought `def collect(` in (git log -S, never HEAD or a branch name), run on the same throwaway
      repo, exits 0: it never looked in core/.
   S  `run_all.py --self-test` exits 0: every planted no-verdict shape is refused.
 
@@ -55,9 +55,6 @@ def runner_before():
     """-> (source of run_all.py before core/ was collected, sha), from history."""
     def git(*a):
         return subprocess.run(["git", "-C", str(REPO), *a], capture_output=True, text=True, encoding="utf-8")
-    head = git("show", "HEAD:tests/run_all.py").stdout
-    if "def collect(" not in head:
-        return head, "HEAD"
     intro = git("log", "--format=%H", "--reverse", "-S", "def collect(", "--", "tests/run_all.py").stdout.split()
     if not intro:
         return "", "no introducing commit"

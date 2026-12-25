@@ -5,7 +5,7 @@ Ferry's owner-local ordinal is `ord` in every file, row, receipt, readout and se
 the grep that keeps it so.
 
   G  the SOURCES: proxy/*.py, tests/fixtures/ and docs/RUNBOOK.md. Every line carrying the word
-     (seq, _seq, SEQ, --seq, next_seq; not "sequence") must be one of the uses named in ALLOWED:
+     (seq, _seq, SEQ, --seq, next_seq, nextSeq; not "sequence") must be one of the uses named in ALLOWED:
      metrics.py (the row counter itself), RUNBOOK's sentence on the CSV's appended columns, and
      ferry_tag.py's usage text saying `--seq` is refused. Each allowance must still be in use
      (a stale one is a hole), and metrics.py's own tag fields do not carry it.
@@ -35,8 +35,11 @@ from _tags_s3 import Mind, Checker, work, user, asst, honest, table_group  # noq
 check = Checker()
 root = Path(tempfile.mkdtemp(prefix="ferry-tags-naming-"))
 PROCS = []
-# `seq` as a word of an identifier: seq, _seq, seq_, --seq, "seq", next_seq, seqNo. Never sequence, subseq...
-SEQ = re.compile(r"(?<![A-Za-z])(?:seq|SEQ|Seq)(?![a-z])")
+# `seq` in ANY spelling of an identifier (any case, any neighbours), except inside the English words built on
+# "sequen" (sequence, SEQUENCE, subsequent, consequence). Nothing else in the sources contains the letters.
+SEQ = re.compile(r"seq(?!uen)", re.I)
+IS_SEQ = ("seq", "_seq", "SEQ", "--seq", '"seq"', "next_seq", "seqNo", "nextSeq", "seqnum", "SEQNO", "applied_at_seq", "SeqId")
+NOT_SEQ = ("sequence", "A SEQUENCE of them", "Sequential", "subsequent", "consequently")
 # (path, a regex the LINE must match): every legitimate use, by name. The row counter is metrics.csv's.
 ALLOWED = [
     ("proxy/metrics.py", re.compile(r".")),                                       # the counter itself
@@ -111,6 +114,9 @@ def live(name, tree=REPO):
 
 try:
     print("G the sources: every `seq` is the metrics row counter")
+    check(f"the pattern catches a second use in any spelling ({len(IS_SEQ)} tried) and no English word ({len(NOT_SEQ)} tried)",
+          all(SEQ.search(x) for x in IS_SEQ) and not any(SEQ.search(x) for x in NOT_SEQ),
+          [x for x in IS_SEQ if not SEQ.search(x)] + [x for x in NOT_SEQ if SEQ.search(x)])
     bad, used = grep(REPO)
     n = len(sources(REPO))
     check(f"no `seq` outside the named uses in {n} source files (proxy/, tests/fixtures/, docs/RUNBOOK.md)",
