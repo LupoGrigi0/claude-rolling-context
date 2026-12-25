@@ -19,6 +19,8 @@ by honest growth (a pin rides after the ack), a budgeted map-in re-thunk, turns.
      FINDING (printed, not counted): an IN-PLACE re-thunk's row carries no est at all.
   K  FINDING (printed, not counted): the kill switch's lift and return move the main chain too and
      leave no row that says so.
+  P  FINDING (printed, not counted): ts_iso has one-second resolution, so two requests inside one
+     second share it and applied_ts names both. The run above is paced: every request in its own second.
   C  T16's cache clause: the wire before and after the ka-thunk agree up to the first hidden
      member's position, where the re-bill starts; the request row's cache_read= falls to it.
      FINDING (printed, not counted): receipts carry no cache_read_before / cache_read_after.
@@ -33,6 +35,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -127,11 +130,24 @@ def run(name, tree=REPO):
         tp.wait_until(lambda: len(m.rows("request")) == len([g for g in rec.got[base:] if "count_tokens" not in g["path"]]))
         return w
     base = len(rec.got)
+    # A row's ts_iso has ONE-SECOND resolution, so it names one request row only if the rows' seconds
+    # differ (a mind's requests are seconds apart; this suite's would not be): each request waits for a
+    # second no earlier request had. P below drives the other case.
+    clock, raw_send = {"last": None}, m.send
+
+    def paced():
+        now = lambda: time.strftime("%H:%M:%S", time.gmtime())                          # noqa: E731
+        tp.wait_until(lambda: now() != clock["last"], timeout=3)
+        clock["last"] = now()
+        return raw_send()
+    m.send = paced
 
     def op(key, *args):
         """Queue it, then the request it takes effect on (identical history: the move is the op's alone)."""
         w0 = rec.last["messages"]
-        oid, _ = m.queue(*args)
+        oid, (qrc, qout) = m.queue(*args)
+        if oid is None:                                   # say which op and what the CLI answered
+            raise tp.CouldNotLook(f"op {key!r} {args} did not queue: exit {qrc}: {qout.strip()[:300]}")
         w = m.send()
         rc, r = m.status(oid)
         o["ops"][key] = {"rc": rc, "r": r, "n": len(m.hist), "w0": w0, "w": w}
@@ -153,7 +169,7 @@ def run(name, tree=REPO):
     for i in range(60):                                   # honest growth over the trigger
         if m.curations():
             break
-        turn(f"e{i}", 8)
+        turn(f"e{i}", 24)
         tp.wait_until(lambda: m.curations() >= 1, timeout=1.5 if honest(rec.last["messages"]) > TRIG else 0)
     turn("f")
     turn("g")
@@ -167,6 +183,18 @@ def run(name, tree=REPO):
     m.send()
     tp.wait_until(lambda: len(m.rows("request")) >= sum(1 for r_ in o["rows"] if r_["event"] == "request") + 2)
     o["rows_ks"], o["n0"] = m.rows(), n0
+    o["same"] = None
+    for i in range(5):                                    # two requests inside one second, the op on the second
+        oid, _ = m.queue("add", f"p{i}", "--grep", "ATTRPIN")
+        tp.wait_until(lambda: time.time() % 1 < 0.15, timeout=3)
+        n1 = len(m.rows("request"))
+        raw_send()
+        raw_send()
+        tp.wait_until(lambda: len(m.rows("request")) >= n1 + 2)
+        t = applied_row(m.rows(), oid)
+        o["same"] = sum(1 for r_ in m.rows("request") if r_["ts_iso"] == field(t.get("note"), "applied_ts"))
+        if o["same"] != 1:
+            break
     m.stop()
     return o
 
@@ -230,6 +258,9 @@ try:
     check.finding(f"U2 the kill switch's own moves are attributed too (lift and return: "
                   f"{', '.join(f'{x[1]:+,}' for x in ksm)})", len(ksm) == 2 and all(x[2] for x in ksm), ksm)
 
+    check.finding("U2 applied_ts names exactly ONE request row when two requests land in the same second",
+                  o["same"] == 1, f"{o['same']} request rows share the applied_ts (ts_iso has 1 s resolution)")
+
     print("C the cache break starts at the first hidden member (T16)")
     w0, w = ops["ka-thunk"]["w0"], ops["ka-thunk"]["w"]
     first = find_run(w0, SETG[0])
@@ -266,6 +297,8 @@ try:
           "the yeet's and the re-thunks' moves are all unexplained", not prob
           and sum(1 for x in cm if x[2] is None) >= 4 and not any(x[2] in ("ka-thunk", "yeet", "re-thunk") for x in cm),
           (prob, cm))
+except tp.CouldNotLook as e:
+    check("COULD-NOT-LOOK: the run did not complete", False, e)
 finally:
     tp.stop_all(PROCS)
     if check.failed:

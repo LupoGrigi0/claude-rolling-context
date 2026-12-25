@@ -50,7 +50,9 @@ T11(a) (card): a NON-size 400 on a body whose overlay is a RE-INSERTED PIN (the 
 evicted, riding after the ack), and one whose overlay is a HIDDEN SET (a ka-thunked set withheld),
 the set's also as a 413: exactly one retry with the body WITHOUT the overlay (the stored prefix +
 the raw tail, no pin; the raw history, the set back), the client gets 200, one `tags: overlay
-dropped on retry` alarm row; the next request is overlaid again. CONTROL: the raw fallback planted
+dropped on retry` alarm row; the next request is overlaid again. FINDING (printed, not counted): F13
+curates BEFORE it falls back, so a history it can shrink loses its oldest pages to a 400 that was not
+about size; the set case uses one it cannot shrink. CONTROL: the raw fallback planted
 out -> one POST, the client gets the 400.
 
 Plants are refused unless every needle occurs exactly once. Private temp root, removed
@@ -472,10 +474,12 @@ try:
         m.stop()
         return o
 
-    def t11_set(name, tree, statuses=(400,)):
+    def t11_set(name, tree, statuses=(400,), lead=60):
+        """`lead`: chars of each leading page. 60 -> F13's emergency curation cannot shrink the history (its
+        index line is longer than what it would evict), so what is retried is the raw body itself."""
         T11["over"] = False
         m = s3.Mind(root, name, BLOCK11, rec11, PROCS, tree=tree, trigger=200000, target=60000)
-        m.hist = s3.work(3, "s0")
+        m.hist = s3.work(3, "s0", lead)
         for g in SET11:
             m.hist += g
         m.hist += s3.work(2, "s1") + [s3.user("go")]
@@ -504,6 +508,7 @@ try:
     try:
         tpn = t11_pin("t11-pin", REPO)
         tst = t11_set("t11-set", REPO, (400, 413))
+        tev = t11_set("t11-set-evictable", REPO, (400,), lead=1100)
     except px.CouldNotLook as e:
         print(f"COULD-NOT-LOOK: {e}"); teardown(); sys.exit(3)
     check("T11(a) setup: the pin applied, a curation evicted it, and it rides after the ack; the set was ka-thunked and "
@@ -521,6 +526,16 @@ try:
               and o["got"][1] == o["hist"], (o["code"], [len(g) for g in o["got"]], len(o["hist"])))
         check(f"T11(a) hidden set ({st_}): one `tags: overlay dropped on retry` alarm row", o["alarms"] == 1, o["alarms"])
     check("T11(a) hidden set: the next request withholds the set again", not s3.contains(tst["next"], "T11SET"))
+    o = tev[400]
+    g1 = o["got"][1] if len(o["got"]) == 2 else []
+    check("T11(a) hidden set, an EVICTABLE history: still exactly one retry with NO overlay (every member of the set back, "
+          "each page of the tail the client's own), the client got 200, one alarm row", o["code"] == 200
+          and len(o["got"]) == 2 and all(s3.find_run(g1, g) is not None for g in SET11)
+          and g1[2:] == o["hist"][len(o["hist"]) - (len(g1) - 2):] and o["alarms"] == 1, (o["code"], len(g1)))
+    px.finding("T11(a) `retry with the RAW body`: on an evictable history far below the trigger the retry after a NON-size "
+               "400 is the raw history whole", g1 == o["hist"],
+               f"F13 curates first: the retry starts with a fresh prefix ({len(s3.summary_of(g1))} chars) and the oldest "
+               f"pages of a ~{s3.honest(o['hist']):,} est history (trigger 200,000) are evicted for a signature error")
     FB = ("                if retry is None and _overlaid:\n"
           "                    _raw_fallback = True\n")
     ftree11, problems = px.plant_tree(root, "plant-t11-nofallback", {"proxy/server.py": [

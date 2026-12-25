@@ -24,8 +24,9 @@ fail them (review F6; card T18, T19; design §3.9).
       after) -> the entries are written unowned and a second writer gets inside. The tags
       layer's own archive writer (a kind's example) is checked the same way in process.
 
-  P2  (a FINDING, printed, not counted) T19 with the hidden set SWEPT into the prefix: each swept
-      member adds a slug line the plan does not count; planned vs measured is printed.
+  P2  (a FINDING, printed, not counted) T19 with the hidden set SWEPT into the prefix: planned vs
+      measured, beside the SAME conversation with the set not hidden, so the miss is charged to
+      what causes it (index lines the plan does not count, hidden set or not).
 
   R1  the curation thread is in its store entry before it runs (review F7): H8's busy check
       sees a curation from its first instruction (FERRY_TEST_HOOKS logs it; 5 of 5).
@@ -147,8 +148,8 @@ try:
     # =====================================================================================
     P2_HID = [table_group(1100 + i, beacon=f"P2HID{i:03d}X", chars=200) for i in range(150)]
 
-    def p2_run(name, tree=REPO):
-        m = Mind(root, name, BLOCK, rec, PROCS, tree=tree, trigger=TRIG, target=TARG)
+    def p2_run(name, hide=True):
+        m = Mind(root, name, BLOCK, rec, PROCS, trigger=TRIG, target=TARG)
         FLAG["over"] = False
         m.hist = work(3, "q0")
         for g in P2_HID:
@@ -157,7 +158,7 @@ try:
         m.send()
         o_add, _ = m.queue("add", "hid2", "--grep", "P2HID")
         m.send()
-        o_kt, _ = m.queue("ka-thunk", "hid2")
+        o_kt = m.queue("ka-thunk", "hid2")[0] if hide else o_add
         m.send()
         m.hist += [asst("ok")] + work(600, "q2") + [user("over the trigger")]
         m.send()                                          # honest > trigger (~185k est + ...): or FLAG
@@ -181,10 +182,15 @@ try:
     o = p2_run("p2")
     check("P2 setup: the 600-page set was added and ka-thunked; one curation swept it into the prefix",
           o["st"] == (0, 0, True) and o["slugs"] >= 400, o)
+    c2 = p2_run("p2-not-hidden", hide=False)              # the same conversation, the set never ka-thunked
+    check("P2 setup: the same conversation with the set NOT hidden: one curation, the same pages behind the prefix",
+          c2["st"] == (0, 0, True) and c2["slugs"] == o["slugs"], (c2["st"], c2["slugs"], o["slugs"]))
+    over = {k: (v["landing"] or 0) - (v["planned"] or 0) for k, v in (("hidden", o), ("not hidden", c2))}
+    print(f"  over plan: set hidden {over['hidden']:+} est ({o['index_lines']} index lines), not hidden "
+          f"{over['not hidden']:+} est ({c2['index_lines']} index lines)")
     check.finding(f"T19 with a hidden set SWEPT into the prefix: planned_landing ({o['planned']}) within 10% of the measured "
                   f"landing ({o['landing']})", p1_claim(o),
-                  f"{(o['landing'] or 0) - (o['planned'] or 0):+} est over plan; the prefix carries {o['slugs']} slug lines "
-                  f"of its members, ~{o['slug_est']} est, of {o['index_lines']} index lines")
+                  f"{over['hidden']:+} est over plan; the same conversation with the set not hidden: {over['not hidden']:+}")
 
     # =====================================================================================
     print("A1 ARCHIVE_LOCK: a ka-thunk's archive write meets a live curation's; one holder at a time (T18)")

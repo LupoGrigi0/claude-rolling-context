@@ -25,7 +25,9 @@ keepalive.last). The working set is tagged with `ferry_tag.py add for:heartbeat 
         the minimal body, byte-identical to its archive record: it is taken from the raw history the
         client resends, by page key. CONTROL: a plant that skips groups behind the prefix ships FULL.
         (Re-reading it from the ARCHIVE, for a history that no longer carries it, is not built: a
-        printed FINDING; that request goes out FULL with a `ws: page unavailable` row.)
+        printed FINDING; that request goes out FULL with a `ws: page unavailable` row. A second
+        FINDING: after a /compact the ledger keeps the old history's occurrence counts, so the first
+        identical keepalives read as already seen and go out FULL with no row.)
         CONTROLS: the tree BEFORE stage 4 (from history: the parent of the commit that introduced
         `_minimal`, via git log -S) sends the whole history; a plant that drops the private
         exclusion puts the private page on the minimal body.
@@ -524,8 +526,17 @@ try:
             ms_.hist = [u("This session is being continued from a previous conversation."), a("ok")] \
                 + work(4, "after-compact", 600) + [u("on we go")]
             send(ms_)
+            # The ledger keeps the occurrence counts of the history BEFORE the compact, so the first
+            # byte-identical keepalive after it reads as already seen (the finding below); the second is new.
+            n_rows = len(min_rows(ms_))
+            ms_.hist += [a("ok"), u(KA)]
+            send(ms_)
+            o["first_rows"] = len(min_rows(ms_)) - n_rows
+            ms_.hist += [a("fresh"), u("more work")]
+            send(ms_)
             ms_.hist += [a("ok"), u(KA)]
             _pl, got, _ = send(ms_)
+            o["rows2"] = len(min_rows(ms_)) - n_rows - o["first_rows"]
             o["hb2"], o["hist2"] = got[-1]["messages"], json.loads(json.dumps(ms_.hist))
             o["row2"] = (min_rows(ms_)[-1].get("note") or "") if min_rows(ms_) else ""
         ms_.stop()
@@ -542,8 +553,12 @@ try:
     check("T9: verbatim: those pages equal their ARCHIVE records, byte for byte (bin/ferry-fetch on their pointers)",
           o9["archive"] == o9["hb"][:2] and None not in o9["archive"], o9["archive"])
     check("T9: a history that no longer carries the page (a /compact) sends the keepalive FULL, whole, with a row `ws: "
-          "page unavailable` (never a partial working set)", o9["hb2"] == o9["hist2"]
-          and "ws: page unavailable" in o9["row2"], (len(o9["hb2"]), len(o9["hist2"]), o9["row2"]))
+          "page unavailable` (never a partial working set)", o9["hb2"] == o9["hist2"] and o9["rows2"] == 1
+          and "ws: page unavailable" in o9["row2"], (len(o9["hb2"]), len(o9["hist2"]), o9["rows2"], o9["row2"]))
+    check.finding("T8 `byte-identical repeated events are each new` ACROSS A /COMPACT: the first keepalive after it is "
+                  "seen as a new event (a `minimal` row for it, whatever it decides)", o9["first_rows"] >= 1,
+                  "no row at all: the ledger still holds the pre-compact occurrence count, so as many identical "
+                  "keepalives as the old history carried are judged already seen and go out FULL, silently")
     check.finding("T9 `re-read verbatim from the archive by pointer`: after a /compact the page is still in the archive "
                   "under its pointer; the keepalive would be minimal with GUIDE read back from there",
                   o9["hb2"][:2] == json.loads(json.dumps(GUIDE)), f"FULL, {len(o9['hb2'])} messages")
