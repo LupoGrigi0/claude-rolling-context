@@ -204,3 +204,17 @@ stays UP in every case.
 | `TAGS kill-switch-unarmed` (a `ferry-canary` WARNING, not an alarm; exit 0) | Tags are enabled and `/health.tags.switch_dir_exists` is false: the kill-switch file's directory does not exist. Only a `ferry.tags.kill_switch` override can do this (the default lives in the data dir Ferry creates), so `touch <switch_path>` would fail and the switch would silently do nothing. | Create that directory, or point `ferry.tags.kill_switch` at a writable absolute path (or delete the override: the default is `<data dir>/tags-kill-switch`), then `ferry-restart`. To switch tags off now: `python3 proxy/ferry_tag.py kill-switch on` (this mind only). |
 | `off:kill-switch` (a `/health.tags.state`, not an alarm) | The kill-switch file (`/health.tags.switch_path`) exists: master behaviour at the next request, no overlay, the spool unread (ops stay `queued`, `status` exit 1), the sidecar untouched. Deliberate: `ferry-canary` exits 0 and prints `tags off: kill switch (<path>)`. | Remove the flag file to turn tags back on; every overlay and queued op resumes at the next request. |
 | `model-leak` [model-leak] (core, not tags: it fires with tags off or on) | On a NON-Anthropic upstream (OpenRouter, xAI, OpenAI; anything but api.anthropic.com) a request's `model` starts `claude-` (or `anthropic/claude`): a model alias is unpinned and a real Claude model is going THROUGH the provider at Anthropic prices. `/health.alarm` names the `model` and the `stream` (main / side / agent) of the first; every leaking request writes an `alarm` row with note `model-leak request: model=..; stream=..`. The request is never blocked or changed. The alarm outlives a 200 and clears after 20 consecutive requests whose model is not claude (`MODEL_LEAK_CLEAN_N`); a leak restarts the count. `ferry-canary` prints a `TAGS model-leak` WARNING and exits 0; the proxy is never restarted over it. | Pin every alias in the mind's launch/settings env: `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL` to the provider's model, then restart the mind. If Claude models through this provider are intended, declare `"allow_claude_models": true` in the `"ferry"` block of `~/preferences.json` (env `FERRY_ALLOW_CLAUDE_MODELS=1`) and `ferry-restart`: it silences the alarm and the rows. |
+
+## Switching a mind to a new model (Forge's wording, Hark's measurement, 2026-12-24)
+
+Don't change a long-lived mind's model until match-survives-model-switch ships. If you
+must, check raw_chars in the last request row of metrics.csv: above ~1.5M is a real
+risk, and a boundary (tools/ferry-boundary) or a fresh session is the only mitigation; a
+curation does not shorten the raw history. Hark (12-24): 737k on Opus 5.5 became
+1.098M on the first Opus 5.6 request (over the 1M window; Claude Code halted). Cause (Hark, reproduced with a stub): at a
+model change Claude Code strips the old model's thinking blocks from the history;
+Ferry's match hash includes them, so every assistant hash changes, the stored
+curation no longer matches, and the full raw history ships. Expect one full cache
+rebuild, and token counts that shift between models; watch the first curation after
+the switch. A fix (thinking left out of the match hash, legacy hashes still matched)
+is on branch match-survives-model-switch; once it ships, this entry becomes history.

@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""ferry-boundary -- write a synthetic compaction boundary into a STOPPED session's
+transcript, so Claude Code's own history matches what Ferry has been sending.
+
+Lossless by construction:
+  summary   = Ferry's current stored prefix (carry + pointer index into the archive)
+  kept      = every message AFTER the last one Ferry archived, verbatim (preservedSegment)
+  dropped   = only messages already in Ferry's archive (fetchable by pointer)
+
+Usage:  tools/ferry-boundary --jsonl SESSION.jsonl --ferry-data ~/ferry-data [--write]
+Without --write it only reports what it would do (sizes, never content).
+The session MUST be stopped: nothing else may be writing the transcript.
+Measured on Claude Code 2.1.285 only; refuses any other version.
+"""
+import argparse
+import datetime
+import glob
+import json
+import os
+import sys
+import uuid
+
+TESTED = {"2.1.285"}
+# A new Claude Code version needs ONE rehearsal on a copy (see docs/RUNBOOK-boundary-fix.md)
+# before it is trusted; the steward can name versions they have rehearsed:
+TESTED |= {v.strip() for v in os.environ.get("FERRY_BOUNDARY_VERSIONS", "").split(",") if v.strip()}
+
+
+def die(msg):
+    print(f"ferry-boundary: REFUSED: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
+def strip_cc(obj):
+    if isinstance(obj, dict):
+        return {k: strip_cc(v) for k, v in obj.items() if k != "cache_control"}
+    if isinstance(obj, list):
+        return [strip_cc(v) for v in obj]
+    return obj
+
+
+def as_blocks(content):
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    return list(content or [])
+
+
+def text_of(blocks):
+    out = []
+    for b in blocks:
+        if not isinstance(b, dict):
+            continue
+        for k in ("text",):          # thinking is not in Ferry's archive copy
+            if isinstance(b.get(k), str):
+                out.append(b[k])
+        if b.get("type") == "tool_use":
+            out.append(json.dumps(b.get("input"), sort_keys=True))
+        if b.get("type") == "tool_result":
+            out.append(json.dumps(strip_cc(b.get("content")), sort_keys=True))
+    return "\n".join(out)
+
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--jsonl", required=True)
+ap.add_argument("--ferry-data", required=True)
+ap.add_argument("--write", action="store_true")
+a = ap.parse_args()
+
+def holders(jsonl):
+    """Live evidence the session is RUNNING (Forge: a complete last line proves
+    nothing). Claude Code's own record ~/.claude/sessions/<pid>.json names the
+    session id and pid; /proc fds catch a process holding the file open."""
+    found = []
+    sid = os.path.basename(jsonl)[:-len(".jsonl")]
+    claude_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(jsonl))))
+    for f in glob.glob(os.path.join(claude_dir, "sessions", "*.json")):
+        try:
+            d = json.load(open(f, encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        pid = d.get("pid")
+        if d.get("sessionId") == sid and isinstance(pid, int):
+            try:
+                os.kill(pid, 0)
+                found.append(f"Claude Code session record {f} names live pid {pid}")
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                found.append(f"Claude Code session record {f} names pid {pid} (alive, not ours)")
+    real = os.path.realpath(jsonl)
+    for fd in glob.glob("/proc/[0-9]*/fd/*"):
+        try:
+            if os.path.realpath(fd) == real:
+                found.append(f"pid {fd.split('/')[2]} has the transcript open")
+        except OSError:
+            continue
+    return found
+
+
+busy = holders(a.jsonl)
+if busy:
+    die("the session looks RUNNING -- stop it first: " + "; ".join(busy))
+if not os.path.isdir("/proc"):
+    print("note: no /proc here: only Claude Code's session records were checked for a live session")
+
+lines = [l for l in open(a.jsonl, encoding="utf-8") if l.strip()]
+recs, bad = [], 0
+for i, l in enumerate(lines):
+    try:
+        recs.append(json.loads(l))
+    except ValueError:
+        if i == len(lines) - 1:
+            die("the last line is incomplete: is the session still running? Stop it first")
+        bad += 1          # Claude Code itself skips these on load; so do we, and say so
+if bad:
+    print(f"note: {bad} unparseable record(s) mid-file skipped (Claude Code skips them too)")
+byid = {r["uuid"]: r for r in recs if r.get("uuid")}
+last = next((r for r in reversed(recs) if r.get("uuid") and not r.get("isSidechain")
+             and r.get("type") in ("user", "assistant")), None)
+if not last:
+    die("no main-chain message found")
+ver = last.get("version")
+if ver not in TESTED:
+    die(f"Claude Code version {ver!r} not in tested set {sorted(TESTED)}")
+
+# the live chain, newest -> oldest, stopping at the last compaction boundary
+chain, cur = [], last
+while cur is not None:
+    chain.append(cur)
+    if cur.get("type") == "system" and cur.get("subtype") == "compact_boundary":
+        break
+    cur = byid.get(cur.get("parentUuid"))
+chain.reverse()
+msgs = [r for r in chain if r.get("type") in ("user", "assistant") and isinstance(r.get("message"), dict)
+        and not r.get("isMeta") and not r.get("isVisibleInTranscriptOnly")]
+
+# group consecutive records into API messages (same role merges, as the API does)
+groups = []
+for r in msgs:
+    role = r["message"].get("role")
+    if groups and groups[-1]["role"] == role:
+        groups[-1]["recs"].append(r)
+    else:
+        groups.append({"role": role, "recs": [r]})
+for g in groups:
+    blocks = []
+    for r in g["recs"]:
+        blocks += as_blocks(r["message"].get("content"))
+    g["text"] = text_of(strip_cc(blocks))
+
+# Ferry: newest archive file's last record, and the stored prefix
+arch = sorted(glob.glob(os.path.join(os.path.expanduser(a.ferry_data), "archive", "archive_*.jsonl")))
+if not arch:
+    die("no Ferry archive found")
+last_line = None
+with open(arch[-1], encoding="utf-8") as f:
+    for line in f:
+        if line.strip():
+            last_line = line
+lastrec = json.loads(last_line)
+want = text_of(strip_cc(as_blocks(lastrec.get("content"))))
+if not want.strip():
+    die("Ferry's last archived message has no comparable text (media-only?)")
+hits = [i for i, g in enumerate(groups) if g["role"] == lastrec.get("role") and g["text"] == want]
+if not hits:   # the API message can carry injected reminders the record lacks: allow containment
+    hits = [i for i, g in enumerate(groups) if g["role"] == lastrec.get("role") and g["text"]
+            and (g["text"] in want or want in g["text"]) and min(len(g["text"]), len(want)) > 200]
+if not hits:
+    die("Ferry's last archived message was not found in this transcript -- not lossless, refusing")
+head_i = hits[-1] + 1
+if head_i >= len(groups):
+    die("nothing after Ferry's archive point to keep")
+
+state = json.load(open(os.path.join(os.path.expanduser(a.ferry_data), "proxy-state.json"), encoding="utf-8"))
+entries = state if isinstance(state, list) else state.get("compressions", [])
+pref = next((e["prefix"] for e in reversed(entries) if e.get("prefix")), None)
+if not pref:
+    die("no stored Ferry prefix in proxy-state.json")
+summary_text = "\n\n".join(text_of(as_blocks(m.get("content"))) for m in pref if m.get("role") == "user")
+
+kept_chars = sum(len(g["text"]) for g in groups[head_i:])
+dropped_chars = sum(len(g["text"]) for g in groups[:head_i])
+print(f"transcript: {len(recs)} records; live chain {len(groups)} messages")
+print(f"Ferry archive point: message {hits[-1]} (of {len(groups)}); matches found: {len(hits)}")
+print(f"drop (already archived): {head_i} messages, ~{dropped_chars:,} chars")
+print(f"keep verbatim:           {len(groups) - head_i} messages, ~{kept_chars:,} chars")
+print(f"summary (Ferry prefix):  {len(summary_text):,} chars")
+if not a.write:
+    print("dry run: nothing written (add --write)")
+    sys.exit(0)
+
+head_rec = groups[head_i]["recs"][0]
+base = {k: last.get(k) for k in ("isSidechain", "sessionKind", "userType", "entrypoint", "cwd",
+                                 "sessionId", "version", "gitBranch", "slug") if k in last}
+now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+b, s = str(uuid.uuid4()), str(uuid.uuid4())
+boundary = dict(base, parentUuid=None, logicalParentUuid=last["uuid"], type="system",
+                subtype="compact_boundary", content="Conversation compacted", level="info",
+                uuid=b, timestamp=now,
+                compactMetadata={"trigger": "manual", "ferry": True,
+                                 "preTokens": (dropped_chars + kept_chars) // 4,
+                                 "postTokens": (kept_chars + len(summary_text)) // 4,
+                                 "preservedSegment": {"headUuid": head_rec["uuid"], "anchorUuid": s,
+                                                      "tailUuid": last["uuid"]}})
+summary = dict(base, parentUuid=b, type="user", isCompactSummary=True, isVisibleInTranscriptOnly=True,
+               uuid=s, timestamp=now, message={"role": "user", "content": summary_text})
+# COPY FIRST (Forge): a wrong boundary is one `mv` away from undone.
+import shutil
+backup = f"{a.jsonl}.pre-boundary.{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+shutil.copy2(a.jsonl, backup)
+with open(backup, "rb") as bf:
+    os.fsync(bf.fileno())
+print(f"backup: {backup}   (undo: mv '{backup}' '{a.jsonl}')")
+with open(a.jsonl, "a", encoding="utf-8") as f:
+    f.write(json.dumps(boundary) + "\n")
+    f.write(json.dumps(summary) + "\n")
+    f.flush()
+    os.fsync(f.fileno())
+print(f"WRITTEN: boundary {b[:8]}, summary {s[:8]}, kept from {head_rec['uuid'][:8]}")
