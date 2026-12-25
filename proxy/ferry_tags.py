@@ -369,6 +369,24 @@ def _now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+def json_text(obj, separators=(",", ":")):
+    """`obj` as JSON text that UTF-8 can always hold. A page is whatever JSON Claude Code sent, and JSON can
+    carry half of a surrogate pair (a sender's name cut inside an emoji): Python keeps it as a lone
+    surrogate, and writing it out as UTF-8 raises. Then, and only then, everything is escaped
+    (`\\ud83d`), which every JSON reader turns back into the same string."""
+    s = json.dumps(obj, ensure_ascii=False, separators=separators)
+    try:
+        s.encode("utf-8")
+    except UnicodeEncodeError:
+        s = json.dumps(obj, ensure_ascii=True, separators=separators)
+    return s
+
+
+def utf8(text):
+    """The bytes to HASH a text by: UTF-8, a lone surrogate encoded instead of raising."""
+    return text.encode("utf-8", "surrogatepass")
+
+
 def _archive_lock():
     """curation.ARCHIVE_LOCK (one lock over every archive writer, §3.9), or None."""
     try:
@@ -1128,6 +1146,7 @@ class Tags:
         self._starve_at = 0.0
         self._starve_detail = {}
         self._receipts_alarm_at = 0.0
+        self._persist_alarm_at = 0.0
         self._untrusted_at = 0.0
         # Stage 3 (§6.1, §6.3, §6.5, §8).
         pb = self.block.get("priority_budget_tokens")
@@ -1373,7 +1392,7 @@ class Tags:
         tmp = f"{self.path}.tmp.{os.getpid()}"
         try:
             with open(tmp, "w", encoding="utf-8") as f:
-                f.write(json.dumps(self.state, ensure_ascii=False, separators=(",", ":")))   # dump() is the slow path
+                f.write(json_text(self.state))            # one string, one write: json.dump() is the slow path
             os.chmod(tmp, 0o600)
             os.replace(tmp, self.path)
             self._dirty = False
@@ -1383,13 +1402,29 @@ class Tags:
             except OSError:
                 self._sig = None
             return True
-        except OSError as e:
-            self._log("error", f"[TAGS] persist failed: {e}")
+        except Exception as e:                            # ANY failure: False and an alarm, never an escape
+            self._not_written("tags.json", e)
             try:
                 os.unlink(tmp)
             except OSError:
                 pass
             return False
+
+    def _not_written(self, name, e):
+        """One of the proxy's own state files could not be written. Said out loud: what it holds (a private
+        mark, a pin) is then only in this process, and lost with it. At most once per alarm_rearm_seconds.
+        Caller holds the lock."""
+        self._log("error", f"[TAGS] {name} not written: {type(e).__name__}: {e}")
+        if time.monotonic() - self._persist_alarm_at >= self.alarm_rearm or not self._persist_alarm_at:
+            self._persist_alarm_at = time.monotonic()
+            try:
+                self._alarm("tags: state not written", kind="tags-persist", file=name,
+                            reason=f"{type(e).__name__}: {e}",
+                            step="free space or fix the data dir's permissions: until a write succeeds, what the "
+                                 "tags layer decided is only in this process, and an op whose decision could "
+                                 "not be written stays queued")
+            except Exception as e2:
+                self._log("error", f"[TAGS] and its alarm failed: {type(e2).__name__}: {e2}")
 
     def flush(self):
         with self.lock:
@@ -1434,7 +1469,7 @@ class Tags:
 
     @staticmethod
     def _view_json(v):
-        return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+        return json_text(v)
 
     def _write_views(self):
         """Atomic replace of tags.view.json (tmp.<pid>, 0600), now: called before the request it
@@ -1446,7 +1481,7 @@ class Tags:
         try:
             head = self._view_json({"schema": VIEW_SCHEMA, "written": _now(), "quota": self._view_quota,
                                     "overlays": self._overlays})
-            body = ",".join(f"{json.dumps(o, ensure_ascii=False)}:{self._view_txt[o]}" for o in self._views)
+            body = ",".join(f"{json_text(o)}:{self._view_txt[o]}" for o in self._views)
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(head[:-1] + ',"views":{' + body + "}}\n")
@@ -1454,9 +1489,9 @@ class Tags:
             os.replace(tmp, self.view_path)
             self._view_on_disk = True
             return True
-        except OSError as e:
+        except Exception as e:
             self._view_on_disk = False                    # tried again at the next request
-            self._log("error", f"[TAGS] {VIEW_NAME} not written: {e}")
+            self._not_written(VIEW_NAME, e)
             try:
                 os.unlink(tmp)
             except OSError:
@@ -1485,8 +1520,8 @@ class Tags:
         only (never archived_ts), one 0x1e between records."""
         h = hashlib.sha256()
         for r in records:
-            h.update(json.dumps({"role": r["role"], "content": r["content"]},
-                                ensure_ascii=False, sort_keys=True).encode("utf-8"))
+            h.update(utf8(json.dumps({"role": r["role"], "content": r["content"]},
+                                     ensure_ascii=False, sort_keys=True)))
             h.update(b"\x1e")
         return h.hexdigest()
 
@@ -1517,12 +1552,12 @@ class Tags:
             if os.path.exists(path):
                 with open(path, encoding="utf-8") as f:
                     first = sum(1 for _ in f) + 1
-            batch_chars = 0
+            # Every line made before the first is written: a record that cannot be written must not leave the
+            # one before it in the file, named by no ledger entry.
+            lines = [json_text({**r, "archived_ts": _now()}, separators=None) + "\n" for r in records]
+            batch_chars = sum(len(line) for line in lines)
             with open(path, "a", encoding="utf-8") as f:
-                for r in records:
-                    line = json.dumps({**r, "archived_ts": _now()}, ensure_ascii=False) + "\n"
-                    batch_chars += len(line)
-                    f.write(line)
+                f.write("".join(lines))
                 f.flush()
                 os.fsync(f.fileno())
             last = first + len(records) - 1
@@ -2010,8 +2045,7 @@ class Tags:
         resolves via bin/ferry-fetch to the same content)."""
         try:
             c0 = base[0].get("content") if base and isinstance(base[0], dict) else None
-            prefix_id = hashlib.sha256(json.dumps(c0, ensure_ascii=False, sort_keys=True)
-                                       .encode("utf-8")).hexdigest()[:16]
+            prefix_id = hashlib.sha256(utf8(json.dumps(c0, ensure_ascii=False, sort_keys=True))).hexdigest()[:16]
             summary = c0 if isinstance(c0, str) else ""
         except Exception:
             prefix_id, summary = None, ""
@@ -2475,7 +2509,7 @@ class Tags:
             if cont:
                 self._break_out(d, op_, "refused")
             return None
-        body_sha = hashlib.sha256(json.dumps(wire, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+        body_sha = hashlib.sha256(utf8(json.dumps(wire, ensure_ascii=False, sort_keys=True))).hexdigest()
         d.minimal = {"rule": rule.name, "event_key": d.keys[gs], "group_n": ge - gs, "continuation": cont,
                      "ws_groups": len(ws), "ws_pages": sum(e - s for (s, e) in ws), "ws_est": ws_est,
                      "private_excluded": n_priv, "body_n": len(wire), "body_sha": body_sha[:16],
@@ -3008,7 +3042,24 @@ class Tags:
             return None
         if self._terminal is None:
             self._terminal = self._load_terminal()
+        # ALL OR NOTHING: whatever stops this before tags.json is on disk (a write that fails, an exception
+        # anywhere below) puts the state back as it was, so `.consuming` is decided again at the next
+        # request. Without that an op stayed "applied" in memory only: its replay read as done, the spool
+        # was removed, and a restart had never heard of it.
         snapshot = json.dumps(self.state)
+        try:
+            results = self._decide(d, payload, ops)
+        except BaseException:
+            self.state = json.loads(snapshot)
+            raise
+        if results is None:
+            self.state = json.loads(snapshot)             # nothing applied; `.consuming` stays
+            return None
+        return self._decided(d, results, consuming)
+
+    def _decide(self, d, payload, ops):
+        """Apply each op once to the state and save it. -> the receipts, or None: tags.json was not
+        written (the caller restores the state). Caller holds the lock."""
         applied_ops = self.state.setdefault("applied_ops", [])
         done = set(applied_ops)
         results, changed = [], False
@@ -3041,8 +3092,11 @@ class Tags:
         if changed:
             self._quota()
             if not self.persist(force=True):
-                self.state = json.loads(snapshot)         # nothing applied; `.consuming` stays
                 return None
+        return results
+
+    def _decided(self, d, results, consuming):
+        """The state is on disk: receipts and rows, THEN remove `consuming`. Caller holds the lock."""
         written = self._append_receipts(results)
         for r in results:
             if r["outcome"] != "applied" and not written:
@@ -3119,14 +3173,13 @@ class Tags:
         try:
             fd = os.open(self.receipts_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
             try:
-                os.write(fd, b"".join((json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-                                      for r in results))
+                os.write(fd, "".join(json_text(r) + "\n" for r in results).encode("utf-8"))
                 os.fsync(fd)
             finally:
                 os.close(fd)
             return True
-        except OSError as e:
-            self._log("error", f"[TAGS] receipts not written: {e}")
+        except Exception as e:
+            self._log("error", f"[TAGS] receipts not written: {type(e).__name__}: {e}")
             if time.monotonic() - self._receipts_alarm_at >= self.alarm_rearm or not self._receipts_alarm_at:
                 self._alarm("tags: receipts not written", kind="tags-receipts", reason=str(e),
                             step="the ops stay queued and are decided again at each request until "
@@ -4581,7 +4634,7 @@ class Tags:
             c0 = current_messages[0].get("content") if current_messages and d.evicted else None
             if isinstance(c0, str) and "→ archive_" in c0:
                 summary = c0
-            prefix_id = hashlib.sha256(summary.encode("utf-8")).hexdigest()[:16] if summary else None
+            prefix_id = hashlib.sha256(utf8(summary)).hexdigest()[:16] if summary else None
             for st in sets.values():
                 mem = st.setdefault("members", {})
                 for gid, g in (st.get("groups") or {}).items():
@@ -4657,32 +4710,12 @@ class Tags:
                 if not (self.state.get("sets") or self.state.get("held_ops")):
                     return
                 snapshot = json.dumps(self.state)
-                changed = self._autotag(d)
-                results = []
-                held = list(self.state.get("held_ops") or [])
-                if held and not self._busy():
-                    self.state["held_ops"] = []
-                    applied_ops = self.state.setdefault("applied_ops", [])
-                    for op in held:
-                        if not self._owner_matches(d, op):
-                            self.state["held_ops"].append(op)     # another owner's: not decided here
-                            continue
-                        r = self._apply_op(d, op, payload)
-                        results.append(r)
-                        if r["outcome"] == "applied":
-                            applied_ops.append(op["op_id"])
-                            self.state["last_op_at"] = r.get("applied_ts")
-                            if r["op"] in THRASH_VERBS:
-                                r.update(cache_read_before=None, cache_read_after=None)
-                            self._receipt(**{k: v for k, v in r.items() if k not in ("id", "ts")})
-                        elif r["outcome"] == "queued":
-                            self.state["held_ops"].append(op)
-                    changed = changed or bool(results)
-                if not changed:
-                    return
-                self._quota()
-                self._dirty = True
-                if not self.persist(force=True):
+                try:
+                    results = self._decide_held(d, payload)
+                except BaseException:                     # all or nothing, as in _consume_fd
+                    self.state = json.loads(snapshot)
+                    raise
+                if results is None:
                     self.state = json.loads(snapshot)
                     return
                 written = self._append_receipts([r for r in results if r["outcome"] != "queued"])
@@ -4702,6 +4735,36 @@ class Tags:
         except Exception as e:
             self._log("error", f"[TAGS] stage-3 pre-step failed: {type(e).__name__}: {e}")
             self._row("error", f"tags: stage-3 pre-step failed: {type(e).__name__}", session=d.session)
+
+    def _decide_held(self, d, payload):
+        """Auto-tag the open sets, decide the held ops, save. -> the receipts ([]: nothing to say), or None:
+        tags.json was not written (the caller restores the state). Caller holds the lock."""
+        changed = self._autotag(d)
+        results = []
+        held = list(self.state.get("held_ops") or [])
+        if held and not self._busy():
+            self.state["held_ops"] = []
+            applied_ops = self.state.setdefault("applied_ops", [])
+            for op in held:
+                if not self._owner_matches(d, op):
+                    self.state["held_ops"].append(op)     # another owner's: not decided here
+                    continue
+                r = self._apply_op(d, op, payload)
+                results.append(r)
+                if r["outcome"] == "applied":
+                    applied_ops.append(op["op_id"])
+                    self.state["last_op_at"] = r.get("applied_ts")
+                    if r["op"] in THRASH_VERBS:
+                        r.update(cache_read_before=None, cache_read_after=None)
+                    self._receipt(**{k: v for k, v in r.items() if k not in ("id", "ts")})
+                elif r["outcome"] == "queued":
+                    self.state["held_ops"].append(op)
+            changed = changed or bool(results)
+        if not changed:
+            return []
+        self._quota()
+        self._dirty = True
+        return results if self.persist(force=True) else None
 
     def _autotag(self, d):
         """Every CLOSED history group from an open set's start on joins it, except groups

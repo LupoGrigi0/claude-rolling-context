@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""What the tags layer does when a write fails, a history changes hands, or a text cannot be written
+(the adversarial review of 2571b52, 2026-12-25; its own scripts are the seeds of these cases).
+
+Each section states a rule and proves it twice: on this tree, and that it did NOT hold on the tree just
+before its fix, taken from history (`git log -S <a name the fix brought in>`, that commit's parent).
+
+  B1  text that UTF-8 cannot hold (half a surrogate pair in a ring's sender) never stops tags.json: a private
+      mark made after it survives a restart. And ANY failure while an op is being decided, a write or an
+      exception, puts the state back, leaves the op queued, and raises an alarm.
+
+In process: the module's four hook calls in the handler's order, on a request parsed from JSON each time, with
+the files read back from disk. Private temp root. Hark, 2026-12-25.
+"""
+import errno
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tests"))
+sys.path.insert(0, str(REPO / "proxy"))
+import _tags_proxy as tp  # noqa: E402
+import _tags_fixtures as fx  # noqa: E402
+from _tags_s3 import Checker  # noqa: E402
+import metrics as mx  # noqa: E402
+from pagekey import hash_messages  # noqa: E402
+
+check = Checker()
+root = Path(tempfile.mkdtemp(prefix="ferry-tags-failures-"))
+TOOLS = [{"name": f"t{i}", "description": "d", "input_schema": {"type": "object"}} for i in range(40)]
+_n = {"mod": 0, "op": 0, "dir": 0}
+
+
+def load(tree):
+    """proxy/ferry_tags.py of `tree` as its own module object (so its `os`/`open` can be replaced alone)."""
+    _n["mod"] += 1
+    spec = importlib.util.spec_from_file_location(f"ferry_tags_f{_n['mod']}", str(Path(tree) / "proxy" / "ferry_tags.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.TREE = str(tree)
+    return mod
+
+
+def before(symbol, rel="proxy/ferry_tags.py"):
+    """The module of the tree just before `symbol` came into `rel` (never a branch name)."""
+    tree, sha, _i = tp.history_tree(root, f"before-{_n['mod']}-{symbol[:12].strip('_ ').replace(' ', '-')}", symbol, rel)
+    check(f"control setup: the tree before `{symbol[:50]}`, from history ({sha[:10]})", tree is not None, sha)
+    return load(tree) if tree is not None else None
+
+
+NOW = load(REPO)
+
+
+class FakeOs:
+    """The module's `os`, with chosen calls replaced: only this module sees the failure."""
+
+    def __init__(self, **replaced):
+        self._r = replaced
+
+    def __getattr__(self, name):
+        return self._r[name] if name in self._r else getattr(os, name)
+
+
+def u(t):
+    return {"role": "user", "content": [{"type": "text", "text": t}]}
+
+
+def a(t):
+    return {"role": "assistant", "content": [{"type": "text", "text": t}]}
+
+
+def grp(i, mark="", n=200):
+    return [u(f"turn {i} {mark} " + "x" * n), a(f"reply {i} {mark}")]
+
+
+def hist(k, mark=lambda i: "", start=0):
+    return [m for i in range(start, start + k) for m in grp(i, mark(i))]
+
+
+def new_dir(name):
+    _n["dir"] += 1
+    d = root / f"{_n['dir']:03d}-{name}"
+    d.mkdir()
+    return d
+
+
+def validate(ms):
+    ids, start = set(), 0
+    for i, m in enumerate(ms):
+        for b in m.get("content") if isinstance(m.get("content"), list) else []:
+            if b.get("type") == "tool_use":
+                ids.add(b["id"])
+            elif b.get("type") == "tool_result" and b["tool_use_id"] not in ids:
+                start = i + 1
+    return ms[start:]
+
+
+class Mind:
+    """One Tags object on a data dir, its rows and alarms, and requests as the handler makes them."""
+
+    def __init__(self, mod, d, **kw):
+        self.mod, self.d, self.alarms, self.busy = mod, Path(d), [], False
+        self.rows = mx.MetricsWriter(self.d / "metrics.csv") if kw.pop("csv", False) else fx.Rows()
+        block = {"enabled": True, "kill_switch": str(self.d / "no-switch"), "set_op_max_per_window": 1000}
+        self.t = mod.Tags(dict(block, **kw.pop("block", {})), str(d), trigger=2000000, target=1500000,
+                          metrics=self.rows, tag_row=mx.tag_row, raise_alarm=lambda why, **k: self.alarms.append((why, k)),
+                          is_main=lambda p, ag, n, s, sess: not ag and n >= 20,
+                          curation_busy=lambda: self.busy, **kw)
+
+    def req(self, h, cut=0, sess="S", agent=None, tools=TOOLS, op=None, mark=True, model="m"):
+        """One request: `h` as Claude Code sends it; `cut` > 0: a curated prefix stands for h[:cut]."""
+        oid = self.queue(op) if op else None
+        pl = json.loads(json.dumps({"model": model, "stream": True, "tools": tools, "system": "s", "messages": h}))
+        ms, hd = pl["messages"], {"x-claude-code-session-id": sess}
+        if agent:
+            hd["x-claude-code-agent-id"] = agent
+        dec = self.t.classify(ms, hash_messages(ms), "/v1/messages", hd, pl)
+        if dec.live:
+            self.t.consume(dec, pl)
+        cur = ([u("=== ARCHIVED TURNS ==="), a("ok")] + ms[cut:]) if cut else ms
+        w = self.t.resolve(dec, cur, validate) if dec.live else None
+        if mark:
+            self.t.mark_seen(dec, 200)
+        self.dec, self.wire = dec, (w if w is not None else cur)
+        return oid
+
+    def queue(self, op):
+        _n["op"] += 1
+        oid = f"op-f-{_n['op']:04d}"
+        fd = os.open(self.d / "tags.ops.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        os.write(fd, (json.dumps(dict(op, op_id=oid, via="cli")) + "\n").encode("utf-8"))
+        os.close(fd)
+        return oid
+
+    def disk(self, name="tags.json"):
+        p = self.d / name
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+
+    def receipts(self, oid=None):
+        p = self.d / "tags.receipts.jsonl"
+        out = [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+        return [r for r in out if oid is None or r.get("op_id") == oid]
+
+    def outcome(self, oid):
+        r = self.receipts(oid)
+        return str(r[-1]["outcome"]) if r else None
+
+    def cli(self, *args, sess="S"):
+        r = subprocess.run([sys.executable, str(Path(self.mod.TREE) / "proxy" / "ferry_tag.py"), "--data", str(self.d), *args],
+                           capture_output=True, text=True, encoding="utf-8", timeout=60,
+                           env=dict(os.environ, CLAUDE_CODE_SESSION_ID=sess))
+        return r.returncode, r.stdout + r.stderr
+
+    def alarmed(self, text):
+        return [k for w, k in self.alarms if text in w]
+
+
+def private_n(st):
+    return sum(1 for b in (st.get("bindings") or {}).values() if b.get("private"))
+
+
+def pending(m):
+    return (m.d / "tags.ops.jsonl").exists() or (m.d / "tags.ops.jsonl.consuming").exists()
+
+
+try:
+    # =====================================================================================
+    print("B1 a text UTF-8 cannot hold, and any failure while an op is decided")
+    # =====================================================================================
+    HALF = "Bob \ud83d"                                    # an emoji cut in half, as JSON "\\ud83d" delivers it
+
+    def b1_run(mod, sender):
+        m = Mind(mod, new_dir("b1"), csv=True)
+        base = hist(8) + fx.ring_group("r1", sender=sender) + fx.ring_group("r2", sender=sender)
+        m.req(base + [u("go")])
+        oid = m.req(base + [u("go"), a("ok"), u("n1")], op={"op": "add", "tag": "private", "selector": {"grep": "turn 3"}})
+        m.req(base + [u("go"), a("ok"), u("n1"), a("ok"), u("n2")])
+        again = Mind(mod, m.d)                            # a restart on the same data dir
+        rows = (m.d / "metrics.csv").read_text(encoding="utf-8")
+        ex = (m.disk().get("kinds") or {}).get("doorbell-ring", {}).get("example")
+        return {"disk": private_n(m.disk()), "after": private_n(again.t.state), "outcome": m.outcome(oid),
+                "pending": pending(m), "alarms": [w for w, _k in m.alarms], "discard_row": "op=discard" in rows,
+                "fired": [f.get("from") for f in again.t.state["kinds"].get("doorbell-ring", {}).get("fired") or []],
+                "example": ex}
+    o, clean = b1_run(NOW, HALF), b1_run(NOW, "Bob")
+    check("B1: a ring whose sender is half an emoji, then `add private`: the mark is on disk and there after a restart, the "
+          "receipt says applied, the spool is empty, no alarm", o["disk"] == o["after"] == 2 and o["outcome"] == "applied"
+          and not o["pending"] and not o["alarms"], o)
+    check("B1: ... the sender reads back exactly as it came, the ring's discard row is in metrics.csv, its example is in "
+          "the archive", o["fired"] == [[HALF], [HALF]] and o["discard_row"] and o["example"], o)
+    check("B1: an ordinary sender behaves the same (the text is not the point)", clean["disk"] == clean["after"] == 2
+          and clean["fired"] == [["Bob"], ["Bob"]], clean)
+    m = Mind(NOW, new_dir("b1-owner"))                    # the owner key itself (model) carries one
+    for x in ([u("go")], [u("go"), a("k"), u("n1")]):
+        m.req(hist(8) + x, model=HALF)
+    rc, out = m.cli("add", "private", "--last", "1")
+    oid = out.split()[1].rstrip(":") if rc == 0 else None
+    m.req(hist(8) + [u("go"), a("k"), u("n1"), a("k"), u("n2")], model=HALF)
+    check("B1: with one in the owner key itself the view file is written, the CLI stamps its op from it, and it applies",
+          rc == 0 and m.outcome(oid) == "applied" and private_n(m.disk()) == 2 and not m.alarms, (rc, out, m.outcome(oid)))
+    old = before("def json_text(")
+    if old:
+        oc = b1_run(old, HALF)
+        check("CONTROL (must FAIL B1): before, tags.json is never written again: the mark is lost with the restart while the "
+              "spool that asked for it is gone, and nobody is told", oc["after"] == 0 and not oc["pending"] and not oc["alarms"], oc)
+
+    def b1_fail(mod, how, held=False):
+        """One op whose decision fails to be saved, or raises; then a request where nothing fails."""
+        m = Mind(mod, new_dir("b1-fail"))
+        h = hist(8)
+        m.req(h + [u("go")])
+        if held:                                          # the other door: an op held for a curation
+            m.busy = True
+            oid = m.req(h + [u("go"), a("k"), u("n0")], op={"op": "yeet", "selector": {"grep": "turn 3"}})
+            m.busy = False
+            h = h + [u("go"), a("k"), u("n0"), a("k")]
+        real_replace, real_quota = os.replace, mod.Tags._quota
+
+        def no_replace(x, y):
+            if str(y).endswith("tags.json"):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real_replace(x, y)
+
+        def boom(self):
+            raise RuntimeError("PLANTED: anything at all")
+        if how == "write":
+            mod.os = FakeOs(replace=no_replace)
+        else:
+            mod.Tags._quota = boom
+        op = None if held else {"op": "add", "tag": "private", "selector": {"grep": "turn 3"}}
+        got = m.req(h + [u("n1")], op=op, mark=False)
+        oid = oid if held else got
+        mod.os, mod.Tags._quota = os, real_quota
+        mem = private_n(m.t.state) + len(m.t.state.get("sets") or {})
+        o1 = {"mem": mem, "waiting": pending(m) or bool(m.disk().get("held_ops")), "alarms": m.alarmed("state not written")}
+        m.req(h + [u("n1"), a("k"), u("n2")])
+        again = Mind(mod, m.d)
+        o1.update(outcome=m.outcome(oid), after=private_n(again.t.state) + len(again.t.state.get("sets") or {}))
+        return o1
+    for how in ("write", "exception"):
+        for held in (False, True):
+            f = b1_fail(NOW, how, held)
+            check(f"B1: a {how} failure while {'a held op' if held else 'an op'} is decided: nothing stays applied in memory, the "
+                  "op waits, and the next request applies it for good"
+                  + ("; an alarm says tags.json was not written" if how == "write" else ""),
+                  f["mem"] == 0 and f["waiting"] and f["outcome"] == "applied" and f["after"] > 0
+                  and (how != "write" or [k.get("file") for k in f["alarms"]] == ["tags.json"]), f)
+    if old:
+        f = b1_fail(old, "exception")
+        check("CONTROL (must FAIL it): before, an exception leaves the op applied in memory only",
+              f["mem"] > 0, f)
+        f = b1_fail(old, "write")
+        check("CONTROL (must FAIL it): before, a failed write raises no alarm", not f["alarms"], f)
+    sec = (REPO / "docs" / "RUNBOOK.md").read_text(encoding="utf-8")
+    check("B1: the RUNBOOK's alarm table has a row for `tags: state not written`",
+          any(ln.startswith("| `tags: state not written`") and ln.count("|") == 4 for ln in sec.splitlines()))
+finally:
+    if check.failed:
+        print(f"(kept {root} for inspection: {check.failed} failed)")
+    else:
+        shutil.rmtree(root, ignore_errors=True)
+
+print(f"\n{check.passed} passed, {check.failed} failed")
+sys.exit(1 if check.failed else 0)

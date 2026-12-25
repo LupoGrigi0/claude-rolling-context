@@ -68,7 +68,7 @@ def batch_digest(records):
     h = hashlib.sha256()
     for r in records:
         h.update(json.dumps({"role": r["role"], "content": r["content"]},
-                            ensure_ascii=False, sort_keys=True).encode("utf-8"))
+                            ensure_ascii=False, sort_keys=True).encode("utf-8", "surrogatepass"))
         h.update(b"\x1e")
     return h.hexdigest()
 

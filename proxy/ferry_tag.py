@@ -328,6 +328,10 @@ def queue(ddir, op, owner=None):
     op_id = f"op-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{secrets.token_hex(4)}"
     line = dict(op_id=op_id, ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **op)
     path = os.path.join(ddir, SPOOL_NAME)
+    try:
+        data = (json.dumps(line, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    except UnicodeEncodeError:                            # half a surrogate pair: escaped (ferry_tags.json_text)
+        data = (json.dumps(line, separators=(",", ":")) + "\n").encode("ascii")
     fd = None
     for _attempt in range(50):
         try:
@@ -359,7 +363,7 @@ def queue(ddir, op, owner=None):
     if fd is None:
         die(EXIT_UNWRITABLE, "spool unwritable: it kept being renamed under this call")
     try:
-        os.write(fd, (json.dumps(line, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
+        os.write(fd, data)
         os.fsync(fd)
     except OSError as e:
         die(EXIT_UNWRITABLE, f"spool unwritable: {e}")
@@ -692,6 +696,10 @@ def reset(ddir, args):
 
 
 def main(argv):
+    try:
+        sys.stdout.reconfigure(errors="backslashreplace")  # a receipt can hold what this terminal cannot print
+    except (AttributeError, ValueError):
+        pass
     argv = list(argv)
     ddir = data_dir(argv)
     if not argv or argv[0] in ("-h", "--help"):

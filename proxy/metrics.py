@@ -386,7 +386,9 @@ class MetricsWriter:
                     log.warning(f"[FERRY] metrics: ignoring unknown field(s) "
                                 f"{unknown} on {event} row")
                 self._ensure_header()
-                with open(self.path, "a", encoding="utf-8", newline="") as f:
+                # A lone surrogate (a ring's sender cut inside an emoji) is written escaped: raising
+                # here would lose the row and leave the gap in `seq` that means a lost row.
+                with open(self.path, "a", encoding="utf-8", errors="backslashreplace", newline="") as f:
                     f.write(_csv_line(values))
                     f.flush()   # an unflushed metric during a crash is a
                                 # lost measurement
