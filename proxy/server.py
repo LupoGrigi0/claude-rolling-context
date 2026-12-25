@@ -767,7 +767,7 @@ def _debug_view(messages):
     """The part of each message find_match's mismatch DEBUG line prints: role and size. NEVER TEXT
     (2026-12-25): the line used to print 500 characters of the page, a private one's too, and a page
     can be made private after a log line about it was written."""
-    return [{"role": m.get("role"), "chars": len(str(m.get("content", "")))}
+    return [{"role": upstream_errors.role_of(m), "chars": len(str(m.get("content", "")))}
             for m in messages if isinstance(m, dict)]
 
 
@@ -1064,8 +1064,8 @@ class CompressionStore:
                         incoming_msg = messages[idx] if idx < len(messages) else None
                         if stored_msg and incoming_msg:
                             log.debug(
-                                f"[MATCH] Mismatch at [{idx}]: stored {stored_msg.get('role')}, {stored_msg.get('chars')} "
-                                f"chars; incoming {incoming_msg.get('role')}, "
+                                f"[MATCH] Mismatch at [{idx}]: stored {upstream_errors.role_of(stored_msg)}, {stored_msg.get('chars')} "
+                                f"chars; incoming {upstream_errors.role_of(incoming_msg)}, "
                                 f"{len(str(incoming_msg.get('content', '')))} chars"
                             )
             took, stored = time.perf_counter() - t0, len(self._compressions)
@@ -2850,7 +2850,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         log.info(
             f"[STREAM] path={upstream_errors.path_of(self.path)} beta={self.headers.get('anthropic-beta', '')} "
             f"cc_headers={sorted(k.lower() for k in self.headers.keys() if k.lower().startswith(('x-claude', 'x-stainless-helper', 'anthropic-')) and k.lower() != 'anthropic-beta')} "
-            f"first_role={(messages[0].get('role') if messages else '-')} "
+            f"first_role={(upstream_errors.role_of(messages[0]) if messages else '-')} "
             f"system_chars={len(json.dumps(payload.get('system', '')))} "
             f"tools={len(payload.get('tools') or [])}"
         )

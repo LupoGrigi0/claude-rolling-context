@@ -47,6 +47,7 @@ PROCS = []
 SECRET = "Zq" + secrets.token_hex(4) + "x"                # 11 characters: too short for any "long strings" filter
 PAGE = "PAGEBEACON" + secrets.token_hex(6)
 QUERY = "QS" + secrets.token_hex(6)
+ROLE = "ROLE" + secrets.token_hex(6)
 PHRASE = "prompt is too long: 250000 tokens > 200000 maximum"
 TRIG, TARG = 10000, 6000
 
@@ -178,10 +179,11 @@ def turns(name, tree=REPO, env=None):
     step("count_tokens", 400, path=f"/v1/messages/count_tokens?beta=true&k={QUERY}")
     o["codes"]["GET"] = ask(m.px.port, f"/v1/models?k={QUERY}")
     step("other history", hist=[mn.u("another page zero")] + m.hist[1:])
+    step("odd role", hist=[{"role": ROLE, "content": "x"}] + m.hist[1:])
     o["health"] = json.dumps(tp.health(m.px.port))
     m.stop()
     o["log"] = (root / name / "debug.log").read_text(encoding="utf-8")
-    o.update(secret=holds(name, SECRET), page=holds(name, PAGE), query=holds(name, QUERY),
+    o.update(role=holds(name, ROLE), secret=holds(name, SECRET), page=holds(name, PAGE), query=holds(name, QUERY),
              archived=[f for f in holds(name, PAGE, archive=True) if f.startswith("archive_")])
     return o
 
@@ -221,7 +223,10 @@ try:
     check("the alarm of the refused minimal body says it too", "prompt is too long (250,000 > 200,000 tokens)" in o["alarm"], o["alarm"])
     check("Ferry still decides on the error's own number (F13)", "~250,000 tokens from the error" in o["log"])
     check("a chain that no longer matches: role and size of the page", "[MATCH] Mismatch at [0]: stored user, " in o["log"])
+    check("a role that is none is `other`, in both lines that print one", not o["role"] and ROLE not in o["health"]
+          and "first_role=other " in o["log"] and "; incoming other, " in o["log"], o["role"])
     oc = turns("ctl-turns", OLD)
+    check("CONTROL (must FAIL the role): before, it was in the debug log", "debug.log" in oc["role"], oc["role"])
     check("CONTROL (must FAIL the secret): before, it was in the debug log, the proxy log, metrics.csv and the alarm",
           {"debug.log", "proxy.log", "metrics.csv"} <= set(oc["secret"]) and SECRET in oc["alarm"], (oc["secret"], oc["alarm"]))
     check("CONTROL (must FAIL the page and the query string): before, both were in the debug log",

@@ -173,6 +173,12 @@ def headers_view(headers):
                      else k.lower() for k, v in headers if re.fullmatch(r"[A-Za-z0-9-]{1,64}", k))
 
 
+def role_of(message):
+    """A message's role as it may be written: a known one, or "other" (the field is the client's text)."""
+    role = message.get("role") if isinstance(message, dict) else None
+    return role if role in ("user", "assistant", "system") else "other"
+
+
 def path_of(target):
     """A request target without its query string."""
     t = str(target or "")
