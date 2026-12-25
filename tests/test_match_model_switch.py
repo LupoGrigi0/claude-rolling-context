@@ -540,6 +540,26 @@ try:
     check("CONTROL (old tree): the replies' gist lines stay (their archive records carry the thinking the page lost)",
           late["old"][0] and "LATE-REPLY" in late["old"][1], late["old"])
 
+    # ROLLBACK: the old Ferry looks the replies up under the keys it computes itself.
+    for name, first, via, what in (("t-back-new", REPO, None, "tagged under the new Ferry"),
+                                   ("t-back-old", old, REPO, "tagged under the old one, one turn under the new one")):
+        m = Rig(name, first, BLOCK)
+        m.ask(TH)
+        oid, _ = m.queue("add", "private", "--grep", "PRIV-ASK")
+        m.ask(TH)
+        applied = m.status(oid)[1].get("outcome")
+        if via:
+            m.move_to(via)
+            m.ask(TH)
+        m.move_to(old)
+        h = TH[:-1] + turns(24, "z") + [user("event 2")]
+        ran = m.curate(h)[2]
+        w, inj = m.ask(more(h, 6))
+        shown = [x for x in ("PRIV-ASK", "PRIV-CALL", "PRIV-RESULT", "PRIV-REPLY") if x in summary_of(w)]
+        check(f"rolled back after a page was {what}: no gist of it, replies included",
+              applied == "applied" and ran and inj and "LATE-REPLY" in summary_of(w) and not shown, (applied, ran, inj, shown))
+        m.stop()
+
     # ---- the sidecar itself -------------------------------------------------------------------
     import ferry_tags as ft
     from _tags_fixtures import make, turn
@@ -555,13 +575,29 @@ try:
     t.consume(d, payload(msgs))
     st = t.state
     check("re-key: the old `ok.1` (the reply without thinking) becomes `ok.2`, not the first reply's key",
-          set(st["bindings"]) == {new_k[3], new_k[5]} and st["bindings"][new_k[3]]["pointers"] == ["p3"], st["bindings"])
+          {k for k, b in st["bindings"].items() if not b.get("alias_of")} == {new_k[3], new_k[5]}
+          and st["bindings"][new_k[3]]["pointers"] == ["p3"], st["bindings"])
+    check("... a private page with thinking stays bound under the old key as well, for a rollback; counted once",
+          st["bindings"].get(old_k[5], {}).get("alias_of") == new_k[5] and st["bindings"][old_k[5]]["private"]
+          and t.health()["private"] == 2, st["bindings"])
     check("... pins, set groups and member states moved with it",
           st["pins"][old_k[0]]["keys"] == new_k[0:2] and st["sets"]["s"]["groups"][old_k[4]]["keys"] == new_k[4:6]
           and st["sets"]["s"]["members"] == {new_k[5]: "resident"} and st["page_keys"] == pagekey.PAGE_KEY_VERSION)
-    snap = json.dumps(st["bindings"], sort_keys=True)
-    t.consume(d, payload(msgs))
-    check("... once: a second request changes nothing", json.dumps(t.state["bindings"], sort_keys=True) == snap)
+    snap, writes = json.dumps(st["bindings"], sort_keys=True), []
+    real_persist, t.persist = t.persist, lambda force=False: writes.append(force) or real_persist(force)
+    t._rekey(d)
+    t.persist = real_persist
+    check("... once: a second request changes nothing and writes nothing",
+          json.dumps(t.state["bindings"], sort_keys=True) == snap and not writes, writes)
+    bare_ = strip(msgs)
+    dec = ft.private_decision({new_k[0]: {"private": True}, new_k[5]: {"private": True},
+                               old_k[5]: {"private": True, "alias_of": new_k[5]}}, bare_,
+                              pagekey.hash_messages(msgs), bare_)
+    check("... and is no unaccounted private key (which would make page 1 private with page 0)",
+          dec and dec["idx"] == [0, 5], dec)
+    t._op_unprivate(d, {}, [(4, 6), (2, 4)])
+    check("`rm private` removes both", not any(b.get("private") for b in t.state["bindings"].values())
+          and old_k[5] not in t.state["bindings"], t.state["bindings"])
     d2, _w = turn(t, msgs)
     t.state["ledger"][d2.owner]["counts"] = {h_: 9 for h_ in pagekey.legacy_hashes(msgs, pagekey.hash_messages(msgs))}
     d3 = t.classify(msgs, pagekey.hash_messages(msgs), "/v1/messages?beta=true",

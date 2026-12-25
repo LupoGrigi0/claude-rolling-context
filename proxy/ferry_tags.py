@@ -1438,7 +1438,8 @@ class Tags:
         else:
             st = "on"
         with self.lock:
-            n_private = sum(1 for b in (self.state.get("bindings") or {}).values() if b.get("private"))
+            n_private = sum(1 for b in (self.state.get("bindings") or {}).values()
+                            if b.get("private") and not b.get("alias_of"))
             owners = len(self.state.get("ledger", {}))
             kinds = {k: v.get("count", 0) for k, v in self.state.get("kinds", {}).items()}
             pinned = self._pinned_est()
@@ -2621,7 +2622,8 @@ class Tags:
         those move at the first full request only (`page_keys: 2` marks it done; later the old
         and the new `<hash>.<n>` cannot be told apart). A group's first page is a user page:
         its key, the group's id, never changed. Two bindings that meet are merged, private if
-        either is. Runs before the spool, so an op sees only today's keys. Never raises."""
+        either is. Runs before the spool, so an op sees only today's keys. A private page keeps
+        its old key as well (_alias_private). Never raises."""
         try:
             with self.lock:
                 first = self.state.get("page_keys") != PAGE_KEY_VERSION
@@ -2630,8 +2632,9 @@ class Tags:
                 if not first and not moved:
                     return
                 n = self._rekey_state(moved) if moved else 0
+                kept = self._alias_private(d, range(len(d.keys)))
                 self.state["page_keys"] = PAGE_KEY_VERSION
-                if n:
+                if n or kept:
                     self._dirty = True
                     self.persist(force=True)
             if n:
@@ -2664,13 +2667,39 @@ class Tags:
                 if isinstance(v, list):
                     lists[name] = renamed(v)
         bindings = st.get("bindings") or {}
-        if any(k in moved for k in bindings):
+        go = {k for k, b in bindings.items() if k in moved and not self._is_alias(b)}
+        if go:
             out = {}
             for k, b in bindings.items():
-                n += k in moved
-                k = moved.get(k, k)
+                if k in go:
+                    k, b = moved[k], {x: v for x, v in b.items() if x != "alias_of"}
+                    n += 1
                 out[k] = self._merged_binding(out[k], b) if k in out else b
             st["bindings"] = out
+        return n
+
+    @staticmethod
+    def _is_alias(b):
+        """A binding that only repeats another page key's `private` under the key an older Ferry
+        computes (_alias_private). One an older Ferry has since put another tag on is not."""
+        return bool(b.get("alias_of")) and set(b.get("tags") or ()) <= {"private"}
+
+    def _alias_private(self, d, idxs):
+        """ROLLBACK (bin/ferry-restart rolls back by itself): an older Ferry looks a page up under
+        its thinking-inclusive key only, and would write the gist of a private reply. So a private
+        page that carries thinking is bound under both keys; the second says nothing but
+        `private`. A page without thinking has one hash in both; only its ordinal can differ, and
+        then the old key names another page here, so it gets none. -> how many were added: an
+        alias already there changes nothing. Caller holds the lock."""
+        bindings, n = self.state.get("bindings") or {}, 0
+        for i in idxs:
+            old = d.legacy_keys[i] if d.legacy_keys else d.keys[i]
+            b = bindings.get(d.keys[i])
+            if old == d.keys[i] or old in bindings or not b or not b.get("private") or not has_thinking(d.messages[i]):
+                continue
+            bindings[old] = {"tags": ["private"], "pointer": None, "tokens_est": b.get("tokens_est"),
+                             "private": True, "pin_reason": None, "alias_of": d.keys[i]}
+            n += 1
         return n
 
     @staticmethod
@@ -3320,6 +3349,7 @@ class Tags:
                 ptrs = self._archive_matches(cands, raw[i], cache)
                 b["pointers"] = sorted(set(b.get("pointers") or []) | set(ptrs))
                 gisted.extend(ptrs)
+            self._alias_private(d, range(s, e))
         r.update(outcome="applied", groups=len(groups), n=sum(e - s for (s, e) in groups), private_n=n_new,
                  applied_ts=d.ts, applied_at_ord=d.n, gist_lines=len(gisted), unpinned=len(released),
                  transcript_note=TRANSCRIPT_NOTE, files=GIST_FILES)
@@ -3372,6 +3402,15 @@ class Tags:
                         b["tags"].remove("private")
                     if not b["tags"] and not b.get("pin"):
                         del bindings[k]
+        # ... and the copies kept for an older Ferry, or a rollback would find them private still
+        # (found by the page they repeat: this history may no longer carry the thinking).
+        pages = {k for (s, e) in groups for k in d.keys[s:e]}
+        for k in [k for k, b in bindings.items() if b.get("alias_of") in pages]:
+            if self._is_alias(bindings[k]):
+                del bindings[k]
+            else:
+                bindings[k].update(private=False, tags=[t for t in bindings[k]["tags"] if t != "private"])
+                del bindings[k]["alias_of"]
         r.update(outcome="applied", groups=len(groups), n=n, applied_ts=d.ts, applied_at_ord=d.n,
                  note="lines already rewritten stay [private, N tokens]; no gist is restored")
         return r
@@ -5201,7 +5240,7 @@ def private_decision(bindings, raw, hashes, current_messages):
     old = legacy_hashes(raw, hashes)
     old_keys = Tags.page_keys_of(old) if old is not hashes else keys
     hit = {i for i, k in enumerate(keys) if k in priv or old_keys[i] in priv}
-    if not priv <= {*keys, *old_keys}:
+    if not {k for k in priv if not bindings[k].get("alias_of")} <= {*keys, *old_keys}:
         for (s, e) in segment(raw):
             if s in hit:
                 hit.update(range(s, e))
@@ -5257,6 +5296,7 @@ def readonly_private_count(data_dir):
             return None
         if how != "ok":
             return how
-        return sum(1 for b in (st.get("bindings") or {}).values() if isinstance(b, dict) and b.get("private"))
+        return sum(1 for b in (st.get("bindings") or {}).values()
+                   if isinstance(b, dict) and b.get("private") and not b.get("alias_of"))
     except Exception:
         return "unreadable"

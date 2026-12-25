@@ -416,7 +416,7 @@ def ls(ddir, set_name=None):
               f"pointer={p.get('pointer')} by={p.get('by')}")
     for k, b in sorted((st.get("bindings") or {}).items()):
         tags = [t for t in b.get("tags", []) if t != "pinned"]
-        if tags:
+        if tags and not b.get("alias_of"):       # alias_of: the same page under an older Ferry's key
             print(f"tagged  page={k} tags={','.join(tags)} pointer={b.get('pointer')}")
     sys.exit(0)
 
@@ -435,7 +435,7 @@ def health(ddir):
     print(json.dumps({"store": "absent" if not st else "readable", "schema": st.get("schema"),
                       "written": st.get("written"), "pins": len(st.get("pins") or {}),
                       "private": sum(1 for b in (st.get("bindings") or {}).values()
-                                     if isinstance(b, dict) and b.get("private")),
+                                     if isinstance(b, dict) and b.get("private") and not b.get("alias_of")),
                       "queued": queued, "applied_ops": len(st.get("applied_ops") or [])}))
     sys.exit(0)
 
