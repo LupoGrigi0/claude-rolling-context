@@ -47,8 +47,8 @@ PROCS = []
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))   # interrupted: the `finally` below stops the proxies
 A, B = "claude-opus-5-5", "claude-opus-5-6"
 TRIG, TARG = 10000, 6000
-FLAG = {"over": False}
-rec = tp.Recorder(tokens_for_body=lambda ms: max(TRIG + 500 if FLAG["over"] else 0, len(json.dumps(ms)) // 4))
+FLAG = {"over": 0, "quiet": False}         # over: report at least this many tokens; quiet: report few (no curation)
+rec = tp.Recorder(tokens_for_body=lambda ms: 100 if FLAG["quiet"] else max(FLAG["over"], len(json.dumps(ms)) // 4))
 
 
 # ---- histories ----------------------------------------------------------------------------
@@ -94,15 +94,15 @@ def strip(hist):
 
 class Rig(Mind):
     """Mind, with the model as an argument, and the request row that came out."""
-    def __init__(self, name, tree=REPO, block=None):
-        super().__init__(root, name, block, rec, PROCS, tree=tree, trigger=TRIG, target=TARG)
+    def __init__(self, name, tree=REPO, block=None, trigger=TRIG, target=TARG, env=None):
+        super().__init__(root, name, block, rec, PROCS, tree=tree, trigger=trigger, target=target, env=env)
 
     def ask(self, hist, model=A, over=False):
         """-> (the wire the stub received, injected?)."""
         n = len(self.rows("request"))
-        FLAG["over"] = over
+        FLAG["over"] = self.trigger + 500 if over else 0
         tp.send(self.px.port, dict(payload(hist), model=model), session="sess-switch")
-        FLAG["over"] = False
+        FLAG["over"] = 0
         tp.wait_until(lambda: len(self.rows("request")) > n)
         return rec.last["messages"], "injected" in tp.marks(self.rows("request")[-1])
 
@@ -290,21 +290,50 @@ try:
     srv = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(srv)
 
-    def stored(msgs, legacy_only=False):
+    def stored(msgs, legacy_only=False, before=None):
+        """A store holding the chain `msgs`; `before`: the history that preceded it (its lineage)."""
         s = srv.CompressionStore()
         e = s.add()
         new = pagekey.hash_messages(msgs)
         e["original_hashes"], e["prefix"] = pagekey.legacy_hashes(msgs, new), [user("P")]
         e["match_hashes"] = None if legacy_only else new
+        if before is not None:
+            e["lineage"] = srv._lineage(pagekey.hash_messages(before + msgs), len(before) + len(msgs))
         return s, e
 
+    def found(s, msgs):
+        return s.find_match(pagekey.hash_messages(msgs), msgs)[1]
+
     beat = [m_ for i in range(6) for m_ in (user("keepalive?"), asst(th(i), text("ok")))]
-    s, _e = stored(beat[6:10])
+    s, _e = stored(beat[6:10], before=beat[:6])
     check("a chain of identical turns lands on ITS turns, not on the first look-alikes (their thinking tells)",
           s.find_match(pagekey.hash_messages(beat), beat)[1] == 10)
     bare = strip(beat)
-    check("... with the thinking stripped it cannot be told: the first occurrence, so turns are sent twice, never lost",
-          s.find_match(pagekey.hash_messages(bare), bare)[1] == 4)
+    check("... with the thinking stripped its lineage tells: the same place in the same history", found(s, bare) == 10)
+    s2, e2 = stored(beat[6:10])
+    check("... and a chain with no lineage is refused there (taken for look-alikes it would drop what precedes them)",
+          found(s2, bare) == -1)
+    check("... until its thinking proves it once: then it has a lineage, and the stripped history matches",
+          found(s2, beat) == 10 and e2["lineage"] == _e["lineage"] and found(s2, bare) == 10)
+    work = [user("a compact summary"), asst(th(80), text("understood")), user("a decision"), asst(th(81), text("noted"))]
+    after = work + [m_ for i in range(6) for m_ in (user("keepalive?"), asst(th(90 + i), text("ok")))] + [user("go on")]
+    check("after a /compact: new keepalives, other thinking -> the old chain does not match", found(s, after) == -1)
+    check("... nor with the new thinking stripped, or none written", found(s, strip(after)) == -1)
+    plain = [user("keepalive?"), asst(text("ok"))] * 2
+    s, _e = stored(plain, before=strip(work))
+    check("a chain that never had thinking: its own history matches, another one does not",
+          found(s, strip(work) + plain * 3) == 8 and found(s, [user("subagent task"), asst(text("on it"))] + plain * 3) == -1)
+    long_idle = [user("keepalive?"), asst(text("ok"))] * 8
+    s, _e = stored(long_idle[4:8], before=long_idle[:4])
+    check("the same position is not enough: another conversation that idles as long is refused",
+          found(s, long_idle) == 8 and found(s, [user("new session")] + long_idle[1:]) == -1)
+    s, _e = stored([user("do it"), asst(th(1), text("Done."))])
+    check("rewound and answered again in the same words: other thinking, another message",
+          found(s, [user("do it"), asst(th(2), text("Done.")), user("next")]) == -1)
+    ab = turns(4, "ab")
+    s, _e = stored(ab)
+    redone = ab[:-1] + [asst(th(777), *[b for b in ab[-1]["content"] if b["type"] == "text"])]
+    check("... in a chain of distinct turns too", found(s, redone + [user("next")]) == -1 and found(s, ab) == len(ab))
     # A chain the old code stored on model B, right after a switch: A's thinking was already gone. Then the
     # upgrade, and the session is back on A, which sends its thinking again.
     a_part = turns(3, "a")
@@ -338,6 +367,71 @@ try:
     s, _e = stored(turns(3, "a") + turns(3, "b"))
     other = turns(3, "a") + turns(3, "c") + [user("go")]
     check("a different reply is still a different message", s.find_match(pagekey.hash_messages(other), other) == (None, -1))
+
+    # =============================================================================================
+    print("\n5b. a mind on identical keepalives")
+    # =============================================================================================
+    HB = "[keepalive] nothing to do: reply ok " + "standing instructions " * 30
+
+    def idle(n, k, think=True):
+        return [m_ for i in range(n) for m_ in (user(HB), asst(*([th(k + i)] if think else []), text("ok")))]
+
+    # (a) An all-keepalive chain is stored; then /compact, new work, and the same keepalives again.
+    m = Rig("compact")
+    h = turns(30, "early") + [user(HB)]
+    m.curate(h)
+    h += [asst(th(500), text("ok"))] + idle(60, 1000) + [user("go")]
+    for k in range(3):
+        m.curate(h)
+        h = h[:-1] + idle(30, 3000 + 100 * k) + [user("go")]
+    FLAG["quiet"] = True                                   # from here on nothing is curated: only matching is measured
+    _w, inj = m.ask(h)
+    only_beats = [len(set(e["match_hashes"])) <= 2 for e in m.state()]
+    check("setup: a chain of nothing but keepalives is stored, and in use", inj and any(only_beats), only_beats)
+    post = [user("SUMMARY-BY-COMPACT " + "s" * 9000), asst(th(9000), text("resuming")),
+            user("LUPO-DECISION ship on Friday " + "d" * 9000), asst(th(9001), text("noted"))] \
+        + idle(200, 9100) + [user("what did Lupo decide?")]
+    w, inj = m.ask(post)
+    check("after a /compact the whole new history goes out, the summary and the decision included",
+          not inj and w == post, (inj, len(w), len(post)))
+    w, inj = m.ask(strip(post), B)
+    check("... on another model (thinking stripped) too", not inj and w == strip(post), (inj, len(w)))
+    side = [user("subagent task: read the map"), asst(text("on it"))] + idle(200, 0, think=False) + [user("report")]
+    w, inj = m.ask(side)
+    check("... and another conversation through the same proxy is left alone", not inj and w == side, (inj, len(w)))
+    check("each refusal is a metrics row", any("match refused" in (r_["note"] or "") for r_ in m.rows("gate")),
+          [r_["note"] for r_ in m.rows("gate")][-5:])
+    FLAG["quiet"] = False
+    m.stop()
+
+    # (b) The mind that really idles: hundreds of identical keepalives, several curations, no /compact.
+    def idle_story(name, tree, think, model=A, view=list):
+        """-> per cycle (injected, raw messages the prefix stands for, messages on the wire), locked out?"""
+        # A target with room for the index itself: with this suite's usual 6,000 the index of a few
+        # hundred turns alone is over it, and the thrash detector would be right to stop.
+        m = Rig(name, tree, trigger=20000, target=12000, env={"FERRY_INDEX_DETAIL_LINES": "20"})
+        h, out = idle(100, 20000, think) + [user(HB)], []
+        for k in range(4):
+            ran = m.curate(view(h), model)[2]
+            h += [asst(*([th(21000 + k)] if think else []), text("ok")), user(HB)]
+            w, inj = m.ask(view(h), model)
+            out.append((ran and inj, len(h) - (len(w) - 2) if inj else 0, len(w)))
+            h += [asst(*([th(22000 + k)] if think else []), text("ok"))] + idle(100, 23000 + 1000 * k, think) + [user(HB)]
+        locked = tp.health(m.px.port).get("curation_locked_out")
+        n = len(h)
+        m.stop()
+        return out, locked, n
+
+    for name, think, model, view, what in (("idle-think", True, A, list, "with thinking"),
+                                           ("idle-plain", False, A, list, "no thinking in the replies"),
+                                           ("idle-stripped", True, B, strip, "on another model, thinking stripped")):
+        out, locked, n = idle_story(name, REPO, think, model, view)
+        ends = [e_ for _i, e_, _w in out]
+        check(f"an idle mind, {what}: {n} messages, 4 curations, every one injected and each covering more, no lockout",
+              all(i_ for i_, _e, _w in out) and ends == sorted(set(ends)) and not locked, (out, locked))
+    # What the tree before this branch does with it (Crossing asked): printed, not judged.
+    for name, think in (("idle-old-think", True), ("idle-old-plain", False)):
+        print(f"  (old tree, {'with' if think else 'no'} thinking: {idle_story(name, old, think)})")
 
     # =============================================================================================
     print("\n6. tags: pins, sets and private marks across the upgrade and the switch")
