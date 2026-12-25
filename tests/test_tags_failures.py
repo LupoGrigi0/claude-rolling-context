@@ -50,6 +50,9 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
   Y   a decision's bytes are on the disk (fsync) before tags.json gets its name; the ledger's batched write does not
       pay for that.
 
+  W   two processes on one data dir (a restart: the old proxy finishes while the new one decides): neither writes
+      over what the other added since; what this one removed stays removed; an unreadable file is not overwritten.
+
 In process: the module's four hook calls in the handler's order, on a request parsed from JSON each time, with
 the files read back from disk. Private temp root. Hark, 2026-12-25.
 """
@@ -1089,6 +1092,48 @@ try:
     if old:
         oc = y_run(old)
         check("CONTROL (must FAIL Y): before, no fsync at all", oc[True][1] == ["replace"], oc)
+
+    # =====================================================================================
+    print("W two processes write one tag store")
+    # =====================================================================================
+    def w_run(mod):
+        """B holds the store as it was; A marks a turn private and pins another; then B decides something and writes."""
+        A = Mind(mod, new_dir("two"))
+        h = hist(8)
+        A.req(h + [u("go")])
+        B = Mind(mod, A.d)
+        A.req(h + [u("go"), a("k"), u("n1")], op={"op": "add", "tag": "private", "selector": {"grep": "turn 3"}})
+        oid = A.req(h + [u("go"), a("k"), u("n1"), a("k"), u("n2")], op={"op": "pin", "selector": {"grep": "turn 5"}})
+        B.t.state["bindings"].setdefault("abababababababab.1", {"tags": ["mine"], "private": False, "pointer": None})
+        B.t.flush()                                       # B's own write, its request having begun before A's op
+        st = A.disk()
+        A.req(h + [u("go"), a("k"), u("n1"), a("k"), u("n2"), a("k"), u("n3")])
+        return {"private": private_n(st), "pins": len(st.get("pins") or {}), "mine": "abababababababab.1" in st["bindings"],
+                "op": oid in (st.get("applied_ops") or []), "A": private_n(A.t.state), "said": len(B.alarmed("two writers")),
+                "B": private_n(B.t.state)}
+    o = w_run(NOW)
+    check("W: after B's write A's private mark, pin and decided ops are on disk, and B's own change too; B knows the mark; said "
+          "once", o == {"private": 2, "pins": 1, "mine": True, "op": True, "A": 2, "said": 1, "B": 2}, o)
+    m = Mind(NOW, new_dir("two-rm"))
+    h = hist(8)
+    m.req(h + [u("go")])
+    m.req(h + [u("go"), a("k"), u("n1")], op={"op": "add", "tag": "private", "selector": {"grep": "turn 3"}})
+    other = m.disk()
+    other["bindings"]["cdcdcdcdcdcdcdcd.1"] = {"tags": ["private"], "private": True, "pointers": []}
+    m.t.state["bindings"] = {}                            # this process removed its mark (rm private) ...
+    (m.d / "tags.json").write_text(json.dumps(other), encoding="utf-8")      # ... and another one wrote meanwhile
+    m.t.flush()
+    check("W: a mark this process removed stays removed; the other's new one is kept",
+          [k for k, b in m.disk()["bindings"].items() if b.get("private")] == ["cdcdcdcdcdcdcdcd.1"], m.disk()["bindings"])
+    (m.d / "tags.json").write_text("{torn", encoding="utf-8")
+    ok = m.t.flush()
+    check("W: a file that cannot be read is not written over: the write is refused and alarmed",
+          ok is False and (m.d / "tags.json").read_text(encoding="utf-8") == "{torn" and m.alarmed("state not written"), ok)
+    old = before("def _merge_other_writer(")
+    if old:
+        oc = w_run(old)
+        check("CONTROL (must FAIL W): before, B's write takes A's private mark off the disk, and A's next request adopts that",
+              oc["private"] == 0 and oc["A"] == 0 and not oc["said"], oc)
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")

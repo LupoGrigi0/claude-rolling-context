@@ -1200,7 +1200,7 @@ class Tags:
         self._starve_at = 0.0
         self._starve_detail = {}
         self._receipts_alarm_at = 0.0
-        self._persist_alarm_at = self._changes_alarm_at = 0.0
+        self._persist_alarm_at = self._changes_alarm_at = self._two_alarm_at = 0.0
         self._rec_sha = {}                                # archive pointer -> sha of what that line holds ("": unreadable)
         self._rec_say = {}                                # the same line -> sha of what it SAYS (said_key)
         self._rec_seen, self._rec_said = {}, set()        # file -> (size, mtime) when last read; files complained about
@@ -1257,6 +1257,7 @@ class Tags:
         self._sig = None                                  # stat signature of the tags.json we hold
         self._store_alarm_at = 0.0
         self.state = self._load()
+        self._synced = self._sync_keys(self.state)        # what tags.json held when we last read or wrote it
         self._load_views()
 
     @property
@@ -1418,6 +1419,7 @@ class Tags:
         self._view_on_disk = self._view_disowned = False
         self.state = st                                   # restored by an operator: authoritative
         self._sig = sig
+        self._synced = self._sync_keys(st)
         self._terminal = None
         return None
 
@@ -1452,9 +1454,10 @@ class Tags:
             # A kill between it and the view file would leave them in neither, whichever request or
             # thread got here first.
             self._write_views()
-        self.state["written"] = _now()
         tmp = f"{self.path}.tmp.{os.getpid()}"
         try:
+            self._merge_other_writer()                    # raises: refused, the file stays as it is
+            self.state["written"] = _now()
             with open(tmp, "w", encoding="utf-8") as f:
                 f.write(json_text(self.state))            # one string, one write: json.dump() is the slow path
                 if force:                                 # a decision: its bytes on the disk before its name is
@@ -1469,6 +1472,7 @@ class Tags:
                 self._sig = self._stat_sig()
             except OSError:
                 self._sig = None
+            self._synced = self._sync_keys(self.state)
             return True
         except Exception as e:                            # ANY failure: False and an alarm, never an escape
             self._not_written("tags.json", e)
@@ -1480,6 +1484,63 @@ class Tags:
             except OSError:
                 pass
             return False
+
+    @staticmethod
+    def _sync_keys(st):
+        """What tags.json held when this process last read or wrote it: the names only, per kind of record.
+        The base of _merge_other_writer: with it "added by the other" and "removed by us" differ."""
+        out = {k: set(st.get(k) or {}) for k in ("pins", "sets", "priority")}
+        out["private"] = {k for k, b in (st.get("bindings") or {}).items() if b.get("private")}
+        out["ops"] = {str(x) for x in st.get("applied_ops") or []} | {str(h.get("op_id")) for h in st.get("held_ops") or []}
+        return out
+
+    def _merge_other_writer(self):
+        """ONE WRITER is the rule, and a restart breaks it: the old proxy finishes its last request while the new
+        one already decides ops. If tags.json is not the file this process last read or wrote, writing
+        over it would undo what the other one decided, a private mark included. So its additions since then
+        are taken in first: every private mark (pointers, tool ids and all), its decided and held ops, its
+        pins, sets and priority groups. What we removed stays removed; where both changed one record, private
+        if either says so, else ours. Said in an alarm. A file that cannot be read is never written over:
+        this raises and the write is refused. Caller holds the lock."""
+        try:
+            sig = self._stat_sig()
+        except FileNotFoundError:
+            return                                        # none there: check_store's business
+        if sig == self._sig:
+            return
+        with open(self.path, encoding="utf-8") as f:
+            st = json.load(f)
+        self._check_schema(st)
+        base, mine, n = self._synced, self.state, {}
+        bindings = mine.setdefault("bindings", {})
+        for k, b in (st.get("bindings") or {}).items():
+            if b.get("private") and k not in base["private"] and not (bindings.get(k) or {}).get("private"):
+                bindings[k] = self._merged_binding(bindings[k], b) if k in bindings else b
+                n["private"] = n.get("private", 0) + 1
+        for kind in ("pins", "sets", "priority"):
+            here = mine.setdefault(kind, {})
+            for k, v in (st.get(kind) or {}).items():
+                if k not in base[kind] and k not in here:
+                    here[k] = v
+                    n[kind] = n.get(kind, 0) + 1
+        ops = mine.setdefault("applied_ops", [])
+        new = [x for x in st.get("applied_ops") or [] if x not in base["ops"] and x not in ops]
+        ops[:0] = new
+        held = mine.setdefault("held_ops", [])
+        known = {h.get("op_id") for h in held} | set(ops) | base["ops"]
+        held[:0] = [h for h in st.get("held_ops") or [] if h.get("op_id") not in known]
+        pend = mine.setdefault("private_pending", [])
+        pend.extend(x for x in st.get("private_pending") or [] if x in new and x not in pend)
+        self._terminal = None                             # its refusals are in the receipts file
+        if new:
+            n["ops"] = len(new)
+        said = ", ".join(f"{v} {k}" for k, v in sorted(n.items())) or "nothing new in it"
+        self._log("warning", f"[TAGS] tags.json was written by another process since we last did; taken in: {said}")
+        if n and (not self._two_alarm_at or time.monotonic() - self._two_alarm_at >= self.alarm_rearm):
+            self._two_alarm_at = time.monotonic()
+            self._alarm("tags: two writers", kind="tags-two-writers", taken_in=said,
+                        step="two proxies use this data dir. Right after a restart it is the old one finishing; if it "
+                             "comes back, stop one of them (docs/RUNBOOK.md)")
 
     def _not_written(self, name, e):
         """One of the proxy's own state files could not be written. Said out loud: what it holds (a private
