@@ -25,8 +25,8 @@ by honest growth (a pin rides after the ack), a budgeted map-in re-thunk, turns.
      member's position, where the re-bill starts; the request row's cache_read= falls to it.
      FINDING (printed, not counted): receipts carry no cache_read_before / cache_read_after.
   CONTROLS (must fail A): the same rows with the yeet row's applied_ts dropped leave exactly one
-     unexplained move; a real proxy whose request rows do not take the decision's ts_iso leaves
-     every tag-driven move unexplained.
+     unexplained move; a real proxy whose request rows carry their own time instead of the
+     decision's ts leaves every tag-driven move unexplained.
 
 Private temp root, removed at exit unless a check failed. Hark, 2026-12-24.
 """
@@ -109,9 +109,10 @@ def attribute(rows):
             if abs(move) > 150 + 0.1 * abs(growth):
                 ops = [field(t["note"], "op") for t in rows if t["event"] == "tag"
                        and field(t["note"], "applied_ts") == r["ts_iso"] and "outcome=applied" in t["note"]]
-                label = next((o for o in ("ka-thunk", "yeet", "re-thunk") if o in ops), ops[0] if ops else None)
-                if curated and "injected" in tp.marks(r):
-                    label, curated = "curation" if label is None else label, False
+                label = next((o for o in ("ka-thunk", "yeet", "re-thunk") if o in ops), None)
+                if label is None and curated and "injected" in tp.marks(r):
+                    label = "curation"                    # its landing (a pin-reinsert row rides with it)
+                label = label or (ops[0] if ops else None)
                 out.append((i, int(move), label))
         if "injected" in tp.marks(r):
             curated = False
@@ -235,9 +236,10 @@ try:
     for i, mv, lb in moves:
         by.setdefault(lb, []).append(mv)
     check("U2: the ka-thunk's shrink reads `ka-thunk`; the YEET'S SHRINK reads `yeet`; the re-thunks' jumps read "
-          "`re-thunk`; the landing reads `curation` (or a tag op applied with it)",
+          "`re-thunk`; the landing reads `curation`",
           len(by.get("ka-thunk") or []) == 1 and by["ka-thunk"][0] < 0 and len(by.get("yeet") or []) == 1
-          and by["yeet"][0] < 0 and len(by.get("re-thunk") or []) == 2 and all(v > 0 for v in by["re-thunk"]), by)
+          and by["yeet"][0] < 0 and len(by.get("re-thunk") or []) == 2 and all(v > 0 for v in by["re-thunk"])
+          and len(by.get("curation") or []) == 1 and by["curation"][0] < 0, by)
 
     print("E the est on the row is the measured move")
     for k, f_, sign in (("ka-thunk", "withheld_est", -1), ("yeet", "withheld_est", -1), ("map-in", "mapped_in_est", 1)):
@@ -290,10 +292,11 @@ try:
           "unexplained shrink, the yeet's", len(bad) == 1 and bad[0][1] == by["yeet"][0], bad)
     tree, prob = tp.plant_tree(root, "plant-ts", {"proxy/server.py": [(
         '                        _tkw["ts_iso"] = _tdec.ts\n',
-        '                        pass  # PLANTED: the row keeps its own time, not the decision\'s\n')]})
+        '                        _tkw["ts_iso"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600))'
+        '  # PLANTED: the time the request ENDED (an hour on, so no second is shared by chance)\n')]})
     oc = run("attr-plant", tree)
     cm = attribute(oc["rows"])
-    check("CONTROL (must fail the claim): on a proxy whose request rows do not take the decision's ts_iso the ka-thunk's, "
+    check("CONTROL (must fail the claim): on a proxy whose request rows carry their own time, not the decision's, the ka-thunk's, "
           "the yeet's and the re-thunks' moves are all unexplained", not prob
           and sum(1 for x in cm if x[2] is None) >= 4 and not any(x[2] in ("ka-thunk", "yeet", "re-thunk") for x in cm),
           (prob, cm))

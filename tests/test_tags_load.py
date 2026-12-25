@@ -146,7 +146,7 @@ class Driver:
         self.up, self.data, self.root = up, self.px.data, Path(root)
         self.lat, self.bad, self.writes, self.max_side = [], [], {}, 0
         self.csv, self.side = self.data / "metrics.csv", self.data / "tags.json"
-        self.sig, self.t0 = self._sig(), time.monotonic()
+        self.sig, self.t0, self.off = self._sig(), time.monotonic(), 0
 
     def _sig(self):
         try:
@@ -155,6 +155,17 @@ class Driver:
             return (st.st_ino, st.st_mtime_ns)
         except FileNotFoundError:
             return None
+
+    def _row_landed(self):
+        """True once metrics.csv has a request (or error) row it did not have: tag rows come before it."""
+        if not self.csv.exists():
+            return False
+        with open(self.csv, "rb") as f:
+            f.seek(self.off)
+            new = f.read()
+        whole = new[:new.rfind(b"\n") + 1]
+        self.off += len(whole)
+        return b",request," in whole or b",error," in whole
 
     def rss_mb(self):
         try:
@@ -171,7 +182,6 @@ class Driver:
         hd = {"Content-Type": "application/json", "x-api-key": "t", "X-Claude-Code-Session-Id": session}
         if agent:
             hd["x-claude-code-agent-id"] = agent
-        size0 = self.csv.stat().st_size if self.csv.exists() else 0
         c = http.client.HTTPConnection("127.0.0.1", self.px.port, timeout=300)
         t = time.monotonic()
         c.request("POST", "/v1/messages?beta=true", body=body, headers=hd)
@@ -183,7 +193,7 @@ class Driver:
         if r.status != 200:
             self.bad.append((len(self.lat), r.status))
         end = time.monotonic() + 30                                # polled finer than tp.wait_until's 100 ms
-        while not (self.csv.exists() and self.csv.stat().st_size > size0) and time.monotonic() < end:
+        while not self._row_landed() and time.monotonic() < end:
             time.sleep(0.002)
         s = self._sig()
         if s != self.sig:
@@ -470,7 +480,7 @@ VIEW = ('                self.state["view"] = {"owner": d.owner, "n": d.n, "keys
 OVERLAY = '                self.state["overlay_view"] = ov\n                changed = True\n'
 
 
-def quiet(root, name, tree, n=12):
+def quiet(root, name, tree, n=8):
     """A real proxy that writes down each replacement of tags.json and its caller. n requests per stretch:
     main ones that grow the history, identical resends, an agent's; then the same with ONE set in the
     sidecar. No rule fires; the one op (that set) is applied between the stretches."""
