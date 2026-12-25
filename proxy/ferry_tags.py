@@ -5312,10 +5312,24 @@ class Tags:
         ONLY FOR THE SESSION THAT HID THE SET (`hidden_by`). A page is known by what it says, so another
         conversation, or a subagent, can hold the same words with another reminder: there the page is on the
         wire for that request, and nothing changes for the conversation that hid it. A set hidden before the
-        session was recorded is treated the same way. Never raises."""
+        session was recorded is treated the same way. A session whose set was hidden AGAIN by another one, with
+        that one's text (`hidden_before`), is told once: its pages are on its wire from then on. Never raises."""
         if d.agent or not d.session:
             return
         done = {}
+        try:
+            with self.lock:
+                for name in dict.fromkeys(n for n, _g in back):
+                    st = (self.state.get("sets") or {}).get(name) or {}
+                    if d.session in (st.get("hidden_before") or []):
+                        st["hidden_before"] = [x for x in st["hidden_before"] if x != d.session]
+                        self._min_receipt(op="returned", set=name, owner=d.owner, outcome="applied", applied_ts=d.ts,
+                                          provenance="auto", by="ferry", set_state=st.get("state"),
+                                          note="another session hid this set again, with its own text in these pages: they are "
+                                               "on the wire here; ka-thunk from this session hides them as they are here")
+                        self.persist(force=True)
+        except Exception as e:
+            self._log("error", f"[TAGS] a set hidden again elsewhere, not said: {type(e).__name__}: {e}")
         try:
             with self.lock:
                 sets = self.state.get("sets") or {}
@@ -5918,6 +5932,8 @@ class Tags:
                 withheld += int(g.get("chars") or 0) // 4
             private_n += 1 if is_private(g, priv) else 0
         st["state"] = "thunked"
+        prev = st.get("hidden_by")                        # told once if its own text is another (_put_back)
+        st["hidden_before"] = [x for x in dict.fromkeys([*(st.get("hidden_before") or []), prev]) if x and x != d.session]
         st["hidden_by"] = d.session or None               # whose history may give it up (_put_back)
         st.pop("returned", None)
         st["open_from"] = None
@@ -6040,7 +6056,8 @@ class Tags:
                 break
             g["mapped_in"] = True
         st["state"] = "closed"
-        st.pop("returned", None)
+        for k in ("returned", "hidden_by", "hidden_before"):
+            st.pop(k, None)
         st["last_re_thunk"] = d.ts
         st["budget"] = budget
         landed = "+".join(x for x, n in (("in-place", in_place), ("after-ack", mapped)) if n) or "nothing"

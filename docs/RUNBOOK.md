@@ -257,7 +257,8 @@ thinking, and any change but opus-5-5 <-> opus-5-6 rewrites more (the table in Â
 by its conversation. If another session holds a turn with the same words AND the same reply as a turn
 in a ka-thunked set (`go on` / `done`), it is hidden there too. If its reminder differs it is
 not: the archive does not hold that text, so there it stays on the wire, and nothing changes in the
-conversation that hid it. Nothing is lost: `ferry_tag.py set show <set>` gives the pointers. To see it again, take that turn out of the set (`rm <set> --grep "..."`) or
+conversation that hid it. If that other session hides the set too, the archive holds ITS text from then
+on: the first session's pages are back on its wire, and it gets one receipt (`returned`) naming the set. Nothing is lost: `ferry_tag.py set show <set>` gives the pointers. To see it again, take that turn out of the set (`rm <set> --grep "..."`) or
 re-thunk the set; either brings it back in both conversations.
 
 **`tags config invalid: <field>`** (status.json `ok:false`, `/health.alarm`, an

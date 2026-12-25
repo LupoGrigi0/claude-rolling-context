@@ -1020,6 +1020,28 @@ try:
     check("S: another conversation, or a subagent, with the same words and another reminder has them on ITS wire; the set stays "
           "hidden for the conversation that hid it: no receipt, no alarm, no state change",
           o == {"other session": (20, "thunked", 0, 0), "subagent": (20, "thunked", 0, 0), "own": HIDDEN}, o)
+    def s_again(mod):
+        """B holds the same words with its own reminder and hides the set too; then A's next two requests."""
+        m, x = s_mind(mod)
+        hb = [u("hello from B"), a("hi")] + s_pages("todo B")
+        m.req(hb + [u("b1")], sess="SB")
+        oid = m.req(hb + [u("b1"), a("k"), u("b2")], sess="SB", op={"op": "ka-thunk", "set": "rem"})
+        b_on, on = sum("REMSET" in json.dumps(p) for p in m.wire), []
+        for k in range(2):
+            x = x + [u(f"a{k}"), a("k")]
+            m.req(s_pages("todo A") + x[:-1])
+            on.append(sum("REMSET" in json.dumps(p) for p in m.wire))
+        told = [r for r in m.receipts() if r.get("op") == "returned"]
+        return {"b": (m.outcome(oid), b_on), "a_on": on, "told": [(r["set"], r["owner"].split("|")[0]) for r in told],
+                "state": m.t.state["sets"]["rem"]["state"]}
+    o = s_again(NOW)
+    check("S: another session hides the same set with its own text: hidden there; A's pages are on A's wire, and A gets ONE receipt "
+          "naming the set; the set stays thunked for the other", o == {"b": ("applied", 0), "a_on": [20, 20], "told": [("rem", "S")],
+                                                                      "state": "thunked"}, o)
+    old = before("hidden_before")
+    if old:
+        oc = s_again(old)
+        check("CONTROL (must FAIL it): before, A was not told", oc["a_on"] == [20, 20] and not oc["told"], oc)
     old = before('"hidden_by"')
     if old:
         oc = s_other(old)
