@@ -33,6 +33,7 @@ import http.client
 from urllib.parse import urlparse
 
 import endpoints
+import upstream_errors
 
 log = logging.getLogger("rolling-context.compressor")
 
@@ -711,8 +712,8 @@ class RollingCompressor:
             resp_body = gzip.decompress(resp_body)
 
         if resp.status != 200:
-            error = resp_body.decode("utf-8", errors="replace")
-            raise RuntimeError(f"Summarization API returned {resp.status}: {error[:500]}")
+            raise upstream_errors.SummarizerError(
+                f"the summarizer answered {upstream_errors.describe(resp.status, resp_body, headers, model)}")
 
         parts = []
         for line in resp_body.decode("utf-8", errors="replace").split("\n"):
@@ -735,11 +736,12 @@ class RollingCompressor:
                 if delta.get("type") == "text_delta":
                     parts.append(delta.get("text", ""))
             elif evt == "error":
-                raise RuntimeError(f"Summarization stream error: {json.dumps(data)[:500]}")
+                raise upstream_errors.SummarizerError(
+                    f"the summarizer's stream ended in an error: "
+                    f"{upstream_errors.describe(resp.status, line[6:].encode(), headers, model)}")
         summary = "".join(parts).strip()
         if not summary:
-            snippet = resp_body.decode("utf-8", errors="replace")[:300]
-            raise RuntimeError(f"Summarization returned empty text; response starts: {snippet}")
+            raise upstream_errors.SummarizerError(f"the summarizer returned no text ({len(resp_body)} bytes)")
         return summary
 
     # ------------------------------------------------------------------
@@ -800,8 +802,8 @@ class RollingCompressor:
             resp_body = gzip.decompress(resp_body)
 
         if resp.status != 200:
-            error = resp_body.decode("utf-8", errors="replace")
-            raise RuntimeError(f"Summarization API returned {resp.status}: {error[:500]}")
+            raise upstream_errors.SummarizerError(
+                f"the summarizer answered {upstream_errors.describe(resp.status, resp_body, headers, model)}")
         data = json.loads(resp_body)
 
         if SUMMARIZER_FORMAT == "openai":
@@ -1246,7 +1248,7 @@ class RollingCompressor:
                 # session that never compresses at all.
                 log.warning(
                     f"Native compaction failed against {SUMMARIZER_BASE_URL} "
-                    f"({e}); retrying flattened"
+                    f"({upstream_errors.safe(e)}); retrying flattened"
                 )
                 use_native = False
         if not use_native:

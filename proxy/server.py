@@ -34,6 +34,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse
 
 import endpoints
+import upstream_errors
 import switch
 
 # TEST HOOK ONLY (Hark, 2026-12-20; the RSS-growth hunt): with BOTH FERRY_TEST_HOOKS=1 and
@@ -139,6 +140,14 @@ logging.basicConfig(
     handlers=[logging.StreamHandler(sys.stdout), _log_handler],
 )
 log = logging.getLogger("rolling-context")
+
+
+def _error_body_to_debug_log(line):
+    """FERRY_LOG_ERROR_BODY=1 (upstream_errors): to the debug log's FILE only, never stdout (the hook's proxy log)."""
+    _log_handler.handle(log.makeRecord(log.name, logging.WARNING, __file__, 0, line, (), None))
+
+
+upstream_errors.body_sink = _error_body_to_debug_log
 
 LISTEN_PORT = endpoints.LISTEN_PORT
 
@@ -1323,8 +1332,7 @@ def _estimate_tokens_from_400(body_bytes, total_chars):
     contains it), else a CONSERVATIVE chars estimate: 2.5 chars/token (lower
     than any ratio measured on a real mind, 2.6-2.8), so the cut is not short."""
     try:
-        m = re.search(r"(\d[\d,]{3,})\s*tokens?\s*>\s*(\d[\d,]{3,})",
-                      body_bytes.decode("utf-8", "replace"))
+        m = upstream_errors.TOKENS_OVER.search(body_bytes.decode("utf-8", "replace"))
         if m:
             return int(m.group(1).replace(",", "")), "from the error"
     except Exception:
@@ -2223,20 +2231,20 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
     except Exception as e:
         _compression_failed_at = time.time()
         log.error(
-            f"[BG] Compression failed (cooling down {FAILURE_COOLDOWN}s): {e}",
-            exc_info=True,
+            f"[BG] Compression failed (cooling down {FAILURE_COOLDOWN}s): {upstream_errors.safe(e)}\n"
+            f"{upstream_errors.trace(e)}"
         )
         if _metrics:
             _metrics.row("error", context_tokens=real_token_count or None,
                          note=f"compression failed, cooling down "
-                              f"{FAILURE_COOLDOWN}s: {e}")
+                              f"{FAILURE_COOLDOWN}s: {upstream_errors.safe(e)}")
         # A mind that cannot curate must SAY so (tags review, 2026-12-25: a store
         # fault gave 'cooling down' forever and no alarm). Persistent until a
         # curation succeeds; raised again after each failure.
         _curation_failures += 1
         if _curation_failures >= 2:
             _raise_alarm(f"curation failing repeatedly ({_curation_failures}x): "
-                         f"{type(e).__name__}: {str(e)[:160]}",
+                         f"{upstream_errors.safe(e)[:200]}",
                          kind="curation-failing", failures=_curation_failures)
         entry["pending"] = None
         if entry.get("recurate") and _tagger is not None:
@@ -2306,7 +2314,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         body = self._read_body()
         headers = _forward_headers(self._get_headers_dict(), body if body else None)
 
-        log.info(f"[RAW] {method} {self.path} -> {UPSTREAM_URL} (body={len(body)} bytes)")
+        log.info(f"[RAW] {method} {upstream_errors.path_of(self.path)} -> {UPSTREAM_URL} (body={len(body)} bytes)")
 
         try:
             conn = _upstream_conn()
@@ -2314,11 +2322,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
             conn.request(method, upstream_full_path, body=body if body else None, headers=headers)
             resp = conn.getresponse()
 
-            log.info(f"[RAW] Response: {resp.status} {resp.reason}")
+            log.info(f"[RAW] Response: {resp.status} {upstream_errors.reason(resp.status)}")
 
             self.send_response(resp.status)
             resp_headers = resp.getheaders()
-            log.debug(f"[RAW] Response headers: {resp_headers}")
+            log.debug(f"[RAW] Response headers: {upstream_errors.headers_view(resp_headers)}")
             has_content_length = False
             for key, value in resp_headers:
                 lower = key.lower()
@@ -2331,7 +2339,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 self.send_header("Connection", "close")
             self.end_headers()
 
-            total_bytes = 0
+            total_bytes, _ebody = 0, b""
             while True:
                 chunk = resp.read(8192)
                 if not chunk:
@@ -2339,11 +2347,15 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
                 self.wfile.flush()
                 total_bytes += len(chunk)
+                if resp.status >= 400 and len(_ebody) < upstream_errors.BODY_MAX:
+                    _ebody += chunk
 
+            if resp.status >= 400:
+                log.warning(f"[RAW] upstream error relayed: {upstream_errors.describe(resp.status, _ebody, headers)}")
             log.info(f"[RAW] Done streaming {total_bytes:,} bytes")
             conn.close()
         except Exception as e:
-            log.error(f"[RAW] Upstream error: {e}", exc_info=True)
+            log.error(f"[RAW] Upstream error: {upstream_errors.safe(e)}\n{upstream_errors.trace(e)}")
             error_body = json.dumps({"error": str(e)}).encode()
             self.send_response(502)
             self.send_header("content-type", "application/json")
@@ -2352,7 +2364,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             self.wfile.write(error_body)
 
     def do_GET(self):
-        log.info(f"[REQ] GET {self.path}")
+        log.info(f"[REQ] GET {upstream_errors.path_of(self.path)}")
         parsed = urlparse(self.path)
         normalized_path = parsed.path
         if normalized_path == "/health":
@@ -2396,7 +2408,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
-        log.info(f"[REQ] POST {self.path}")
+        log.info(f"[REQ] POST {upstream_errors.path_of(self.path)}")
         try:
             if self.path.startswith("/v1/messages"):
                 self._handle_messages()
@@ -2406,28 +2418,28 @@ class ProxyHandler(BaseHTTPRequestHandler):
             self._key_unavailable(e)
 
     def do_PUT(self):
-        log.info(f"[REQ] PUT {self.path}")
+        log.info(f"[REQ] PUT {upstream_errors.path_of(self.path)}")
         try:
             self._proxy_raw("PUT")
         except KeyFileUnavailable as e:
             self._key_unavailable(e)
 
     def do_DELETE(self):
-        log.info(f"[REQ] DELETE {self.path}")
+        log.info(f"[REQ] DELETE {upstream_errors.path_of(self.path)}")
         try:
             self._proxy_raw("DELETE")
         except KeyFileUnavailable as e:
             self._key_unavailable(e)
 
     def do_PATCH(self):
-        log.info(f"[REQ] PATCH {self.path}")
+        log.info(f"[REQ] PATCH {upstream_errors.path_of(self.path)}")
         try:
             self._proxy_raw("PATCH")
         except KeyFileUnavailable as e:
             self._key_unavailable(e)
 
     def do_OPTIONS(self):
-        log.info(f"[REQ] OPTIONS {self.path}")
+        log.info(f"[REQ] OPTIONS {upstream_errors.path_of(self.path)}")
         try:
             self._proxy_raw("OPTIONS")
         except KeyFileUnavailable as e:
@@ -2576,6 +2588,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
             # 2 or more = thinking is not in the match hash: opus-5-5 <-> opus-5-6 can keep the stored prefix.
             # Not any model change, and not "the chains are converted" (docs/RUNBOOK.md, "Changing models").
             "page_key_version": PAGE_KEY_VERSION,
+            # Only while FERRY_LOG_ERROR_BODY=1: page text a provider echoes goes to the debug log.
+            **({"log_error_body": True} if upstream_errors.LOG_BODY else {}),
             "curation_locked_out": _convergence["locked_out"],
             # The smallest real context this proxy has recorded (ROLLING_CONTEXT_OBSERVED_FLOOR=1;
             # None when off or not yet measured): an integer, no content.
@@ -2623,7 +2637,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         req_headers = self._get_headers_dict()
         auth_headers = get_passthrough_headers(req_headers)
 
-        log.info(f"[MSG] POST {self.path} (body={len(raw_body)} bytes)")
+        log.info(f"[MSG] POST {upstream_errors.path_of(self.path)} (body={len(raw_body)} bytes)")
         log.debug(f"[MSG] Request headers: {list(req_headers.keys())}")
 
         try:
@@ -2696,7 +2710,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # x-claude-code-* names carry no secret; log them so streams can be told
         # apart by measurement. Auth headers are never logged.
         log.info(
-            f"[STREAM] path={self.path} beta={self.headers.get('anthropic-beta', '')} "
+            f"[STREAM] path={upstream_errors.path_of(self.path)} beta={self.headers.get('anthropic-beta', '')} "
             f"cc_headers={sorted(k.lower() for k in self.headers.keys() if k.lower().startswith(('x-claude', 'x-stainless-helper', 'anthropic-')) and k.lower() != 'anthropic-beta')} "
             f"first_role={(messages[0].get('role') if messages else '-')} "
             f"system_chars={len(json.dumps(payload.get('system', '')))} "
@@ -2879,7 +2893,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         body = json.dumps(payload).encode()
         headers = _forward_headers(req_headers, body, strip_encoding=True)
 
-        log.info(f"[MSG] Forwarding to {UPSTREAM_URL}{self.path} ({len(body):,} bytes)")
+        log.info(f"[MSG] Forwarding to {UPSTREAM_URL}{upstream_errors.path_of(self.path)} ({len(body):,} bytes)")
 
         try:
             conn = _upstream_conn()
@@ -2887,7 +2901,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             conn.request("POST", upstream_full_path, body=body, headers=headers)
             resp = conn.getresponse()
 
-            log.info(f"[MSG] Upstream response: {resp.status} {resp.reason}")
+            log.info(f"[MSG] Upstream response: {resp.status} {upstream_errors.reason(resp.status)}")
             _upstream_status = resp.status
             # OpenRouter's id for this generation: what lets anyone inspect what the
             # provider actually received (Forge's or_inspect.py --from-log). No content.
@@ -2903,12 +2917,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
             if resp.status in (400, 413) and _is_min:
                 _min_body = resp.read()
                 conn.close()
+                _min_said = upstream_errors.describe(resp.status, _min_body, req_headers, model)
                 log.warning(f"[TAGS] upstream {resp.status} on a minimal body "
-                            f"({len(payload.get('messages') or [])} messages): retrying with the raw body")
+                            f"({len(payload.get('messages') or [])} messages): retrying with the raw body; {_min_said}")
                 _tagger.minimal_failed(_tdec, resp.status)
                 _raise_alarm("tags: overlay dropped on retry", kind="tags-overlay",
                              cause=f"upstream {resp.status} on the minimal body", owner=_tdec.owner,
-                             body=_min_body[:200].decode("utf-8", "replace"))
+                             said=_min_said)
                 _is_min = False
                 _overlaid = False
                 injected = _injected_raw
@@ -2926,7 +2941,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 conn.request("POST", upstream_full_path, body=body, headers=headers)
                 resp = conn.getresponse()
                 _upstream_status = resp.status
-                log.info(f"[MSG] Upstream response (raw retry after minimal): {resp.status} {resp.reason}")
+                log.info(f"[MSG] Upstream response (raw retry after minimal): {resp.status} "
+                         f"{upstream_errors.reason(resp.status)}")
             # The break-out continuation itself refused (Forge #6): T11's path below, receipted.
             if (resp.status in (400, 413) and _tdec is not None and _tdec.live
                     and getattr(_tdec, "breakout", None)):
@@ -2956,7 +2972,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                             log.warning("[FERRY] in-flight curation still running after 60 s; "
                                         "curating anyway")
                 log.warning(f"[FERRY] upstream 400 on a full-history turn ({len(messages)} "
-                            f"messages, ~{est:,} tokens {est_src}); curating NOW and retrying once")
+                            f"messages, ~{est:,} tokens {est_src}); curating NOW and retrying once; "
+                            f"{upstream_errors.describe(resp.status, first_body, req_headers, model)}")
                 retry = None
                 # An in-flight curation that has now finished: promote and try it first.
                 _promoted = False
@@ -3022,7 +3039,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 except StopIteration:
                     pass                   # the in-flight curation already serves
                 except Exception as e:
-                    log.error(f"[FERRY] emergency curation failed: {e}", exc_info=True)
+                    log.error(f"[FERRY] emergency curation failed: {upstream_errors.safe(e)}\n"
+                              f"{upstream_errors.trace(e)}")
                 _raw_fallback = False
                 if retry is None and _overlaid:
                     _raw_fallback = True
@@ -3067,7 +3085,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 conn.request("POST", upstream_full_path, body=body, headers=headers)
                 resp = conn.getresponse()
                 _upstream_status = resp.status
-                log.info(f"[MSG] Upstream response (curated retry): {resp.status} {resp.reason}")
+                log.info(f"[MSG] Upstream response (curated retry): {resp.status} "
+                         f"{upstream_errors.reason(resp.status)}")
                 if resp.status in (400, 413):
                     # Review nit: after T11(a)'s raw fallback the two bodies were the OVERLAID one and
                     # the raw one -- nothing was curated; the alarm says which pair it was.
@@ -3088,7 +3107,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
             self.send_response(resp.status)
             resp_headers = resp.getheaders()
-            log.debug(f"[MSG] Response headers: {resp_headers}")
+            log.debug(f"[MSG] Response headers: {upstream_errors.headers_view(resp_headers)}")
             has_content_length = False
             for key, value in resp_headers:
                 lower = key.lower()
@@ -3108,7 +3127,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             total_bytes = 0
             total_input = 0
             cache_read = None       # upstream cache_read_input_tokens; None = not reported (T38: blank, not 0)
-            _tbody = b""
+            _tbody = _ebody = b""
             while True:
                 chunk = resp.read(8192)
                 if not chunk:
@@ -3120,7 +3139,12 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     buffer += chunk
                 elif _tdec is not None and _tdec.live:
                     _tbody += chunk     # T8a: a non-stream 200 marks seen only if it parses whole
+                if resp.status >= 400 and len(_ebody) < upstream_errors.BODY_MAX:
+                    _ebody += chunk
 
+            if resp.status >= 400:
+                log.warning(f"[MSG] upstream error relayed: "
+                            f"{upstream_errors.describe(resp.status, _ebody, req_headers, model)}")
             log.info(f"[MSG] Done streaming {total_bytes:,} bytes")
 
             # H4 mark seen (design §4): only after the relay loop ended on a 200 that
@@ -3192,7 +3216,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                             f"Total events: {len(sse_lines)}"
                         )
                 except Exception as e:
-                    log.warning(f"[MSG] Failed to parse SSE for tokens: {e}")
+                    log.warning(f"[MSG] Failed to parse SSE for tokens: {upstream_errors.safe(e)}")
             elif not is_streaming and buffer:
                 try:
                     data = json.loads(buffer)
@@ -3206,7 +3230,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         log.info(f"[MSG] Input tokens from response: {total_input:,}")
                     cache_read = _cache_read_of(usage, cache_read)
                 except Exception as e:
-                    log.warning(f"[MSG] Failed to parse response for tokens: {e}")
+                    log.warning(f"[MSG] Failed to parse response for tokens: {upstream_errors.safe(e)}")
 
             conn.close()
 
@@ -3513,12 +3537,12 @@ class ProxyHandler(BaseHTTPRequestHandler):
         except KeyFileUnavailable:
             raise                 # answered by do_POST: 502 + alarm, never caller creds
         except Exception as e:
-            log.error(f"[MSG] Upstream error: {e}", exc_info=True)
+            log.error(f"[MSG] Upstream error: {upstream_errors.safe(e)}\n{upstream_errors.trace(e)}")
             if _metrics:
                 # Never fail silently: a gap in the request rows must have a
                 # row explaining the gap.
                 _metrics.row("error", model=model, window=_window,
-                             note=f"upstream: {e}")
+                             note=f"upstream: {upstream_errors.safe(e)}")
             error_body = json.dumps({"error": str(e)}).encode()
             self.send_response(502)
             self.send_header("content-type", "application/json")
@@ -3537,8 +3561,9 @@ class ThreadedHTTPServer(HTTPServer):
     def _handle(self, request, client_address):
         try:
             self.finish_request(request, client_address)
-        except Exception:
-            self.handle_error(request, client_address)
+        except Exception as e:
+            # not handle_error(): it prints the exception's own text to stderr, which is the hook's proxy log
+            log.warning(f"[REQ] request not finished: {upstream_errors.safe(e)}\n{upstream_errors.trace(e)}")
         finally:
             self.shutdown_request(request)
 
