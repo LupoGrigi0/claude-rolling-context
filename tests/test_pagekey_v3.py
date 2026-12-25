@@ -285,6 +285,7 @@ try:
         w, o["inj"] = m.ask(view(h))
         o["pin"] = find_run(w, view(PIN)) is not None
         o["shown"] = [x for x in ("PRIV-ASK", "PRIV-REPLY") if x in summary_of(w)]
+        o["private_rows"] = summary_of(w).count("- [private, ")
         o["late"] = [x for x in ("LATE-ASK", "LATE-REPLY") if x in summary_of(w)]
         if late:                                          # archived with the block, made private without it
             m.queue("add", "private", "--now", "--grep", "LATE-ASK")
@@ -293,8 +294,8 @@ try:
         m.stop()
         return o
 
-    def fine(o):
-        return o["applied"] and o["ran"] and o["inj"] and len(o["late"]) == 2
+    def fine(o, late=("LATE-ASK", "LATE-REPLY")):
+        return o["applied"] and o["ran"] and o["inj"] and o["late"] == list(late)
 
     o = story("t-drop", REPO, REPO, drop)
     check("the blocks go: still no gist of the private group, the pin rides, the yeeted group is hidden",
@@ -307,7 +308,12 @@ try:
         check(f"tagged under version {ver}, upgraded: all three keep their pages",
               fine(o) and not o["shown"] and o["pin"] and o["hidden"], o)
         o = story(f"t-back-{ver}", REPO, tree, list)
-        check(f"tagged under this version, ROLLED BACK to version {ver}: no gist of the private group", fine(o) and not o["shown"], o)
+        # The version 1 tree predates the gist fix for reminder blocks: it writes a BLANK gist for every user
+        # page that starts with one. So no LATE-ASK there, and a missing PRIV-ASK alone would prove nothing:
+        # the two private pages must be there as `[private, N tokens]` rows.
+        late = ("LATE-REPLY",) if ver == 1 else ("LATE-ASK", "LATE-REPLY")
+        check(f"tagged under this version, ROLLED BACK to version {ver}: no gist of the private group, two `[private,` rows",
+              fine(o, late) and not o["shown"] and o["private_rows"] == 2, o)
     o = story("t-up-drop", v2, REPO, drop)
     check("tagged under version 2, upgraded with the blocks already gone: the private group stays private, whole",
           fine(o) and not o["shown"], o)
