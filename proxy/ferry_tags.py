@@ -2254,9 +2254,9 @@ class Tags:
         the archive, or indexed there)? Yes when the page's key says all it says. A page with a volatile
         block (volatile_page) is the same as the archived one only if the RECORD says so, whole (match_key,
         as archived); a record that cannot be read is a no. No is always safe: the page stays on the wire,
-        or gets a line of its own, a duplicate at worst."""
-        need = [i for i, (m, _p) in enumerate(pairs) if volatile_page(m)]
-        out = [True] * len(pairs)
+        or gets a line of its own, a duplicate at worst. A page with no pointer at all is a no."""
+        out = [bool(p) for (_m, p) in pairs]
+        need = [i for i, (m, p) in enumerate(pairs) if p and volatile_page(m)]
         if need:
             self._load_records({pairs[i][1] for i in need})
             for i in need:
@@ -5016,6 +5016,7 @@ class Tags:
             if len(ptrs) != len(g["keys"]) or not all(ptrs):
                 missing += 1                              # ARCHIVE-FIRST: no pointer, never hidden
                 continue
+            ptrs = [*ptrs, *[None] * (e - s)][:e - s]     # one per page, whatever was recorded: _names_page says no to None
             ready.append((name, gid, g, s, e, ptrs))
         same = iter(self._names_page([x for (_n, _i, _g, s, e, ptrs) in ready for x in zip(raw[s:e], ptrs)]))   # one read
         agree = [all([next(same) for _ in range(s, e)]) for (_n, _i, _g, s, e, _p) in ready]
@@ -5023,7 +5024,8 @@ class Tags:
         # hangs on it changed: this version is archived too, and the group stays hidden. A page that is NOTHING
         # but a reminder may be anyone's, and a record that cannot be read proves nothing: those stay on the wire.
         changed = [(name, gid, s, e, ptrs) for (name, gid, _g, s, e, ptrs), ok in zip(ready, agree)
-                   if not ok and all(self._rec_sha.get(p) or not volatile_page(m) for m, p in zip(raw[s:e], ptrs))
+                   if not ok and all(ptrs)
+                   and all(self._rec_sha.get(p) or not volatile_page(m) for m, p in zip(raw[s:e], ptrs))
                    and all(said_key("", m.get("content")) != said_key("", "") for m in raw[s:e])]
         now_archived = self._rearchive(d, changed) if changed else set()
         for (name, gid, g, s, e, _p), ok in zip(ready, agree):

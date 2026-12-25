@@ -305,13 +305,21 @@ try:
     check("CONTROL (must FAIL T30b): classify ignoring the flag keeps the set hidden under it",
           not prob and oc["w_ks1"] != oc["hist_k"] and oc["w_ks1"] == oc["w_k"], (prob, len(oc["w_ks1"])))
     oc["m"].stop()
-    tree, prob = tp.plant_tree(root, "plant-noarchive", {"proxy/ferry_tags.py": [
-        ("            batch = self._archive_groups(d, todo)",
-         "            batch = None  # PLANTED: hide without archiving"),
-        ('            if len(ptrs) != len(g["keys"]) or not all(ptrs):',
-         '            if False:  # PLANTED: no pointer guard')]})
+    # Two guards stand between "not archived" and "off the wire" (the second since 2026-12-25): _withhold skips a
+    # group without pointers, and the comparison with the archived record says no to a page without one. With
+    # the archive write planted out, either alone keeps the pages on the wire; only without both are they lost.
+    NO_WRITE = ("            batch = self._archive_groups(d, todo)", "            batch = None  # PLANTED: hide without archiving")
+    NO_POINTER_GUARD = ('            if len(ptrs) != len(g["keys"]) or not all(ptrs):', "            if False:  # PLANTED: no pointer guard")
+    NO_RECORD_GUARD = ("        out = [bool(p) for (_m, p) in pairs]\n", "        out = [True] * len(pairs)  # PLANTED: no pointer is a yes\n")
+    for name, out_, what in (("pointer", NO_RECORD_GUARD, "the pointer guard"), ("record", NO_POINTER_GUARD, "the record comparison")):
+        tree, prob = tp.plant_tree(root, f"plant-only-{name}", {"proxy/ferry_tags.py": [NO_WRITE, out_]})
+        oc = dnd(f"ctl-only-{name}", tree, upto="ka")
+        check(f"archive-first, one guard at a time: no archive write, and {what} alone keeps the beacon on the wire",
+              not prob and contains(oc["w_k"], BEACON) and oc["beacon_lines_k"] == 0, (prob, oc["beacon_lines_k"]))
+        oc["m"].stop()
+    tree, prob = tp.plant_tree(root, "plant-noarchive", {"proxy/ferry_tags.py": [NO_WRITE, NO_POINTER_GUARD, NO_RECORD_GUARD]})
     oc = dnd("ctl-noarchive", tree, upto="ka")
-    check("CONTROL (must FAIL T16 archive-first): with no archive write and no pointer guard the beacon leaves the "
+    check("CONTROL (must FAIL T16 archive-first): with no archive write and neither guard the beacon leaves the "
           "wire and is NOT in the archive -- the claim fails",
           not prob and not thunk_claim(oc) and not contains(oc["w_k"], BEACON) and oc["beacon_lines_k"] == 0,
           (prob, oc["beacon_lines_k"]))
