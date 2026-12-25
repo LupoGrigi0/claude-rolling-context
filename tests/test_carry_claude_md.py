@@ -337,6 +337,10 @@ try:
           inj and all(copies(w, "BEACON-NEW") == 1 and copies(w, "FORGEDTEXT") == 0 and copies(w, notice) == 1 for w in inj), len(inj))
     check("...message 0 is byte-identical on every request between two curations",
           len({json.dumps(w[0]) for w in inj}) == len({slugs(w) for w in inj}), len({json.dumps(w[0]) for w in inj}))
+    proj.write("CLAUDE.md", "FORGEDTEXT")                   # now the disk says so too
+    w = ship(m, hist)[-1]["messages"]
+    check("...even when the file on disk becomes that text: the head was chosen, the next curation chooses again",
+          slugs(w) == slugs(out[-1]) and w[0] == out[-1][0] and copies([w[0]], notice) == 1)
     hist[-1] = again("BEACON-THIRD")
     ship(m, hist)
     check("the alarm clears when the newest copy is the file again", alarm(m) is None
