@@ -185,7 +185,8 @@ wire only. `/health` `carry` lists them: path, size, hash, `verified`; never tex
 - **Alarm `carry`: "a block in Claude Code's form was refused".** It names a file Claude Code does
   not load by itself, or the request does not say where the session runs. Not carried.
   `grep "\[CARRY\] refused"` the debug log for the path. Somebody's text, then find where it came
-  from; a genuine file, then tell the maintainers: that is a gap.
+  from; a genuine file, then tell the maintainers: that is a gap. Known: an organization's
+  managed-policy files are refused.
 - **`note: taken over at the first start` in `/health` `carry`:** the first main request after the
   upgrade held a copy that no longer matches its file. It is sent, marked `[Ferry: this copy was
   not verified against the file on disk]`, until a verified one replaces it. No alarm.

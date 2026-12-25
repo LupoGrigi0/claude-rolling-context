@@ -23,6 +23,9 @@ start a line are removed (what follows on the closing line stays); inline, inden
 unclosed ones stay; blank ends, BOM trimmed; CRLF kept. 2.1.353 puts "> " before each MEMORY.md
 line that has none and marks quoted headings. A MEMORY.md cut at its limit ends in a WARNING.
 
+NOT ACCEPTED: an organization's managed-policy files. They live in machine-wide places, which no
+file of Ferry names (tests/test_no_machine_wide_paths.py). One is refused, with the alarm.
+
 WHAT REMAINS. A 2.1.353 hook's output is a `system` message, like Claude Code's own environment
 text: one that quotes an environment adds a directory. To use it takes a second forgery, a block
 that names a file in that directory whose text is that file's. A block that repeats a file's
@@ -49,8 +52,6 @@ CUT_SHORT = re.compile(r"(?:> )?WARNING: .* Only part of it was loaded: ")
 IMPORT = re.compile(r"(?:^|[\s*])@((?:\\ |[^\s`])+)")            # also @my\ file.md, **@bold.md**
 PRIMARY = re.compile(r"\n - Primary working directory: ([^\n]+?)(?: \(was ([^\n]+)\))?(?=\n|$)")
 FURTHER = re.compile(r"\n - Additional working directories:((?:\n  - [^\n]+)+)")
-MANAGED = ("/etc/claude-code", "/Library/Application Support/ClaudeCode", r"C:\Program Files\ClaudeCode",
-           r"C:\ProgramData\ClaudeCode")
 
 
 def _stat(path):
@@ -191,8 +192,7 @@ class Gate:
             while d not in ups:
                 ups.add(d)
                 d = os.path.dirname(d)
-        roots = {self.config_dir} | {os.path.join(d, ".claude") for d in ups} | set(MANAGED)
-        roots |= {os.path.join(m, ".claude") for m in MANAGED}
+        roots = {self.config_dir} | {os.path.join(d, ".claude") for d in ups}
         for where, of in ((folder, lambda p: p), (os.path.realpath(folder), os.path.realpath)):   # as written, then resolved
             tops, above = {of(r) for r in roots}, {of(u) for u in ups}
             if name == "CLAUDE.md" and where in tops or name in ("CLAUDE.md", "CLAUDE.local.md") and where in above:
