@@ -109,7 +109,7 @@ enough, the proxy must have been restarted since:
 ```sh
 curl -s 127.0.0.1:<port>/health | grep -o '"page_key_version": [0-9]*'
 ```
-- **`2`: the fix is running. It does not say the stored chains are converted.** So, always:
+- **`2` or higher: the fix is running. It does not say the stored chains are converted.** So, always:
   **after upgrading Ferry, send one full turn on the OLD model, then change the model.** That
   turn matches each stored chain by its old hashes, thinking included, and converts it. Without
   it Ferry can only convert from the archive, which does not hold every page (replies of
@@ -210,20 +210,23 @@ no restart, no sudo. To stop several minds, run the command once per mind.
 
 **A page shown as `[private, N tokens]` that nobody made private.** Deliberate. While a
 private page key names no page of the request, Ferry cannot tell whether it is a reply whose
-thinking Claude Code has stripped since, so every page of a group whose FIRST page is private
-is treated as private. After a `/compact` the old private pages are gone from the history for
-good, so this stays on for the rest of that tag store, and a later group that opens with the
-same constant prompt as a private one (a keepalive, a `[reflect]`) is private whole. It only
-withholds a gist: the page is archived and fetchable. To lift it, `ferry_tag.py rm private` on
-the group that was tagged, while the history still carries it.
+thinking Claude Code has stripped (or a page whose reminder block it dropped) since, so every
+page of a group that has ANY private page in it is treated as private. After a `/compact` the
+old private pages are gone from the history for good, so this stays on for the rest of that tag
+store, and a later group that shares a page with a private one (the same constant prompt, the
+same `ok` at the same count) is private whole. It only withholds a gist: the page is archived
+and fetchable. To lift it, `ferry_tag.py rm private` on the group that was tagged, while the
+history still carries it.
 
-Three limits of `private` around an upgrade, a rollback and a model change:
+Four limits of tags around an upgrade, a rollback and a model change:
 - `rm private` on another model than the one the group was tagged on may not reach its
   replies. The receipt then says so (`unmatched_private`); run it again on the first model.
 - `rm private` done under a rolled-back (older) Ferry is undone by the next upgrade: the older
   one does not know the second key. Run it again after upgrading.
 - A page tagged only while on the second model has no old-style key until a turn on the first
   one. A rollback before that turn does not see the page as private.
+- Pins and hidden sets are not kept under a second key: after a rollback an older Ferry may
+  not find them (the pages go out in place, nothing is lost) until the next upgrade.
 
 **`tags config invalid: <field>`** (status.json `ok:false`, `/health.alarm`, an
 `alarm` row; `/health.tags.state = config-error`, `reason` says why). The
@@ -268,7 +271,7 @@ stays UP in every case.
 
 ## Switching a mind to a new model (Forge's wording, Hark's measurement, 2026-12-24)
 
-**For a mind whose running Ferry does not report `page_key_version` 2, and for every change
+**For a mind whose running Ferry does not report `page_key_version` 2 or higher, and for every change
 but opus-5-5 <-> opus-5-6 whatever it reports.** For that pair with version 2, see §3 "Changing
 models on a long session"; the cache rebuild and the shifted token counts below still apply.
 
@@ -282,4 +285,4 @@ Ferry's match hash includes them, so every assistant hash changes, the stored
 curation no longer matches, and the full raw history ships. Expect one full cache
 rebuild, and token counts that shift between models; watch the first curation after
 the switch. The fix for that pair (thinking left out of the match hash, legacy hashes still
-matched) is `page_key_version` 2. Other models change the history in more ways (the table in §3).
+matched) is `page_key_version` 2 or higher. Other models change the history in more ways (the table in §3).

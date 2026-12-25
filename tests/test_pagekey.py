@@ -137,14 +137,22 @@ check(f"server._hash_messages() reproduces all {len(VECTORS)} recorded vectors (
       not bad_srv, bad_srv)
 check("server._hash_message() per message agrees with the vectors", not bad_one, bad_one)
 check("pagekey.page_keys() reproduces every recorded `<hash16>.<n>`", not bad_keys, bad_keys)
-check("the version constant is 2 and is exported", pagekey.PAGE_KEY_VERSION == 2 and "PAGE_KEY_VERSION" in pagekey.__all__)
+check("the version constant is 3 and is exported", pagekey.PAGE_KEY_VERSION == 3 and "PAGE_KEY_VERSION" in pagekey.__all__)
 bad_leg = [v["name"] for v in VECTORS
            if pagekey.legacy_hashes(v["messages"], v["hashes"]) != v["legacy_hashes"]
            or pagekey.legacy_page_keys(v["messages"]) != v["legacy_keys"]
            or [pagekey.legacy_hash_message(m) for m in v["messages"]] != v["legacy_hashes"]]
 check("legacy_hashes() / legacy_page_keys() reproduce every recorded version 1 value", not bad_leg, bad_leg)
-check("the two versions differ exactly in the vectors that carry a thinking block",
-      {v["name"] for v in VECTORS if v["legacy_hashes"] != v["hashes"]}
+bad_v2 = [v["name"] for v in VECTORS
+          if pagekey.v2_hashes(v["messages"], v["hashes"]) != v["hashes_v2"]
+          or pagekey.page_keys_v2(v["messages"]) != v["keys_v2"]
+          or [pagekey.hash_message(m, 2) for m in v["messages"]] != v["hashes_v2"]
+          or [pagekey.hash_message(m, 1) for m in v["messages"]] != v["legacy_hashes"]]
+check("v2_hashes() / page_keys_v2() reproduce every recorded version 2 value", not bad_v2, bad_v2)
+check("version 3 differs from 2 somewhere, and not everywhere",
+      0 < sum(v["hashes_v2"] != v["hashes"] for v in VECTORS) < len(VECTORS))
+check("versions 1 and 2 differ exactly in the vectors that carry a thinking block",
+      {v["name"] for v in VECTORS if v["legacy_hashes"] != v["hashes_v2"]}
       == {v["name"] for v in VECTORS if any(pagekey.has_thinking(m) for m in v["messages"])} != set())
 check("every recorded hash is 16 lowercase hex chars",
       all(len(h) == 16 and all(c in "0123456789abcdef" for c in h) for v in VECTORS for h in v["hashes"]))
@@ -201,7 +209,11 @@ plants = {
         ("system-reminder|local-command-caveat|local-command-stdout|\"\n    r\"available-deferred-tools)>.*?</",
          "planted-reminder|local-command-caveat|local-command-stdout|\"\n    r\"available-deferred-tools)>.*?</"),
     "thinking blocks hashed again":
-        ("if _is_thinking(block) and not keep_thinking:", "if False:"),
+        ("if _is_thinking(block) and version >= 2:", "if False:"),
+    "a block that is only a reminder kept as an empty one":
+        ("if version >= 3 and _only_reminders(block):", "if False:"),
+    "a lone text block hashed as a list again":
+        ("if (version >= 3 and role != \"assistant\"", "if (False and role != \"assistant\""),
     "role separator changed in hash_message":
         ('raw = f"{role}:{content}"', 'raw = f"{role}|{content}"'),
 }

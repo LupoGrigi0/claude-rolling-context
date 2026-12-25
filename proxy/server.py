@@ -591,6 +591,8 @@ from pagekey import (  # noqa: E402
     hash_messages as _hash_messages,
     legacy_hash_message as _legacy_hash_message,
     legacy_hashes as _legacy_hashes,
+    v2_hashes as _v2_hashes,
+    BLANK_HASHES,
 )
 
 
@@ -725,8 +727,9 @@ def _anchored(chain):
     """The chain's own content says which turns these are: at least three of its messages come
     exactly ONCE in it. A run of keepalives has none, however many different ones take turns: the
     same words are in any later conversation of the same mind. Work between keepalives has plenty,
-    even when the chain happens to start on one."""
-    return sum(1 for n in collections.Counter(chain).values() if n == 1) >= 3
+    even when the chain happens to start on one. A message that was nothing but reminders never
+    counts: any two of them are the same (pagekey.BLANK_HASHES)."""
+    return sum(1 for h, n in collections.Counter(chain).items() if n == 1 and h not in BLANK_HASHES) >= 3
 
 
 def _debug_view(messages):
@@ -742,18 +745,21 @@ class CompressionStore:
     and prefix (the replacement). On ANY request, scans messages — if the hashes
     match a stored compression, replaces them with the prefix.
 
-    TWO HASH LISTS PER ENTRY (2026-12-24). `match_hashes` ignores thinking blocks
+    ONE HASH LIST PER KEY VERSION (pagekey VERSIONS), and the field's NAME says which:
+    `original_hashes` 1, `match_hashes` 2, `v3_hashes` 3. All are kept, so that every older
+    Ferry finds the list it reads after a rollback. `v3_hashes` also survives Claude Code dropping
+    a block that was only a reminder. `match_hashes` ignores thinking blocks
     (pagekey.hash_message): it is what survives a change between claude-opus-5-5 and
     claude-opus-5-6, when Claude Code strips the old model's thinking from the history. (To other
     models it rewrites more, and no hash here survives that: docs/RUNBOOK.md.) `original_hashes` keeps the thinking-inclusive
     hashes every earlier Ferry wrote, for the two moments when only they can match:
-      * after an UPGRADE: an entry written by an older Ferry has no `match_hashes`. It still
-        matches by its own hashes and is converted the first time it does (or at load, from
+      * after an UPGRADE: an entry written by an older Ferry lacks the newer lists. It still
+        matches by the ones it has and is converted the first time it does (or at load, from
         the archive: _rehash_from_archive), so no stored chain is lost;
       * after a ROLLBACK (bin/ferry-restart rolls back by itself): the older code reads
-        `original_hashes` and ignores the new key.
+        its own list and ignores the newer ones.
 
-    `lineage` (_lineage): the position a chain ends at and a digest of the raw history up to
+    `lineage` (version 2 hashes) and `v3_lineage` (_lineage): the position a chain ends at and a digest of the raw history up to
     there. A chain holds only the turns ITS curation evicted, not the ones before, so a chain of
     identical turns fits any conversation that repeats them; its lineage fits one history.
     """
@@ -790,7 +796,10 @@ class CompressionStore:
                     "original_hashes": e["original_hashes"],
                     "match_hashes": (mh if isinstance(mh, list) and len(mh) == len(e["original_hashes"])
                                      else None),
+                    "v3_hashes": (e["v3_hashes"] if isinstance(e.get("v3_hashes"), list)
+                                  and len(e["v3_hashes"]) == len(e["original_hashes"]) else None),
                     "lineage": e["lineage"] if _LINEAGE_RE.fullmatch(str(e.get("lineage") or "")) else None,
+                    "v3_lineage": e["v3_lineage"] if _LINEAGE_RE.fullmatch(str(e.get("v3_lineage") or "")) else None,
                     "rehash": e["rehash"] if isinstance(e.get("rehash"), dict) else None,
                     "prefix": e["prefix"],
                     "pending": None, "pending_hashes": None, "thread": None,
@@ -808,7 +817,7 @@ class CompressionStore:
                 log.error(f"[FERRY] legacy chains not re-hashed at load: {type(err).__name__}: {err}")
 
     def _rehash_from_archive(self, budget=REHASH_BUDGET_SECONDS):
-        """Chains stored before `match_hashes` existed, converted at load from the archived
+        """Chains stored before `v3_hashes` (or `match_hashes`) existed, converted at load from the archived
         originals, so a session that changed model at the same moment as the upgrade matches too
         (its history no longer carries the thinking its chain was hashed with).
 
@@ -818,7 +827,7 @@ class CompressionStore:
         (a page curation did not archive: a discard kind's reply, or a missing archive file).
         Newest file first. Past `budget` seconds the scan stops; what it found is used, and the
         next start goes on from there. A file that cannot be read is skipped and tried again."""
-        todo = [e for e in self._compressions if not e.get("match_hashes") or e.get("rehash")]
+        todo = [e for e in self._compressions if not e.get("v3_hashes") or e.get("rehash")]
         if not todo or not self._persist_path:
             return
         want = {h for e in todo for h in e["original_hashes"]}
@@ -830,8 +839,8 @@ class CompressionStore:
             files = []
         # Where the last start got to, if every chain here was part of it.
         prog = todo[0].get("rehash") or {}
-        if any((e.get("rehash") or {}) != prog for e in todo):
-            prog = {}
+        if any((e.get("rehash") or {}) != prog or not e.get("v3_hashes") for e in todo):
+            prog = {}                             # (without v3_hashes it was an older Ferry's scan)
         done, at, skipped = set(prog.get("done") or ()), prog.get("at"), []
         t0, swap, stopped = time.monotonic(), {}, False
         for fname in files:
@@ -846,7 +855,11 @@ class CompressionStore:
                             stopped = True
                             break
                         pos += len(line)
-                        if b'thinking"' not in line:      # no thinking: both hashes are the same
+                        # Nothing here that any version hashes differently: all are the same.
+                        if (b'thinking"' not in line and b"-reminder>" not in line and b"<local-command-" not in line
+                                and b"<available-deferred-tools>" not in line
+                                and not line.startswith((b'{"role": "user", "content": [{"type": "text"',
+                                                         b'{"role": "system", "content": [{"type": "text"'))):
                             continue
                         try:
                             m = json.loads(line)
@@ -854,7 +867,7 @@ class CompressionStore:
                         except (ValueError, AttributeError, TypeError):
                             continue
                         if h in want:
-                            swap[h] = _hash_message(m)
+                            swap[h] = (_hash_message(m, 2), _hash_message(m))
             except OSError as err:
                 log.warning(f"[FERRY] {fname} not read for the re-hash, tried again at the next start: {err}")
                 skipped.append(fname)
@@ -865,11 +878,13 @@ class CompressionStore:
             done.add(fname)
         rest = {"done": sorted(done), "at": at if stopped else None} if stopped or skipped else None
         for e in todo:
-            e["match_hashes"] = [swap.get(o, m) for o, m in
-                                 zip(e["original_hashes"], e.get("match_hashes") or e["original_hashes"])]
+            v1 = e["original_hashes"]
+            v2 = [swap[o][0] if o in swap else m for o, m in zip(v1, e.get("match_hashes") or v1)]
+            e["v3_hashes"] = [swap[o][1] if o in swap else m for o, m in zip(v1, e.get("v3_hashes") or v2)]
+            e["match_hashes"] = v2
             e["rehash"] = rest                # saved with the entry: the next start goes on from here
         log.info(f"[FERRY] {len(todo)} stored chain(s) from an older Ferry: {len(swap)} message hash(es) "
-                 f"re-computed without thinking from {len(files)} archive file(s) in "
+                 f"re-computed from {len(files)} archive file(s) in "
                  f"{time.monotonic() - t0:.1f}s{'' if rest is None else ' (NOT COMPLETE: the next start goes on)'}")
         # NOT persisted here: this runs in the constructor, i.e. in ANY process that imports
         # server.py (a test, a tool, a second proxy that will fail to bind). Its copy may be older
@@ -916,7 +931,7 @@ class CompressionStore:
     def _saved(e):
         """What one resolved entry is on disk."""
         out = {"original_hashes": e["original_hashes"], "prefix": e["prefix"]}
-        for k in ("match_hashes", "lineage", "rehash"):
+        for k in ("match_hashes", "v3_hashes", "lineage", "v3_lineage", "rehash"):
             if e.get(k):
                 out[k] = e[k]
         return out
@@ -929,17 +944,18 @@ class CompressionStore:
         Replaces everything up to and including the match, since the
         compression already contains a summary of everything before it.
 
-        `msg_hashes` ignore thinking. A message matches a stored one when the legacy hashes
-        agree, or the thinking-free ones do AND one of the two carries no thinking: two
+        `msg_hashes` are today's (version 3). A message matches a stored one when the version 1
+        hashes agree, or those of a later version do AND one of the two carries no thinking: two
         different thinkings are two different messages, whatever they say. An entry matched
-        by legacy hashes is converted here, while the history still carries the thinking.
+        by older hashes is converted here, while the history still carries what they were made of.
         """
         legacy = _legacy_hashes(messages, msg_hashes) if messages else msg_hashes
+        v2 = _v2_hashes(messages, msg_hashes) if messages else msg_hashes
+        live = (legacy, v2, msg_hashes)
         where = {}                       # hash -> the positions a chain starting with it can start at
-        for i, h in enumerate(msg_hashes):
-            where.setdefault(h, []).append(i)
-            if legacy[i] != h:
-                where.setdefault(legacy[i], []).append(i)
+        for i, hs in enumerate(zip(*live)):
+            for h in set(hs):
+                where.setdefault(h, []).append(i)
         converted, refused = 0, []
         with self._lock:
             best = None
@@ -950,8 +966,8 @@ class CompressionStore:
                     continue
                 # Search for the hash chain in msg_hashes
                 chain_len = len(oh)
-                mh = entry.get("match_hashes") or oh
-                at, unproven = self._chain_at(oh, mh, legacy, msg_hashes, where, entry.get("lineage"))
+                mh = entry.get("v3_hashes") or entry.get("match_hashes") or oh
+                at, unproven = self._chain_at(entry, live, where)
                 if unproven and msg_hashes[0] not in entry.setdefault("_refused_for", set()):
                     entry["_refused_for"].add(msg_hashes[0])       # one row per chain and conversation
                     refused.append(chain_len)
@@ -960,13 +976,16 @@ class CompressionStore:
                     if end > best_end:
                         best = entry
                         best_end = end
-                    if entry.get("match_hashes") != msg_hashes[at:end] or entry.get("rehash"):
-                        entry["match_hashes"] = msg_hashes[at:end]
+                    if (entry.get("v3_hashes") != msg_hashes[at:end] or entry.get("match_hashes") != v2[at:end]
+                            or entry.get("rehash")):
+                        entry["v3_hashes"], entry["match_hashes"] = msg_hashes[at:end], v2[at:end]
                         entry["rehash"] = None
                         converted += 1
-                    if not entry.get("lineage") and legacy[at:end] == oh != msg_hashes[at:end]:
-                        # An older Ferry's chain, proven by its thinking: the one moment its place is known.
-                        entry["lineage"] = _lineage(msg_hashes, end)
+                    # An older Ferry's chain, proven by its thinking: the one moment its place is known.
+                    proven = legacy[at:end] == oh != v2[at:end]
+                    if (proven and not entry.get("lineage")) or (entry.get("lineage") and not entry.get("v3_lineage")):
+                        entry["lineage"] = entry.get("lineage") or _lineage(v2, end)
+                        entry["v3_lineage"] = _lineage(msg_hashes, end)
                         converted += 1
                 elif chain_len <= len(msg_hashes):
                     # DEBUG, NOT WARNING -- and the level is the whole point.
@@ -996,7 +1015,7 @@ class CompressionStore:
                     # skim is already broken, correct output or not.
                     mismatches = []
                     for i in range(min(chain_len, len(msg_hashes))):
-                        if mh[i] != msg_hashes[i] and oh[i] != legacy[i]:
+                        if mh[i] not in (msg_hashes[i], v2[i]) and oh[i] != legacy[i]:
                             mismatches.append(i)
                     log.debug(
                         f"[MATCH] No match: chain={chain_len} req={len(msg_hashes)} "
@@ -1024,8 +1043,8 @@ class CompressionStore:
                 self._use += 1
                 best["_used"] = self._use
         if converted:
-            log.info("[MATCH] stored chain(s) of an older Ferry converted (thinking-free hashes, lineage) "
-                     "on a match by the hashes it stored")
+            log.info("[MATCH] stored chain(s) brought up to today's hashes on a match by the ones they had "
+                     "(an older Ferry's, or Claude Code dropped a reminder block)")
             self.persist()
         for n in refused:
             log.warning(f"[MATCH] refused: a chain of {n} turns fits this history but is too short or too repetitive to identify it, and nothing proves it is "
@@ -1034,26 +1053,32 @@ class CompressionStore:
         return best, best_end
 
     @staticmethod
-    def _chain_at(oh, mh, legacy, hashes, where, lineage=None):
-        """-> (where the chain (`oh` legacy, `mh` thinking-free) starts in the request or None,
-        True when it fits but was refused).
+    def _chain_at(entry, live, where):
+        """-> (where `entry`'s chain starts in the request or None, True when it fits but was
+        refused). `live`: the request's hashes in versions 1, 2 and 3.
 
         Proof, in order: the same thinking (a signature is unique); for an _anchored chain its
         content, first occurrence, as ever; for a chain of repeated turns its lineage: the same
         end position AND the same history before it. Position alone would do for an idle mind but
         also for a new conversation that idles just as long. Without a lineage (an older Ferry's
         chain, not yet proven once) the exact stored hashes are enough, as they always were."""
-        n, first, anchored = len(oh), None, _anchored(mh)
+        l1, l2, l3 = live
+        o1 = entry["original_hashes"]
+        o2 = entry.get("match_hashes") or o1       # a list the entry lacks: the next older one, which
+        o3 = entry.get("v3_hashes") or o2          # agrees wherever the versions do and never falsely
+        lineage, by = ((entry["v3_lineage"], l3) if entry.get("v3_lineage") else (entry.get("lineage"), l2))
+        n, first, anchored = len(o1), None, _anchored(o3)
 
         def same(s):
-            return all(oh[j] == legacy[s + j]
-                       or (mh[j] == hashes[s + j] and (oh[j] == mh[j] or legacy[s + j] == hashes[s + j]))
+            return all(o1[j] == l1[s + j]
+                       or ((o3[j] == l3[s + j] or o2[j] == l2[s + j]) and (o1[j] == o2[j] or l1[s + j] == l2[s + j]))
                        for j in range(n))
-        starts = where.get(oh[0], ()) if mh[0] == oh[0] else sorted({*where.get(mh[0], ()), *where.get(oh[0], ())})
+        heads = {o1[0], o2[0], o3[0]}
+        starts = where.get(o1[0], ()) if len(heads) == 1 else sorted({i for h in heads for i in where.get(h, ())})
         for s in starts:
-            if s + n > len(hashes):
+            if s + n > len(l3):
                 break
-            if legacy[s:s + n] == oh and (anchored or not lineage or hashes[s:s + n] != oh):
+            if l1[s:s + n] == o1 and (anchored or not lineage or l1[s:s + n] != l2[s:s + n]):
                 return s, False
             if first is None and same(s):
                 first = s
@@ -1061,7 +1086,7 @@ class CompressionStore:
             return first, False
         if lineage:
             end = int(lineage.partition(":")[0])
-            if n <= end <= len(hashes) and same(end - n) and _lineage(hashes, end) == lineage:
+            if n <= end <= len(l3) and same(end - n) and _lineage(by, end) == lineage:
                 return end - n, False
         return None, True
 
@@ -1092,13 +1117,17 @@ class CompressionStore:
     def add(self) -> dict:
         entry = {
             "original_hashes": [],   # hashes of original messages we replaced (thinking included)
-            "match_hashes": None,    # the same messages' thinking-free hashes: what a request matches
-            "lineage": None,         # the end position and digest of the history the chain came from
+            "match_hashes": None,    # the same messages' version 2 hashes (thinking left out)
+            "v3_hashes": None,       # ... version 3: what a request matches
+            "lineage": None,         # the end position and digest of the history the chain came from (version 2)
+            "v3_lineage": None,
             "prefix": None,          # compressed replacement messages
             "pending": None,         # pending compression result
             "pending_hashes": None,  # hashes for pending
             "pending_match": None,   # match_hashes for pending
+            "pending_v3": None,
             "pending_lineage": None,
+            "pending_v3_lineage": None,
             "thread": None,          # background compression thread
         }
         with self._lock:
@@ -1699,9 +1728,12 @@ def _promote_pending(entry):
         entry["prefix"] = entry["pending"]
         entry["original_hashes"] = entry["pending_hashes"]
         entry["match_hashes"] = entry.get("pending_match")
+        entry["v3_hashes"] = entry.get("pending_v3")
         entry["lineage"] = entry.get("pending_lineage")
+        entry["v3_lineage"] = entry.get("pending_v3_lineage")
         entry["pending"] = None
-        entry["pending_hashes"] = entry["pending_match"] = entry["pending_lineage"] = None
+        for k in ("pending_hashes", "pending_match", "pending_v3", "pending_lineage", "pending_v3_lineage"):
+            entry[k] = None
     if _tagger is not None:
         _recurate_after_promotion(entry)
     return True
@@ -2033,14 +2065,14 @@ _last_injection_ts = 0.0
 def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
                                real_token_count: int = None, payload: dict = None,
                                pinned: dict = None, private: dict = None, page_keys: list = None,
-                               raw_hashes: list = None):
+                               raw_hashes: tuple = None):
     """Compress messages. Key = hashes of messages that were summarized (not kept verbatim).
     `pinned` (ferry-tags §3.9): the pinned pages curation must count as unevictable;
     `private` (ferry-tags §6.6): the privacy decision (no gist for those pages);
     `page_keys` (tags on): the page key of each of `messages`, for the end-of-curation
     reconcile (review F3/F4). None when tags are off -> compress() is called exactly as
     before and the entry lands exactly as before.
-    `raw_hashes`: the hashes of the client's whole history, whose tail is the tail of `messages`
+    `raw_hashes`: the hashes, in versions (2, 3), of the client's whole history, whose tail is the tail of `messages`
     (which may start with an injected prefix): what the chain's lineage is taken from."""
     global _compression_failed_at, _curation_failures
     if os.environ.get("FERRY_TEST_HOOKS") == "1":
@@ -2098,9 +2130,10 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         if summarized and isinstance(summarized[0].get("content", ""), str):
             if SUMMARY_MARKER in summarized[0]["content"]:
                 start = 2
-        match_hashes = _hash_messages(summarized[start:])
-        key_hashes = _legacy_hashes(summarized[start:], match_hashes)
-        lineage = _lineage(raw_hashes, len(raw_hashes) - recent_count) if raw_hashes else None
+        v3_hashes = _hash_messages(summarized[start:])
+        match_hashes = _v2_hashes(summarized[start:], v3_hashes)
+        key_hashes = _legacy_hashes(summarized[start:], v3_hashes)
+        lineages = ([_lineage(hs, len(hs) - recent_count) for hs in raw_hashes] if raw_hashes else [None, None])
 
         def _land(ptrs):
             """Set the entry's pending prefix (it can be promoted from here on), first
@@ -2117,7 +2150,8 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
                 lines, entries = n + sl, (1 if n else 0) + se
             entry["pending_hashes"] = key_hashes
             entry["pending_match"] = match_hashes
-            entry["pending_lineage"] = lineage
+            entry["pending_v3"] = v3_hashes
+            entry["pending_lineage"], entry["pending_v3_lineage"] = lineages
             # For mismatch debugging: ONLY what find_match's DEBUG line reads (role and the
             # first 500 chars of str(content)). Holding the message dicts themselves kept every
             # curation's evicted turns alive for the life of the process (~90 KB per stored
@@ -2197,7 +2231,8 @@ def _start_recurate(messages, msg_hashes, payload, auth_headers, total_input, ra
     priv = dict(_curation_private(messages, msg_hashes, messages) or {}, recurate=True)
     est = int(total_input * raw_len / wire_len) if wire_len else total_input
     kw = {"real_token_count": est, "payload": dict(payload, messages=messages), "private": priv,
-          "page_keys": _tagger.keys_for(messages, msg_hashes, messages), "raw_hashes": msg_hashes}
+          "page_keys": _tagger.keys_for(messages, msg_hashes, messages),
+          "raw_hashes": (_v2_hashes(messages, msg_hashes), msg_hashes)}
     entry = store.add()
     entry["recurate"] = True
     _tagger.recurate_started(before=before)
@@ -2507,7 +2542,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             "total_tokens_saved": compressor.total_tokens_saved,
             "stored_compressions": len(store.compressions),
             "active_compressions": active,
-            # 2 = thinking is not in the match hash: opus-5-5 <-> opus-5-6 can keep the stored prefix.
+            # 2 or more = thinking is not in the match hash: opus-5-5 <-> opus-5-6 can keep the stored prefix.
             # Not any model change, and not "the chains are converted" (docs/RUNBOOK.md, "Changing models").
             "page_key_version": PAGE_KEY_VERSION,
             "curation_locked_out": _convergence["locked_out"],
@@ -2926,7 +2961,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                if _tagger is not None else {})
                     _do_background_compression(entry, messages, auth_headers,
                                                real_token_count=est, payload=payload,
-                                               private=_f13_priv, raw_hashes=msg_hashes, **_f13_kw)
+                                               private=_f13_priv,
+                                               raw_hashes=(_v2_hashes(messages, msg_hashes), msg_hashes), **_f13_kw)
                     if entry.get("pending") is not None and _promote_pending(entry):
                         store.persist()
                         _convergence["awaiting"] = True
@@ -3347,7 +3383,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     # gated on a live decision: the kill switch never makes a gist appear.
                     _private_arg = _curation_private(messages, msg_hashes, current_messages)
                     _bg_kw = {"real_token_count": total_input, "payload": payload,
-                              "pinned": _pinned_arg, "private": _private_arg, "raw_hashes": msg_hashes}
+                              "pinned": _pinned_arg, "private": _private_arg,
+                              "raw_hashes": (_v2_hashes(messages, msg_hashes), msg_hashes)}
                     if _tagger is not None:
                         _bg_kw["page_keys"] = _tagger.keys_for(messages, msg_hashes, current_messages)
                     entry = store.add()
