@@ -58,6 +58,9 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
   E   a re-key that raises half way leaves every key as it was; a set given up (S) is on disk before the request
       goes on.
 
+  Q   the marker `reset --confirm` leaves in the store is honoured once: a copy of the file, or an older Ferry that
+      keeps the field for ever, does not drop the private marks made since.
+
   D   nothing is decided while a write of tags.json is owed: two ka-thunks on a full disk do not archive their pages
       again on every request.
 
@@ -1523,6 +1526,104 @@ try:
     oc = e_back(load(tree))
     check("CONTROL (must FAIL it): not written, the restart finds the set hidden and gives it up a second time",
           not prob and oc == (("thunked", None, 10), 2), (prob, oc))
+
+    # =====================================================================================
+    print("Q a reset is honoured once")
+    # =====================================================================================
+    def q_reset(m):
+        """The operator's fresh start: the store is broken, `reset --confirm` writes an empty one. -> that file's text."""
+        (m.d / "tags.json").write_text("{torn", encoding="utf-8")
+        rc, out = m.cli("reset", "--confirm")
+        text = (m.d / "tags.json").read_text(encoding="utf-8")
+        assert rc == 0 and json.loads(text).get("reset"), (rc, out)
+        return text
+
+    def q_state(m):
+        st = m.disk()
+        return {"memory": private_n(m.t.state), "disk": private_n(st), "said": len(m.alarmed("two writers")),
+                "marker": "reset" in m.t.state or "reset" in st, "seen": len(st.get("reset_seen") or [])}
+    MARK = {"op": "add", "tag": "private", "selector": {"grep": "turn 3"}}
+
+    def q_copy(mod):
+        """(a) reset; a copy of the empty store is taken; a turn is marked private; the copy is put back."""
+        m, h = Mind(mod, new_dir("reset-copy")), hist(6)
+        m.req(h + [u("go")])
+        copy = q_reset(m)
+        m.req(h + [u("go"), a("k"), u("n1")], op=MARK)
+        marked = q_state(m)
+        (m.d / "tags.json").write_text(copy, encoding="utf-8")
+        m.req(h + [u("go"), a("k"), u("n1"), a("k"), u("n2")])
+        return marked, q_state(m)
+
+    def q_old(mod):
+        """(b) reset while an older Ferry runs, which keeps the marker for ever; the update; a mark; the old one writes again."""
+        d, h = new_dir("reset-old"), hist(6)
+        old_ = Mind(PRE, d)
+        old_.req(h + [u("go")])
+        (d / "tags.json").write_text("{torn", encoding="utf-8")
+        r = subprocess.run([sys.executable, str(REPO / "proxy" / "ferry_tag.py"), "--data", str(d), "reset", "--confirm"],
+                           capture_output=True, text=True, encoding="utf-8", timeout=60)
+        old_.req(h + [u("go"), a("k"), u("n1")])
+        old_.t.flush()
+        still = "reset" in old_.disk()
+        m = Mind(mod, d)
+        m.req(h + [u("go"), a("k"), u("n1"), a("k"), u("n2")], op=MARK)
+        marked = q_state(m)
+        old_.t.flush()
+        full = h + [u("go"), a("k"), u("n1"), a("k"), u("n2"), a("k"), u("n3")]
+        m.req(full)
+        after = q_state(m)
+        old_.t.flush()                                    # and once more, just before a write of ours
+        m.t.flush()
+        return (r.returncode, still), marked, after, q_state(m)
+    KEPT = {"memory": 2, "disk": 2, "said": 1, "marker": False, "seen": 1}
+    o = q_copy(NOW)
+    check("Q: (a) the reset is honoured, a mark is made, and a copy of the file from right after the reset is put back: the mark "
+          "stays, an alarm says so, the marker is gone from the store and its id is kept", o == (dict(KEPT, said=0), KEPT), o)
+    if PRE:
+        o = q_old(NOW)
+        check("Q: (b) an older Ferry that keeps the marker for ever writes over a mark made after the update, before our request and "
+              "before our own write: the mark stays both times, and the note of the reset with it",
+              o == ((0, True), dict(KEPT, said=0), KEPT, KEPT), o)
+    m, h = Mind(NOW, new_dir("reset-twice")), hist(6)
+    m.req(h + [u("go")])
+    q_reset(m)
+    m.req(h + [u("go"), a("k"), u("n1")], op=MARK)
+    one = q_state(m)
+    q_reset(m)
+    m.req(h + [u("go"), a("k"), u("n1"), a("k"), u("n2")])
+    two = q_state(m)
+    check("Q: a second reset, within the same second or not, is another one: honoured", one["memory"] == 2 and two == {
+        "memory": 0, "disk": 0, "said": 0, "marker": False, "seen": 2}, (one, two))
+    m, h = Mind(NOW, new_dir("reset-load")), hist(6)
+    m.req(h + [u("go")])
+    q_reset(m)
+    m = Mind(NOW, m.d)                                    # the proxy was restarted after the reset
+    m.req(h + [u("go"), a("k"), u("n1")])
+    at_load = q_state(m)
+    check("Q: found at start: noted, and the first write drops the marker and keeps the note", at_load == {
+        "memory": 0, "disk": 0, "said": 0, "marker": False, "seen": 1}, at_load)
+    old = before("reset_seen")
+    if old:
+        oc = q_copy(old)[1], q_old(old)[2] if PRE else None
+        check("CONTROL (must FAIL Q): before, the old marker was honoured again both times: the marks gone, nobody told",
+              all(x is None or (x["memory"] == x["disk"] == 0 and not x["said"]) for x in oc), oc)
+    for where, needle, plant in (
+            ("adoption", '        marker, new = self._take_reset(st, self.state.get("reset_seen") or ())\n',
+             '        mark_ = st.get("reset")\n        marker, new = self._take_reset(st, self.state.get("reset_seen") or ())\n'
+             '        st.update({"reset": mark_} if mark_ else {})  # PLANTED: left in the state\n'),
+            ("load", "            if self._take_reset(st, ())[0]:               # nothing in memory to forget; noted as seen, and owed:\n",
+             '            mark_ = st.get("reset")\n            if self._take_reset(st, ())[0]:\n'
+             '                st["reset"] = mark_  # PLANTED: left in the state\n')):
+        tree, prob = tp.plant_tree(root, f"plant-marker-{where}", {"proxy/ferry_tags.py": [(needle, plant)]})
+        mod = load(tree)
+        m = Mind(mod, new_dir(f"marker-{where}"))
+        m.req(h + [u("go")])
+        q_reset(m)
+        m = Mind(mod, m.d) if where == "load" else m
+        m.req(h + [u("go"), a("k"), u("n1")])
+        check(f"CONTROL (must FAIL Q): a marker left in the state at {where} is written back to the file", not prob
+              and q_state(m)["marker"] and "reset" in m.disk(), (prob, q_state(m)))
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")

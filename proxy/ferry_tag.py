@@ -674,7 +674,8 @@ def reset(ddir, args):
                  "bindings": {}, "sets": {}, "kinds": {}, "proposals": {}, "receipts": [], "applied_ops": [],
                  "open_minimal": {}, "quota": {}, "stale": {}, "next_receipt": 1, "pins": {}}
     fresh["written"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    fresh["reset"] = ts                                   # tells the running proxy to forget its private marks too
+    op_id = f"reset-{ts}-{secrets.token_hex(4)}"
+    fresh["reset"] = op_id                                # the running proxy forgets its private marks too, once per id
     tmp = f"{p}.reset-tmp.{os.getpid()}"
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -685,7 +686,6 @@ def reset(ddir, args):
         os.replace(tmp, p)
     except OSError as e:
         die(EXIT_UNWRITABLE, f"store unwritable: {e}")
-    op_id = f"reset-{ts}-{secrets.token_hex(4)}"
     line = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "op_id": op_id, "op": "reset",
             "outcome": "applied", "by": "operator", "via": "cli",
             "why": f"fresh start declared: the tag store was {why}", "set_aside": os.path.basename(aside) if aside else None}

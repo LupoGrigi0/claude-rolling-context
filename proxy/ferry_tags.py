@@ -1352,7 +1352,8 @@ class Tags:
             st = json.loads(text)
             self._check_schema(st)
             st["config_hash"] = self.config_hash
-            st.pop("reset", None)                         # `ferry_tag.py reset` wrote it: see _check_store_locked
+            if self._take_reset(st, ())[0]:               # nothing in memory to forget; noted as seen, and owed:
+                self._dirty = self._save_owed = True      # the first write drops the marker and keeps the note
             self._note_older_keys(st)
             self._sig, self._synced = self._stat_sig(), text
             return st
@@ -1436,15 +1437,35 @@ class Tags:
         self._view_on_disk = self._view_disowned = False
         # Authoritative, a backup an operator restored or another proxy's: except that it does not take a private
         # mark away. Only `ferry_tag.py reset --confirm`, which says so, does.
-        kept = 0 if st.pop("reset", None) else self._keep_private(st)
+        marker, new = self._take_reset(st, self.state.get("reset_seen") or ())
+        kept = 0 if new else self._keep_private(st)
         self.state = st
         self._sig = sig
         self._synced = text
         self._terminal = None
-        if kept:                                          # owed: the next request writes them back
+        if kept or marker:                                # owed: this request writes them back, and the note
             self._last_flush, self._dirty, self._save_owed = 0.0, True, True
+        if kept:
             self._two_writers(f"nothing; {kept} private page(s) the file lacked were kept")
         return None
+
+    @staticmethod
+    def _take_reset(st, seen):
+        """`ferry_tag.py reset --confirm` marks the empty store it writes with an id (`reset`). -> (there was a
+        marker, it is a NEW one). ONCE PER ID: a marker comes back, with a copy of the file, or from an older
+        Ferry, which keeps a field it does not know and writes it for ever, and each time it would drop the
+        private marks made since, in silence. So the marker leaves the state here and its id goes on
+        `reset_seen`, saved by the same write that drops it. `seen`: the ids this process knows; the file's own
+        are added, and none is ever dropped. Ids are only compared for equality: two resets in one second
+        differ, and a clock set back changes nothing."""
+        mark = st.pop("reset", None)
+        ids = dict.fromkeys([*seen, *(st.get("reset_seen") or [])])
+        new = mark is not None and str(mark) not in ids
+        if new:
+            ids[str(mark)] = None
+        if ids:
+            st["reset_seen"] = list(ids)
+        return mark is not None, new
 
     def _keep_private(self, st):
         """An adopted tags.json `st` that lacks private marks this process holds gets them (review 4, S2): an older
@@ -1591,6 +1612,11 @@ class Tags:
         for kind in ("private_pending", "pending_slugs"):
             have = mine.setdefault(kind, [])
             have.extend(x for x in st.get(kind) or [] if x not in (base.get(kind) or []) and x not in have)
+        # `reset_seen`: every id either side knows. A marker still in the file is a reset made while this request
+        # was in flight: this very write undoes it (the CLI says so), and it must not come back later.
+        self._take_reset(st, mine.get("reset_seen") or ())
+        if st.get("reset_seen"):
+            mine["reset_seen"] = st["reset_seen"]
         self._terminal = None                             # its refusals are in the receipts file
         if new:
             n["ops"] = len(new)
