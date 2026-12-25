@@ -86,9 +86,9 @@ def nrows(m):
     return sum(1 for r in tp.rows_of(m.data) if r["event"] in ("request", "error", "probe"))
 
 
-def send(m, session="s", headers=None, pl=None):
+def send(m, session=None, headers=None, pl=None):
     """-> the last non-count_tokens body the stub received for this send (or None)."""
-    pl = pl if pl is not None else fx.payload(m.hist)
+    pl, session = pl if pl is not None else fx.payload(m.hist), session or getattr(m, "session", "s")
     b, n0 = len(m.rec.got), nrows(m)
     try:
         tp.send(m.px.port, pl, session=session, extra_headers=headers)

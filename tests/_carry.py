@@ -1,5 +1,8 @@
 """Claude Code's instruction-file blocks as data, for the carry suites (shapes measured from
-2.1.285 and 2.1.353, synthetic text), over REAL files in a temp project directory."""
+2.1.285 and 2.1.353, synthetic text), over REAL files in a temp project directory; and the
+transcript lines Claude Code writes beside them."""
+import json
+import uuid
 from pathlib import Path
 
 FULL = ("Codebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: "
@@ -39,6 +42,43 @@ def said(*blocks, words="words"):
 
 def asst(text="ok"):
     return {"role": "assistant", "content": [{"type": "text", "text": text}]}
+
+
+class Transcript:
+    """One session's file as Claude Code writes it. record(): its own line about instruction files."""
+    clock = 0
+
+    def __init__(self, config_dir, folder="-work-proj", sid=None):
+        self.sid = sid or str(uuid.uuid4())
+        self.path = Path(config_dir) / "projects" / folder / f"{self.sid}.jsonl"
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    def write(self, *lines, end="\n"):
+        with open(self.path, "a", encoding="utf-8") as f:
+            f.write("\n".join(x if isinstance(x, str) else json.dumps(x, separators=(",", ":"), ensure_ascii=False) for x in lines) + end)
+
+    @classmethod
+    def when(cls):
+        cls.clock += 1
+        return f"2026-12-25T{cls.clock // 3600:02}:{cls.clock // 60 % 60:02}:{cls.clock % 60:02}.000Z"
+
+    def line(self, kind="user", **more):
+        return {"type": kind, **more, "timestamp": self.when(), "sessionId": self.sid, "version": "2.1.353"}
+
+    def start(self):
+        """What stands at the head of a session, with or without records of instruction files."""
+        self.write(self.line(message={"role": "user", "content": "hello"}),
+                   self.line("attachment", attachment={"type": "environment", "snapshot": {"workingDirectory": "/"}}))
+        return self
+
+    def of(self, *files, gone=()):
+        return self.line("attachment", attachment={
+            "type": "instructions", "files": [{"path": p, "type": "Project", "content": t} for p, t in files],
+            **({"removed": list(gone), "changed": True} if gone else {})})
+
+    def record(self, *files, gone=()):
+        self.write(self.of(*files, gone=gone))
+        return self
 
 
 class Project:

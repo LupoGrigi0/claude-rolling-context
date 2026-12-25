@@ -2270,8 +2270,8 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
 # CARRIED INSTRUCTION FILES (lead_context.py, lead_gate.py). Ferry mode only; switched off by
 # ferry.carry_instructions false (env FERRY_CARRY_INSTRUCTIONS=0).
 _carry_gate = None
-_carry_state = {"enabled": False, "paths": [], "not_carried": [], "refused": 0, "store_lost": None, "chars": 0,
-                "frame": None}
+_carry_state = {"enabled": False, "paths": [], "not_carried": [], "store_lost": None, "chars": 0,
+                "transcript": None, "frame": None}
 _carry_why = {"files": [], "frame": []}       # the two halves of the one alarm of kind "carry"
 _carry_choices = {}       # what stands at the head for one curated prefix (lead_context.place)
 # system + tools + one copy of each instruction file, as a share of `target`. Measured (review of
@@ -2285,31 +2285,31 @@ if _ferry_curation and (os.environ.get("FERRY_CARRY_INSTRUCTIONS") or "1") != "0
         _carry_state.update(enabled=True, store_lost=_carry_gate.lost)
         if _carry_gate.lost:
             _raise_alarm("carry: the store of verified instruction files is not usable", kind="carry-store",
-                         reason=_carry_gate.lost, step="files are checked against the disk again (RUNBOOK section 4b)")
+                         reason=_carry_gate.lost, step="files are checked again (RUNBOOK section 4b)")
     except Exception as _e:
         log.error(f"[CARRY] off, the gate did not start: {type(_e).__name__}: {_e}")
         _carry_broken = f"the carry did not start: {type(_e).__name__}"
         _raise_alarm("carry: instruction files are not carried", kind="carry-store", reason=_carry_broken)
 
 
-def _carry_read(messages, system, main):
+def _carry_read(messages, session_id):
     """-> (the instruction-file sections of this request, the reasons for an alarm)."""
     if _carry_gate is None:
         return [], []
     try:
-        return _carry_gate.judge(messages, system, main)
+        return _carry_gate.judge(messages, session_id)
     except Exception as e:
         log.error(f"[CARRY] reading the instruction files failed: {upstream_errors.safe(e)}\n{upstream_errors.trace(e)}")
-        return [], [(None, f"reading them failed: {type(e).__name__}", None)]
+        return [], [f"reading them failed: {type(e).__name__}"]
 
 
-def _carry_report(sections, why, end, placed):
+def _carry_report(sections, why, end, placed, session_id):
     """/health "carry" and the alarm, from a MAIN request whose first `end` messages left the wire.
-    Never text: paths, sizes, hashes. A refused copy is an alarm while it is on the wire; after
-    that it is only listed, so that it does not hold the one alarm slot."""
+    Never text: paths, sizes, hashes. `not_carried`: files whose text left the wire unproven and is not
+    in front of the prefix (no alarm: an ordinary case for a session older than the records)."""
     broken, kind = _carry_broken, (_alarm or {}).get("kind")
-    if _carry_gate is not None and _carry_gate.unwritten:
-        broken = "not written: " + ", ".join(sorted(_carry_gate.unwritten.values()))
+    if _carry_gate is not None and _carry_gate.unwritten():
+        broken = "not written: " + ", ".join(_carry_gate.unwritten())
     if broken and (_alarm is None or kind == "carry"):
         _raise_alarm("carry: the store of verified instruction files cannot be kept", kind="carry-store", reason=broken,
                      step="make the data dir writable by the mind's user (RUNBOOK section 4b)")
@@ -2317,14 +2317,15 @@ def _carry_report(sections, why, end, placed):
         _clear_alarm()
     if _carry_gate is None:
         return
-    said = {lead_context.ACCEPTED: "taken over at the first start", lead_context.UNMATCHED: "does not match the file",
+    said = {lead_context.UNPROVEN: "unproven: no record of it in this session's transcript",
             lead_context.UNREAD: "not checked yet"}
+    away = {s.path: s for s in sections if s.index < end}
     _carry_state.update(
-        refused=len(_carry_gate.refused), chars=placed,
-        not_carried=sorted({upstream_errors.path_shown(p) for i, _r, p in why if p and i is not None and i < end})[:20],
+        chars=placed, transcript=_carry_gate.transcripts.about(session_id),
+        not_carried=sorted({upstream_errors.path_shown(p) for p, s in away.items() if s.rank == lead_context.UNPROVEN})[:20],
         paths=[{"path": upstream_errors.path_shown(s.path), "chars": s.end - s.start, "sha": s.sha, "verified": s.rank > 0, "removed": s.gone,
                 **({"note": said[s.rank]} if s.rank in said else {})} for s in {s.path: s for s in sections}.values()])
-    _carry_why["files"] = sorted({r for i, r, _p in why if i is None or i >= end})
+    _carry_why["files"] = sorted(set(why))
     _carry_alarm()
 
 
@@ -2930,8 +2931,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # Read from THIS request, so a subagent carries its own.
         _carry_main = _is_main_request(self.path, self.headers.get("x-claude-code-agent-id") or "",
                                        len(payload.get("tools") or []), is_streaming, session_id)
-        _sections, _reasons = (_carry_read(messages, payload.get("system"), _carry_main) if not disabled
-                               else ([], []))
+        _sections, _reasons = _carry_read(messages, session_id) if not disabled else ([], [])
         _lead_at = None        # (the injected prefix's first message, messages it replaced)
 
         # PRIVATE-RECURATE (Forge's stricter window, Hark's guard): the matched prefix's ack carries
@@ -3035,7 +3035,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         _plan_wire = payload.get("messages")
         _lead_placed = _carry_lead(payload, messages, None if _is_min else _lead_at, _sections)
         if _carry_main and not disabled:
-            _carry_report(_sections, _reasons, _lead_at[1] if _lead_at else 0, _lead_placed)
+            _carry_report(_sections, _reasons, _lead_at[1] if _lead_at else 0, _lead_placed, session_id)
         if wire_chars is not None:
             wire_chars += _lead_placed
 

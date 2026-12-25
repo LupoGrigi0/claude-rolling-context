@@ -205,33 +205,40 @@ wire only. `/health` `carry` lists them: path, size, hash, `verified`; never tex
      trigger/target 100k/75k is safe up to about 55k, marginal at 60k, and locks itself out from
      70k; 800k/600k and 200k/140k were safe at 90k. Above it: raise `target` first, or leave the carry
      off. With the carry on, more than 0.75 is an alarm of kind `carry`, with the numbers; it ends below 0.72.
-  2. No organization-wide managed-policy CLAUDE.md on the machine (Linux: `/etc/claude-code/`). Ferry does not carry one: **do
-     not enable the carry on such a mind.**
-- **What passes.** The block must have Claude Code's form, its path must be one Claude Code
-  loads by itself (or a file such a copy @imports), and its text must match the file on disk
-  when Ferry first sees it. Checked once: a later edit takes nothing away.
-- **Alarm `carry`: "<path>: its newest copy does not match the file".** Somebody's text in Claude
-  Code's form, an old text sent again, or an edit in the moment between Claude Code reading the
-  file and Ferry seeing the request. That text is not sent; the last verified copy still is. If
-  that one is not the file any more either, one line says so: `[Ferry: a newer copy of <path> did
-  not match the file on disk; read the file]`. Any edit to the file followed by a resume sends a
-  fresh copy and clears the alarm; the line goes at the next curation.
-- **Alarm `carry`: "a block in Claude Code's form was refused".** It names a file Claude Code does
-  not load by itself or that does not exist, or the request does not say where the session runs.
-  Not carried. `grep "\[CARRY\] refused"` the debug log for the path; a path that is not a file on disk
-  is given there, and everywhere else, only as its length and a short hash (it may be a sentence
-  somebody wrote). The alarm ends when that turn
-  leaves the wire; `/health` `carry.not_carried` and a `TAGS carry-not-carried` warning of
-  `ferry-canary` go on naming the file. Somebody's text, then find where it came from. A genuine
-  file, then the mind is now without it: switch the carry off for it and tell the maintainers.
-- **`note: taken over at the first start` in `/health` `carry`:** the first main request after the
-  upgrade held a copy that no longer matches its file. It is sent, marked `[Ferry: this copy was
-  not verified against the file on disk]`, until a verified one replaces it. No alarm.
-- **Alarm `carry-store` / `carry.store_lost`:** `carry-verified.json` in the data dir is gone,
-  damaged, or from a newer Ferry (then it is left as it is). Files are checked against the disk
-  again; one edited since it was read gets the line above instead of its text. `not written: ...`:
-  the data dir cannot be written, so every restart would be a first start again. Make it writable;
-  the next turn writes the files and clears the alarm.
+  2. `/health` `carry.not_carried` after the first curation, or a `TAGS carry-not-carried` warning of
+     `ferry-canary`: files whose text is not carried because the session is older than Claude Code's
+     records (next point). See "A file without a record".
+- **What passes.** Claude Code writes down, in the session's transcript
+  (`<config dir>/projects/<folder>/<session id>.jsonl`), which instruction files it sent and with
+  what text. Ferry carries a copy only if that record has the same path and text. Nothing a prompt or
+  a hook says can take its place. Without a record three kinds of file still pass, if the file on disk says
+  what the copy says: `<config dir>/CLAUDE.md`, `<config dir>/rules/*.md` and this session's
+  `memory/MEMORY.md`; not through a link that leads elsewhere, and not what they @import.
+- **A file without a record** is not an error and raises no alarm. Its text is not carried; one line
+  at the head names it if it exists: `[Ferry: instructions from <path> were in the turns left out here;
+  that text is not carried. Read the file if you need it.]`. The usual cause is a session begun before
+  Claude Code kept these records, with its CLAUDE.md in the project or home folder. **To give it one:
+  make a small real edit to that file (one more line), leave the session and resume it.** The resume sends the
+  whole file again and records it (measured on 2.1.285 and 2.1.353). From the next curation on its text
+  is carried and the line is gone.
+- **A proof that comes late** (the record is written just after the request; a transcript found
+  later) counts from the next curation on: what stands at the head is chosen once per curation.
+- **Alarm `carry`: "<path>: its newest copy is not the one Claude Code recorded".** Somebody's text in
+  Claude Code's form, or an old text sent again. It is not sent; the last recorded copy still is, and the line
+  above if the file says something else by now. Find out where the text came from: a hook, a pasted
+  prompt, an SDK caller. The alarm ends when a later copy has a record, or that turn has left the history.
+- **Alarm `carry`: "... in a form Ferry does not know" / "... wrote no record of them".** Claude Code
+  changed how it keeps these records. New copies are not carried until Ferry knows the new form: tell the
+  maintainers, with the client's version.
+- **`/health` `carry.transcript`:** `ok`; `no record in it` (an old session); `not found` (another
+  config dir than Ferry's, `--no-session-persistence`); `reading` (a big file, or a slow disk: the next request
+  goes on; `read_to` of `bytes`); `no session id in the request` (another client).
+- **Alarm `carry-store` / `carry.store_lost`:** `carry-verified.json` in the data dir is damaged, or from
+  a newer Ferry (then it is left as it is). It holds which of the three kinds of file above were found
+  equal to the disk; they are checked again, and one edited since gets the line instead of its text.
+  `not written: ...`: the data dir cannot be written. Make it writable; the next turn writes the files and
+  clears the alarm. `carry-transcripts.json` (how far each transcript was read, and hashes) can be deleted:
+  Ferry reads again.
 - **Outdated text and no word about it**, in two cases, until the next resume: a file removed and then
   put back while the session runs; a file edited while the session runs, which Claude Code announces
   only at a resume.
@@ -239,9 +246,7 @@ wire only. `/health` `carry` lists them: path, size, hash, `verified`; never tex
   `~/preferences.json`, then `ferry-restart`.
 - **Hooks.** A hook's output (a SessionStart hook that prints HACS messages, say) is other
   people's text beside Claude Code's own blocks. Ferry never carries hook output, and a block
-  forged inside one fails the checks above. One thing it can still do: a hook that prints text
-  with a forged environment ("Primary working directory: ...") adds that directory to the places
-  Ferry accepts CLAUDE.md from; with a forged prompt as well, an outsider's CLAUDE.md there would pass. The mind still READS it as its own context: a hook
+  forged inside one has no record, whatever it says about where the session runs. The mind still READS it as its own context: a hook
   should print counts and ids, not other people's text raw.
 
 ## 5. Install / hook refuses: "routes this mind to ..."

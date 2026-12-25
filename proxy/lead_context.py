@@ -4,7 +4,7 @@ Claude Code does NOT put CLAUDE.md in the system prompt. It sends it as <system-
 blocks at the head of USER messages: every file in messages[0]; then, when files changed, a
 block with only those at the head of a later turn, messages[0] keeping the OLD text. Ferry
 evicts these messages like any turn. So on each request the current copy of each file is taken
-from the turns that left the wire, checked against the disk (lead_gate.py), and placed,
+from the turns that left the wire, if it is proven to be Claude Code's (lead_gate.py), and placed,
 verbatim, at the head of the injected prefix. Wire only: no text is stored.
 
 MEASURED (Claude Code 2.1.285, 2.1.353; a stub upstream, synthetic files). A block is
@@ -15,16 +15,16 @@ MEASURED (Claude Code 2.1.285, 2.1.353; a stub upstream, synthetic files). A blo
 2.1.353 sends MEMORY.md in a block of its own ("Auto-memory is shown below."), each line behind
 "> ", and marks a heading quoted inside a file ("[text of this file, not a heading from Claude
 Code] Contents of ..."). 2.1.285 does neither, so there a file can contain what looks like the
-next file's heading: lead_gate.py joins such a cut again when the disk says it was one file.
+next file's heading: lead_gate.py joins such a cut again when the proof says it was one file.
 
 A BLOCK COUNTS (reminders, _blocks) only if the message is a LIST, the block is one whole
 reminder with a known opening, nothing but reminders stands before it, and it is NOT THE LAST
 block: the last one is the prompt, whoever wrote it. The rest is a human's, a hook's, a tool's.
 
-CHOICE (select), per path, among the copies that are not on the wire: the one the disk confirmed
-last. If the newest copy in the request is not that one, its text is not sent (stale: an alarm);
-and if the confirmed one is not the file any more either, one fixed line says so (NOTICE). The
-choice is made once per curated prefix, so message 0 changes only when a curation does.
+CHOICE (select), per path, among the copies that are not on the wire: the proven one of the highest
+rank. If the newest copy in the request is not proven or not that one, its text is not sent; and
+if what is sent is not the file either, one fixed line names the file (NOTICE). The choice is made
+once per curated prefix, so message 0 changes only when a curation does.
 """
 import hashlib
 import logging
@@ -46,19 +46,19 @@ OPEN, CLOSE = "<system-reminder>", "</system-reminder>"
 INSTRUCTIONS = "Codebase and user instructions are shown below"
 OPENINGS = (INSTRUCTIONS, "Instruction files were re-read", "Auto-memory is shown below")
 
-UNVERIFIED = "[Ferry: this copy was not verified against the file on disk]"
-NOTICE = "[Ferry: a newer copy of {} did not match the file on disk; read the file]"
+NOTICE = "[Ferry: instructions from {} were in the turns left out here; that text is not carried. Read the file if you need it.]"
+MAX_NOTICES = 10
 _ABS = r"(?:/|[A-Za-z]:[\\/]|\\\\)"
-_CUT = re.compile(r"\n\n(?:" + re.escape(UNVERIFIED) + r"\n)?(?:This replaces any earlier copy of the file\.\n)?"
+_CUT = re.compile(r"\n\n(?:This replaces any earlier copy of the file\.\n)?"
                   r"(?:Contents of (?P<file>" + _ABS + r"[^\n]*) \([^\n]*\):(?=\r?\n)"
                   r"|Instructions no longer present: (?P<gone>" + _ABS + r"[^\n]*))")
 _NAMES_A_FILE = re.compile(r"(?:^|\n)Contents of " + _ABS)
 
-# One file's part of one block: block["text"][start:end]. `sha` identifies that text. `rank`:
-# the order in which the disk confirmed the copies of this path (1, 2, ...), or one of these.
-# `current`: no NOTICE: the copy confirmed last is still the file, or there is no file (only for a stale path).
-Section = namedtuple("Section", "index block path gone start end sha rank current", defaults=(False,))
-ACCEPTED, UNMATCHED, UNREAD = 0, -1, -2   # taken over at the first start; not the file; not looked at yet
+# One file's part of one block: block["text"][start:end]. `sha` identifies that text. `rank`: of
+# two proven copies the current one has the higher (1, 2, ...); or one of these. `quiet`: no NOTICE:
+# the copy that is sent is the file, or there is no file (looked at only for a stale path).
+Section = namedtuple("Section", "index block path gone start end sha rank quiet", defaults=(False,))
+UNPROVEN, UNREAD = -1, -2                 # not Claude Code's as far as Ferry can tell; cannot tell yet
 
 _cuts = {}          # sha of a block's text -> its cuts. Offsets and paths only, no text.
 
@@ -72,6 +72,12 @@ def shown(path):
     the name. One line of printable characters, at most 160."""
     path = "".join(c if c.isprintable() else "?" for c in path)
     return path if len(path) <= 160 else path[:159] + "…"
+
+
+def tellable(path):
+    """May this path stand in the NOTICE? The file exists, but its name may be somebody's sentence (a cloned repository has
+    any names it likes), and message 0 is read as instructions: no more than a few spaces, nothing unprintable."""
+    return path.isprintable() and len(path) <= 160 and path.count(" ") <= 3
 
 
 def reminders(message):
@@ -138,22 +144,22 @@ def _by_path(sections):
 
 
 def select(copies):
-    """{(index, start): rank} of the sections to carry: per path the copy confirmed last."""
+    """{(index, start)} of the sections to carry: per path the proven copy of the highest rank."""
     best = [max(group, key=lambda s: (s.rank, s.index)) for group in _by_path(copies).values()]
-    return {(s.index, s.start): s.rank for s in best if s.rank >= ACCEPTED}
+    return {(s.index, s.start) for s in best if s.rank > 0}
 
 
 def stale(sections):
-    """The paths whose newest copy in the request is not the one the disk confirmed last."""
+    """The paths whose newest copy in the request is unproven, or not the current one."""
     return [path for path, group in _by_path(sections).items() if group[-1].rank != UNREAD
-            and (group[-1].rank == UNMATCHED or group[-1].rank < max(s.rank for s in group))]
+            and (group[-1].rank == UNPROVEN or group[-1].rank < max(s.rank for s in group))]
 
 
 def notices(sections, copies):
-    """The paths a new head names in a NOTICE: stale, one of the copies to choose from, and the
-    copy confirmed last is not the file."""
-    there, current = {s.path for s in copies}, {s.path for s in sections if s.current}
-    return [p for p in stale(sections) if p in there and p not in current]
+    """The paths a new head names in a NOTICE: stale, one of the copies to choose from, and what is
+    sent is not the file."""
+    there, quiet = {s.path for s in copies}, {s.path for s in sections if s.quiet}
+    return [p for p in stale(sections) if p in there and p not in quiet and tellable(p)][-MAX_NOTICES:]
 
 
 def build(sections, keep, end):
@@ -167,15 +173,12 @@ def build(sections, keep, end):
             opening = id(s.block)
     out = []
     for key, group in groups.items():
-        mine = [(s, keep[(s.index, s.start)]) for s in group if (s.index, s.start) in keep]
+        mine = [s for s in group if (s.index, s.start) in keep]
         if not mine and not (keep and key == opening):
             continue
         b, t = group[0].block, group[0].block["text"]
-        whole = sum(s.end - s.start for s, _r in mine) == cuts(t)[-1][3] - cuts(t)[0][2]
-        if not (whole and all(rank > ACCEPTED for _s, rank in mine)):
-            spans = "".join(t[s.start:s.end] if rank > ACCEPTED else f"\n\n{UNVERIFIED}\n" + t[s.start + 2:s.end]
-                            for s, rank in mine)
-            b = dict(b, text=t[:cuts(t)[0][2]] + spans + "\n" + CLOSE)
+        if sum(s.end - s.start for s in mine) != cuts(t)[-1][3] - cuts(t)[0][2]:
+            b = dict(b, text=t[:cuts(t)[0][2]] + "".join(t[s.start:s.end] for s in mine) + "\n" + CLOSE)
         out.append((group[0].index, b))
     return out
 
@@ -207,9 +210,9 @@ def place(wire, head, messages, end, sections, choices=None):
     if choices is not None and key in choices:
         keep, told = choices[key]
     else:
-        keep, told = select(copies), [shown(p) for p in notices(sections, copies)]
+        keep, told = select(copies), notices(sections, copies)
         if told:
-            log.warning(f"[CARRY] notice in place of a copy that is not the file: {', '.join(told)}")
+            log.warning(f"[CARRY] a line in place of the text: {', '.join(told)}")
         if choices is not None and all(s.rank != UNREAD for s in copies):
             while len(choices) >= 256:
                 choices.pop(next(iter(choices)), None)

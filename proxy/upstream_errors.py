@@ -208,31 +208,39 @@ def path_of(target):
     return t.partition("?")[0].partition("#")[0]
 
 
-_paths = {}                            # path -> (good until, how it is written)
+_paths = {}                            # path -> (good until, "file", "dir" or "")
 _hung = 0                              # lookups that never came back
+
+
+def on_disk(path):
+    """What an absolute path out of a request is: "file", "dir" or "" (neither, or it could not be told). The lookup runs
+    beside the request, half a second at most: the name may point at a mount that hangs. A network name is not looked up."""
+    global _hung
+    now = time.monotonic()
+    until, kind = _paths.get(path, (0, ""))
+    if now < until:
+        return kind
+    there = []
+    if os.path.isabs(path) and not path.startswith(("//", "\\\\")) and _hung < 3:
+        t = threading.Thread(target=lambda: there.append(
+            "file" if os.path.isfile(path) else "dir" if os.path.isdir(path) else ""), daemon=True)
+        t.start()
+        t.join(0.5)
+        _hung += not there
+    kind = there[0] if there else ""
+    if len(_paths) > 4096:
+        _paths.clear()
+    _paths[path] = (float("inf") if kind else now + (5 if there else 60), kind)
+    return kind
 
 
 def path_shown(path):
     """A file's path as it may be written or shown. A path out of a request may be somebody's sentence, so it is named
-    only if that file is on disk; else its length and a short hash, by which two lines can be compared. The lookup runs
-    beside the request, half a second at most: the name may point at a mount that hangs. A network name is not looked up."""
-    global _hung
-    now = time.monotonic()
-    until, text = _paths.get(path, (0, ""))
-    if now < until:
-        return text
-    there = []
-    if os.path.isabs(path) and not path.startswith(("//", "\\\\")) and _hung < 3:
-        t = threading.Thread(target=lambda: there.append(os.path.isfile(path)), daemon=True)
-        t.start()
-        t.join(0.5)
-        _hung += not there
-    text = (lead_context.shown(path) if there == [True] else f"a path of {len(path)} characters that is not on disk "
+    only if that file is on disk; else its length and a short hash, by which two lines can be compared."""
+    if on_disk(path) == "file":
+        return lead_context.shown(path)
+    return (f"a path of {len(path)} characters that is not on disk "
             f"(#{hashlib.sha256(path.encode('utf-8', 'surrogatepass')).hexdigest()[:8]})")
-    if len(_paths) > 4096:
-        _paths.clear()
-    _paths[path] = (float("inf") if there == [True] else now + 60, text)
-    return text
 
 
 def safe(e):
