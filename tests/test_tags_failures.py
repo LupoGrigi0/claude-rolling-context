@@ -9,6 +9,9 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
       mark made after it survives a restart. And ANY failure while an op is being decided, a write or an
       exception, puts the state back, leaves the op queued, and raises an alarm.
 
+  S1  a write of tags.json that failed is owed: the very next request makes it, whichever kind it is, and does
+      not wait out the 30 s (a discard's receipt and its example's pointer have no op left to replay them).
+
 In process: the module's four hook calls in the handler's order, on a request parsed from JSON each time, with
 the files read back from disk. Private temp root. Hark, 2026-12-25.
 """
@@ -260,6 +263,41 @@ try:
     sec = (REPO / "docs" / "RUNBOOK.md").read_text(encoding="utf-8")
     check("B1: the RUNBOOK's alarm table has a row for `tags: state not written`",
           any(ln.startswith("| `tags: state not written`") and ln.count("|") == 4 for ln in sec.splitlines()))
+
+    # =====================================================================================
+    print("S1 a failed write of tags.json is owed at the next request")
+    # =====================================================================================
+    def s1_run(mod, agent):
+        m = Mind(mod, new_dir("s1"))
+        b = hist(8)
+        m.req(b + [u("go")])
+        real = os.replace
+
+        def bad(x, y):
+            if str(y).endswith("tags.json"):
+                raise PermissionError(errno.EACCES, "sharing violation")
+            return real(x, y)
+        b2 = b + [u("go"), a("ok")] + fx.ring_group("r1") + fx.ring_group("r2")
+        mod.os = FakeOs(replace=bad)
+        m.req(b2 + [u("x")])                              # the first ring leaves the wire: a decision with no op
+        mod.os = os
+        lost = sum(r.get("op") == "discard" for r in m.disk().get("receipts") or [])
+        if agent:                                         # a subagent's: no spool step, saved when it is marked seen
+            m.req(hist(5, start=50) + [u("agent")], agent="ag")
+        else:                                             # main's: on disk before it is even answered
+            m.req(b2 + [u("x"), a("k"), u("y")], mark=False)
+        st = m.disk()
+        return {"at_failure": lost, "now": sum(r.get("op") == "discard" for r in st.get("receipts") or []),
+                "example": (st.get("kinds") or {}).get("doorbell-ring", {}).get("example")}
+    runs = {ag: s1_run(NOW, ag) for ag in (False, True)}
+    for ag, o in runs.items():
+        check(f"S1: the discard whose write failed is on disk after the next request ({'a subagent' if ag else 'main'}'s), with its "
+              "example's pointer", o["at_failure"] == 0 and o["now"] == 1 and o["example"], o)
+    old = before("_save_owed")
+    if old:
+        oc = [s1_run(old, ag) for ag in (False, True)]
+        check("CONTROL (must FAIL S1): before, it is still not there after the next request, of either kind",
+              all(o["now"] == 0 for o in oc), oc)
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")

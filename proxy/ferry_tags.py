@@ -1147,6 +1147,7 @@ class Tags:
         self._starve_detail = {}
         self._receipts_alarm_at = 0.0
         self._persist_alarm_at = 0.0
+        self._save_owed = False                           # a write of tags.json failed: owed at the next request
         self._untrusted_at = 0.0
         # Stage 3 (§6.1, §6.3, §6.5, §8).
         pb = self.block.get("priority_budget_tokens")
@@ -1396,6 +1397,7 @@ class Tags:
             os.chmod(tmp, 0o600)
             os.replace(tmp, self.path)
             self._dirty = False
+            self._save_owed = False
             self._last_flush = time.monotonic()
             try:
                 self._sig = self._stat_sig()
@@ -1404,6 +1406,9 @@ class Tags:
             return True
         except Exception as e:                            # ANY failure: False and an alarm, never an escape
             self._not_written("tags.json", e)
+            # `_dirty` stays set and the 30 s do not start: the next request writes it, before it is
+            # forwarded (_note_view) or when it is marked seen, whichever kind of request it is.
+            self._last_flush, self._save_owed = 0.0, True
             try:
                 os.unlink(tmp)
             except OSError:
@@ -2872,6 +2877,8 @@ class Tags:
                     if self._sig is None or (self._drop_views and ok):
                         if self.persist(force=True):
                             self._drop_views = False
+                if self._save_owed:                       # an earlier write failed: this request saves it
+                    self.persist(force=True)
         except Exception as e:
             self._log("error", f"[TAGS] view not recorded: {type(e).__name__}: {e}")
 
