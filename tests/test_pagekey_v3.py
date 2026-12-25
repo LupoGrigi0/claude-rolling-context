@@ -174,6 +174,22 @@ try:
             check("CONTROL (version 2 tree): the full raw history goes out", ran and same[1] and not got[1] and got[0] == h)
         m.stop()
 
+    # The very next request after a curation: nothing has matched the entry yet, so what the landing and the
+    # promotion stored is all there is. A chain of keepalives also needs its lineage, of the right version.
+    HB = "[keepalive] nothing to do: reply ok " + "standing instructions " * 25
+    idle = [x for i in range(30) for x in (user(HB, *([rem(f"n{i}")] if i % 3 == 0 else [])), asst(th(800 + i), text("ok")))]
+    for name, hist, what in (("next", H, "distinct turns: version 3 hashes"),
+                             ("next-idle", idle + [user("event")], "keepalives only: version 3 hashes and lineage")):
+        m = Rig(name)
+        ran = m.curate(hist)[2]
+        h = drop(more(hist, 1))
+        got = m.ask(h)
+        n = len(m.entry()["original_hashes"])
+        check(f"curated, and the blocks gone by the very next request ({what}): injected", ran and landed(got, h, n), n)
+        if name == "next-idle":
+            check("... and it is a chain only its lineage can prove", len(set(m.entry()["v3_hashes"])) == 2 and n > 6)
+        m.stop()
+
     # =============================================================================================
     print("\n2. upgrades from stores the older trees wrote, and rollbacks to them")
     # =============================================================================================
@@ -263,6 +279,36 @@ try:
     ks = pagekey.page_keys([only, asst(text("a")), {"role": "user", "content": [rem("other orders"), rem("b")]}])
     check("two of them stay two pages (the ordinal)", ks[0] != ks[2] and ks[0].split(".")[0] == ks[2].split(".")[0], ks)
 
+    # The archive scan at load: every line some version hashes differently is read, whatever it starts with.
+    def tr(k, *extra):
+        return {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"toolu_{k}", "content": f"r{k}"}, *extra]}
+
+    odd = [("a lone text as a list", {"role": "user", "content": [text("typed last")]}),
+           ("a system message as a list", {"role": "system", "content": [text("a system note")]}),
+           ("a reminder block behind a tool_result", tr(1, rem())),
+           ("a local-command block behind a tool_result", tr(2, text("<local-command-stdout>x</local-command-stdout>"))),
+           ("a deferred-tools block behind a tool_result", tr(3, text("<available-deferred-tools>x</available-deferred-tools>"))),
+           ("a thinking block", asst(th(1), text("a reply")))]
+    msgs = [m_ for _w, m_ in odd]
+    now = pagekey.hash_messages(msgs)
+    v1h, v2h = pagekey.legacy_hashes(msgs, now), pagekey.v2_hashes(msgs, now)
+
+    def scanned(name, **entry):
+        d = root / name
+        (d / "archive").mkdir(parents=True)
+        (d / "archive" / "archive_20261201.jsonl").write_text(
+            "".join(json.dumps(dict(m_, archived_ts="t"), ensure_ascii=False) + "\n" for m_ in msgs), encoding="utf-8")
+        (d / "proxy-state.json").write_text(json.dumps([dict(entry, original_hashes=v1h, prefix=[user("P")])]), encoding="utf-8")
+        return srv.CompressionStore(persist_path=str(d / "proxy-state.json")).compressions[0]
+
+    got = scanned("scan")
+    for i, (what, _m) in enumerate(odd):
+        check(f"archive scan: {what} is converted", v1h[i] != now[i] and got["v3_hashes"][i] == now[i]
+              and got["match_hashes"][i] == v2h[i], (v1h[i], got["v3_hashes"][i], now[i]))
+    got = scanned("scan-v2", match_hashes=v1h, rehash={"done": ["archive_20261201.jsonl"], "at": None})
+    check("an unfinished scan of version 2 is not trusted: the files it had done are read for version 3",
+          got["v3_hashes"] == now and got["match_hashes"] == v2h, got.get("rehash"))
+
     # =============================================================================================
     print("\n4. tags: a private group, a pin and a yeeted group whose reminder blocks go")
     # =============================================================================================
@@ -328,7 +374,7 @@ try:
     # =============================================================================================
     print("\n5. one store, several conversations: whose keys move")
     # =============================================================================================
-    from _tags_fixtures import make
+    from _tags_fixtures import make, ring_group
     # `ok` with thinking and `ok` without were two hashes in version 1 and are one now: the plain
     # replies are renumbered, and by how much depends on the conversation.
     A = [user("a0"), asst(th(1), text("ok")), user("a1"), asst(th(2), text("ok")),
@@ -386,6 +432,45 @@ try:
     t._rekey(d)
     t.persist = keep
     check("moved once, written once", one == 1 and len(writes) == 1 and "unkeyed" not in t.state, (one, len(writes)))
+    # With the kill switch on nothing is re-keyed: privacy is read straight from the older keys. A group with no
+    # key in common with today's, so that no other page of it can give it away.
+    P_ = [user("p0"), asst(text("x")), {"role": "user", "content": [text("PRIV ask")]}, asst(th(24), rem(), text("PRIV reply")),
+          user("other"), asst(text("y")), user("go")]
+    hs = pagekey.hash_messages(P_)
+    for ver, ks in ((2, pagekey.page_keys_v2(P_)), (1, pagekey.legacy_page_keys(P_))):
+        t, _d, _r, _a = make(root, f"switch-{ver}")
+        t.state["bindings"] = {k: {"tags": ["private"], "private": True, "pointer": None} for k in ks[2:4]}
+        dec = t.curation_private(P_, hs, P_)
+        check(f"private marks of version {ver}, never re-keyed (kill switch on): exactly their pages are private",
+              set(ks[2:4]).isdisjoint(pagekey.page_keys(P_)) and dec and not dec["all"] and dec["idx"] == [2, 3], dec)
+    # An open set's start and a kind's instances have only their own key to go by.
+    K = ring_group("n1") + ring_group("n2") + [user("start here", rem()), asst(text("begun")), user("more"), asst(text("done")), user("go")]
+    k3, k2 = pagekey.page_keys(K), pagekey.page_keys_v2(K)
+
+    def seen_by(t):
+        d = t.classify(K, pagekey.hash_messages(K), "/v1/messages?beta=true", {"x-claude-code-session-id": "sK"}, payload(K))
+        t._rekey(d)
+        t.mark_seen(d, 200)
+        return t.state["kinds"].get("doorbell-ring") or {}
+
+    t, _d, _r, _a = make(root, "kinds-now")
+    want = json.loads(json.dumps(seen_by(t)))
+    as_v2 = json.dumps(t.state["kinds"])
+    for a, b in zip(k3, k2):
+        as_v2 = as_v2.replace(f'"{a}"', f'"{b}"')
+    t, _d, _r, _a = make(root, "kinds-v2")
+    t.state.update(kinds=json.loads(as_v2), page_keys=2,
+                   sets={"s": dict(ft.Tags._new_set(), state="open", open_from=k2[4])})
+    t._note_older_keys(t.state)
+    listed = set((t.state.get("unkeyed") or {}).get("keys", []))
+    got = seen_by(t)
+    check("setup: two rings, counted under keys that version 2 made differently",
+          want.get("count") == 2 and set(want["counted"]) == {k3[0], k3[2]} and {k2[0], k2[2], k2[4]} <= listed
+          and {k2[0], k2[2], k2[4]}.isdisjoint(k3), (want, listed))
+    check("a kind's instances of version 2 are the same instances: not counted, not fired again",
+          got.get("count") == 2 and got["counted"] == want["counted"] and len(got["fired"]) == len(want["fired"]), (got, want))
+    check("an open set of version 2 still starts at its page", t.state["sets"]["s"]["open_from"] == k3[4],
+          t.state["sets"]["s"]["open_from"])
     # A rollback to version 1, a pin and a hidden set made there, and the upgrade: that Ferry left `page_keys: 3`.
     lone = {"role": "user", "content": [text("PINME")]}
     D = [user("d0"), asst(th(21), text("ok")), lone, asst(th(22), text("PIN reply")),
