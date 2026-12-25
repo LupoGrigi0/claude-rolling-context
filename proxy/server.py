@@ -715,6 +715,10 @@ MAX_STORED_COMPRESSIONS = max(1, int(os.environ.get("ROLLING_CONTEXT_MAX_STORED"
 REHASH_BUDGET_SECONDS = 5.0
 
 
+# find_match says so when checking the stored chains, lineage included, takes longer (Crossing).
+MATCH_SLOW_SECONDS = 0.05
+
+
 _LINEAGE_RE = re.compile(r"[0-9]+:[0-9a-f]{16}")
 
 
@@ -956,7 +960,7 @@ class CompressionStore:
         for i, hs in enumerate(zip(*live)):
             for h in set(hs):
                 where.setdefault(h, []).append(i)
-        converted, refused = 0, []
+        converted, refused, t0 = 0, [], time.perf_counter()
         with self._lock:
             best = None
             best_end = -1  # position in msg_hashes where the match ends
@@ -1039,9 +1043,13 @@ class CompressionStore:
                                 f"  STORED:   {s_content}\n"
                                 f"  INCOMING: {i_content}"
                             )
+            took, stored = time.perf_counter() - t0, len(self._compressions)
             if best is not None:
                 self._use += 1
                 best["_used"] = self._use
+        if took > MATCH_SLOW_SECONDS:
+            log.info(f"[MATCH] slow: chains and lineage checked in {took * 1000:.0f} ms "
+                     f"({stored} stored, {len(msg_hashes)} messages)")
         if converted:
             log.info("[MATCH] stored chain(s) brought up to today's hashes on a match by the ones they had "
                      "(an older Ferry's, or Claude Code dropped a reminder block)")

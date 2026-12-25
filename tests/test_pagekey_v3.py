@@ -244,6 +244,17 @@ try:
     check("... so such a chain is refused in another conversation and matched in its own",
           found(s, [user("another"), asst(text("hi"))] + chain + [user("go")]) == -1
           and found(s, [user("the first conversation"), asst(text("hello"))] + chain + [user("go")]) == 10)
+    said, real, own = [], srv._lineage, [user("the first conversation"), asst(text("hello"))] + chain + [user("go")]
+    srv.log.info, info = (lambda msg, *a: said.append(msg)), srv.log.info
+    try:
+        found(s, own)
+        quick = [x for x in said if "[MATCH] slow" in x]
+        srv._lineage = lambda *a: srv.time.sleep(0.06) or real(*a)
+        found(s, own)
+    finally:
+        srv.log.info, srv._lineage = info, real
+    check("a slow lineage check is one log line, a quick one none",
+          not quick and sum("[MATCH] slow" in x for x in said) == 1, said)
     ks = pagekey.page_keys([only, asst(text("a")), {"role": "user", "content": [rem("other orders"), rem("b")]}])
     check("two of them stay two pages (the ordinal)", ks[0] != ks[2] and ks[0].split(".")[0] == ks[2].split(".")[0], ks)
 
