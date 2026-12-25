@@ -205,18 +205,14 @@ def main():
         warn("model-leak", f"{_al.get('model')} on the {_al.get('stream')} stream through a "
                            f"non-Anthropic upstream -- pin the model aliases or declare "
                            f"ferry.allow_claude_models (RUNBOOK section 6)")
-    # An instruction file (CLAUDE.md) Ferry could not verify, or its store gone: a human reads the
-    # file named. A WARNING, never a FAIL.
-    if isinstance(_al, dict) and str(_al.get("kind") or "").startswith("carry"):
-        warn(str(_al["kind"]), f"{_al.get('alarm')}: {'; '.join(_al.get('files') or [str(_al.get('reason'))])} "
+    # An instruction file (CLAUDE.md) that is missing after a curation. A WARNING, never a FAIL.
+    if isinstance(_al, dict) and _al.get("kind") == "carry":
+        warn("carry", f"{_al.get('alarm')}: {'; '.join(_al.get('files') or [])} "
                                f"(RUNBOOK section 4b)")
-    # Files Claude Code showed that Ferry will not carry past a curation (a managed-policy file is
-    # one), after their turn has left the wire: no alarm any more, but the mind is without them.
     _cy = health.get("carry") if isinstance(health.get("carry"), dict) else {}
     if _cy.get("not_carried"):
-        warn("carry-not-carried", f"no record in the session's transcript, so not carried past the last curation: "
-                                  f"{', '.join(_cy['not_carried'])} -- a genuine file: a small edit to it and a resume "
-                                  f"gives it one (RUNBOOK section 4b)")
+        warn("carry-not-carried", f"left the wire with the last curation and the mind is without: {', '.join(_cy['not_carried'])} "
+                                  f"-- a small edit to it and a resume brings it back (RUNBOOK section 4b)")
     _fr = _cy.get("frame")
     frame = (f"; system + tools + instruction files ~{_fr.get('tokens')} tokens = {_fr.get('share')} of target "
              f"{_fr.get('target')} (carry {'on' if _cy.get('enabled') else 'off'}; safe up to {_fr.get('limit')})"

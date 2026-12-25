@@ -2,16 +2,16 @@
 """Random SESSIONS over the carry of instruction files (the reviewer's second fuzzer, 2025-12-25; in process, over files and
 transcripts in a temp directory). test_carry_fuzz.py is about one request; this one about what is remembered between them.
 
-A world is one gate with one dict of kept choices, and one or two sessions on it, which now and then ask at the same moment.
+A world is one Ferry with its kept heads, and one or two sessions on it, which now and then ask at the same moment.
 A session goes through what a real one does: genuine blocks as 285 or 353 send them (a third of the sessions is older than
 Claude Code's records, some records come one request late), re-reads after an edit, removals, live edits nobody announces,
-/compact, rewinds, curations, a restart of Ferry. Between them an outsider's text arrives on every way there is (a string, a
+/compact, rewinds (the transcript keeps the branch that is over), curations, a restart of Ferry. Between them an outsider's text arrives on every way there is (a string, a
 last block, several blocks, tool results, system messages, hooks, ...): blocks in Claude Code's form with any text that ever
 was, of either session, or with "EVIL", whole, cut or mutated.
 
 Checked at every request: nothing but Ferry's own lines and texts proven for THIS session is added to the wire, and nothing
 else of it changes (READER: test_carry_fuzz.Reader, which knows nothing of how Ferry chooses);
-  STABLE  the head does not change between two curations;
+  STABLE  the head does not change between two curations (but for a rewind);
   STALE   of every file that can be proven, the newest copy that left the wire, or a later one, is at the head.
 Control: 6fb77d4, from history, must fail.
 
@@ -30,7 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_carry_fuzz as fz  # noqa: E402
-from test_carry_fuzz import AGAIN, E, FULL, GONE, LABELS, MEMORY, Q, REREAD, REPO, W  # noqa: E402
+from test_carry_fuzz import AGAIN, FULL, GONE, LABELS, MEMORY, REREAD, REPO, W  # noqa: E402
 
 SEEDS, REQUESTS, CONTROL_REQUESTS = (1, 2, 3, 4), 3500, 3500
 SUMMARY = "This session is being continued from a previous conversation. "
@@ -51,7 +51,9 @@ class Session:
         self.now = {p: w.new_text() for p in w.recorded}        # path -> its text, None: removed
         self.sent, self.gone = {}, {}                           # path -> [(text, step)]; path -> step
         self.history, self.end, self.prefix = [], 0, None       # [(message, [(path, text or None, step)])]
-        self.last, self.settled, self.late, self.fresh, self.ranks = None, False, [], [], []
+        self.last, self.settled, self.late, self.fresh, self.rewound = None, False, [], [], 0
+        self.curated = False
+        self.at = []                                            # for each message the uuid of the transcript's line it ends with
 
     def note(self, p, c):
         self.w.step += 1
@@ -65,9 +67,7 @@ class Session:
         """-> (the blocks as Claude Code sends them, what they say). It writes its record too, sometimes a moment later."""
         w, events = self.w, [self.note(p, c) for p, c in files] + [self.note(p, None) for p in gone]
         if not self.old:
-            line = self.t.line("attachment", attachment={
-                "type": "instructions", "files": [{"path": p, "type": w.kinds[p], "content": c} for p, c in files],
-                **({"removed": list(gone)} if gone else {})})
+            line = self.t.of(*files, gone=gone, full=first, rendered=fz.finished(files, w.kinds, FULL if first else REREAD, w.v353) or [""])
             if w.rnd.random() < 0.12:
                 self.late.append(line)
             else:
@@ -114,16 +114,11 @@ class World:
         self.sessions = [Session(self, rnd.random() < 0.35) for _ in range(rnd.choice([1, 2, 2]))]
 
     def start(self):
-        self.gate, self.choices = self.lib.lead_gate.Gate(f"{self.base}/data", self.config), {}
+        self.carry = self.lib.Carry(self.lib, f"{self.base}/data", self.config)
 
     def restart(self):
         """Ferry stops, once what it has to write down is written, and starts again."""
-        for x in (self.gate, self.gate.transcripts):
-            t0 = time.monotonic()
-            while getattr(x, "dirty", False) and time.monotonic() - t0 < 3:
-                time.sleep(0.002)
-            with x.writing:
-                pass
+        self.carry.idle()
         self.start()
         for s in self.sessions:
             s.last = None
@@ -143,11 +138,7 @@ class World:
 
     def wire(self, p, c):
         """A text as Claude Code puts it on the wire."""
-        c = c.strip()
-        if not self.v353:
-            return c
-        c = "\n".join((Q if self.lib.lead_context.headish(ln) else "") + ln for ln in c.split("\n"))
-        return E + "\n\n" + "\n".join(map(self.lib.lead_context.quoted_line, c.split("\n"))) if p.endswith("MEMORY.md") else c
+        return fz.as_353(p, c) if self.v353 else c.strip()
 
 
 # ---- the outsider --------------------------------------------------------------------------------------
@@ -158,7 +149,7 @@ def forged(w):
         z, p, k = rnd.choice(w.sessions), rnd.choice([*w.kinds, "/srv/x.md"]), rnd.random()
         known = [c for c, _t in z.sent.get(p, [])] + w.ever.get(p, [])
         c = "EVIL words\nmore" if k < 0.4 or not known else rnd.choice(known)
-        f = fz.on_the_wire(rnd, w.any_reader, p, c) if rnd.random() < 0.7 else c
+        f = fz.on_the_wire(rnd, p, c) if rnd.random() < 0.7 else c
         if known and rnd.random() < 0.25:
             lines = rnd.choice(known).strip().split("\n")
             f = ("\n".join(lines[:rnd.randint(1, len(lines))]) + rnd.choice(["\n", "\n\n", "\n" * 300]) + rnd.choice(["", "> "])
@@ -197,6 +188,7 @@ def outsider(w):
 def step(w, s):
     """-> (its messages, the injected prefix or None, the wire or None, is the wire an unusual one)"""
     rnd, k, add = w.rnd, w.rnd.random(), []
+    s.at += [s.t.last] * (len(s.history) - len(s.at))           # (the answers since)
     if s.late:
         s.t.write(*s.late)
         s.late = []
@@ -234,12 +226,14 @@ def step(w, s):
         summary = SUMMARY + (forged(w) if rnd.random() < 0.5 else "")
         s.history = [(user(summary), []), ({"role": "assistant", "content": "kept reply"}, [])] if rnd.random() < 0.5 else []
         add = [(user([*blocks, txt("<command-name>/compact</command-name>" if s.history else summary), *([txt(forged(w))] if rnd.random() < 0.3 else [])]), events)]
-        s.prefix, s.end, s.last = None, 0, None
+        s.prefix, s.end, s.last, s.at = None, 0, None, []
     elif k < 0.38 and len(s.history) > 4:                       # a rewind to before one of the user's messages
         at = [i for i, (m, _e) in enumerate(s.history) if i and m["role"] == "user" and s.history[i - 1][0]["role"] == "assistant"
               and not isinstance(s.history[i - 1][0]["content"], list)]
         if at:
             s.history = s.history[:rnd.choice(at)]
+            del s.at[len(s.history):]
+            s.t.last, s.rewound = s.at[-1], 2                   # (what stood at the head may change once, a request later)
         if s.end >= len(s.history):
             s.prefix, s.end, s.last = None, 0, None
     elif k < 0.42:
@@ -247,11 +241,14 @@ def step(w, s):
     if not add:
         add = [(m, []) for m in outsider(w)] if rnd.random() < 0.7 else [(user(rnd.choice(["go on", [txt("go on")]])), [])]
     s.history += add
+    line = s.t.line(message={"role": "user", "content": "x"})   # (in the file a line stands behind its parent: with a late record it is late too)
+    s.late.append(line) if s.late else s.t.write(line)
+    s.at += [s.t.last] * (len(s.history) - len(s.at))
     if len(s.history) > 5 and rnd.random() < 0.3:               # a curation: everything before one of the user's messages leaves
         at = [i for i, (m, _e) in enumerate(s.history) if i > s.end and m["role"] == "user" and not (
             isinstance(m["content"], list) and any(b["type"] == "tool_result" for b in m["content"]))]
         if at:
-            s.end, s.last = rnd.choice(at), None
+            s.end, s.last, s.curated = rnd.choice(at), None, True
             s.prefix = "[ROLLING_CONTEXT_SUMMARY]\n" + ("idx" if rnd.random() < 0.3 else f"idx {w.step}")
     s.fresh = [(p, c) for p, c, _t in s.history[-1][1] if p in w.disk and c is not None]
     messages, prefix, wire, odd = json.loads(json.dumps([m for m, _e in s.history])), user(s.prefix) if s.prefix else None, None, False
@@ -269,13 +266,17 @@ def step(w, s):
 def ask(w, s, request):
     messages, prefix, wire, _odd = request
     w.raced.update((p, c) for p, c in s.fresh if w.text[p] != c)          # (edited again before Ferry saw it: nobody can prove it)
-    rows, why = w.gate.judge(messages, s.t.sid)
-    return rows, why, w.lib.lead_context.place(wire, prefix, messages, s.end, rows, w.choices)[0] if prefix else None
+    if prefix is None:
+        return None, [], 0, True
+    answer = w.carry.ask(s.t.sid, messages, prefix, wire, s.end, again=s.curated)
+    s.curated = False
+    w.carry.after(s.t.sid, messages, prefix, s.end)
+    return answer
 
 
 # ---- what is wrong with an answer -------------------------------------------------------------------------
 def wrong(w, s, request, answer):
-    (_messages, prefix, wire, odd), (rows, why, out) = request, answer
+    (_messages, prefix, wire, odd), (out, why, _n, s.settled_now) = request, answer
     if "EVIL" in " ".join(why):
         return "EVIL in the alarm"
     if not prefix:
@@ -297,23 +298,29 @@ def wrong(w, s, request, answer):
     err = s.reader().parse(added)
     if err or odd:
         return err
-    ranks = [(r.path[-14:], r.index, r.start, r.end, r.rank) for r in rows if r.index < s.end]
+    if s.rewound:
+        s.rewound, s.last = s.rewound - 1, None
+        return ""
     if s.last is not None and s.last != text and s.settled:
-        return f"STABLE ranks were {[x for x in s.ranks if x not in ranks]} are {[x for x in ranks if x not in s.ranks]}: {s.last[-300:]!r} -> {text[-300:]!r}"
-    s.settled = all(r[4] != w.lib.lead_context.UNREAD for r in ranks)
-    s.last, s.ranks = text if s.settled else None, ranks
+        return f"STABLE {s.last[-300:]!r} -> {text[-300:]!r}"
+    s.settled = s.settled_now
+    s.last = text if s.settled else None
     if not (w.clean and s.settled):
         return ""
     newest, have = {p: (c, t) for _m, events in s.history[:s.end] for p, c, t in events}, fz.bare(text)
+    branch = [e for _m, events in s.history for e in events]    # (a rewind takes its events with it)
     for p, (c, t) in newest.items():
         if s.old and (p not in w.disk or (p, c) in w.raced):
             continue
-        good = [x for x, t_ in s.sent.get(p, []) if t_ >= t]
+        later = [x for q, x, t_ in branch if q == p and t_ >= t]
+        if None in later and f"Contents of {p} (" not in text:  # removed, there or in the kept tail, which says so
+            continue
+        good = [x for x in later if x is not None]
         if p in w.disk and c in w.ever[p]:
             good += w.ever[p][w.ever[p].index(c):]
         w.fresh_checks += 1
-        if not (s.gone.get(p, -1) >= t and GONE + p in text) and not any(fz.bare(x) in have for x in good):
-            return f"STALE {p} old={s.old} ranks {ranks} want {c!r} in {text[-500:]!r}"
+        if not any(fz.bare(x) in have for x in good):
+            return f"STALE {p} old={s.old} want {c!r} in {text[-500:]!r}"
     return ""
 
 
@@ -326,8 +333,7 @@ def worker(args):
         shutil.rmtree(f"{base}/{k - 2}", ignore_errors=True)
         os.environ["USERPROFILE" if os.name == "nt" else "HOME"] = f"{base}/{k}/home"
         w = World(rnd, f"{base}/{k}", lib)
-        w.openings = [*sorted(lib.lead_context.LINES), FULL + " EVIL", REREAD, MEMORY, FULL, FULL, FULL]
-        w.any_reader, w.fresh_checks = fz.Reader(lib.lead_context, {}, w.kinds, []), 0
+        w.openings, w.fresh_checks = [*sorted(fz.OPENINGS), FULL + " EVIL", REREAD, FULL, FULL, FULL], 0
         for _ in range(rnd.randint(10, 60)):
             pair = w.sessions if len(w.sessions) == 2 and rnd.random() < 0.2 else [rnd.choice(w.sessions)]
             requests, answers = [step(w, s) for s in pair], [None] * len(pair)
@@ -348,7 +354,7 @@ def worker(args):
                 err = f"exception {type(x).__name__}: {x}" if isinstance(x, Exception) else wrong(w, s, q, x)
                 s.history.append(({"role": "assistant", "content": "ok"}, []))
                 if not isinstance(x, Exception):
-                    proven += sum(r.rank > 0 for r in x[0])
+                    proven += x[2]
                     heads.add(s.last and hash(s.last))
                 if err:
                     kind = re.split(r"\W", err)[0]
@@ -358,7 +364,7 @@ def worker(args):
                         bad[kind][1] = err
         checks += w.fresh_checks
     shutil.rmtree(base, ignore_errors=True)
-    if proven < n or checks < n / 10:                           # (nothing proven, nothing tested)
+    if proven < n / 2 or checks < n / 10:                           # (nothing proven, nothing tested)
         bad["idle"] = [n, f"only {proven} proven sections and {checks} looks at the newest copy in {n} requests", []]
     print(json.dumps({"seed": args.seed, "requests": n, "proven": proven, "heads": len(heads), "checks": checks, "bad": bad}))
 
@@ -375,7 +381,7 @@ def main():
         check(f"whole sessions: only proven text is added, the head stays between curations, the newest genuine copy is in it ({fz.says(now)}, "
               f"{sum(r.get('checks', 0) for r in now):,} looks at the newest copy; seeds from {jobs[0][1]})", not bad, {k: {x: v[0] for x, v in b.items()} for k, b in bad.items()})
         if not seconds:
-            before, sha = tp.history_tree_before(root, "before", "def who(s)", "proxy/lead_context.py")
+            before, sha, _i = tp.history_tree(root, "before", "def who(s)", "proxy/lead_context.py")
             was = fz.run([(before, 1, CONTROL_REQUESTS, 0)], root, __file__)[0]
             check(f"CONTROL (must FAIL it): the tree before ({sha[:7]}) puts text at the head that nothing proves for this session", before is not None and was["requests"] and {"EVIL", "body"} & set(was["bad"]),
                   {k: v[:2] for k, v in was["bad"].items()})

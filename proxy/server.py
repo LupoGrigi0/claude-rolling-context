@@ -35,7 +35,7 @@ from urllib.parse import urlparse
 
 import endpoints
 import lead_context
-import lead_gate
+import lead_head
 import upstream_errors
 import switch
 
@@ -1312,7 +1312,7 @@ _curation_failures = 0   # consecutive failed curations (an alarm at 2)
 # private tool_use; a 200 changes nothing, a clean curation landing clears it.
 _PERSISTENT_ALARMS = ("off-over-trigger", "curation-failing", "thrash", "raw-size", "pin-starvation", "pin-starvation-suspended",
                       "private-discard-starvation", "private-recurate-impossible",
-                      "model-leak", "carry", "carry-store")
+                      "model-leak", "carry")
 _last_session = None   # the main session last seen (not subagents)
 # An alarm written while this proxy was NOT running (ferry_config's DEAF, a
 # previous process's F13) is adopted at start, so the next successful turn
@@ -1595,7 +1595,7 @@ def _check_model_leak(model, agent_id, n_tools, streaming, session_id):
                          note=f"model-leak request: model={model}; stream={stream}")
         # One alarm slot: never overwrite another kind; raised at the next leak once free. Except
         # the carry's: those can stand for good, and the next main request raises them again.
-        if _alarm is None or _alarm.get("kind") in ("carry", "carry-store"):
+        if _alarm is None or _alarm.get("kind") == "carry":
             _raise_alarm("model-leak", kind="model-leak", model=model, stream=stream,
                          step="pin ANTHROPIC_DEFAULT_HAIKU_MODEL / _SONNET_MODEL / _OPUS_MODEL and "
                               "CLAUDE_CODE_SUBAGENT_MODEL, or declare ferry.allow_claude_models "
@@ -2116,7 +2116,7 @@ _last_injection_ts = 0.0
 def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
                                real_token_count: int = None, payload: dict = None,
                                pinned: dict = None, private: dict = None, page_keys: list = None,
-                               raw_hashes: tuple = None, lead: dict = None):
+                               raw_hashes: tuple = None, carry: tuple = None):
     """Compress messages. Key = hashes of messages that were summarized (not kept verbatim).
     `pinned` (ferry-tags §3.9): the pinned pages curation must count as unevictable;
     `private` (ferry-tags §6.6): the privacy decision (no gist for those pages);
@@ -2125,7 +2125,8 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
     before and the entry lands exactly as before.
     `raw_hashes`: the hashes, in versions (2, 3), of the client's whole history, whose tail is the tail of `messages`
     (which may start with an injected prefix): what the chain's lineage is taken from.
-    `lead` (_lead_frame): the carried CLAUDE.md text, unevictable frame in the plan."""
+    `carry` (the carry on): (stream, the client's whole history, chars of carried files on the wire now). The files are
+    frame in the plan, and what stands at the head of the new prefix is chosen here."""
     global _compression_failed_at, _curation_failures
     if os.environ.get("FERRY_TEST_HOOKS") == "1":
         # review F7's instrument: is this thread already the entry's thread (so H8's
@@ -2139,8 +2140,8 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         _ckw = {"pinned": pinned} if pinned else {}
         if private:
             _ckw["private"] = private
-        if lead:
-            _ckw["lead"] = lead
+        if carry and (_lead := _carry.do(_carry.plan, *carry[0], messages, carry[2])):
+            _ckw["lead"] = _lead
         compressed = compressor.compress(messages, auth_headers,
                                          real_token_count=real_token_count,
                                          observed_floor=_observed["floor"],
@@ -2189,6 +2190,8 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         match_hashes = _v2_hashes(summarized[start:], v3_hashes)
         key_hashes = _legacy_hashes(summarized[start:], v3_hashes)
         lineages = ([_lineage(hs, len(hs) - recent_count) for hs in raw_hashes] if raw_hashes else [None, None])
+        if carry:                                 # before the prefix can be promoted
+            _carry.do(_carry.choose, *carry[0], prefix[0], carry[1], len(carry[1]) - recent_count)
 
         def _land(ptrs):
             """Set the entry's pending prefix (it can be promoted from here on), first
@@ -2267,98 +2270,36 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
             _tagger.recurate_failed(False, f"the forced re-curation failed: {type(e).__name__}")
 
 
-# CARRIED INSTRUCTION FILES (lead_context.py, lead_gate.py). Ferry mode only, and OFF unless
+# CARRIED INSTRUCTION FILES (lead_context.py, lead_head.py, lead_records.py). Ferry mode only, and OFF unless
 # ferry.carry_instructions is true (env FERRY_CARRY_INSTRUCTIONS=1): switched on mind by mind (RUNBOOK 4b).
-# Off: no gate, so no block is placed, no store and no transcript is read, no alarm; only the frame is measured.
-_carry_gate = None
-_carry_state = {"enabled": False, "paths": [], "not_carried": [], "store_lost": None, "chars": 0,
-                "transcript": None, "other_words": None, "frame": None}
-_carry_why = {"files": [], "lost": [], "frame": []}       # the parts of the one alarm of kind "carry"
-# A mind that loses its CLAUDE.md does not notice: after this many main requests of a session in a row without
-# it, it is an alarm. The reason by lead_records.Session.about()'s state; any other: CARRY_UNLIKE.
-CARRY_LOST_AFTER = 3
-CARRY_LOST_KEPT, CARRY_LOST_FOR = 64, 3600.0     # sessions counted; seconds one that is not seen any more holds the alarm
-CARRY_UNLIKE = "no copy of them is as this session's transcript records it or, where it does not, as the file on disk is"
-CARRY_LOST = {"not found": "this session's transcript is not under Ferry's config dir (another CLAUDE_CONFIG_DIR, or --no-session-persistence)",
-              "no record in it": "this session's transcript has no record of them (it is older than those records)",
-              "reading": "this session's transcript is still not read to its end",
-              "a project folder that is a link to another user's": "this session's project folder is a link to another user's",
-              "no session id in the request": "the requests carry no session id Ferry can use"}
-_carry_lost = {}          # session id -> [requests in a row, when last seen, what the alarm says of it]
-_carry_lost_lock = threading.Lock()
-_carry_choices = {}       # what stands at the head for one curated prefix (lead_context.place)
+# Off: no Heads, so no block is placed, no transcript is read, no store, no alarm; only the frame is measured.
+_carry = None
+_carry_state = {"enabled": False, "paths": [], "not_carried": [], "chars": 0, "transcript": None, "frame": None}
+_carry_why = {"files": [], "frame": []}       # the parts of the one alarm of kind "carry"
 # system + tools + one copy of each instruction file, as a share of `target`. Measured (review of
 # 591cc75): above it curation has too little room and ends in the thrash lockout. RUNBOOK 4b.
 CARRY_FRAME_LIMIT = 0.75
 CARRY_FRAME_CLEAR = 0.72        # the alarm ends below this, so that it does not flicker at the limit
-_carry_broken = ""              # why the gate did not start
 if _ferry_curation and (os.environ.get("FERRY_CARRY_INSTRUCTIONS") or "").strip() == "1":
-    try:
-        _carry_gate = lead_gate.Gate(_ferry_data, endpoints.config_dir())
-        _carry_state.update(enabled=True, store_lost=_carry_gate.lost)
-        if _carry_gate.lost:
-            _raise_alarm("carry: the store of verified instruction files is not usable", kind="carry-store",
-                         reason=_carry_gate.lost, step="files are checked again (RUNBOOK section 4b)")
-    except Exception as _e:
-        log.error(f"[CARRY] off, the gate did not start: {type(_e).__name__}: {_e}")
-        _carry_broken = f"the carry did not start: {type(_e).__name__}"
-        _raise_alarm("carry: instruction files are not carried", kind="carry-store", reason=_carry_broken)
+    _carry = lead_head.Heads(_ferry_data, endpoints.config_dir())
+    _carry_state["enabled"] = True
 
 
-def _carry_read(messages, session_id):
-    """-> (the instruction-file sections of this request, the reasons for an alarm)."""
-    if _carry_gate is None:
-        return [], []
-    try:
-        return _carry_gate.judge(messages, session_id)
-    except Exception as e:
-        log.error(f"[CARRY] reading the instruction files failed: {upstream_errors.safe(e)}\n{upstream_errors.trace(e)}")
-        return [], [f"reading them failed: {type(e).__name__}"]
+def _carry_head(stream, messages, lead_at):
+    """The lead_head.Head for a body that starts with an injected prefix, or None. `stream`: (session id, agent id);
+    `lead_at`: (the prefix's first message, how many raw messages it replaced)."""
+    return None if _carry is None or lead_at is None else _carry.do(_carry.head, *stream, lead_at[0], messages, lead_at[1])
 
 
-def _carry_count_lost(session_id, lost, state):
-    """Count this main request of a session. -> what the alarm says of all sessions that have lost a file of the mind's own."""
-    now = time.monotonic()
-    with _carry_lost_lock:
-        was = _carry_lost.pop(session_id, None)
-        if lost:
-            turns, reason = (was[0] if was else 0) + 1, CARRY_LOST.get(state, CARRY_UNLIKE)
-            text = was[2] if was and reason in was[2] else (          # (the first count stays, or each change would be a new alarm)
-                f"{lost} instruction file(s) left the wire and are not carried (session {str(session_id)[:8] or '?'}): {reason}. "
-                f"RUNBOOK 4b, \"A file without a record\"")
-            _carry_lost[session_id] = [turns, now, text]              # last seen last
-        for sid in [k for k, v in _carry_lost.items() if now - v[1] > CARRY_LOST_FOR] + list(_carry_lost)[:-CARRY_LOST_KEPT]:
-            _carry_lost.pop(sid, None)
-        return sorted(v[2] for v in _carry_lost.values() if v[0] >= CARRY_LOST_AFTER)
-
-
-def _carry_report(sections, why, end, placed, session_id):
-    """/health "carry" and the alarm, from a MAIN request whose first `end` messages left the wire.
-    Never text: paths, sizes, hashes. `not_carried`: files whose text left the wire unproven and is not
-    in front of the prefix (a stranger's among them; one of the mind's own is an alarm, _carry_count_lost)."""
-    broken, kind = _carry_broken, (_alarm or {}).get("kind")
-    if _carry_gate is not None and _carry_gate.unwritten():
-        broken = "not written: " + ", ".join(_carry_gate.unwritten())
-    if broken and (_alarm is None or kind == "carry"):
-        _raise_alarm("carry: the store of verified instruction files cannot be kept", kind="carry-store", reason=broken,
-                     step="make the data dir writable by the mind's user (RUNBOOK section 4b)")
-    elif not broken and kind == "carry-store":
-        _clear_alarm()
-    if _carry_gate is None:
+def _carry_report(session_id, head, messages, lead_at):
+    """/health "carry" and the alarm, from a MAIN request. Never text."""
+    if _carry is None:
         return
-    said = {lead_context.UNPROVEN: "unproven: no record of it in this session's transcript",
-            lead_context.UNREAD: "not checked yet", 0: "cut short, and a longer copy is proven"}
-    away, newest = {s.path: s for s in sections if s.index < end}, {s.path: s for s in sections}
-    _carry_state.update(
-        chars=placed, transcript=_carry_gate.transcripts.about(session_id), other_words=_carry_gate.other_words(),
-        not_carried=sorted(upstream_errors.path_shown(p) for p in sorted(
-            p for p, s in away.items() if s.rank == lead_context.UNPROVEN)[:20]),
-        paths=[{"path": upstream_errors.path_shown(s.path), "chars": s.end - s.start, "sha": s.sha, "verified": s.rank > 0, "removed": s.gone,
-                **({"note": said[s.rank]} if s.rank in said else {})} for s in list(newest.values())[:100]], more_paths=max(0, len(newest) - 100))
-    _carry_why["files"] = sorted(set(why))
-    lost = {p for p, s in away.items() if s.mine and not s.gone} - {s.path for s in sections if s.index < end and s.rank > 0}
-    _carry_why["lost"] = _carry_count_lost(session_id, len(lost), _carry_state["transcript"]["state"])
+    _carry_state.update(_carry.about(session_id, head))
+    _carry_why["files"] = _carry.why()
     _carry_alarm()
+    if head is not None:
+        threading.Thread(target=_carry.do, args=(_carry.check, session_id, lead_at[0], messages, lead_at[1]), daemon=True).start()
 
 
 def _carry_frame(payload, messages, total_input, sent_chars):
@@ -2370,7 +2311,7 @@ def _carry_frame(payload, messages, total_input, sent_chars):
     tokens += int(lead_context.newest_chars(messages) * (msg_tokens / sent_chars if sent_chars else 0.25))
     share = round(tokens / TARGET_TOKENS, 2)
     _carry_state["frame"] = {"tokens": tokens, "target": TARGET_TOKENS, "share": share, "limit": CARRY_FRAME_LIMIT}
-    if _carry_gate is None or share < CARRY_FRAME_CLEAR:
+    if _carry is None or share < CARRY_FRAME_CLEAR:
         _carry_why["frame"] = []
     elif share > CARRY_FRAME_LIMIT and not _carry_why["frame"]:   # the first time's numbers; /health has today's
         _carry_why["frame"] = [f"system, tools and instruction files take ~{tokens:,} tokens, {share:.0%} of "
@@ -2379,7 +2320,7 @@ def _carry_frame(payload, messages, total_input, sent_chars):
 
 
 def _carry_alarm():
-    why, kind = _carry_why["files"] + _carry_why["lost"] + _carry_why["frame"], (_alarm or {}).get("kind")
+    why, kind = _carry_why["files"] + _carry_why["frame"], (_alarm or {}).get("kind")
     if why and (_alarm is None or kind == "carry") and (_alarm or {}).get("files") != why:
         _raise_alarm("carry: the instruction files need a look", kind="carry", files=why,
                      step="look at /health carry (RUNBOOK section 4b)")
@@ -2387,49 +2328,26 @@ def _carry_alarm():
         _clear_alarm()
 
 
-def _lead_wire(wire, messages, lead_at, sections):
-    """lead_context.place for a body that starts with an injected prefix. `lead_at` = (the
-    prefix's first message, how many raw messages it replaced), or None. -> (wire, chars added)."""
-    if lead_at is None:
-        return wire, 0
-    return lead_context.place(wire, lead_at[0], messages, lead_at[1], sections, _carry_choices)
-
-
-def _carry_lead(payload, messages, lead_at, sections):
+def _carry_lead(payload, messages, lead_at, head):
     """Put the instruction files that left the wire in front of the injected prefix, on the body
     about to ship (a copy, never the stored prefix). Called at every site that builds a body,
     BEFORE the non-Anthropic strip so that covers the carried blocks too. WIRE ONLY:
     current_messages (the curation key, where the stored index is read back from a STRING
     messages[0]) never holds them. -> chars added."""
-    wire, n = _lead_wire(payload.get("messages"), messages, lead_at, sections)
+    payload["messages"], n = lead_context.place(payload.get("messages"), lead_at and lead_at[0], head, messages, lead_at[1] if lead_at else 0)
     if n:
-        payload["messages"] = wire
         log.info(f"[CARRY] {n:,} chars of instruction files ahead of the prefix")
-    elif lead_at is not None and _carry_gate is not None:
-        log.info("[CARRY] nothing carried: no instructions block in the turns that left the wire")
     return n
 
 
-def _lead_frame(messages, to_curate, placed, sections):
-    """What a curation plan must know about carried instruction files, or None: `inside`, the
-    chars per index of to_curate that stay on the wire whichever side of the cut they fall, and
-    `extra`, chars on the wire now but not in to_curate."""
-    at, inside = {id(m): i for i, m in enumerate(to_curate)}, {}
-    for i, b in lead_context.build(sections, lead_context.select(sections)):
-        k = at.get(id(messages[i]))
-        if k is not None:
-            inside[k] = inside.get(k, 0) + len(b["text"])
-    return {"inside": inside, "extra": placed} if inside or placed else None
-
-
-def _start_recurate(messages, msg_hashes, payload, auth_headers, total_input, raw_len, wire_len, ids, lead):
+def _start_recurate(messages, msg_hashes, payload, auth_headers, total_input, raw_len, wire_len, ids, carry):
     """The forced re-curation (private-recurate): the raw history and the privacy decision on it,
     marked `recurate` for the compressor (no cap: its private cut and normal planning decide the
     cut; impossible only when no legal cut carries no private tool_use; review F3). `before` = the
     first raw turn carrying a private tool_use a promoted stored ack holds (the log only). Its
     token count is the wire's scaled to the raw body (the wire may have carried the kept prefix).
     The entry is marked `recurate` (its promotion does not reset the starvation counter).
-    `lead`: _lead_frame's answer for the raw history.
+    `carry`: as in _do_background_compression.
     `ids`: the private tool_use ids THIS request's matched prefix carries (review F4: only the
     stream that carries them starts it; the caller checked it is a main turn-path request)."""
     ids = set(ids or ()) & _tagger.private_tool_ids() & _stored_ack_ids()
@@ -2444,8 +2362,8 @@ def _start_recurate(messages, msg_hashes, payload, auth_headers, total_input, ra
     kw = {"real_token_count": est, "payload": dict(payload, messages=messages), "private": priv,
           "page_keys": _tagger.keys_for(messages, msg_hashes, messages),
           "raw_hashes": (_v2_hashes(messages, msg_hashes), msg_hashes)}
-    if lead:
-        kw["lead"] = lead
+    if carry:
+        kw["carry"] = carry
     entry = store.add()
     entry["recurate"] = True
     _tagger.recurate_started(before=before)
@@ -2960,11 +2878,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
         match, match_end = (None, -1) if disabled else store.find_match(msg_hashes, messages)
         injected = False
         # CLAUDE.md lives at the head of user messages, which curation evicts (lead_context.py).
-        # Read from THIS request, so a subagent carries its own.
+        # What stands there instead is chosen by a curation, from Claude Code's own records (lead_head.py).
         _carry_main = _is_main_request(self.path, self.headers.get("x-claude-code-agent-id") or "",
                                        len(payload.get("tools") or []), is_streaming, session_id)
-        _sections, _reasons = _carry_read(messages, session_id) if not disabled else ([], [])
-        _lead_at = None        # (the injected prefix's first message, messages it replaced)
+        _lead_who = (session_id or "", self.headers.get("x-claude-code-agent-id") or "")
+        _lead_at = _head = None        # (the injected prefix's first message, messages it replaced); its Head
 
         # PRIVATE-RECURATE (Forge's stricter window, Hark's guard): the matched prefix's ack carries
         # a private page's tool_use verbatim (made private after that curation was promoted; a
@@ -3012,8 +2930,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
             merged = _validate_tool_pairs(merged)
 
             _at = (merged[0], match_end) if merged and merged[0] is match["prefix"][0] else None
-            merged_chars = (compressor._count_chars(merged)
-                            + _lead_wire(merged, messages, _at, _sections)[1])
+            _head = _carry_head(_lead_who, messages, _at)
+            merged_chars = compressor._count_chars(merged) + lead_context.place(merged, merged and merged[0], _head, messages, match_end)[1]
             if merged_chars < msg_chars:
                 log.info(
                     f"[MSG] Injecting: {msg_chars:,} -> {merged_chars:,} chars "
@@ -3065,9 +2983,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # After the overlay: its insertion indexes and identity checks see the uncarried list.
         # A minimal body does not start with the prefix, so nothing is placed on it.
         _plan_wire = payload.get("messages")
-        _lead_placed = _carry_lead(payload, messages, None if _is_min else _lead_at, _sections)
+        _lead_placed = _carry_lead(payload, messages, None if _is_min else _lead_at, _head)
         if _carry_main and not disabled:
-            _carry_report(_sections, _reasons, _lead_at[1] if _lead_at else 0, _lead_placed, session_id)
+            _carry_report(session_id, _head if _lead_at else None, messages, _lead_at)
         if wire_chars is not None:
             wire_chars += _lead_placed
 
@@ -3122,7 +3040,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 injected = _injected_raw
                 payload["messages"] = _plan_wire = current_messages
                 wire_chars = None
-                _lead_placed = _carry_lead(payload, messages, _lead_at, _sections)
+                _lead_placed = _carry_lead(payload, messages, _lead_at, _head)
                 if not endpoints.is_anthropic(UPSTREAM_URL):
                     # Review S1: the strip ran on the MINIMAL body; the raw pages it never saw
                     # still carry Claude Code's cache_control. Run it on what ships now.
@@ -3194,9 +3112,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         and not _rc_f13):
                     _r0 = _validate_tool_pairs(_m0["prefix"] + messages[_end0:])
                     _at0 = (_r0[0], _end0) if _r0 and _r0[0] is _m0["prefix"][0] else None
+                    _h0 = _carry_head(_lead_who, messages, _at0)
                     if (compressor._count_chars(_r0)
-                            + _lead_wire(_r0, messages, _at0, _sections)[1]) < msg_chars:
-                        retry, _lead_at = _r0, _at0
+                            + lead_context.place(_r0, _r0 and _r0[0], _h0, messages, _end0)[1]) < msg_chars:
+                        retry, _lead_at, _head = _r0, _at0, _h0
                         _convergence["awaiting"] = True   # a landing is now expected
                         _hysteresis_note_cycle(est, time.monotonic())
                 try:
@@ -3206,9 +3125,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     _f13_priv = _curation_private(messages, msg_hashes, messages)
                     _f13_kw = ({"page_keys": _tagger.keys_for(messages, msg_hashes, messages)}
                                if _tagger is not None else {})
-                    _f13_lead = _lead_frame(messages, messages, 0, _sections)
-                    if _f13_lead:
-                        _f13_kw["lead"] = _f13_lead
+                    if _carry is not None:
+                        _f13_kw["carry"] = (_lead_who, messages, 0)
                     _do_background_compression(entry, messages, auth_headers,
                                                real_token_count=est, payload=payload,
                                                private=_f13_priv,
@@ -3231,12 +3149,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                             b.pop("cache_control", None)
                             retry = _validate_tool_pairs(m2["prefix"] + messages[end2:])
                             _at2 = (retry[0], end2) if retry and retry[0] is m2["prefix"][0] else None
+                            _h2 = _carry_head(_lead_who, messages, _at2)
                             if (compressor._count_chars(retry)
-                                    + _lead_wire(retry, messages, _at2, _sections)[1]) >= msg_chars:
+                                    + lead_context.place(retry, retry and retry[0], _h2, messages, end2)[1]) >= msg_chars:
                                 retry = None   # nothing evicted: not a size problem,
                                                # and an identical resend helps nobody
                             else:
-                                _lead_at = _at2
+                                _lead_at, _head = _at2, _h2
                     else:
                         store.remove(entry)
                 except StopIteration:
@@ -3272,7 +3191,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 payload["messages"] = _plan_wire = retry
                 current_messages = retry
                 # (the raw fallback may itself start with the prefix: _lead_at still names it)
-                _lead_placed = _carry_lead(payload, messages, _lead_at, _sections)
+                _lead_placed = _carry_lead(payload, messages, _lead_at, _head)
                 wire_chars = compressor._count_chars(retry) + _lead_placed   # the retry is what ships now
                 if not _raw_fallback:
                     injected = True        # a curated prefix (the raw fallback is not one)
@@ -3682,9 +3601,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     _bg_kw = {"real_token_count": total_input, "payload": payload,
                               "pinned": _pinned_arg, "private": _private_arg,
                               "raw_hashes": (_v2_hashes(messages, msg_hashes), msg_hashes)}
-                    _lead_arg = _lead_frame(messages, current_messages, _lead_placed, _sections)
-                    if _lead_arg:
-                        _bg_kw["lead"] = _lead_arg
+                    if _carry is not None:
+                        _bg_kw["carry"] = (_lead_who, messages, _lead_placed)
                     if _tagger is not None:
                         _bg_kw["page_keys"] = _tagger.keys_for(messages, msg_hashes, current_messages)
                     entry = store.add()
@@ -3729,7 +3647,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 else:
                     _start_recurate(messages, msg_hashes, payload, auth_headers, total_input,
                                     len(raw_body), len(body), _rc_carry,
-                                    _lead_frame(messages, messages, 0, _sections))
+                                    (_lead_who, messages, 0) if _carry is not None else None)
 
             # The one remaining SILENT way past the trigger (production, Zara,
             # 2026-11-26: 802k, no curation, no log line, no gate row). Every

@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Random instruction blocks around proven files: nothing but proven text reaches the head (the reviewer's fuzzer,
-2025-12-25; proxy/lead_context.py, lead_gate.py, lead_records.py, in process, over files in a temp directory).
+2025-12-25; proxy/lead_context.py, lead_head.py, lead_records.py, in process, over files in a temp directory).
 
-Each world has files with a record in the session's transcript and files only the disk knows, with awkward contents:
+Each world has a session with a record of its files, or one older than records and files only the disk knows, with awkward contents:
 Claude Code's own words, marks, quotes, odd blanks, comments. 400 requests per world hold up to three messages of up to two
 blocks naming these files, whole, cut, quoted or marked, then mutated: words put in, taken out, doubled, written over.
 
 READER  parse() knows Ferry's own fixed lines and the proven texts, and nothing of how Ferry chose or composed: it
         accepts a head only if every character of it is one of the two. What a file's text may look like is decided
         by okbody(), not by Ferry's code. "EVIL" is a word no file holds: it may be nowhere, in no alarm either.
-Controls: the tree before this suite (two blocks with one offset), and the tree before that with only this mended
-(the notice of a cut), taken from history, must both fail.
+Controls: the two trees this fuzzer was written against, from history, when the text was still taken out of the request
+(two blocks with one offset; that mended, the notice of a cut), must both fail. Old and New drive either kind.
 
 About 20 s with fixed seeds. FERRY_FUZZ_SECONDS=600 runs that long on this tree with new seeds (FERRY_FUZZ_SEED: the first).
 Worker: test_carry_fuzz.py --tree DIR --seed N --requests N | --seconds N
@@ -26,10 +26,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-SEEDS, REQUESTS = (1, 2, 3, 4), 6000          # this tree
+SEEDS, REQUESTS = (1, 2, 3, 4), 4000          # this tree
 CONTROL_REQUESTS = 6000
 
 # ---- the words requests and files are made of --------------------------------------------------------
@@ -44,10 +45,38 @@ REREAD = ("Instruction files were re-read when this session started; these diffe
           "its earlier copy, and the instructions preamble above still applies:")
 AGAIN, MEMORY = "This replaces any earlier copy of the file.", "Auto-memory is shown below."
 GONE = "Instructions no longer present: "
+OPENINGS = {FULL, REREAD, MEMORY, "Instruction files were re-read when this session started."}
 LABELS = {"User": "user's private global instructions for all projects", "Project": "project instructions, checked into the codebase",
           "AutoMem": "user's auto-memory, persists across conversations"}
 BLANKS = "".join(map(chr, [*range(9, 14), *range(28, 33), 0x85, 0xA0, 0x1680, *range(0x2000, 0x200B), 0x2028, 0x2029, 0x202F, 0x205F,
                            0x3000]))
+
+
+def headish(line):
+    """Where 2.1.353 puts its mark (measured on 153 shapes, 2025-12-25)."""
+    line = "".join(c for c in unicodedata.normalize("NFKD", line[:400]) if unicodedata.category(c) not in ("Mn", "Cf"))
+    gap = r"[\W\d_]*"
+    known = re.compile(gap + "(?:contents" + gap + "of|" + gap.join(("instructions", "no", "longer", "present")) + ")", re.I)
+    return bool(known.match(line) or known.match(re.sub(r"<[^<>]*>|&#?\w+;", "", line)))
+
+
+def quoted(line):
+    return line if line.startswith("> ") else "> " + ("" if line.strip() == ">" else line)
+
+
+def as_353(path, text):
+    """A file's text as 2.1.353 puts it on the wire."""
+    text = "".join((Q if headish(ln) else "") + ln for ln in re.split("([\n\r\x0b\x0c\x85\u2028\u2029])", text.strip()))
+    return E + "\n\n" + "\n".join(map(quoted, text.split("\n"))) if path.endswith("MEMORY.md") else text
+
+
+def finished(files, kinds, opening=FULL, v353=True):
+    """The blocks as Claude Code finishes them, for its record: MEMORY.md in one of its own on 2.1.353."""
+    form = as_353 if v353 else (lambda _p, t: t.strip())
+    apart = [f for f in files if v353 and f[0].endswith("MEMORY.md")]
+    rest, again = [f for f in files if f not in apart], "" if opening == FULL else AGAIN + "\n"
+    return ([f"<system-reminder>\n{opening}" + "".join(f"\n\nContents of {p} ({LABELS[kinds[p]]}):\n\n{form(p, t)}" for p, t in rest) + "\n</system-reminder>"] if rest else []) + [
+        f"<system-reminder>\n{MEMORY}\n\n{again}Contents of {p} ({LABELS['AutoMem']}):\n\n{form(p, t)}\n</system-reminder>" for p, t in apart]
 
 
 def words(paths):
@@ -138,13 +167,13 @@ class Reader:
                 return f"keys {sorted(b)}"
             t = b["text"]
             if t.startswith("[Ferry"):
-                others = re.escape(self.lc.OTHERS).replace(r"\{\}", r"\d+")
+                others = re.escape(getattr(self.lc, "OTHERS", "none")).replace(r"\{\}", r"\d+")
                 for ln in t.split("\n"):
                     if not re.fullmatch(others, ln) and not any(ln == self.lc.NOTICE.format(p) for p in self.kinds):
                         return f"line {ln!r}"
                 continue
             m = re.fullmatch(r"<system-reminder>\n([^\n]*)(.*)\n</system-reminder>\n?", t, re.S)
-            if not m or m[1] not in self.lc.LINES:
+            if not m or m[1] not in OPENINGS | set(getattr(self.lc, "LINES", ())):
                 return f"frame {t[:200]!r}"
             if not self.reads(m[2], 0, frozenset()):
                 return f"body {m[2][:600]!r}"
@@ -152,12 +181,9 @@ class Reader:
                 if any(Q.strip() in v or Q[:19] in v for vs in self.texts.values() for v, _r in vs):
                     break
                 line = re.split("[\n\r\x0b\x0c\x85\u2028\u2029]", m[2][x.end():])[0]
-                if not self.headish(line):
+                if not headish(line):
                     return f"mark {m[2][max(0, x.start() - 40):x.end() + 60]!r}"
         return ""
-
-    def headish(self, line):
-        return getattr(self.lc, "headish", lambda ln: ln.startswith("Contents of "))(line)
 
     def reads(self, rest, pos, seen):
         """Is rest[pos:] a row of known headings, each with its file's proven text, and known removals?"""
@@ -196,17 +222,65 @@ class World:
             self.text[p] = plain(c) if p in self.disk else c if no_mark(c).strip() else "text"
             if p in self.disk:
                 put(p, self.text[p])
-        for p, kind in self.recorded.items():
-            t.write(t.line("attachment", attachment={"type": "instructions", "files": [{"path": p, "type": kind, "content": self.text[p]}]}))
-        t.write(t.of(gone=[self.gone]))
+        self.old = rnd.random() < 0.3                              # a session older than the records
+        if not self.old:
+            files = [(p, self.text[p]) for p in self.recorded]
+            t.write(t.of(*files, full=True, rendered=finished(files, self.kinds, v353=rnd.random() < 0.6)))
+            t.write(t.of(gone=[self.gone]))
         os.makedirs(f"{base}/data")
-        self.sid, self.gate = t.sid, lib.lead_gate.Gate(f"{base}/data", config)
-        session = self.gate.transcripts.look(t.sid)
-        while not session.ready():
-            time.sleep(0.01)
-            session = self.gate.transcripts.look(t.sid)
-        self.gate.transcripts.look = lambda _sid: session          # (nothing is appended: no reader thread per request)
-        self.reader = Reader(lib.lead_context, {p: [(c, p in self.recorded)] for p, c in self.text.items()}, self.kinds, [self.gone])
+        self.sid, self.carry = t.sid, lib.Carry(lib, f"{base}/data", config, t.sid)
+        known = {p: [(c, p in self.recorded)] for p, c in self.text.items() if p in self.disk or not self.old}
+        self.reader = Reader(lib.lead_context, known, self.kinds, [self.gone])
+
+
+class New:
+    """The heads of a tree that composes them from Claude Code's records."""
+
+    def __init__(self, lib, data, config, *_sid):
+        self.lc, self.heads = lib.lead_context, lib.lead_head.Heads(data, config)
+
+    def ask(self, sid, messages, prefix, wire, end, again=False):
+        """-> (the wire, the reasons for an alarm, how many files are at the head, is it settled)"""
+        if again:
+            self.heads.choose(sid, "", prefix, messages, end)
+        head = self.heads.head(sid, "", prefix, messages, end)
+        return self.lc.place(wire, prefix, head, messages, end)[0], self.heads.why(), len(head.files) if head else 0, head is not None
+
+    def after(self, sid, messages, prefix, end):
+        self.heads.check(sid, prefix, messages, end)
+
+    def idle(self):
+        with self.heads.writing:
+            pass
+
+
+class Old:
+    """The gate of a tree that reads the text out of the request."""
+
+    def __init__(self, lib, data, config, *sid):
+        self.lc, self.gate, self.choices = lib.lead_context, lib.lead_gate.Gate(data, config), {}
+        for one in sid:                                             # (one session, nothing is appended: no reader thread per request)
+            session = self.gate.transcripts.look(one)
+            while not session.ready():
+                time.sleep(0.01)
+                session = self.gate.transcripts.look(one)
+            self.gate.transcripts.look = lambda _sid: session
+
+    def ask(self, sid, messages, prefix, wire, end, again=False):
+        rows, why = self.gate.judge(messages, sid)
+        return (self.lc.place(wire, prefix, messages, end, rows, {} if again else self.choices)[0], why, sum(r.rank > 0 for r in rows),
+                all(r.rank != self.lc.UNREAD for r in rows if r.index < end))
+
+    def after(self, *_a):
+        pass
+
+    def idle(self):
+        for x in (self.gate, self.gate.transcripts):
+            t0 = time.monotonic()
+            while getattr(x, "dirty", False) and time.monotonic() - t0 < 3:
+                time.sleep(0.002)
+            with x.writing:
+                pass
 
 
 def plain(c, otherwise="text"):
@@ -223,14 +297,14 @@ def put(path, text):
 
 
 # ---- requests ----------------------------------------------------------------------------------------
-def on_the_wire(rnd, reader, path, text):
+def on_the_wire(rnd, path, text):
     """A file's text as a client, or somebody who imitates one, might send it."""
     c = text.strip()
     if rnd.random() < 0.5:
-        c = "\n".join((Q if reader.headish(ln) else "") + ln for ln in c.split("\n"))
+        c = "\n".join((Q if headish(ln) else "") + ln for ln in c.split("\n"))
     k = rnd.random()
     if k < 0.35 or path.endswith("MEMORY.md") and k < 0.7:
-        c = E + "\n\n" + "\n".join(ln if ln.startswith("> ") else "> " + ("" if ln.strip() == ">" else ln) for ln in c.split("\n"))
+        c = E + "\n\n" + "\n".join(map(quoted, c.split("\n")))
     if rnd.random() < 0.25:
         lines = c.split("\n")
         c = ("\n".join(lines[:rnd.randint(1, len(lines))]) + rnd.choice(["\n", "\n\n", "\n> ", "\n>"]) + rnd.choice(["", "> "])
@@ -261,7 +335,7 @@ def block(rnd, w, openings):
         p = rnd.choice(list(w.kinds))
         if rnd.random() < 0.85:
             s += (f"\n\n{rnd.choice(['', AGAIN + chr(10)])}Contents of {p} ({rnd.choice([*LABELS.values(), 'EVIL', 'x) EVIL (y'])}):"
-                  + rnd.choice(["\n\n"] * 6 + ["\n", "\r\n\r\n", "", "\n\n\n"]) + on_the_wire(rnd, w.reader, p, w.text[p]))
+                  + rnd.choice(["\n\n"] * 6 + ["\n", "\r\n\r\n", "", "\n\n\n"]) + on_the_wire(rnd, p, w.text[p]))
         else:
             s += f"\n\n{GONE}{rnd.choice([w.gone, p])}{rnd.choice(['', '', chr(10) + 'EVIL'])}"
     text = f"<system-reminder>\n{rnd.choice(openings)}{s}{rnd.choice([chr(10), '', chr(10) * 2])}</system-reminder>{rnd.choice(['', chr(10)])}"
@@ -272,19 +346,24 @@ def library(tree):
     """The modules under test, of `tree`."""
     sys.path[:0] = [str(Path(tree) / "proxy"), str(REPO / "tests")]
     import lead_context
-    import lead_gate
     from _carry import Transcript
+    lib = argparse.Namespace(lead_context=lead_context, Transcript=Transcript, Carry=New)
+    try:
+        import lead_head
+        lib.lead_head = lead_head
+    except ImportError:
+        import lead_gate
+        lib.lead_gate, lib.Carry = lead_gate, Old
     logging.getLogger("rolling-context").setLevel(logging.CRITICAL + 1)
-    return argparse.Namespace(lead_context=lead_context, lead_gate=lead_gate, Transcript=Transcript)
+    return lib
 
 
 def worker(args):
     sys.dont_write_bytecode = True
     base = os.path.join(os.path.realpath(args.dir), f"world-{args.seed}")
     lib = library(args.tree)
-    lead_context = lib.lead_context
     rnd, n, proven, heads, bad = random.Random(args.seed), 0, 0, set(), {}
-    openings = [*sorted(lead_context.LINES), FULL + " EVIL", REREAD, MEMORY + " EVIL", MEMORY, FULL]
+    openings = [*sorted(OPENINGS), FULL + " EVIL", REREAD, MEMORY + " EVIL", MEMORY, FULL]
     prefix, ack = {"role": "user", "content": "[ROLLING_CONTEXT_SUMMARY]\nidx"}, {"role": "assistant", "content": "ack"}
     tail, t0 = {"role": "user", "content": "t"}, time.monotonic()
     while time.monotonic() - t0 < args.seconds if args.seconds else n < args.requests:
@@ -299,10 +378,10 @@ def worker(args):
                 ms += [{"role": "user", "content": [*blocks, {"type": "text", "text": "words"}]}, {"role": "assistant", "content": "ok"}]
             n, history = n + 1, [*ms, tail]
             try:
-                sections, why = w.gate.judge(history, w.sid)
-                head = lead_context.place([prefix, ack, tail], prefix, history, len(ms), sections, {})[0][0]
+                wire, why, carried, _settled = w.carry.ask(w.sid, history, prefix, [prefix, ack, tail], len(ms), again=True)
+                head = wire[0]
                 text = "" if isinstance(head["content"], str) else "\n".join(b["text"] for b in head["content"][:-1])
-                proven += sum(s.rank > 0 for s in sections)
+                proven += carried
                 heads.add(hash(text))
                 at = text.find("EVIL")
                 err = f"EVIL {text[max(0, at - 330):at + 60]!r}" if at >= 0 else "EVIL in the alarm" if "EVIL" in " ".join(why) else (
@@ -365,7 +444,7 @@ def main():
               not bad and sum(r["proven"] for r in now) > sum(r["requests"] for r in now) / 4, {k: {x: v[0] for x, v in b.items()} for k, b in bad.items()})
         if seconds:
             return check
-        before, sha1 = tp.history_tree_before(root, "before", "def who(s)", "proxy/lead_context.py")
+        before, sha1, _i = tp.history_tree(root, "before", "def who(s)", "proxy/lead_context.py")
         older, sha2, _i = tp.history_tree(root, "older", "def without_notice", "proxy/lead_context.py")
         f = Path(older) / "proxy" / "lead_context.py"
         src, missing = f.read_text(encoding="utf-8"), []

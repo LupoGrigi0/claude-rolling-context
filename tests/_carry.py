@@ -56,17 +56,21 @@ def asst(text="ok"):
 
 
 class Transcript:
-    """One session's file as Claude Code writes it. record(): its own line about instruction files."""
+    """The file of one session, or of one agent of it, as Claude Code writes it: every line names its parent. record(): its own
+    line about instruction files; the first is the full set, later ones say `changed`, unless told otherwise."""
     clock = 0
 
-    def __init__(self, config_dir, folder="-work-proj", sid=None):
-        self.sid = sid or str(uuid.uuid4())
-        self.path = Path(config_dir) / "projects" / folder / f"{self.sid}.jsonl"
+    def __init__(self, config_dir, folder="-work-proj", sid=None, agent=None, cwd=None):
+        self.sid, self.agent, self.cwd = sid or str(uuid.uuid4()), agent, cwd
+        top = Path(config_dir) / "projects" / folder
+        self.path = top / self.sid / "subagents" / f"agent-{agent}.jsonl" if agent else top / f"{self.sid}.jsonl"
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.last, self.records = None, 0         # uuid of the line the next one goes on from
 
     def write(self, *lines, end="\n"):
         with open(self.path, "a", encoding="utf-8") as f:
             f.write("\n".join(x if isinstance(x, str) else json.dumps(x, separators=(",", ":"), ensure_ascii=False) for x in lines) + end)
+        return self
 
     @classmethod
     def when(cls):
@@ -74,22 +78,27 @@ class Transcript:
         return f"2026-12-25T{cls.clock // 3600:02}:{cls.clock // 60 % 60:02}:{cls.clock % 60:02}.000Z"
 
     def line(self, kind="user", **more):
-        return {"type": kind, **more, "timestamp": self.when(), "sessionId": self.sid, "version": "2.1.353"}
+        d = {"parentUuid": self.last, "isSidechain": bool(self.agent), "type": kind, "uuid": str(uuid.uuid4()), **more, "timestamp": self.when(),
+             "sessionId": self.sid, "version": "2.1.353", **({"cwd": self.cwd} if self.cwd else {})}
+        self.last = d["uuid"]
+        return d
 
     def start(self):
         """What stands at the head of a session, with or without records of instruction files."""
-        self.write(self.line(message={"role": "user", "content": "hello"}),
-                   self.line("attachment", attachment={"type": "environment", "snapshot": {"workingDirectory": "/"}}))
-        return self
+        return self.write(self.line(message={"role": "user", "content": "hello"}),
+                          self.line("attachment", attachment={"type": "environment", "snapshot": {"workingDirectory": "/"}}))
 
-    def of(self, *files, gone=()):
+    def of(self, *files, gone=(), full=None, rendered=None):
+        full = not self.records and not gone if full is None else full
+        self.records += 1
+        blocks = rendered if rendered is not None else [block(*files, opening=FULL if full else AGAIN if files else REMOVED, gone=gone)["text"]]
         return self.line("attachment", attachment={
-            "type": "instructions", "files": [{"path": p, "type": kind(p), "content": t} for p, t in files],
-            **({"removed": list(gone), "changed": True} if gone else {})})
+            "type": "instructions", "files": [{"path": p, "type": kind(p), "content": t} for p, t in files], **({"removed": list(gone)} if gone else {}),
+            **({} if full else {"changed": True, "reason": "session_start"})}, rendered=[{"content": blocks[0]}] if len(blocks) == 1 else [
+                {"content": [{"type": "text", "text": b} for b in blocks]}])
 
-    def record(self, *files, gone=()):
-        self.write(self.of(*files, gone=gone))
-        return self
+    def record(self, *files, **kw):
+        return self.write(self.of(*files, **kw))
 
 
 class Project:

@@ -1,0 +1,150 @@
+{
+"plain": [
+"a\n\nb\n",
+"a\n\nb"
+],
+"comment": [
+"a\n<!-- gone -->\nb\n",
+"a\nb"
+],
+"comment lines": [
+"a\n<!-- gone\nmore\n-->\n\n\nb\n",
+"a\nb"
+],
+"text behind": [
+"a\n<!-- x --> kept\nb\n",
+"a\n kept\nb"
+],
+"inline": [
+"a <!-- in --> b\n",
+"a <!-- in --> b"
+],
+"in a fence": [
+"```\n<!-- f -->\n```\nb\n",
+"```\n<!-- f -->\n```\nb"
+],
+"tilde fence": [
+"~~~\n<!-- f -->\n~~~\nb\n",
+"~~~\n<!-- f -->\n~~~\nb"
+],
+"indent 3": [
+"a\n\n   <!-- x -->\nb\n",
+"a\n\nb"
+],
+"indent 4": [
+"a\n\n    <!-- x -->\nb\n",
+"a\n\n    <!-- x -->\nb"
+],
+"in a list": [
+"- a\n  <!-- x -->\n- b\n",
+"- a\n  <!-- x -->\n- b"
+],
+"after a list": [
+"- a\n<!-- x -->\n- b\n",
+"- a\n- b"
+],
+"after a list, blank": [
+"- a\n\n<!-- x -->\n\n- b\n",
+"- a\n\n- b"
+],
+"in a quote": [
+"> a\n> <!-- x -->\nb\n",
+"> a\n> <!-- x -->\nb"
+],
+"never closed": [
+"a\n<!-- x\nb\n",
+"a\n<!-- x\nb"
+],
+"two on a line": [
+"<!-- a --><!-- b -->\nc\n",
+"c"
+],
+"first": [
+"<!-- a -->\n\nb\n",
+"b"
+],
+"in a div": [
+"<div>\n<!-- x -->\n</div>\n\nb\n",
+"<div>\n<!-- x -->\n</div>\n\nb"
+],
+"front matter": [
+"---\nname: x\n---\nbody\n",
+"body"
+],
+"front matter open": [
+"---\nname: x\nbody\n",
+"---\nname: x\nbody"
+],
+"rule not front": [
+"a\n---\nb\n---\nc\n",
+"a\n---\nb\n---\nc"
+],
+"bom": [
+"\ufeffa\nb\n",
+"a\nb"
+],
+"bom front": [
+"\ufeff---\nx: 1\n---\nb\n",
+"b"
+],
+"crlf": [
+"a\r\n<!-- x -->\r\nb\r\n",
+"a\nb"
+],
+"crlf front": [
+"---\r\nx: 1\r\n---\r\nb\r\n",
+"b"
+],
+"front spaces": [
+"---  \nx: 1\n---  \nb\n",
+"b"
+],
+"ls": [
+"a\u2028b\fc\u0085d\n",
+"a\u2028b\fc\u0085d"
+],
+"blank ends": [
+"\n\n  a\nb  \n\n",
+"a\nb"
+],
+"arrow only": [
+"<!-->\nb\n",
+"<!-->\nb"
+],
+"comment then dash": [
+"<!-- a -->\n---\nx\n---\nb\n",
+"---\nx\n---\nb"
+],
+"front then comment": [
+"---\nx: 1\n---\n<!-- a -->\nb\n",
+"b"
+],
+"tab": [
+"a\n\t<!-- x -->\nb\n",
+"a\n\t<!-- x -->\nb"
+],
+"ordered list": [
+"1. a\n   <!-- x -->\n2. b\n",
+"1. a\n   <!-- x -->\n2. b"
+],
+"nested": [
+"- a\n  - b\n    <!-- x -->\n\nc\n",
+"- a\n  - b\n    <!-- x -->\n\nc"
+],
+"para then": [
+"text\n<!-- x -->\ntext2\n",
+"text\ntext2"
+],
+"two": [
+"<!-- a -->\nb\n<!-- c\n--> d\ne\n",
+"b\n d\ne"
+],
+"front empty": [
+"---\n---\nb\n",
+"b"
+],
+"front in list": [
+"--- x\ny\n---\nb\n",
+"--- x\ny\n---\nb"
+]
+}
