@@ -347,6 +347,8 @@ try:
         during = m.status(oid)
         alive = time.time() - t0 < 4
         done = tp.wait_until(lambda: m.curations() >= 1, timeout=30)
+        m.hist += [asst("r"), user("the curation lands on this one")]
+        m.send()                                         # the spool is decided before the promotion: still held
         m.hist += [asst("r"), user("after the curation")]
         m.send()
         after = m.status(oid)
@@ -374,7 +376,7 @@ try:
           o["alive"] and o["done"], (o["alive"], o["done"]))
     check("Q1: during the curation the yeet is QUEUED (status 1) with one receipt line `queued`",
           o["during"][0] == 1 and o["lines"][:1] == ["queued"], (o["during"], o["lines"]))
-    check("Q1: after the thread ended it applied (status 0): two receipt lines (queued, applied) and two tag rows",
+    check("Q1: after the curation landed it applied (status 0): two receipt lines (queued, applied) and two tag rows",
           o["after"][0] == 0 and o["lines"] == ["queued", "applied"] and len(o["rows"]) == 2, (o["lines"], o["rows"]))
     check("Q1 (the other order): a yeet applied just before a curation that sweeps its group -> the group is in the "
           "archive ONCE (curation reused the yeet's pointers) and its slug is in the prefix",
@@ -386,6 +388,60 @@ try:
     oc = q1_run("q1-plant", tree)
     check("CONTROL (must FAIL Q1): with the busy check planted out the yeet applies while the curation is in flight",
           not prob and oc["alive"] and oc["during"][0] == 0, (prob, oc["during"][0], oc["alive"]))
+
+    # =====================================================================================
+    print("Q2 a re-thunk decided around a landing: what it says came back is on the wire (review M2)")
+    # =====================================================================================
+    LORE = [table_group(500 + i, beacon=f"LAND{i:02d}X", chars=200) for i in range(20)]
+    AGENT = [user("you are a subagent"), asst("ok")] + work(4, "agent", 300) + [user("go on")]
+
+    def q2_run(name, tree=REPO, agent=False):
+        """A ka-thunked set, a curation that sweeps it; the re-thunk is queued when its result is ready.
+        agent: a subagent's request arrives first, so the promotion happens on that one."""
+        m = Mind(root, name, BLOCK, rec, PROCS, tree=tree, trigger=TRIG, target=TARG)
+        m.hist = work(5, "s0") + [p for g in LORE for p in g] + work(3, "s1") + [user("go")]
+        m.send()
+        m.queue("add", "lore", "--grep", "LAND")
+        m.send()
+        kt, _ = m.queue("ka-thunk", "lore")
+        m.send()
+        m.hist += [asst("ok")] + work(220, "night") + [user("long night")]
+        FLAG["over"] = True
+        m.send()
+        FLAG["over"] = False
+        out = {"done": tp.wait_until(lambda: m.curations() >= 1, timeout=60), "kt": m.status(kt)[0]}
+        out["ready"] = tp.wait_until(lambda: "[BG] Compression ready" in (root / name / "debug.log").read_text(
+            encoding="utf-8", errors="replace"), timeout=30)
+        time.sleep(0.5)                                  # the thread's last lines: only the pending result is left
+        rt, _ = m.queue("re-thunk", "lore", "--budget", "50k")
+        if agent:
+            tp.send(m.px.port, payload(AGENT), session="sess-s3", extra_headers={"x-claude-code-agent-id": "agent-q"})
+        m.hist += [asst("r"), user("landing")]
+        w = m.send()
+        out["prefix"], out["at_landing"] = bool(summary_of(w)), m.status(rt)[0]
+        m.hist += [asst("r"), user("later")]
+        w = m.send()
+        r = m.status(rt)[1]
+        out.update(outcome=r.get("outcome"), in_place=r.get("in_place"), mapped=r.get("mapped_in"),
+                   on_wire=sum(contains(w[1:], f"LAND{i:02d}X") for i in range(20)))
+        m.stop()
+        return out
+
+    for agent in (False, True):
+        o = q2_run(f"q2-{agent}", agent=agent)
+        check(f"Q2{' (a subagent request promotes it first)' if agent else ''}: queued on the request the curation lands on, "
+              "then applied: 20 mapped in after the ack, all 20 on the wire", o["done"] and o["ready"] and o["kt"] == 0 and o["prefix"]
+              and o["at_landing"] == 1 and o["outcome"] == "applied" and o["mapped"] == 20 and o["on_wire"] == 20, o)
+    treeb, probb = tp.plant_tree(root, "plant-alive-only", {"proxy/server.py": [(
+        "curation_busy=lambda: store.any_unlanded(),", "curation_busy=lambda: store.any_alive(),  # PLANTED")]})
+    oc = q2_run("q2-plant-alive", treeb)
+    check("CONTROL (must FAIL Q2): with `busy` = a live thread only, it reads `applied`, 20 in place, and none comes back",
+          not probb and oc["at_landing"] == 0 and oc["in_place"] == 20 and oc["on_wire"] == 0, (probb, oc))
+    treeo, probo = tp.plant_tree(root, "plant-old-record", {"proxy/ferry_tags.py": [(
+        "        if self._overlays:\n            # The prefix is about", "        if False:  # PLANTED\n            # The prefix is about")]})
+    oc = q2_run("q2-plant-record", treeo, agent=True)
+    check("CONTROL (must FAIL Q2, the subagent case): with the old record kept across the promotion the same false `in-place`",
+          not probo and oc["at_landing"] == 0 and oc["in_place"] == 20 and oc["on_wire"] == 0, (probo, oc))
 
     # =====================================================================================
     print("R1 a retroactive set over archived pages, mapped in newest first under a budget")

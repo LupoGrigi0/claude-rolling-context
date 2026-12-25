@@ -2,7 +2,8 @@
 """Ferry tags, stage 3: H8's curation_busy reads the compression store UNDER the store's
 lock (review F7; design §4 H8, §8).
 
-server.py hands the tags layer `curation_busy` = "any store entry whose thread is alive".
+server.py hands the tags layer `curation_busy` = "any store entry whose thread is alive, or whose
+result is not promoted yet" (review M2, 2026-12-25: the spool is decided before the promotion).
 It iterated store.compressions bare while the curation thread and the request threads
 add and remove entries under store._lock. The claim, measured on the real server module
 (server.py loaded as a module with the tags block on, never served):
@@ -76,8 +77,13 @@ try:
         check("curation_busy() is True while an entry's thread is alive", busy() is True)
         gate.set()
         worker.join(5)
+        check("and False once it has ended with no result", busy() is False)
+        entry["pending"], entry["pending_hashes"] = [{"role": "user", "content": "p"}, {"role": "assistant", "content": "ok"}], ["h"]
+        check("M2: True while its result waits for the request it lands on", busy() is True)
+        check("M2: that is not a live thread (any_alive, the forced re-curation's own check, stays False)",
+              srv.store.any_alive() is False)
+        check("M2: the promotion ends it", srv._promote_pending(entry) is True and busy() is False)
         srv.store.remove(entry)
-        check("and False once it has ended", busy() is False)
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

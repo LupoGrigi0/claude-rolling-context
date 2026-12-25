@@ -134,7 +134,7 @@ FP_MAX = 64                              # per-group fingerprints in one receipt
 # named-set verbs (set open / close as `set-open` / `set-close`), ka-thunk, re-thunk.
 OP_VERBS = ("pin", "unpin", "add", "rm", "yeet", "set-open", "set-close", "ka-thunk", "re-thunk")
 # Set ops that MOVE content on or off the wire or write the archive: queued while a
-# curation thread is alive and applied after it ends (design §4 H8, §8; card T18).
+# curation thread is alive or its result has not landed, and applied after that (design §4 H8, §8; card T18).
 SET_MOVE_VERBS = ("yeet", "set-open", "set-close", "ka-thunk", "re-thunk")
 # Ops counted by the set-thrash gate (§8: set_op_max_per_window in set_op_window_seconds).
 THRASH_VERBS = ("yeet", "ka-thunk", "re-thunk")
@@ -3444,9 +3444,10 @@ class Tags:
                 return r
         self._frame_now = frame_est(payload)
         if verb in SET_MOVE_VERBS and self._busy():
-            # A curation thread is alive (§4 H8, §8; card T18): the op waits in the
-            # sidecar (held_ops) and is decided at the first request after it ends.
-            r.update(outcome="queued", note="curation in flight: applied after it ends")
+            # A curation thread is alive, or its result lands on this very request (§4 H8, §8;
+            # card T18; review M2): the op waits in the sidecar (held_ops) and is decided at
+            # the first request after the landing.
+            r.update(outcome="queued", note="curation in flight: applied after it lands")
             return r
         if verb in ("set-open", "set-close", "ka-thunk", "re-thunk"):
             return self._set_verb(d, r, op, payload)
@@ -4080,6 +4081,12 @@ class Tags:
         """A promotion: the consecutive-discard count ends, its alarm clears. A FORCED
         re-curation's own promotion (private-recurate) does not end it: those re-curations are
         what the counter limits. Caller holds the lock."""
+        if self._overlays:
+            # The prefix is about to change, whoever's request this is (a subagent's promotes main's curation
+            # too): the records of what is behind it are of the old one. Forgotten, on disk as well; the
+            # next request of each conversation leaves a new one, and a re-thunk waits for it.
+            self._overlays.clear()
+            self._write_views()
         if forced:
             return None
         if self._discards:

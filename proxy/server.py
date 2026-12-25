@@ -928,6 +928,15 @@ class CompressionStore:
         with self._lock:
             return any(e["thread"] is not None and e["thread"].is_alive() for e in self._compressions)
 
+    def any_unlanded(self):
+        """any_alive, or a finished result not promoted yet: the tags layer's curation_busy (review M2).
+        The spool is decided BEFORE the promotion, so on the request a curation lands on, what the tags
+        layer knows of the prefix is still the one before it. Never true for long: every request that
+        reaches the promotion loop promotes (or discards) every pending result."""
+        with self._lock:
+            return any(e.get("pending") is not None or (e["thread"] is not None and e["thread"].is_alive())
+                       for e in self._compressions)
+
 
 # Ferry: persist proxy state only in curation mode (default mode stays
 # in-memory-only, byte-identical to upstream). Path derives from FERRY_DATA.
@@ -1511,8 +1520,9 @@ if (ferry_tags is not None and _ferry_curation and _tags_err is None
                                   trigger=TRIGGER_TOKENS, target=TARGET_TOKENS,
                                   clear_alarm=_clear_alarm,
                                   alarm_kind=lambda: (_alarm or {}).get("kind"),
-                                  # stage 3 (§4 H8): set ops wait while a curation thread lives
-                                  curation_busy=lambda: store.any_alive(),
+                                  # stage 3 (§4 H8): set ops wait while a curation thread lives or its
+                                  # result has not landed
+                                  curation_busy=lambda: store.any_unlanded(),
                                   prefix_text=_stored_prefix_text,
                                   scrub_prefixes=_scrub_private_prefixes,
                                   curation_in_flight=lambda: store.any_in_flight(),
