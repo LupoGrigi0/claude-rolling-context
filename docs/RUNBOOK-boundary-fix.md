@@ -1,0 +1,60 @@
+# Runbook: freeing a mind stuck at "Context limit reached" (Ferry boundary fix)
+
+Proven 2026-12-11 on Zara, 2026-12-12 on Crossing. For root hands (Lupo, Bastion).
+
+## When
+The mind's console shows `Context limit reached · /compact or /clear to continue`
+while it is on Ferry, and `/context` shows well under 1M. Cause: Ferry curates what
+goes over the wire, but Claude Code's OWN history kept growing; its local check
+refuses before Ferry sees a request. Warning sign before it happens: the RAW number
+in the mind's Ferry log approaching ~2.5M chars:
+
+    grep 'Injecting:' ~MIND/.claude/rolling-context-debug*.log | tail -1
+    # "Injecting: RAW -> WIRE chars"  -- RAW is the one that matters
+
+**Never `/compact` or `/clear`.** Lossy, and against the whole point.
+
+## What it does
+Appends TWO records to the mind's transcript: a `compact_boundary` and a summary.
+The summary is Ferry's own current prefix (carry + pointer index into the archive);
+everything after Ferry's archive point is kept VERBATIM. Nothing is deleted or
+rewritten; removing the two appended lines undoes it.
+
+## Steps (root, from a CLEAN login shell, not inside any Claude Code session)
+Leaked `CLAUDE_CODE_SESSION_ID` etc. from a live session can make a child act inside
+the wrong session (Hark, 2026-12-11).
+
+    M=<Mind-id>                      # e.g. Zara-c207
+    H=<the mind's home, e.g. /home/$M>
+    J=$(ls -t $H/.claude/projects/*/*.jsonl | head -1)   # confirm it's the live session id!
+    TOOL=<the mind's Ferry clone>/tools/ferry-boundary
+
+1. **Stop the mind's session** (land it / exit the attached console). Nothing may be
+   writing the transcript. The tool refuses if Claude Code's session record names a live
+   pid for it, if any process holds the file open, or if the last line is half-written.
+2. **Back up** (the tool also writes `<jsonl>.pre-boundary.<ts>` itself before appending, and prints the undo): `cp -p "$J" "$J.pre-boundary-$(date -u +%Y%m%dT%H%MZ)"`
+3. **Dry run:** `sudo -u $M python3 $TOOL --jsonl "$J" --ferry-data $H/ferry-data`
+   Expect: `Ferry archive point: message N (of M); matches found: 1`, and the
+   "drop" count = N+1, "keep verbatim" = M-N-1. **matches found must be 1.**
+   `REFUSED:` anything -> stop, send the line to Crossing.
+4. **Write:** the same command plus `--write` -> `WRITTEN: boundary ..., summary ..., kept from ...`
+5. **Relaunch** the mind the usual way. The first screen looks odd for a moment.
+6. **Check:** a message goes through; `/context` well under 1M; the mind sees its
+   pointer index at the top and its recent turns.
+
+**Undo:** copy the backup back over the transcript.
+
+## Limits
+- Claude Code 2.1.285 only (the tool refuses other versions until re-verified).
+- Needs a Ferry curation to have happened (an archive and a stored prefix).
+- If a mind has hit the wall WITHOUT any Ferry curation yet, the tool refuses: call Crossing.
+
+## Known gaps (Hark's archive, 2026-12-13 -> measured 12-20)
+1. Measured: after a boundary, 88 of 90 main requests were injected normally, but ONE (22:29:50,
+   cache-cold, ~930k) matched nothing and triggered a curation that re-archived the kept turns
+   (L939.. repeats L474.., 403 of 465 equal). The tool's anchor was correct (headUuid = L474).
+2. Hypothesis (one captured body needed): the miss was a Claude Code background full-history call
+   whose history differs from the main chain's. Rule to consider: never trigger a curation from a
+   request that matched nothing while the session's main chain is matching.
+3. Ordinary curation does not dedupe by pointer (produce -> _archive_turns); stage 3's
+   archive_with_dedupe covers sets/yeets only. Use it for curation too.
