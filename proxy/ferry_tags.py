@@ -4066,7 +4066,9 @@ class Tags:
             if priv & set(d.keys[s:e]):
                 out.append({"private": True, "pages": e - s, "chars": chars})
             else:
-                out.append({"key": d.keys[s], "role": raw[s].get("role"), "pages": e - s, "chars": chars})
+                role = raw[s].get("role")               # as sent: a known one or "other", never its text
+                out.append({"key": d.keys[s], "role": role if role in ("user", "assistant", "system") else "other",
+                            "pages": e - s, "chars": chars})
         return out
 
     def _binding(self, key):
