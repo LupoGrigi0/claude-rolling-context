@@ -166,6 +166,8 @@ def turns(name, tree=REPO, env=None):
     stub.over = False
     m.hist += [mn.a("ok"), mn.u("on we go")]
     step("landed")
+    # new work first: right after a curation nothing is left to evict, and F13 relays the 400 without a retry
+    m.hist += [mn.a("ok")] + mn.work(16, "y", 600) + [mn.u("and on")]
     o["f13"] = step("f13", 400, 400)
     for code in (429, 529, "sse", "garbage"):
         step(str(code), code)
