@@ -82,6 +82,50 @@ curl -s 127.0.0.1:<port>/health | grep -oE '"(curation_mode|trigger_tokens|targe
 ```
 `curation_mode` must be `"ferry"`. Anything else **summarises** (paraphrases).
 
+### Changing models on a long session
+**The only pair measured safe is claude-opus-5-5 <-> claude-opus-5-6.** For any other change:
+a boundary (`tools/ferry-boundary`) or a fresh session FIRST, then change. What Claude Code
+2.1.353 does to the history it already holds depends on the model it sends it to:
+
+| from opus-5-5 to | what changes in the old messages | stored prefix |
+|---|---|---|
+| opus-5-6 (and back) | the other model's thinking blocks go; they return on the way back | matches (with the fix below) |
+| sonnet-5 | thinking goes AND message 1 (a `system` message) is reworded | a prefix whose span holds message 1 is lost, and any made only of repeated turns |
+| haiku-4-5, sonnet-4-6, opus-4-6 | every `system` message is folded away and `messages[0]` goes from 3 blocks to 9 | none can match: the full raw history goes out |
+
+A model not in this table is unmeasured: treat it like the last row. Page keys change with the
+messages, so on those models pins, sets and `private` marks on changed pages are not found
+either: **do not let Ferry curate a history with private pages there.**
+
+**Claude Code also changes model BY ITSELF if a fallback is configured** (`--fallback-model`,
+or `fallbackModel` in its settings; off by default): on 529 or 404 it resends the same history
+to the other model and tries the main one again at the next turn. On a long session never
+configure any fallback but the measured pair.
+
+The rest of this section is about that pair.
+
+First, does the mind's RUNNING Ferry have the fix (2026-12-24)? Pulling the code is not
+enough, the proxy must have been restarted since:
+```sh
+curl -s 127.0.0.1:<port>/health | grep -o '"page_key_version": [0-9]*'
+```
+- **`2`: the fix is running. It does not say the stored chains are converted.** So, always:
+  **after upgrading Ferry, send one full turn on the OLD model, then change the model.** That
+  turn matches each stored chain by its old hashes, thinking included, and converts it. Without
+  it Ferry can only convert from the archive, which does not hold every page (replies of
+  discarded kinds) and cannot prove a chain made only of repeated keepalives.
+- Then the stored prefix is injected on both models of the pair. Thinking from turns that were curated on
+  the other model stays in Claude Code's own transcript only.
+- **Nothing printed: NOT safe on a long session.** No stored prefix with thinking in its
+  span matches after the change, so the raw history goes out, or almost all of it behind an
+  old, short prefix (the row still says `injected`). Past the window every request is
+  refused and the mind is stuck. **Curating first does not help**: a curation shortens what
+  Ferry sends, not what Claude Code holds, and its prefix is the very thing that stops
+  matching. Only a boundary (`/compact`) or a fresh session shortens the raw history.
+  Upgrade and `ferry-restart` first, send the one turn, then change model.
+- **Already stuck?** Change back to the old model: the thinking is sent again and the stored
+  prefix matches.
+
 ### File modes are owner-only on purpose
 Every file Ferry's scripts create -- ~/ferry-data/*, the watchdog log and lock,
 and `settings.json` when Ferry rewrites it -- is 0600 (dirs 0700). That includes
@@ -161,10 +205,12 @@ again. Ferry never edits `preferences.json` itself.
 `/health` carries a `tags` object: `state` is `absent` (no `ferry.tags` block),
 `off` (block present, `enabled: false`), `scaffold` (block present, `enabled:
 true`, no tags module in this build yet) or `config-error`; `switch_path` is
-the kill-switch flag file THIS proxy would check -- per box, one gesture per
-filesystem (Forge C3) -- `ferry.tags.kill_switch` when set, else the documented
-default `/etc/ferry/tags-kill-switch` (`%ProgramData%\ferry\tags-kill-switch`
-on Windows; Bastion/Lupo's freeze-time call may move it); `raw_size_alarm_chars`
+the kill-switch flag file THIS proxy would check -- this mind's own, inside its own
+data dir -- `ferry.tags.kill_switch` when set, else `<data dir>/tags-kill-switch`
+(the data dir is `FERRY_DATA`, else `ferry.data_dir`, else `~/ferry-data`; the same on
+every OS; nothing machine-wide); `switch_dir_exists` says
+whether that file's DIRECTORY exists right now (always, for the default: Ferry creates
+its data dir at start); `raw_size_alarm_chars`
 is the raw-size alarm limit. **Default OFF (null)** until T41 measures Claude Code's local
 limit per version; a steward sets it from that measurement (Forge: an absolute default fired on a
 healthy mind at 2.84M raw chars). When set, the alarm is the state of the LAST MAIN TURN: a main
@@ -172,6 +218,38 @@ request over the limit raises it, a main request under it clears it, side calls 
 mind idle after a big main turn keeps it held, correctly. It is for a human: `/health.alarm`,
 `status.json`, the alarm row. The watchdog must never restart on it (a restart cannot shrink a
 transcript); the right channel is an alert.
+
+**Turning tags off in a hurry (the kill switch).** The switch is a flag file in the
+mind's own data dir, and it stops tags for THAT mind's Ferry only, at the next request,
+no restart, no sudo. To stop several minds, run the command once per mind.
+
+1. `python3 <plugin>/proxy/ferry_tag.py kill-switch on` prints `tags are now STOPPED for
+   this mind`; `kill-switch off` removes the file and prints `tags are now ACTIVE for this
+   mind`; `kill-switch status` (a read) prints the path and STOPPED or ACTIVE. Equivalent by
+   hand: `touch <data dir>/tags-kill-switch` / `rm` it. The CLI reads the same data dir as
+   the proxy (`FERRY_DATA`, else `ferry.data_dir`, else `~/ferry-data`).
+2. Also stopping curation: `python3 <plugin>/proxy/switch.py off --global` (undo: `on
+   --global`), or `/rolling-context:off` inside one session. That is Ferry's own off for
+   the user's proxy: Ferry off = tags off too (overlays lifted, the spool unread, T28).
+3. `ferry.tags.kill_switch` (an absolute path in the `"ferry"."tags"` block, then
+   `ferry-restart`) overrides the default location; the directory must exist.
+
+**A page shown as `[private, N tokens]` that nobody made private.** Deliberate. While a
+private page key names no page of the request, Ferry cannot tell whether it is a reply whose
+thinking Claude Code has stripped since, so every page of a group whose FIRST page is private
+is treated as private. After a `/compact` the old private pages are gone from the history for
+good, so this stays on for the rest of that tag store, and a later group that opens with the
+same constant prompt as a private one (a keepalive, a `[reflect]`) is private whole. It only
+withholds a gist: the page is archived and fetchable. To lift it, `ferry_tag.py rm private` on
+the group that was tagged, while the history still carries it.
+
+Three limits of `private` around an upgrade, a rollback and a model change:
+- `rm private` on another model than the one the group was tagged on may not reach its
+  replies. The receipt then says so (`unmatched_private`); run it again on the first model.
+- `rm private` done under a rolled-back (older) Ferry is undone by the next upgrade: the older
+  one does not know the second key. Run it again after upgrading.
+- A page tagged only while on the second model has no old-style key until a turn on the first
+  one. A rollback before that turn does not see the page as private.
 
 **`tags config invalid: <field>`** (status.json `ok:false`, `/health.alarm`, an
 `alarm` row; `/health.tags.state = config-error`, `reason` says why). The
@@ -205,9 +283,29 @@ stays UP in every case.
 | `ring-tail-unrecognised` [tags-ring-tail] | Three or more doorbell / chassis rings within `alarm_rearm_seconds` matched the wrapper but NOT a captured harness tail (`doorbell-ring-unrecognised-tail`, `chassis-kind-unrecognised`): each is KEPT on the wire with a `kept` tag row. Usually a Claude Code update changed the tail. | Re-capture a forwarded ring body (`tools/ring-tee.py`) and bump `harness_tail`. |
 | `spool-untrusted` [tags-spool] | `tags.ops.jsonl` is not the proxy's to read: a symlink or not a regular file, owned by a uid other than this proxy's, or with any group / other permission bit set (not 0600). The spool is ignored whole (no op applied, none forgotten). | `chmod 600` it as the mind's user, or remove it. |
 | `pin_starvation` [pin-starvation] | `pinned_est + frame_est >= target - margin` (at a consume step and at every curation plan): with these pins curation cannot land below target. Held until the condition clears; under the kill switch it is relabelled `pin_starvation (suspended: kill switch)` [pin-starvation-suspended] and restored when the switch lifts. `ferry-canary` prints a `TAGS pin-starvation` WARNING line and exits 0 (no line while suspended); the alarm is in `/health.alarm` and `status.json` for a human. | Unpin (`ferry_tag.py ls`, then `unpin`) or raise `target`. |
-| `tags: pin refused: budget` [tags-pin-budget] | A pin op would take `pinned_est + new_est` over the pin cap (`pin_budget_tokens`, default 25% of trigger). The op's receipt is `refused:budget` (`ferry_tag.py status` exit 3); nothing pinned. | Unpin something (`ferry_tag.py ls`; `ferry_tag.py unpin --ord A-B`) or pin less. |
+| `tags: pin refused: budget` [tags-pin-budget] | A pin op would take `pinned_est + new_est` over the pin cap (`pin_budget_tokens`, default 25% of trigger). `pinned_est` counts only the pins whose pages RESOLVE in that request's history (a pin from another conversation cannot be re-inserted there, so it spends nothing); pins persist across sessions, and `/health.tags` shows `pinned_est` (the live session's), `pinned_total` (every pin in the store) and `pins` / `pins_live`; `ferry_tag.py quota` prints both. The op's receipt is `refused:budget` (`ferry_tag.py status` exit 3); nothing pinned. | Unpin something (`ferry_tag.py ls`; `ferry_tag.py unpin --ord A-B`) or pin less. |
 | `set_thrash` [tags-set-thrash] | More than `set_op_max_per_window` (default 6) moving set ops (yeet, ka-thunk, re-thunk) in `set_op_window_seconds` (default 600). The op is `refused:set-thrash`; nothing written. | Wait for the window to pass, then re-issue the op. |
 | `refused:capacity` (a receipt, not an alarm) | A ka-thunk whose set could not come back whole: `est(set) + frame + pinned + synopsis > target - margin`. Refused BEFORE any archive write or hide; the receipt names the four numbers; `ferry_tag.py status <op>` exits 3. | Unpin something, shrink the set, or raise `target`; then re-issue. |
+| `queued ... pending-owner` (a receipt, not an alarm) | An `--ord` / `--last` op is counted in ONE owner's history (tags.json `views`: one recorded view per owner, session\|agent\|model...) and applies only at a request of that owner (or of the same session and agent after its model or tool count changed); another stream's request leaves it queued (`status` exit 1). The CLI picks the owner from `CLAUDE_CODE_SESSION_ID`; when that is unset, or Ferry has no history for that session yet, it falls back to the most recent main owner and says so (stdout `note:` and the receipt's `stamped_from`). | Nothing, if the owner is live: its next request applies it. If the session it names has ended, re-issue the op from the live session (or `--owner <key>` from `tags.json` `views`). |
 | `tags: receipts not written` [tags-receipts] | Appending to `tags.receipts.jsonl` failed (an OSError: disk full, mode, a read-only mount). The decided ops stay queued and are decided again at each request. | Make `tags.receipts.jsonl` (and the data dir) writable by the mind's user; the ops then complete on their own. |
+| `TAGS kill-switch-unarmed` (a `ferry-canary` WARNING, not an alarm; exit 0) | Tags are enabled and `/health.tags.switch_dir_exists` is false: the kill-switch file's directory does not exist. Only a `ferry.tags.kill_switch` override can do this (the default lives in the data dir Ferry creates), so `touch <switch_path>` would fail and the switch would silently do nothing. | Create that directory, or point `ferry.tags.kill_switch` at a writable absolute path (or delete the override: the default is `<data dir>/tags-kill-switch`), then `ferry-restart`. To switch tags off now: `python3 proxy/ferry_tag.py kill-switch on` (this mind only). |
 | `off:kill-switch` (a `/health.tags.state`, not an alarm) | The kill-switch file (`/health.tags.switch_path`) exists: master behaviour at the next request, no overlay, the spool unread (ops stay `queued`, `status` exit 1), the sidecar untouched. Deliberate: `ferry-canary` exits 0 and prints `tags off: kill switch (<path>)`. | Remove the flag file to turn tags back on; every overlay and queued op resumes at the next request. |
 | `model-leak` [model-leak] (core, not tags: it fires with tags off or on) | On a NON-Anthropic upstream (OpenRouter, xAI, OpenAI; anything but api.anthropic.com) a request's `model` starts `claude-` (or `anthropic/claude`): a model alias is unpinned and a real Claude model is going THROUGH the provider at Anthropic prices. `/health.alarm` names the `model` and the `stream` (main / side / agent) of the first; every leaking request writes an `alarm` row with note `model-leak request: model=..; stream=..`. The request is never blocked or changed. The alarm outlives a 200 and clears after 20 consecutive requests whose model is not claude (`MODEL_LEAK_CLEAN_N`); a leak restarts the count. `ferry-canary` prints a `TAGS model-leak` WARNING and exits 0; the proxy is never restarted over it. | Pin every alias in the mind's launch/settings env: `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL` to the provider's model, then restart the mind. If Claude models through this provider are intended, declare `"allow_claude_models": true` in the `"ferry"` block of `~/preferences.json` (env `FERRY_ALLOW_CLAUDE_MODELS=1`) and `ferry-restart`: it silences the alarm and the rows. |
+
+## Switching a mind to a new model (Forge's wording, Hark's measurement, 2026-12-24)
+
+**For a mind whose running Ferry does not report `page_key_version` 2, and for every change
+but opus-5-5 <-> opus-5-6 whatever it reports.** For that pair with version 2, see §3 "Changing
+models on a long session"; the cache rebuild and the shifted token counts below still apply.
+
+Don't change a long-lived mind's model. If you
+must, check raw_chars in the last request row of metrics.csv: above ~1.5M is a real
+risk, and a boundary (tools/ferry-boundary) or a fresh session is the only mitigation; a
+curation does not shorten the raw history. Hark (12-24): 737k on Opus 5.5 became
+1.098M on the first Opus 5.6 request (over the 1M window; Claude Code halted). Cause (Hark, reproduced with a stub):
+between those two Claude Code strips the old model's thinking blocks from the history;
+Ferry's match hash includes them, so every assistant hash changes, the stored
+curation no longer matches, and the full raw history ships. Expect one full cache
+rebuild, and token counts that shift between models; watch the first curation after
+the switch. The fix for that pair (thinking left out of the match hash, legacy hashes still
+matched) is `page_key_version` 2. Other models change the history in more ways (the table in §3).

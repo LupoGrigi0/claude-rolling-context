@@ -144,17 +144,31 @@ LEGACY_SEEDED = {"ROLLING_CONTEXT_TRIGGER": "100000", "ROLLING_CONTEXT_TARGET": 
                  "ROLLING_CONTEXT_MODEL": "claude-haiku-4-5-20251001"}
 
 # --- ferry.tags (design v1 §9, "The off switch"; card T29/T30/T31) -----------
-# The kill switch is a steward-owned FLAG FILE at a fixed path, PER BOX (Forge
-# C3: each box (this one, a Windows box, any other) needs its own gesture), checked by
-# every proxy on the box at every request once stage 1 lands. `tags.kill_switch`
-# in the ferry block overrides this default. The exact fleet path is a
-# freeze-time call for Bastion/Lupo (design §14); until it is made THIS is the
-# documented default, and /health.tags.switch_path reports whichever a proxy
-# would check -- so an operator never has to guess which file to touch.
-# Outside any home, so a mind cannot flip it for the fleet by accident.
-DEFAULT_KILL_SWITCH = (os.path.join(os.environ.get("ProgramData") or r"C:\ProgramData",
-                                    "ferry", "tags-kill-switch")
-                       if os.name == "nt" else "/etc/ferry/tags-kill-switch")
+# The kill switch is a FLAG FILE inside THIS mind's own Ferry data dir
+# (`<data dir>/tags-kill-switch`), the same on every OS. Ferry lives entirely in the
+# user's home: nothing machine-wide, no sudo. It stops tags for THIS mind's Ferry only,
+# checked at every request, no restart. To stop several minds, run
+# `ferry_tag.py kill-switch on` once per mind. `tags.kill_switch` in the ferry block
+# overrides the default. /health.tags.switch_path reports whichever a proxy would check.
+# The data dir is resolved as Ferry resolves it everywhere (FERRY_DATA, else preferences
+# ferry.data_dir, else ~/ferry-data), at call time: FERRY_DATA may be set after import.
+KILL_SWITCH_NAME = "tags-kill-switch"
+
+
+def default_kill_switch(data_dir=None):
+    """The default kill-switch file: `<data dir>/tags-kill-switch`. `data_dir` when given
+    (the proxy passes the one it runs with), else FERRY_DATA, else preferences
+    ferry.data_dir, else ~/ferry-data."""
+    d = data_dir or os.environ.get("FERRY_DATA")
+    if not d:
+        try:
+            d = resolve().get("data_dir")
+        except Exception:
+            d = None
+    d = d or os.path.join(os.path.expanduser("~"), "ferry-data")
+    return os.path.join(os.path.expanduser(d), KILL_SWITCH_NAME)
+
+
 # `default-unmeasured` until T41 writes a finding file (then measured minus 25%).
 DEFAULT_RAW_SIZE_ALARM_CHARS = 2000000
 # The sub-block keys stage 0 knows. Later stages add theirs (budgets, rules...)
@@ -526,7 +540,7 @@ def tags_error(raw, trigger=None, target=None):
     return None
 
 
-def tags_view(raw, trigger=None, target=None):
+def tags_view(raw, trigger=None, target=None, data_dir=None):
     """What /health reports as "tags" (design §9/§11, card T29 scaffold).
 
     state: absent (no block) | off (block, enabled false) | scaffold (block,
@@ -545,7 +559,7 @@ def tags_view(raw, trigger=None, target=None):
             block = {}
     ks = block.get("kill_switch")
     if not (isinstance(ks, str) and ks.strip() and os.path.isabs(os.path.expanduser(ks))):
-        ks = DEFAULT_KILL_SWITCH
+        ks = default_kill_switch(data_dir)
     else:
         ks = os.path.expanduser(ks)
     rs = block.get("raw_size_alarm_chars")

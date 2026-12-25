@@ -34,6 +34,12 @@ upstream, the 17-message history test_tags_core uses (three rings: two leave the
      proxy's, master = git archive of the parent of the commit that `log -S "import ferry_tags" --
      proxy/server.py` names (history, never a branch name).
 
+  10. (T28, "nothing is minimal") a mind with a minimal heartbeat rule and a tagged working set, on
+     each Ferry-off path -- the session marker, the machine-wide flag, a base URL moved upstream: the
+     keepalive goes out FULL (the client's history whole), no minimal row, the sidecar unchanged;
+     live again, the next keepalive is minimal. The live heartbeat just before each path is the
+     sensitivity check. CONTROL: through P11 the marker's and the flag's keepalive are still MINIMAL.
+
 CONTROL (must fail the claim) = plant P11: a copy of the tree with the `disabled` null
 replaced by `pass`. Through it, the marker request and the flagged request both reach
 the stub with 13 messages while their rows say `off`: Ferry believed itself off and the
@@ -59,6 +65,7 @@ sys.path.insert(0, str(REPO / "proxy"))
 from _tags_fixtures import ring_group, slab, event, payload, block_for, assistant  # noqa: E402
 import subprocess  # noqa: E402
 import _tags_proxy as px  # noqa: E402
+import _tags_min as mn  # noqa: E402  (section 10: the stage-4 heartbeat mind)
 import switch  # noqa: E402  (MARKER_OFF / MARKER_ON: what /rolling-context:off prints)
 
 passed = failed = 0
@@ -353,6 +360,76 @@ try:
         check("control: every request of this suite was recorded by the stub (no silent 502)",
               len(rec.got) == n0 + 3, len(rec.got) - n0)
         ctl.stop()
+
+    # 10. T28 "nothing is minimal": a keepalive that a live Ferry answers on its working set goes out
+    #     FULL while Ferry is off, whichever of the three ways it was turned off.
+    print("T28: nothing is minimal while Ferry is off (session marker, machine-wide flag, base URL moved)")
+    rec10 = px.Recorder(tokens_for_body=mn.honest)
+
+    def minimal_off(name, tree, paths):
+        """One mind; per path: a heartbeat live, one while off, one after. -> {path: {...}}"""
+        m = mn.Mind(root, name, mn.block(root / "fleet" / "tags-kill-switch"), rec10, PROCS, tree=tree)
+        out = {"setup": mn.setup(m)}
+        mflag = Path(m.px.rch) / "disabled"
+        for path in paths:
+            o = out[path] = {}
+            m.hist += [mn.u(mn.KA)]
+            o["live"] = mn.is_minimal(mn.send(m), m)
+            mn.close(m, f"before {path}")
+            if path == "session marker":
+                m.hist += [mn.u(stdout_block(switch.MARKER_OFF)), mn.a("off")]
+            elif path == "machine-wide flag":
+                mflag.parent.mkdir(parents=True, exist_ok=True)
+                mflag.write_text("rolling-context disabled via /rolling-context:off --global\n")
+            px.wait_until(lambda: not m.side().get("open_minimal"))
+            s_side, n_min, n_req = px.sha(m.data / "tags.json"), len(mn.min_notes(m)), mn.nrows(m)
+            m.hist += [mn.u(mn.KA)]
+            if path == "base URL moved":
+                px.send(rec10.port, mn.fx.payload(m.hist), session="s")          # no proxy in the path
+                g = rec10.last
+                o["row_ok"] = mn.nrows(m) == n_req                               # Ferry never saw it
+            else:
+                g = mn.send(m)
+                row = mn.last_req(m)
+                o["row_ok"] = row.get("stream") == "main" and "off" in px.marks(row)
+            o["n"], o["whole"] = g["n"], g["messages"] == json.loads(json.dumps(m.hist))
+            o["minimal"] = mn.is_minimal(g, m)
+            o["quiet"] = px.sha(m.data / "tags.json") == s_side and len(mn.min_notes(m)) == n_min
+            m.hist += [mn.a("fresh")]
+            if path == "session marker":
+                m.hist += [mn.u(stdout_block(switch.MARKER_ON)), mn.a("on")]
+            elif path == "machine-wide flag":
+                mflag.unlink()
+            m.hist += [mn.u(mn.KA)]
+            o["after"] = mn.is_minimal(mn.send(m), m)
+            mn.close(m, f"after {path}")
+        m.stop()
+        return out
+
+    PATHS = ("session marker", "machine-wide flag", "base URL moved")
+    try:
+        mo = minimal_off("min-off", REPO, PATHS)
+    except px.CouldNotLook as e:
+        print(f"COULD-NOT-LOOK: {e}"); teardown(); sys.exit(3)
+    check("T28 minimal setup: the working set was tagged (status 0)", mo["setup"] == 0, mo["setup"])
+    for path in PATHS:
+        o = mo[path]
+        check(f"T28 {path}: the keepalive just before it was answered MINIMAL (sensitivity: this mind's heartbeat "
+              f"is minimal when Ferry is on)", o["live"], o)
+        check(f"T28 {path}: NOTHING IS MINIMAL: the same keepalive goes out FULL, the client's {o['n']} messages whole "
+              + ("(straight to the upstream: the proxy wrote no row)" if path == "base URL moved"
+                 else "(row: stream main, marked `off`)"),
+              o["whole"] and not o["minimal"] and o["row_ok"], o)
+        check(f"T28 {path}: no minimal row was written and sha256(tags.json) is unchanged", o["quiet"], o)
+        check(f"T28 {path}: lifted -> the next keepalive is minimal again", o["after"], o)
+    if not problems:
+        try:
+            mc = minimal_off("min-off-p11", tree, PATHS[:2])
+        except px.CouldNotLook as e:
+            print(f"COULD-NOT-LOOK: {e}"); teardown(); sys.exit(3)
+        check("CONTROL (must fail the claim): through plant P11 the keepalive under the marker and under the flag is "
+              "still answered MINIMAL", mc["setup"] == 0
+              and all(mc[p]["live"] and mc[p]["minimal"] and not mc[p]["whole"] for p in PATHS[:2]), mc)
 
     # ---- CONTROL: T30 fixture 2, the kill-switch check planted away -------------------------------
     ks_needle = '            if self.kill_switch_on():\n                d.reason = "off:kill-switch"\n                return d\n'

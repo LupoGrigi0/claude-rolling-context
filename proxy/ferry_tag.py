@@ -26,6 +26,18 @@ only writer of both -- with ONE exception, the operator's `reset --confirm` belo
                                                          beats the set, so there is no --except pinned)
     ferry_tag.py re-thunk NAME [--budget Nk]            in place, or mapped in after the ack, newest first
     ferry_tag.py status <op_id> | receipts [N] | quota | ls [--set NAME] | sets | health
+    ferry_tag.py kill-switch on|off|status [--path P]
+                                      the tags kill switch for THIS mind's own Ferry: a flag
+                                      file in its data dir (<data dir>/tags-kill-switch; created
+                                      0600), checked at the next request, no restart.
+                                        on      creates it: "tags are now STOPPED for this mind"
+                                        off     removes it: "tags are now ACTIVE for this mind"
+                                        status  (default, a read) its path, STOPPED or ACTIVE
+                                      Only this mind is affected; to stop several minds run it
+                                      once per mind. The path is --path, else ~/preferences.json
+                                      ferry.tags.kill_switch, else <data dir>/tags-kill-switch;
+                                      /health.tags.switch_path is what the proxy checks. (To stop
+                                      curation too, python3 proxy/switch.py off --global.)
     ferry_tag.py reset --confirm      OPERATOR: declare a fresh start of the tag store (design §8),
                                       only while tags.json is missing or unreadable (the
                                       `tags-store` alarm). Every binding, private ones included,
@@ -38,7 +50,8 @@ only writer of both -- with ONE exception, the operator's `reset --confirm` belo
                      counted, nor a turn whose only tool calls were ferry_tag.py, nor one
                      already withheld; stamped like --ord, so a moved history fails closed)
       provenance := [--proposed-by NAME] [--agreed-with NAME] [--via cli|chat|hacs:<id>]
-      --data DIR overrides $FERRY_DATA (else ~/ferry-data, as the proxy resolves it)
+      --owner OWNER  stamp --ord/--last from that owner's recorded view (default: this session's)
+      --data DIR overrides $FERRY_DATA (else preferences ferry.data_dir, else ~/ferry-data, as the proxy resolves it)
 
 Exit codes, two tables because the transport is asynchronous (§10):
   an op command   0 queued, 2 malformed (a selector the CLI can see is wrong:
@@ -50,11 +63,19 @@ Exit codes, two tables because the transport is asynchronous (§10):
 Provenance is DECLARED, never verified: `--proposed-by lupo --via hacs:<id>` is what
 the mind says happened, recorded as `declared:` in the receipt.
 
---ord counts pages of the history Ferry last recorded (tags.json `view`, the last
-full-history request): the op is stamped with that history's page count and the
-page keys at the range's ends, and the proxy fails it (failed:history-changed)
-rather than apply it to a history that no longer carries those pages there (a
-/compact rewrite, say). Every applied receipt lists the groups it landed on
+--ord counts pages of the history Ferry last recorded FOR THE SESSION THIS COMMAND
+RUNS IN (tags.json `views`, one per owner: session|agent|model..., the last
+full-history request of each): the op is stamped with that history's page count, the
+page keys at the range's ends and the owner, and the proxy fails it
+(failed:history-changed) rather than apply it to a history that no longer carries
+those pages there (a /compact rewrite, say), and applies it only at a request of
+that owner, or of the same session and agent under another model / tool count (any other
+stream leaves it queued: `pending-owner`). The session is
+CLAUDE_CODE_SESSION_ID (Claude Code sets it in the Bash tool's environment); when it
+is unset, or Ferry has recorded no history for that session yet, the CLI falls back
+to the most recent MAIN owner's view and SAYS SO, on stdout and in the receipt
+(`stamped_from`). `--owner OWNER` names the owner explicitly (an exact key from
+tags.json `views`). Every applied receipt lists the groups it landed on
 (`fp`: page key, role, pages, chars). --grep is resolved by content and needs no stamp.
 
 Stage 2a shipped pin / unpin / add / rm; stage 2b `add private` / `rm private` (a pin
@@ -78,7 +99,7 @@ CONSUMING_SUFFIX = ".consuming"         # the proxy renames the spool to this wh
 RECEIPTS_NAME = "tags.receipts.jsonl"
 SIDECAR_NAME = "tags.json"
 OP_VERBS = ("pin", "unpin", "add", "rm", "yeet", "set-open", "set-close", "ka-thunk", "re-thunk")
-READS = ("status", "receipts", "quota", "ls", "health", "sets", "set show")
+READS = ("status", "receipts", "quota", "ls", "health", "sets", "set show", "kill-switch")
 SELECTORS = {"--ord": "ord", "--last": "last", "--grep": "grep", "--line": "line", "--set": "set",
              "--from-find": "from_find"}
 ADMIN = ("reset",)
@@ -103,7 +124,19 @@ def data_dir(argv):
         d = argv[i + 1]
         del argv[i:i + 2]
         return os.path.abspath(os.path.expanduser(d))
-    return os.environ.get("FERRY_DATA") or os.path.join(os.path.expanduser("~"), "ferry-data")
+    d = os.environ.get("FERRY_DATA") or _prefs_ferry().get("data_dir")
+    return os.path.expanduser(str(d)) if d else os.path.join(os.path.expanduser("~"), "ferry-data")
+
+
+def _prefs_ferry():
+    """~/preferences.json's "ferry" block ({} when absent or unreadable): the same file the
+    resolver reads, so the CLI, the resolver and the proxy agree on a custom data_dir."""
+    try:
+        with open(os.path.join(os.path.expanduser("~"), "preferences.json"), encoding="utf-8") as f:
+            b = (json.load(f) or {}).get("ferry")
+        return b if isinstance(b, dict) else {}
+    except (OSError, ValueError, AttributeError):
+        return {}
 
 
 def die(code, msg):
@@ -208,42 +241,87 @@ def parse_set_op(verb, args):
     return op
 
 
-def stamp_ord(ddir, op):
-    """An --ord op is stamped with the history it was counted in (review M4): the
-    proxy's recorded view (tags.json `view`: the last full-history request's page
-    keys) gives the page count and the page keys at the range's start and end. At
-    consume the proxy applies the op only if that history still carries those pages
-    at those positions; otherwise failed:history-changed, nothing applied. Exit 2
-    when there is no view yet or the range runs past it (visible here)."""
+NOTES = []                              # lines printed after the `queued` line (a fallback)
+
+
+def pick_view(st, owner=None):
+    """-> (view, how): the recorded view (pin-rollout fix 1) an --ord / --last op is
+    counted in. tags.json keeps one view per owner (`views`, most recently noted last);
+    a store written before that has only the global `view`. In order:
+      --owner OWNER            that owner's view, exactly (exit 2 if none);
+      CLAUDE_CODE_SESSION_ID   the most recent view of THIS session (main first);
+      else                     the most recent MAIN owner's view, and `how` says so.
+    -> (None, why) when nothing is recorded."""
+    views = st.get("views") if isinstance(st.get("views"), dict) else {}
+    cands = [v for v in views.values() if isinstance(v, dict) and isinstance(v.get("keys"), list) and v["keys"]]
+    if not cands:
+        g = st.get("view") or {}
+        if isinstance(g.get("keys"), list) and g["keys"]:
+            cands = [g]
+    if not cands:
+        return None, "no full-history request since this store was made"
+    order = {id(v): i for i, v in enumerate(cands)}
+
+    def latest(vs):                                  # main first, then the most recently noted
+        return max(vs, key=lambda v: (bool(v.get("main", True)), order[id(v)]))
+
+    if owner:
+        mine = [v for v in cands if v.get("owner") == owner]
+        if not mine:
+            die(EXIT_MALFORMED, f"--owner {owner!r}: Ferry has recorded no history for that owner "
+                                f"(owners: {', '.join(str(v.get('owner')) for v in cands)})")
+        return mine[-1], "--owner"
+    sess = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+    if sess:
+        mine = [v for v in cands if v.get("session") == sess
+                or str(v.get("owner") or "").startswith(sess + "|")]
+        if mine:
+            return latest(mine), f"this session ({sess[:8]}, CLAUDE_CODE_SESSION_ID)"
+        return latest(cands), (f"most recent main owner: Ferry has recorded no history for this "
+                               f"session ({sess[:8]}) yet")
+    return latest(cands), "most recent main owner: CLAUDE_CODE_SESSION_ID unset, the CLI cannot tell its session"
+
+
+def stamp_ord(ddir, op, owner=None):
+    """An --ord / --last op is stamped with the history it was counted in (review M4):
+    the recorded view OF THE OWNER THIS COMMAND RUNS IN (pick_view) gives the page
+    count, the page keys at the range's start and end, and the owner. At consume the
+    proxy applies the op only at a request of that owner, and only if that history
+    still carries those pages at those positions; otherwise failed:history-changed,
+    nothing applied. Exit 2 when there is no view yet or the range runs past it
+    (visible here). A fallback (pick_view could not tell the session) is said on
+    stdout and recorded in the op (`expect.owner_from`, the receipt's `stamped_from`)."""
     sel = op.get("selector") or {}
-    if "last" in sel and "expect" not in op:
-        v = read_store(ddir).get("view") or {}
-        keys = v.get("keys") if isinstance(v.get("keys"), list) else None
-        if not keys:
-            die(EXIT_MALFORMED, "--last counts turns of a history Ferry has not recorded yet "
-                                "(no full-history request since this store was made); use --grep, or retry after one")
+    if ("last" not in sel and "ord" not in sel) or "expect" in op:
+        return op
+    what = "--last counts turns" if "last" in sel else "--ord counts pages"
+    v, how = pick_view(read_store(ddir), owner)
+    if v is None:
+        die(EXIT_MALFORMED, f"{what} of a history Ferry has not recorded yet ({how}); "
+                            f"use --grep, or retry after one")
+    keys = v["keys"]
+    if "last" in sel:
         op["expect"] = {"n": len(keys), "key": keys[0], "end_key": keys[-1]}
-        return op
-    if "ord" not in sel or "expect" in op:
-        return op
-    v = read_store(ddir).get("view") or {}
-    keys = v.get("keys") if isinstance(v.get("keys"), list) else None
-    if not keys:
-        die(EXIT_MALFORMED, "--ord counts pages of a history Ferry has not recorded yet "
-                            "(no full-history request since this store was made); use --grep, or retry after one")
-    a, _, b = str(sel["ord"]).partition("-")
-    a, b = int(a), int(b or a)
-    if b > len(keys):
-        die(EXIT_MALFORMED, f"--ord {sel['ord']} runs past the last recorded history ({len(keys)} pages)")
-    op["expect"] = {"n": len(keys), "key": keys[a - 1], "end_key": keys[b - 1]}
+    else:
+        a, _, b = str(sel["ord"]).partition("-")
+        a, b = int(a), int(b or a)
+        if b > len(keys):
+            die(EXIT_MALFORMED, f"--ord {sel['ord']} runs past the last recorded history ({len(keys)} pages)")
+        op["expect"] = {"n": len(keys), "key": keys[a - 1], "end_key": keys[b - 1]}
+    if v.get("owner"):
+        op["expect"]["owner"] = v["owner"]
+        op["expect"]["owner_from"] = how
+    if how.startswith("most recent"):
+        NOTES.append(f"note: counted in the history of {v.get('owner') or 'the last recorded owner'} "
+                     f"({how}); the receipt says so (stamped_from)")
     return op
 
 
-def queue(ddir, op):
+def queue(ddir, op, owner=None):
     """Append one line to the spool: O_APPEND + flock + fsync, 0600. -> op_id."""
     if not os.path.isdir(ddir):
         die(EXIT_UNWRITABLE, f"spool unwritable: no data dir {ddir} (is Ferry installed for this mind?)")
-    op = stamp_ord(ddir, op)
+    op = stamp_ord(ddir, op, owner)
     op_id = f"op-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{secrets.token_hex(4)}"
     line = dict(op_id=op_id, ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **op)
     path = os.path.join(ddir, SPOOL_NAME)
@@ -371,8 +449,12 @@ def quota(ddir):
     q = st.get("quota") or {}
     pinned = q.get("pinned_est", 0)
     budget = q.get("pin_budget_tokens")
-    print(f"pinned {pinned:,} / cap {budget if budget is None else format(budget, ',')} (est); "
-          f"pins {len(st.get('pins') or {})}; set by: {q.get('set_by') or 'not yet written by the proxy'}")
+    total = q.get("pinned_total", pinned)
+    # pinned counts the pins resolving in the live session's history (they spend its cap);
+    # the total is every pin in the store, across sessions (pin-rollout fix 2).
+    print(f"pinned {pinned:,} / cap {budget if budget is None else format(budget, ',')} (est, this session); "
+          f"pinned_total {total:,} across sessions; pins {len(st.get('pins') or {})}; "
+          f"set by: {q.get('set_by') or 'not yet written by the proxy'}")
     sys.exit(0)
 
 
@@ -416,7 +498,7 @@ def ls(ddir, set_name=None):
               f"pointer={p.get('pointer')} by={p.get('by')}")
     for k, b in sorted((st.get("bindings") or {}).items()):
         tags = [t for t in b.get("tags", []) if t != "pinned"]
-        if tags:
+        if tags and not b.get("alias_of"):       # alias_of: the same page under an older Ferry's key
             print(f"tagged  page={k} tags={','.join(tags)} pointer={b.get('pointer')}")
     sys.exit(0)
 
@@ -435,8 +517,79 @@ def health(ddir):
     print(json.dumps({"store": "absent" if not st else "readable", "schema": st.get("schema"),
                       "written": st.get("written"), "pins": len(st.get("pins") or {}),
                       "private": sum(1 for b in (st.get("bindings") or {}).values()
-                                     if isinstance(b, dict) and b.get("private")),
+                                     if isinstance(b, dict) and b.get("private") and not b.get("alias_of")),
                       "queued": queued, "applied_ops": len(st.get("applied_ops") or [])}))
+    sys.exit(0)
+
+
+def kill_switch_path(args, ddir):
+    """-> (path, source): --path P, else ~/preferences.json ferry.tags.kill_switch (an
+    absolute path, as the proxy accepts it), else `<data dir>/tags-kill-switch` (this
+    mind's own Ferry; the data dir resolved as the proxy does)."""
+    if "--path" in args:
+        i = args.index("--path")
+        if i + 1 >= len(args) or not args[i + 1]:
+            die(EXIT_MALFORMED, "--path needs the kill-switch file")
+        return os.path.expanduser(args[i + 1]), "--path"
+    ks = ((_prefs_ferry().get("tags") or {}) if isinstance(_prefs_ferry().get("tags"), dict) else {}).get("kill_switch")
+    if isinstance(ks, str) and ks.strip() and os.path.isabs(os.path.expanduser(ks)):
+        return os.path.expanduser(ks), "~/preferences.json ferry.tags.kill_switch"
+    return os.path.join(ddir, "tags-kill-switch"), "the default, in this mind's data dir"
+
+
+def kill_switch(args, ddir):
+    """`kill-switch [on|off|status] [--path P]`: the tags kill switch of THIS mind's own Ferry.
+    `status` (default) is a READ; `on` creates the flag file (0600); `off` removes it. Exit 0."""
+    args = list(args)
+    action = "status"
+    if args and args[0] in ("on", "off", "status"):
+        action = args.pop(0)
+    path, source = kill_switch_path(args, ddir)
+    if "--path" in args:
+        i = args.index("--path")
+        del args[i:i + 2]
+    if args:
+        die(EXIT_MALFORMED, f"kill-switch takes `on`, `off` or `status`, and `--path P`, not {' '.join(args)!r}")
+    d = os.path.dirname(path)
+    if action == "on":
+        try:
+            if source.startswith("the default"):
+                os.makedirs(d, mode=0o700, exist_ok=True)        # this mind's own data dir
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+            os.close(fd)
+        except OSError as e:
+            die(EXIT_UNWRITABLE, f"cannot create the kill switch {path} ({e}); the directory {d} must exist")
+        print(f"tags are now STOPPED for this mind (kill switch {path}); effective at the next request")
+        print("  other minds' Ferries are not affected; run this once per mind to stop several")
+        sys.exit(0)
+    if action == "off":
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            die(EXIT_UNWRITABLE, f"cannot remove the kill switch {path} ({e})")
+        print(f"tags are now ACTIVE for this mind (kill switch {path} removed); effective at the next request")
+        sys.exit(0)
+    on = os.path.exists(path)
+    print(f"kill switch: {path} ({source}; /health.tags.switch_path is what the proxy checks)")
+    print(f"  state: {'STOPPED: tags are off for this mind at the next request' if on else 'ACTIVE: no file, tags as configured'}")
+    if not os.path.isdir(d):
+        if source.startswith("the default"):
+            print(f"  directory {d}: MISSING (this mind's Ferry has not started yet); `kill-switch on` creates it")
+        else:
+            print(f"  directory {d}: MISSING (an override pointing at a missing directory): "
+                  f"`kill-switch on` fails and the switch would do nothing; create the directory or fix the path")
+    print("  this is THIS mind's switch only; to stop several minds, run `kill-switch on` once per mind")
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import switch as _sw
+        ferry_off = _sw.is_disabled()
+        sw_cmd = f"python3 {os.path.join(os.path.dirname(os.path.abspath(__file__)), 'switch.py')} off --global"
+    except Exception:
+        ferry_off, sw_cmd = None, "python3 proxy/switch.py off --global"
+    print(f"  to stop curation too (Ferry OFF for this user's proxy, tags included): {sw_cmd}"
+          f"   [now: {'Ferry OFF' if ferry_off else 'Ferry on' if ferry_off is False else 'unknown'}]")
     sys.exit(0)
 
 
@@ -530,10 +683,19 @@ def main(argv):
         print(f"queued {op_id}: applies at your next full-history request; ferry_tag.py status {op_id} to confirm")
         return EXIT_QUEUED
     if verb in OP_VERBS:
+        owner = None
+        if "--owner" in args:
+            i = args.index("--owner")
+            if i + 1 >= len(args) or not args[i + 1]:
+                die(EXIT_MALFORMED, "--owner needs an owner key (tags.json `views`)")
+            owner = args[i + 1]
+            del args[i:i + 2]
         op = parse_op(verb, args)
         op.setdefault("via", "cli")
-        op_id = queue(ddir, op)
+        op_id = queue(ddir, op, owner)
         print(f"queued {op_id}: applies at your next full-history request; ferry_tag.py status {op_id} to confirm")
+        for n in NOTES:
+            print(n)
         return EXIT_QUEUED
     if verb == "status":
         if len(args) != 1:
@@ -555,6 +717,8 @@ def main(argv):
         health(ddir)
     if verb == "reset":
         reset(ddir, args)
+    if verb == "kill-switch":
+        kill_switch(args, ddir)
     die(EXIT_MALFORMED, f"unknown verb {verb!r} (ops: {', '.join(OP_VERBS)}; reads: {', '.join(READS)}; "
                         f"operator: {', '.join(ADMIN)})")
 

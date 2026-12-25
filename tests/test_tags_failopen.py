@@ -46,6 +46,15 @@ F13 x tags (PR #9 reviews):
     than the raw but larger than the wire and MUST be sent. CONTROL: msg_chars reassigned
     to the wire size, planted, drops it as "nothing evicted" (client gets the 400).
 
+T11(a) (card): a NON-size 400 on a body whose overlay is a RE-INSERTED PIN (the group curation
+evicted, riding after the ack), and one whose overlay is a HIDDEN SET (a ka-thunked set withheld),
+the set's also as a 413: exactly one retry with the body WITHOUT the overlay (the stored prefix +
+the raw tail, no pin; the raw history, the set back), the client gets 200, one `tags: overlay
+dropped on retry` alarm row; the next request is overlaid again. FINDING (printed, not counted): F13
+curates BEFORE it falls back, so a history it can shrink loses its oldest pages to a 400 that was not
+about size; the set case uses one it cannot shrink. CONTROL: the raw fallback planted
+out -> one POST, the client gets the 400.
+
 Plants are refused unless every needle occurs exactly once. Private temp root, removed
 at exit unless a check failed. Ports: stub on 0, proxies on free ports.
 Hark, 2026-12-13. Design v1 §3.6/§4 (the overlay REFUSED: un-overlaid body ships, alarm), card T5.
@@ -68,6 +77,7 @@ import compressor as _cmod  # noqa: E402
 from _tags_fixtures import (ring_group, slab, event, payload, user, assistant, tool_use, tool_result,  # noqa: E402
                             make, turn, block_for, idx)
 import _tags_proxy as px  # noqa: E402
+import _tags_s3 as s3  # noqa: E402  (T11(a): the stage-3 mind, its sets and pins)
 
 passed = failed = 0
 
@@ -415,6 +425,129 @@ try:
               (code == 400 and len(got) == 1) or (len(got) == 2 and retry_cc == raw_c),
               (code, [g["n"] for g in got], body[:120]))
         po.stop()
+
+    # ---- T11(a): the overlay is a re-inserted pin / a hidden set, not a ring removal ---------------
+    print("T11(a): a non-size 400 on a re-inserted-pin body and on a hidden-set body -> ONE retry with no overlay")
+    T11 = {"over": False}
+    rec11 = px.Recorder(tokens_for_body=lambda ms: max(200500, s3.honest(ms)) if T11["over"] else s3.honest(ms))
+    BLOCK11 = {"enabled": True, "kill_switch": str(root / "fleet" / "tags-kill-switch"),
+               "capacity_margin_tokens": 1000, "set_op_max_per_window": 50}
+    PIN11 = s3.table_group(910, beacon="T11PIN", chars=200)
+    SET11 = [s3.table_group(960 + i, beacon=f"T11SET{i}", chars=200) for i in range(4)]
+    SIG_400 = (b'{"type":"error","error":{"type":"invalid_request_error",'
+               b'"message":"messages.3: thinking signature invalid"}}')
+
+    def refused(m, status_):
+        """The next request, answered `status_` once by the upstream. -> the code the client saw, the
+        bodies the stub got for it, and the `overlay dropped on retry` rows it added."""
+        rows0 = sum(1 for r in m.rows("alarm") if "tags: overlay dropped on retry" in (r.get("note") or ""))
+        n0 = len(rec11.got)
+        rec11.statuses[:] = [(status_, SIG_400)]
+        try:
+            code = 200
+            m.send()
+        except urllib.error.HTTPError as e:
+            code = e.code
+        rec11.statuses.clear()
+        got = [g["messages"] for g in rec11.got[n0:] if "count_tokens" not in g["path"]]
+        rows1 = sum(1 for r in m.rows("alarm") if "tags: overlay dropped on retry" in (r.get("note") or ""))
+        return {"code": code, "got": got, "alarms": rows1 - rows0, "hist": list(m.hist)}
+
+    def t11_pin(name, tree):
+        T11["over"] = False
+        m = s3.Mind(root, name, BLOCK11, rec11, PROCS, tree=tree, trigger=200000, target=60000)
+        m.hist = s3.work(2, "p0") + PIN11 + s3.work(220, "p1") + [s3.user("go")]
+        m.send()
+        oid, _ = m.queue("pin", "--grep", "T11PIN")
+        m.send()
+        T11["over"] = True
+        m.send()
+        cur = px.wait_until(lambda: m.curations() >= 1, timeout=90)
+        T11["over"] = False
+        m.hist += [s3.asst("r"), s3.user("landed")]
+        w_on = m.send()
+        m.hist += [s3.asst("r2"), s3.user("next")]
+        o = refused(m, 400)
+        o.update(setup=(m.status(oid)[0], cur, s3.find_run(w_on, PIN11)))
+        m.hist += [s3.asst("r3"), s3.user("after")]
+        o["next"] = m.send() if o["code"] == 200 else None
+        m.stop()
+        return o
+
+    def t11_set(name, tree, statuses=(400,), lead=60):
+        """`lead`: chars of each leading page. 60 -> F13's emergency curation cannot shrink the history (its
+        index line is longer than what it would evict), so what is retried is the raw body itself."""
+        T11["over"] = False
+        m = s3.Mind(root, name, BLOCK11, rec11, PROCS, tree=tree, trigger=200000, target=60000)
+        m.hist = s3.work(3, "s0", lead)
+        for g in SET11:
+            m.hist += g
+        m.hist += s3.work(2, "s1") + [s3.user("go")]
+        m.send()
+        oa, _ = m.queue("add", "s", "--grep", "T11SET")
+        m.send()
+        ok_, _ = m.queue("ka-thunk", "s")
+        w_on = m.send()
+        out = {"setup": (m.status(oa)[0], m.status(ok_)[0], not s3.contains(w_on, "T11SET"))}
+        for st_ in statuses:
+            m.hist += [s3.asst(f"r{st_}"), s3.user(f"next {st_}")]
+            out[st_] = refused(m, st_)
+        m.hist += [s3.asst("r3"), s3.user("after")]
+        out["next"] = m.send()
+        m.stop()
+        return out
+
+    def is_raw_pin(o):
+        """Exactly two bodies: the overlaid one (the pin right after the ack), then the SAME body with
+        the pinned group gone and nothing else changed: the stored prefix + the raw tail."""
+        g, h = o["got"], o["hist"]
+        return (len(g) == 2 and s3.find_run(g[0], PIN11) == 2 and s3.find_run(g[1], PIN11) is None
+                and g[1] == g[0][:2] + g[0][2 + len(PIN11):] and bool(s3.summary_of(g[1]))
+                and g[1][2:] == h[len(h) - (len(g[1]) - 2):])
+
+    try:
+        tpn = t11_pin("t11-pin", REPO)
+        tst = t11_set("t11-set", REPO, (400, 413))
+        tev = t11_set("t11-set-evictable", REPO, (400,), lead=1100)
+    except px.CouldNotLook as e:
+        print(f"COULD-NOT-LOOK: {e}"); teardown(); sys.exit(3)
+    check("T11(a) setup: the pin applied, a curation evicted it, and it rides after the ack; the set was ka-thunked and "
+          "is off the wire", tpn["setup"] == (0, True, 2) and tst["setup"] == (0, 0, True), (tpn["setup"], tst["setup"]))
+    check("T11(a) re-inserted pin: a non-size 400 -> EXACTLY ONE retry, the body with NO overlay (the stored prefix + "
+          "the raw tail, the pinned group not re-inserted); the client got 200", tpn["code"] == 200 and is_raw_pin(tpn),
+          (tpn["code"], [len(g) for g in tpn["got"]], [s3.find_run(g, PIN11) for g in tpn["got"]]))
+    check("T11(a) re-inserted pin: one `tags: overlay dropped on retry` alarm row; the next request carries the pin again",
+          tpn["alarms"] == 1 and tpn["next"] is not None and s3.find_run(tpn["next"], PIN11) == 2, tpn["alarms"])
+    for st_ in (400, 413):
+        o = tst[st_]
+        check(f"T11(a) hidden set: a non-size {st_} -> EXACTLY ONE retry with the RAW history (every member of the set "
+              f"back, {len(o['hist'])} messages); the client got 200",
+              o["code"] == 200 and len(o["got"]) == 2 and not s3.contains(o["got"][0], "T11SET")
+              and o["got"][1] == o["hist"], (o["code"], [len(g) for g in o["got"]], len(o["hist"])))
+        check(f"T11(a) hidden set ({st_}): one `tags: overlay dropped on retry` alarm row", o["alarms"] == 1, o["alarms"])
+    check("T11(a) hidden set: the next request withholds the set again", not s3.contains(tst["next"], "T11SET"))
+    o = tev[400]
+    g1 = o["got"][1] if len(o["got"]) == 2 else []
+    check("T11(a) hidden set, an EVICTABLE history: still exactly one retry with NO overlay (every member of the set back, "
+          "each page of the tail the client's own), the client got 200, one alarm row", o["code"] == 200
+          and len(o["got"]) == 2 and all(s3.find_run(g1, g) is not None for g in SET11)
+          and g1[2:] == o["hist"][len(o["hist"]) - (len(g1) - 2):] and o["alarms"] == 1, (o["code"], len(g1)))
+    px.finding("T11(a) `retry with the RAW body`: on an evictable history far below the trigger the retry after a NON-size "
+               "400 is the raw history whole", g1 == o["hist"],
+               f"F13 curates first: the retry starts with a fresh prefix ({len(s3.summary_of(g1))} chars) and the oldest "
+               f"pages of a ~{s3.honest(o['hist']):,} est history (trigger 200,000) are evicted for a signature error")
+    FB = ("                if retry is None and _overlaid:\n"
+          "                    _raw_fallback = True\n")
+    ftree11, problems = px.plant_tree(root, "plant-t11-nofallback", {"proxy/server.py": [
+        (FB, "                if False:  # PLANTED: no raw fallback for an overlaid body\n"
+             "                    _raw_fallback = True\n")]})
+    check("T11(a) control setup: the raw-fallback site occurs exactly once in server.py", not problems, problems)
+    if not problems:
+        cp_, cs_ = t11_pin("t11-pin-plant", ftree11), t11_set("t11-set-plant", ftree11)
+        check("CONTROL (must fail the claim): with the raw fallback planted out both overlaid 400s reach the client (one "
+              "POST each, no raw retry)", cp_["setup"] == (0, True, 2) and cp_["code"] == 400 and len(cp_["got"]) == 1
+              and cs_["setup"] == (0, 0, True) and cs_[400]["code"] == 400 and len(cs_[400]["got"]) == 1,
+              (cp_["code"], len(cp_["got"]), cs_[400]["code"], len(cs_[400]["got"])))
 
     # ---- CONTROL: plant A + no refusal -----------------------------------------------------------
     ctree2, problems = px.plant_tree(root, "plant-badplan-norefuse",

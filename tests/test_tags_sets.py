@@ -30,7 +30,8 @@ when the suite asks it to (so curation runs exactly where the story says):
 
 And T28b/T30b on a second mind: a ka-thunked set still in the raw tail AND a pinned group
 curation evicted (re-inserted after the ack), then each off path in turn -- the kill switch,
-the machine-wide flag, the session marker: every hidden page ships again from the raw
+the machine-wide flag, the session marker, a base URL moved upstream (the client talks to the
+upstream directly; the proxy writes no row): every hidden page ships again from the raw
 history (under the kill switch: the stored prefix + the raw tail; under Ferry off: the raw
 history whole), the evicted pin is behind the prefix and its pointer resolves to it, the
 sidecar is byte-for-byte unchanged, and a ka-thunk queued meanwhile stays `queued` (status
@@ -62,7 +63,7 @@ import _tags_proxy as tp  # noqa: E402
 sys.path.insert(0, str(REPO / "proxy"))
 import switch  # noqa: E402
 from _tags_s3 import (Mind, Checker, work, table_group, user, asst, honest, pairs_ok, find_run,  # noqa: E402
-                      is_subsequence, contains, summary_of)
+                      is_subsequence, contains, summary_of, payload)
 
 check = Checker()
 root = Path(tempfile.mkdtemp(prefix="ferry-tags-sets-"))
@@ -334,6 +335,8 @@ try:
         import hashlib
         return hashlib.sha256(Path(p).read_bytes()).hexdigest() if Path(p).exists() else None
 
+    OFF_PATHS = ("kill-switch", "machine-wide", "session-marker", "base-url")
+
     def offpaths(name, tree=REPO, only=None):
         m = Mind(root, name, BLOCK, rec, PROCS, tree=tree, trigger=TRIG, target=TARG)
         o = {"m": m}
@@ -365,9 +368,15 @@ try:
                 f = Path(m.px.rch) / "disabled"
                 f.parent.mkdir(parents=True, exist_ok=True)
                 f.write_text("rolling-context disabled via /rolling-context:off --global\n")
-            else:
+            elif path == "session-marker":
                 m.hist += [asst("toggling"), user(f"<local-command-stdout>{switch.MARKER_OFF}</local-command-stdout>")]
-            ws = m.send()
+            if path == "base-url":
+                n_rows = len(m.rows())
+                tp.send(m.rec.port, payload(m.hist), session="sess-s3")       # straight to the upstream
+                ws = m.rec.last["messages"]
+                keep["bypassed"] = len(m.rows()) == n_rows
+            else:
+                ws = m.send()
             keep["hist"] = list(m.hist)
             keep["status_off"] = m.status(oid_q)[0]
             keep["in_spool"] = oid_q in ((m.data / "tags.ops.jsonl").read_text()
@@ -377,13 +386,13 @@ try:
                 KS.unlink()
             elif path == "machine-wide":
                 (Path(m.px.rch) / "disabled").unlink()
-            else:
+            elif path == "session-marker":
                 m.hist += [asst("toggling"), user(f"<local-command-stdout>{switch.MARKER_ON}</local-command-stdout>")]
             keep["w_back"] = m.send()
             keep["status_back"] = m.status(oid_q)[0]
             keep["w"] = ws
             return keep
-        for path in ("kill-switch", "machine-wide", "session-marker"):
+        for path in OFF_PATHS:
             if only and path != only:
                 continue
             o[path] = lifted(path)
@@ -408,7 +417,9 @@ try:
           "5 groups are back from the raw history, the evicted pin is behind the prefix (not re-inserted)",
           summary_of(w) and w[2:] == ks_["hist"][len(ks_["hist"]) - (len(w) - 2):] and find_run(w, PIN) is None
           and all(find_run(w, g) is not None for g in SETG), len(w))
-    for path in ("kill-switch", "machine-wide", "session-marker"):
+    check("T28b base-url: the request went straight to the upstream (the proxy wrote no row for it)",
+          oo["base-url"]["bypassed"])
+    for path in OFF_PATHS:
         k_ = oo[path]
         if path != "kill-switch":
             check(f"T28b {path}: Ferry off -> the body is the RAW history whole (every hidden page back, nothing "
@@ -421,6 +432,10 @@ try:
               (k_["status_back"], find_run(k_["w_back"], PIN)))
     check("T30b: the evicted pinned group's pointers resolve via bin/ferry-fetch to its pages meanwhile",
           oo["pin_fetch"] == [[pg] for pg in PIN], oo["pin_fetch"] and len(oo["pin_fetch"]))
+    w_ctl = oo["base-url"]["w_back"]
+    check("CONTROL (must FAIL T28b base-url): the SAME history sent through the live proxy is not the raw history "
+          "(the set withheld, the pin re-inserted, a prefix)", w_ctl != oo["base-url"]["hist"] and back_ok(w_ctl)
+          and len(w_ctl) < len(oo["base-url"]["hist"]), (len(w_ctl), len(oo["base-url"]["hist"])))
     tree, prob = tp.plant_tree(root, "plant-p11", {"proxy/server.py": [(
         '                _tdec = _tagger.null(_tdec, "disabled")     # Ferry off = tags off (§4, T28)\n',
         "                pass  # PLANTED (P11): Ferry off, tags still acting\n")]})

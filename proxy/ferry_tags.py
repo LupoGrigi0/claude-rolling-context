@@ -84,12 +84,14 @@ from collections import OrderedDict
 
 try:
     import lead_context
-    from pagekey import hash_messages, strip_volatile_tags
+    from pagekey import (PAGE_KEY_VERSION, THINKING_TYPES, has_thinking, hash_messages, legacy_hashes,
+                         strip_volatile_tags)
 except ImportError:                                   # imported from outside proxy/
     import sys
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import lead_context
-    from pagekey import hash_messages, strip_volatile_tags
+    from pagekey import (PAGE_KEY_VERSION, THINKING_TYPES, has_thinking, hash_messages, legacy_hashes,
+                         strip_volatile_tags)
 
 SCHEMA = "ferry-tags/1"
 SHORT_FLOOR = 6                      # len(messages) < 6 is SHORT: deltas live here (§3.2)
@@ -98,9 +100,7 @@ OWNERS_MAX = 8
 RECEIPTS_MAX = 500
 FIRED_MAX = 1000
 LEFT_MAX = 5000                      # page keys per kind: discard row written, counted as a fire, counted, kept
-DEFAULT_KILL_SWITCH = (os.path.join(os.environ.get("ProgramData") or r"C:\ProgramData",
-                                    "ferry", "tags-kill-switch")
-                       if os.name == "nt" else "/etc/ferry/tags-kill-switch")
+KILL_SWITCH_NAME = "tags-kill-switch"      # the default kill switch lives in THIS mind's data dir
 FIXTURE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                            "tests", "fixtures", "tags")
 BUILTIN_KINDS = ("doorbell-ring", "chassis-canary", "chassis-launch", "keepalive-check")
@@ -142,6 +142,7 @@ DEFAULT_SET_OP_MAX = 6
 DEFAULT_SET_OP_WINDOW = 600
 DEFAULT_OVERLAY_TOLERANCE = 20000
 HELD_OPS_MAX = 200
+VIEWS_MAX = 16                           # recorded views, one per owner (LRU; pin-rollout fix 1)
 PENDING_SLUGS_MAX = 500
 PIN_CAP_FRACTION = 0.25                  # the pin cap defaults to 25% of trigger (Lupo c)
 DEFAULT_CAPACITY_MARGIN = 20000
@@ -597,13 +598,17 @@ def archived_content(content):
     """A page's content as curation ARCHIVES it, for matching a live page to its archive record
     (review F5): every inline base64 image -> {type: ferry_blob, media_type, sha256 of the
     decoded bytes} (curation._externalize_media's record, computed here WITHOUT writing a blob),
-    and no `cache_control` on any block (Claude Code moves it between requests). Applied to
-    both sides of a comparison, so a record and the page it came from compare equal."""
+    and no `cache_control` on any block (Claude Code moves it between requests), and no thinking
+    block (Claude Code strips them from the live page at a model change; the record keeps them:
+    a late `private` must still find the gist line of a page archived under the other model).
+    Applied to both sides of a comparison, so a record and the page it came from compare equal."""
     if not isinstance(content, list):
         return content
     out = []
     for b in content:
         if isinstance(b, dict):
+            if b.get("type") in THINKING_TYPES:
+                continue
             src = b.get("source")
             if b.get("type") == "image" and isinstance(src, dict) and src.get("type") == "base64":
                 try:
@@ -615,6 +620,14 @@ def archived_content(content):
                 b = {k: v for k, v in b.items() if k != "cache_control"}
         out.append(b)
     return out
+
+
+def thinking_of(content):
+    """The thinking blocks of a page as one string ("" when none): only to tell apart two archive
+    records that match_key calls equal."""
+    t = [b for b in content if isinstance(b, dict) and b.get("type") in THINKING_TYPES] \
+        if isinstance(content, list) else []
+    return json.dumps(t, sort_keys=True) if t else ""
 
 
 def match_key(role, content):
@@ -980,7 +993,7 @@ class Decision:
                  "head", "reset", "rewrite", "last_full_n", "new_idx", "matches", "counted",
                  "kept", "would_match", "messages", "keys", "removed", "ts", "path",
                  "withheld_est", "mapped_in_est", "retained_est", "evicted", "thunked_est",
-                 "main", "minimal", "breakout", "raw_bytes")
+                 "main", "minimal", "breakout", "raw_bytes", "legacy_keys")
 
     def __init__(self, hashes, reason="null"):
         self.hashes = hashes
@@ -999,6 +1012,7 @@ class Decision:
         self.would_match = False
         self.messages = None
         self.keys = None
+        self.legacy_keys = None  # the keys an older Ferry gave these pages, when any differs (thinking)
         self.removed = []
         self.ts = None
         self.path = None
@@ -1030,7 +1044,8 @@ class Tags:
         self.block = dict(block or {})
         self.data_dir = data_dir
         self.path = os.path.join(data_dir, "tags.json")
-        self.kill_switch = os.path.expanduser(self.block.get("kill_switch") or DEFAULT_KILL_SWITCH)
+        self.kill_switch = os.path.expanduser(self.block.get("kill_switch")
+                                           or os.path.join(data_dir, KILL_SWITCH_NAME))
         self.log = log
         self.metrics = metrics
         self._tag_row = tag_row
@@ -1203,7 +1218,7 @@ class Tags:
                 "ledger": {}, "elements": {}, "bindings": {}, "sets": {}, "kinds": {},
                 "proposals": {}, "receipts": [], "applied_ops": [], "open_minimal": {},
                 "quota": {}, "stale": {}, "next_receipt": 1, "pins": {},
-                "priority": {}, "held_ops": [], "pending_slugs": []}
+                "priority": {}, "held_ops": [], "pending_slugs": [], "page_keys": PAGE_KEY_VERSION}
 
     def _load(self):
         if not os.path.exists(self.path):
@@ -1427,11 +1442,14 @@ class Tags:
         else:
             st = "on"
         with self.lock:
-            n_private = sum(1 for b in (self.state.get("bindings") or {}).values() if b.get("private"))
+            n_private = sum(1 for b in (self.state.get("bindings") or {}).values()
+                            if b.get("private") and not b.get("alias_of"))
             owners = len(self.state.get("ledger", {}))
             kinds = {k: v.get("count", 0) for k, v in self.state.get("kinds", {}).items()}
-            pinned = self._pinned_est()
+            pinned = self._pinned_est()                   # the live session's (fix 2)
+            pinned_total = self._pinned_total()           # every pin, across sessions
             n_pins = len(self.state.get("pins") or {})
+            n_live = len(self._pins_live())
             sets = {n: self._set_counts(st_) for n, st_ in (self.state.get("sets") or {}).items()}
             prio = sum(int(g.get("tokens_est") or 0) for g in (self.state.get("priority") or {}).values())
             held = len(self.state.get("held_ops") or [])
@@ -1439,10 +1457,15 @@ class Tags:
         detail = {name: {"wrapped": r.wrapped, "source_prefix": r.source_prefix, "reply_tools": r.reply_tools,
                          "tail_version": r.tail_version, "policy": r.policy}
                   for name, r in self.rules.items()}
-        return {"state": st, "switch_path": self.kill_switch, "sidecar": self.path,
+        try:
+            sw_dir = os.path.isdir(os.path.dirname(self.kill_switch))
+        except Exception:
+            sw_dir = False
+        return {"state": st, "switch_path": self.kill_switch, "switch_dir_exists": sw_dir, "sidecar": self.path,
                 "rules": list(self.rules), "rule_detail": detail, "owners": owners, "kinds": kinds,
                 "pinned_est": pinned, "pin_budget": self.pin_budget, "target": self.target,
-                "set_by": self.pin_set_by, "pins": n_pins, "spool": self.spool_path,
+                "set_by": self.pin_set_by, "pins": n_pins, "pinned_total": pinned_total,
+                "pins_live": n_live, "spool": self.spool_path,
                 "spool_trust": self.spool_trust(), "sets": sets, "priority_est": prio,
                 "priority_budget": self.priority_budget, "held_ops": held, "private": n_private,
                 "discards": self._discards, "recurate": self._recurate_health(),
@@ -1566,10 +1589,14 @@ class Tags:
             last_full_n = rec["last_full_n"] if rec else 0
         d.shape = self._shape(d.n, last_full_n)
         d.keys = self.page_keys_of(hashes)
-        occ = {}
+        old = legacy_hashes(messages, hashes)             # `hashes` itself when no page carries thinking
+        if old is not hashes:
+            d.legacy_keys = self.page_keys_of(old)
+        occ, occ_old = {}, {}
         for i, h in enumerate(hashes):
             occ[h] = occ.get(h, 0) + 1
-            if occ[h] > counts.get(h, 0):
+            occ_old[old[i]] = occ_old.get(old[i], 0) + 1
+            if occ[h] > counts.get(h, 0) and occ_old[old[i]] > counts.get(old[i], 0):
                 d.new_idx.append(i)
         d.last_full_n = last_full_n
         if d.shape == "FULL" and messages:
@@ -1851,7 +1878,7 @@ class Tags:
         """ONE index per prefix (review F3): the archive lines the prefix's slugs name,
         each named file read once, line by line, only the named lines parsed.
         -> {"by": {canon(role, content): [(file, n), ...] in slug order},
-            "at": {(file, n): canon}}. Cached by the prefix text itself (identity
+            "at": {(file, n): canon}, "thinking": {(file, n): thinking_of}}. Cached by the prefix text itself (identity
         first, then equality: no hash per lookup); the archive is append-only, so a
         line a prefix names never changes under it."""
         cached = getattr(self, "_ptr_index", None)
@@ -1871,7 +1898,7 @@ class Tags:
                 if n not in seen:
                     seen.add(n)
                     order.append((fname, n))
-        at = {}
+        at, thinking = {}, {}
         for fname, ns in named.items():
             lo, top = min(ns), max(ns)
             try:
@@ -1898,7 +1925,10 @@ class Tags:
                         for ln in lines:
                             if n in ns and ln:
                                 try:
-                                    at[(fname, n)] = self._canon(json.loads(ln.decode("utf-8")))
+                                    rec = json.loads(ln.decode("utf-8"))
+                                    at[(fname, n)] = self._canon(rec)
+                                    if b'thinking"' in ln:
+                                        thinking[(fname, n)] = thinking_of(rec.get("content"))
                                 except (ValueError, AttributeError, UnicodeDecodeError):
                                     pass
                             n += 1
@@ -1912,14 +1942,15 @@ class Tags:
             c = at.get(fn)
             if c is not None:
                 by.setdefault(c, []).append(fn)
-        idx = {"by": by, "at": at}
+        idx = {"by": by, "at": at, "thinking": thinking}
         self._ptr_index = (key, idx)
         return idx
 
     def _find_pointers(self, summary, pages):
         """-> ['archive_X.jsonl#Ln', ...] one per page, or None: the archive lines the
         prefix's slugs point at whose {role, content} equal the pages, consecutively
-        (the first such run in slug order). Read-only over the archive; O(pages) per
+        (the first such run in slug order, one whose thinking is the pages' own before any
+        other: Claude Code may have stripped the pages' thinking). Read-only over the archive; O(pages) per
         call against the prefix's one index (_pointer_index)."""
         if not summary or not pages:
             return None
@@ -1928,10 +1959,16 @@ class Tags:
             return None
         want = [self._canon(p) for p in pages]
         at = idx["at"]
-        for (fname, n) in idx["by"].get(want[0], ()):
-            if all(at.get((fname, n + j)) == want[j] for j in range(1, len(want))):
-                return [f"{fname}#L{n + j}" for j in range(len(want))]
-        return None
+        runs = [(fname, n) for (fname, n) in idx["by"].get(want[0], ())
+                if all(at.get((fname, n + j)) == want[j] for j in range(1, len(want)))]
+        if not runs:
+            return None
+        if len(runs) > 1:
+            th = [thinking_of(p.get("content")) for p in pages]
+            runs = [(f, n) for (f, n) in runs
+                    if all(idx["thinking"].get((f, n + j), "") == th[j] for j in range(len(th)))] or runs
+        fname, n = runs[0]
+        return [f"{fname}#L{n + j}" for j in range(len(want))]
 
     def _resolve(self, d, current_messages, validate):
         by_kind = {}
@@ -2583,26 +2620,174 @@ class Tags:
             self._row("error", f"tags: spool consume failed: {type(e).__name__}", session=d.session)
             out = None
         self._note_view(d)
-        self.check_starvation(payload, "pin time (consume step)")
+        self.check_starvation(payload, "pin time (consume step)", d)
         return out
 
-    def _note_view(self, d):
-        """The VIEW (review M4): the page keys of the last live FULL main request, the
-        history `--ord` counts in. The CLI reads it at queue time and stamps an --ord op
-        with the history count and the page keys at its start and end; the consume step
-        refuses to apply the op to a history that no longer carries those pages
-        (failed:history-changed). Persisted when it changes, so the CLI reads the
-        history the mind was just shown, not one up to flush_seconds old. Never raises."""
+    # -- page keys an older Ferry wrote (2026-12-24: thinking left the hash) -------------
+    def _rekey(self, d):
+        """A page that carries thinking had another key before 2026-12-24. Every place the
+        sidecar holds a key is moved to the page's key of today, at a request whose history
+        still carries the thinking that proves which page it is: pins, sets, priority, private
+        and produced-on bindings. A page with no thinking can need it too, once: its ordinal
+        counted other pages (`ok` with thinking and `ok` without were two hashes, now one), so
+        those move at the first full request only (`page_keys: 2` marks it done; later the old
+        and the new `<hash>.<n>` cannot be told apart). A group's first page is a user page:
+        its key, the group's id, never changed. Two bindings that meet are merged, private if
+        either is. Runs before the spool, so an op sees only today's keys. A private page keeps
+        its old key as well (_alias_private). Never raises."""
         try:
             with self.lock:
-                v = self.state.get("view") or {}
-                if v.get("n") == d.n and v.get("keys") == d.keys:
+                first = self.state.get("page_keys") != PAGE_KEY_VERSION
+                moved = {o: k for m, o, k in zip(d.messages, d.legacy_keys or (), d.keys)
+                         if o != k and (first or has_thinking(m))}
+                if not first and not moved:
                     return
-                self.state["view"] = {"owner": d.owner, "n": d.n, "keys": list(d.keys or []), "ts": d.ts}
+                n = self._rekey_state(moved) if moved else 0
+                kept = self._alias_private(d, range(len(d.keys)))
+                self.state["page_keys"] = PAGE_KEY_VERSION
+                if n or kept:
+                    self._dirty = True
+                    self.persist(force=True)
+            if n:
+                self._log("info", f"[TAGS] {n} page key(s) from an older Ferry moved to today's (thinking-free)")
+        except Exception as e:
+            self._log("error", f"[TAGS] re-key failed: {type(e).__name__}: {e}")
+            self._row("error", f"tags: re-key failed: {type(e).__name__}", session=d.session)
+
+    def _rekey_state(self, moved):
+        """-> how many recorded keys were renamed by `moved` (old -> new, all at once). Caller
+        holds the lock."""
+        st, n = self.state, 0
+
+        def renamed(keys):
+            nonlocal n
+            n += sum(1 for k in keys if k in moved)
+            return [moved.get(k, k) for k in keys]
+
+        groups = list((st.get("pins") or {}).values()) + list((st.get("priority") or {}).values())
+        for s in (st.get("sets") or {}).values():
+            groups.extend((s.get("groups") or {}).values())
+            mem = s.get("members") or {}
+            if any(k in moved for k in mem):
+                s["members"] = {moved.get(k, k): v for k, v in mem.items()}
+        for g in groups:
+            g["keys"] = renamed(g.get("keys") or [])
+        for lists in ([st.get("minimal_labels") or {}]
+                      + [o for o in (st.get("open_minimal") or {}).values()]):
+            for name, v in lists.items():
+                if isinstance(v, list):
+                    lists[name] = renamed(v)
+        bindings = st.get("bindings") or {}
+        go = {k for k, b in bindings.items() if k in moved and not self._is_alias(b)}
+        if go:
+            out = {}
+            for k, b in bindings.items():
+                if k in go:
+                    k, b = moved[k], {x: v for x, v in b.items() if x != "alias_of"}
+                    n += 1
+                out[k] = self._merged_binding(out[k], b) if k in out else b
+            st["bindings"] = out
+        return n
+
+    @staticmethod
+    def _is_alias(b):
+        """A binding that only repeats another page key's `private` under the key an older Ferry
+        computes (_alias_private). One an older Ferry has since put another tag on is not."""
+        return bool(b.get("alias_of")) and set(b.get("tags") or ()) <= {"private"}
+
+    def _alias_private(self, d, idxs):
+        """ROLLBACK (bin/ferry-restart rolls back by itself): an older Ferry looks a page up under
+        its thinking-inclusive key only, and would write the gist of a private reply. So a private
+        page that carries thinking is bound under both keys; the second says nothing but
+        `private`. A page without thinking has one hash in both; only its ordinal can differ, and
+        then the old key names another page here, so it gets none. -> how many were added: an
+        alias already there changes nothing. Caller holds the lock."""
+        bindings, n = self.state.get("bindings") or {}, 0
+        for i in idxs:
+            old = d.legacy_keys[i] if d.legacy_keys else d.keys[i]
+            b = bindings.get(d.keys[i])
+            if old == d.keys[i] or old in bindings or not b or not b.get("private") or not has_thinking(d.messages[i]):
+                continue
+            bindings[old] = {"tags": ["private"], "pointer": None, "tokens_est": b.get("tokens_est"),
+                             "private": True, "pin_reason": None, "alias_of": d.keys[i]}
+            n += 1
+        return n
+
+    @staticmethod
+    def _merged_binding(a, b):
+        out = {**b, **{k: v for k, v in a.items() if v is not None}}
+        out["private"] = bool(a.get("private") or b.get("private"))
+        for k in ("tags", "pointers", "tool_use_ids"):
+            if a.get(k) or b.get(k):
+                out[k] = list(dict.fromkeys((a.get(k) or []) + (b.get(k) or [])))
+        return out
+
+    @staticmethod
+    def _is_key(d, i, key):
+        """Page i of this history is the page `key` named, by today's key or by an older
+        Ferry's (an op queued just before the upgrade)."""
+        return d.keys[i] == key or bool(d.legacy_keys and d.legacy_keys[i] == key)
+
+    def _note_view(self, d):
+        """The VIEW (review M4): the page keys of a live FULL request of a non-agent owner,
+        the history `--ord` / `--last` count in. The CLI reads it at queue time and stamps
+        the op with the history count, the page keys at its start and end AND the owner
+        the view belongs to; the consume step refuses to apply the op to a history that
+        no longer carries those pages (failed:history-changed) and applies it only at a
+        request of THAT owner (pin-rollout fix 1). Persisted when it changes, so the CLI
+        reads the history the mind was just shown, not one up to flush_seconds old.
+
+        ONE VIEW PER OWNER (`views`, keyed by the ledger's owner key session|agent|f3,
+        LRU over VIEWS_MAX, most recently noted last). The store used to keep ONE global
+        view: a CLI in a second session stamped its op from the first session's history
+        ("history has 7 pages, the op was counted in 9", T23(b) shape 2). `view` is kept
+        as the most recent of them, for older CLIs and for /health. Never raises."""
+        try:
+            with self.lock:
+                views = self.state.get("views")
+                if not isinstance(views, dict):
+                    views = self.state["views"] = {}
+                v = views.get(d.owner) or {}
+                g = self.state.get("view") or {}
+                if (v.get("n") == d.n and v.get("keys") == d.keys and g.get("owner") == d.owner
+                        and next(reversed(views), None) == d.owner):
+                    return
+                rec = {"owner": d.owner, "session": d.session or None, "main": bool(d.main),
+                       "n": d.n, "keys": list(d.keys or []), "ts": d.ts}
+                views.pop(d.owner, None)
+                views[d.owner] = rec                      # most recently noted last
+                while len(views) > VIEWS_MAX:
+                    del views[next(iter(views))]
+                self.state["view"] = dict(rec)
+                self._quota()                             # `ferry_tag.py quota` reads THIS history's number
                 self._dirty = True
                 self.persist(force=True)
         except Exception as e:
             self._log("error", f"[TAGS] view not recorded: {type(e).__name__}: {e}")
+
+    @staticmethod
+    def _stamped_owner(op):
+        """The owner whose recorded view the CLI stamped this op from, or None (an
+        unstamped op, or one stamped by a CLI older than per-owner views)."""
+        ex = op.get("expect") if isinstance(op, dict) else None
+        o = ex.get("owner") if isinstance(ex, dict) else None
+        return o if isinstance(o, str) and o else None
+
+    @staticmethod
+    def _owner_matches(d, op):
+        """May this request decide `op`? Yes when the op is unstamped, or stamped from this
+        very owner. The owner key ends in the F3 shape (model / tool count / streaming), and a
+        live conversation changes it (a tool loaded, an MCP server up, /model): the SAME
+        session and agent under another shape decides it too, if its history still carries the
+        stamped pages, or if it is the main stream (so a /compact there still fails closed as
+        history-changed). Any other session, or a side call of this one with another
+        history, leaves it queued."""
+        so = Tags._stamped_owner(op)
+        if not so or so == d.owner:
+            return True
+        if not d.session or not so.startswith(f"{d.session}|{d.agent or '-'}|"):
+            return False
+        return bool(d.main) or Tags._history_changed(d, op) is None
 
     def _untrusted(self, st):
         """-> why the spool must not be read, or None. Not a regular file (a symlink, a
@@ -2656,7 +2841,9 @@ class Tags:
         Durability order unchanged: persist the sidecar and append the receipts FIRST,
         then remove `.consuming`. A kill before the removal leaves `.consuming`; the next
         consume decides it first (applied_ops / the terminal receipts make each a no-op)."""
+        self._cur_keys = list(d.keys or [])              # what pinned_est counts in (fix 2)
         consuming = self.spool_path + ".consuming"
+        self._rekey(d)                                    # an older Ferry's page keys, before any op
         self._stage3_pre(d, payload)                      # auto-tag open sets; ops held for a curation
         with self.lock:
             if os.path.lexists(consuming):                # a previous consume did not finish
@@ -2830,7 +3017,8 @@ class Tags:
         bits = [r["outcome"]]
         for k in ("tag", "set", "target", "groups", "n", "tokens_est", "pinned_est", "pin_budget",
                   "restore_headroom_est", "would_not_fit", "pinned_left_resident", "skipped", "note",
-                  "by", "agreed", "via", "why", "private_n", "unpinned", "prefix_changes", "gist_removed_at"):
+                  "by", "agreed", "via", "why", "private_n", "unpinned", "prefix_changes", "gist_removed_at",
+                  "stamped_from"):
             v = r.get(k)
             if v is not None and v != []:
                 bits.append(f"{k}={v}")
@@ -2960,6 +3148,17 @@ class Tags:
         if verb not in OP_VERBS:
             r["outcome"] = f"failed:unknown-op ({verb!r}; this stage knows {', '.join(OP_VERBS)})"
             return r
+        stamped = self._stamped_owner(op)
+        if stamped:
+            how = (op.get("expect") or {}).get("owner_from")
+            r["stamped_from"] = f"{stamped}" + (f" ({how})" if how else "")
+            if not self._owner_matches(d, op):
+                # Pin-rollout fix 1: an op counted in one owner's history is applied only at
+                # a request of THAT owner, never against whichever stream consumes first.
+                # Held in the sidecar (held_ops) and decided at that owner's next request.
+                r.update(outcome="queued", note=f"pending-owner: counted in {stamped}'s history; "
+                                                f"applies at that owner's next full-history request")
+                return r
         self._frame_now = frame_est(payload)
         if verb in SET_MOVE_VERBS and self._busy():
             # A curation thread is alive (§4 H8, §8; card T18): the op waits in the
@@ -3042,9 +3241,9 @@ class Tags:
         keys = d.keys or []
         if len(keys) < ex["n"] or b > len(keys):
             return f"history has {len(keys)} pages, the op was counted in {ex['n']}"
-        if keys[a - 1] != ex["key"]:
+        if not Tags._is_key(d, a - 1, ex["key"]):
             return f"ord {a} is page {keys[a - 1]}, the op was counted on {ex['key']}"
-        if ex.get("end_key") and keys[b - 1] != ex["end_key"]:
+        if ex.get("end_key") and not Tags._is_key(d, b - 1, ex["end_key"]):
             return f"ord {b} is page {keys[b - 1]}, the op was counted on {ex['end_key']}"
         return None
 
@@ -3112,12 +3311,14 @@ class Tags:
         est = {(s, e): sum(page_chars(raw[i]) for i in range(s, e)) // 4 for (s, e) in new}
         new_est = sum(est.values())
         pinned_est = self._pinned_est()
+        # pinned_est counts the pins resolving in THIS history (pin-rollout fix 2): a pin from
+        # another conversation cannot ride this request, so it does not spend its budget.
         r.update(groups=len(new), n=sum(e - s for (s, e) in new), tokens_est=new_est,
-                 pinned_est=pinned_est, pin_budget=self.pin_budget)
+                 pinned_est=pinned_est, pinned_total=self._pinned_total(), pin_budget=self.pin_budget)
         if new and (self.pin_budget is None or pinned_est + new_est > self.pin_budget):
             r["outcome"] = "refused:budget"
-            r["why"] = (f"pinned {pinned_est} + new {new_est} > cap {self.pin_budget} est "
-                        f"({self.pin_set_by})")
+            r["why"] = (f"pinned {pinned_est} (resolving in this history) + new {new_est} > cap "
+                        f"{self.pin_budget} est ({self.pin_set_by})")
             self._alarm("tags: pin refused: budget", kind="tags-pin-budget", op_id=r["op_id"],
                         pinned_est=pinned_est, new_est=new_est, pin_budget=self.pin_budget,
                         step="unpin something (ferry_tag.py ls; ferry_tag.py unpin --ord A-B) or pin less")
@@ -3217,6 +3418,7 @@ class Tags:
                 ptrs = self._archive_matches(cands, raw[i], cache)
                 b["pointers"] = sorted(set(b.get("pointers") or []) | set(ptrs))
                 gisted.extend(ptrs)
+            self._alias_private(d, range(s, e))
         r.update(outcome="applied", groups=len(groups), n=sum(e - s for (s, e) in groups), private_n=n_new,
                  applied_ts=d.ts, applied_at_ord=d.n, gist_lines=len(gisted), unpinned=len(released),
                  transcript_note=TRANSCRIPT_NOTE, files=GIST_FILES)
@@ -3269,8 +3471,26 @@ class Tags:
                         b["tags"].remove("private")
                     if not b["tags"] and not b.get("pin"):
                         del bindings[k]
-        r.update(outcome="applied", groups=len(groups), n=n, applied_ts=d.ts, applied_at_ord=d.n,
-                 note="lines already rewritten stay [private, N tokens]; no gist is restored")
+        # ... and the copies kept for an older Ferry, or a rollback would find them private still
+        # (found by the page they repeat: this history may no longer carry the thinking).
+        pages = {k for (s, e) in groups for k in d.keys[s:e]}
+        for k in [k for k, b in bindings.items() if b.get("alias_of") in pages]:
+            if self._is_alias(bindings[k]):
+                del bindings[k]
+            else:
+                bindings[k].update(private=False, tags=[t for t in bindings[k]["tags"] if t != "private"])
+                del bindings[k]["alias_of"]
+        note = "lines already rewritten stay [private, N tokens]; no gist is restored"
+        # A reply tagged on another model, under a key made from thinking this history does not carry,
+        # is not reachable from here: say so instead of a bare `applied`. (It may also belong to an
+        # older conversation: the store cannot tell.)
+        here = {*(d.keys or ()), *(d.legacy_keys or ())}
+        left = sum(1 for k, b in bindings.items() if b.get("private") and not b.get("alias_of") and k not in here)
+        if left:
+            r["unmatched_private"] = left
+            note += (f"; NOT ALL MAY BE DONE: {left} private page(s) in the store match no page of this request. "
+                     f"If this group was tagged on another model, run it again on the model it was tagged on")
+        r.update(outcome="applied", groups=len(groups), n=n, applied_ts=d.ts, applied_at_ord=d.n, note=note)
         return r
 
     @staticmethod
@@ -3927,14 +4147,16 @@ class Tags:
             self._log("error", f"[TAGS] curation pins failed: {type(e).__name__}: {e}")
             return None
 
-    def check_starvation(self, payload, where):
-        """pinned_est + floor_est >= target - margin raises `pin_starvation` (§6.4, T13):
+    def check_starvation(self, payload, where, d=None):
+        """pinned_est + floor_est >= target - margin raises `pin_starvation` (§6.4, T13);
+        pinned_est is the pins resolving in `d`'s history when given, else the live one's (fix 2):
         at pin time (every consume step) and at every curation plan. floor_est is the
         frame (system + tools, chars/4). Re-raised at most once per alarm_rearm_seconds
         while it holds; cleared when it no longer does. Never raises. -> True if starved."""
         try:
+            keys = d.keys if (d is not None and getattr(d, "live", False) and d.keys) else None
             with self.lock:
-                pinned = self._pinned_est()
+                pinned = self._pinned_est(keys)           # the pins resolving in THIS history (fix 2)
             kind = self._alarm_kind()
             held = kind in (STARVATION_KIND, STARVATION_SUSPENDED)
             if not pinned or not self.target:
@@ -3962,7 +4184,34 @@ class Tags:
             return False
 
     # -- quota ------------------------------------------------------------------------
-    def _pinned_est(self):
+    def _live_keys(self):
+        """The page keys of the request pinned_est is counted for: the live FULL main-owner
+        request being decided (set at the consume step), else the most recently recorded
+        view (after a restart, for /health). [] when nothing is known."""
+        if self._cur_keys is not None:
+            return self._cur_keys
+        v = self.state.get("view") or {}
+        return v.get("keys") if isinstance(v.get("keys"), list) else []
+
+    def _pins_live(self, keys=None):
+        """-> {gid: pin} for the pins whose pages RESOLVE in this history (pin-rollout fix 2):
+        every page key present, contiguous, in order (`_locate`, the test the re-insertion
+        uses). A pin from another conversation is kept (pins persist: a mind's identity pages
+        are pinned once and re-bind by page key when a history resends them) but its pages
+        cannot ride this request: the overlay re-inserts only RAW pages of this very request
+        (§3.6, §6.4; nothing is fetched from the archive for a pin), so it costs this request
+        nothing and is not counted against its budget."""
+        pos = {k: i for i, k in enumerate(self._live_keys() if keys is None else keys)}
+        return {g: p for g, p in (self.state.get("pins") or {}).items() if self._locate(pos, p.get("keys"))}
+
+    def _pinned_est(self, keys=None):
+        """pinned_est for ONE request: the pins resolving in its history (`_pins_live`).
+        The budget (§6.4), the starvation check, the capacity guard and the re-thunk
+        headroom all count this, never the store's total (`_pinned_total`)."""
+        return sum(int(p.get("tokens_est") or 0) for p in self._pins_live(keys).values())
+
+    def _pinned_total(self):
+        """Every pin in the store, across sessions (/health.tags.pinned_total)."""
         return sum(int(p.get("tokens_est") or 0) for p in (self.state.get("pins") or {}).values())
 
     def _pinned_keys(self):
@@ -3970,7 +4219,8 @@ class Tags:
 
     def _quota(self):
         q = self.state.setdefault("quota", {})
-        q.update(pin_budget_tokens=self.pin_budget, pinned_est=self._pinned_est(), set_by=self.pin_set_by)
+        q.update(pin_budget_tokens=self.pin_budget, pinned_est=self._pinned_est(),
+                 pinned_total=self._pinned_total(), set_by=self.pin_set_by)
 
     # =====================================================================================
     # STAGE 3 (design §3.9, §6.1, §6.3, §6.5, §8; card T15-T19, T36, T37, U2, T34b)
@@ -3989,6 +4239,7 @@ class Tags:
     # =====================================================================================
     _frame_now = 0
     _cur_op = None
+    _cur_keys = None          # the page keys of the live request pinned_est counts in (fix 2)
 
     def _busy(self):
         try:
@@ -4208,6 +4459,8 @@ class Tags:
                         state = "mapped-in" if (g.get("mapped_in") and on) else "archived"
                         if summary and not g.get("pointers") and g.get("prefix_seen") != prefix_id:
                             g["prefix_seen"] = prefix_id
+                            # After a model change the live pages carry no thinking: a pointer may then
+                            # name a look-alike's record, equal but for the thinking (_find_pointers).
                             ptrs = self._find_pointers(summary, raw[s:e])
                             if ptrs:
                                 g["pointers"] = ptrs
@@ -4269,6 +4522,9 @@ class Tags:
                     self.state["held_ops"] = []
                     applied_ops = self.state.setdefault("applied_ops", [])
                     for op in held:
+                        if not self._owner_matches(d, op):
+                            self.state["held_ops"].append(op)     # another owner's: not decided here
+                            continue
                         r = self._apply_op(d, op, payload)
                         results.append(r)
                         if r["outcome"] == "applied":
@@ -4276,7 +4532,7 @@ class Tags:
                             self._receipt(**{k: v for k, v in r.items() if k not in ("id", "ts")})
                         elif r["outcome"] == "queued":
                             self.state["held_ops"].append(op)
-                    changed = True
+                    changed = changed or bool(results)
                 if not changed:
                     return
                 self._quota()
@@ -4375,9 +4631,9 @@ class Tags:
         n = ex["n"]
         if len(keys) < n:
             return f"history has {len(keys)} pages, the op was counted in {n}"
-        if keys[0] != ex["key"]:
+        if not Tags._is_key(d, 0, ex["key"]):
             return f"page 1 is {keys[0]}, the op was counted on {ex['key']}"
-        if keys[n - 1] != ex["end_key"]:
+        if not Tags._is_key(d, n - 1, ex["end_key"]):
             return f"page {n} is {keys[n - 1]}, the op was counted on {ex['end_key']}"
         return None
 
@@ -5077,7 +5333,13 @@ def private_decision(bindings, raw, hashes, current_messages):
     path share it, so tags on and tags off decide alike). `bindings`: {page key: binding};
     only those with `private` count. -> None (no private page in this request and no
     pointer to rewrite) or {"all": False, "idx": [...], "ptrs": {...}}. Raises on a hash
-    count that does not match the request (the caller fails closed)."""
+    count that does not match the request (the caller fails closed).
+
+    A page is private by its key or by the key an older Ferry gave it (thinking was in the hash
+    until 2026-12-24). And FAIL CLOSED: while some private key names no page of this request, it
+    may be a reply whose thinking Claude Code has since stripped, so every page of a group whose
+    first page is private is private too. `private` is put on whole closed groups and a group's
+    first page is a user page, whose key never changed, so that is the group the key belonged to."""
     priv = {k for k, b in bindings.items() if isinstance(b, dict) and b.get("private")}
     if not priv:
         return None
@@ -5089,7 +5351,14 @@ def private_decision(bindings, raw, hashes, current_messages):
     keys = Tags.page_keys_of(hashes)
     if len(keys) != len(raw):
         raise ValueError(f"{len(keys)} hashes for {len(raw)} pages")
-    ids = {id(raw[i]) for i, k in enumerate(keys) if k in priv}
+    old = legacy_hashes(raw, hashes)
+    old_keys = Tags.page_keys_of(old) if old is not hashes else keys
+    hit = {i for i, k in enumerate(keys) if k in priv or old_keys[i] in priv}
+    if not {k for k in priv if not bindings[k].get("alias_of")} <= {*keys, *old_keys}:
+        for (s, e) in segment(raw):
+            if s in hit:
+                hit.update(range(s, e))
+    ids = {id(raw[i]) for i in hit}
     idx = [i for i, m in enumerate(current_messages) if id(m) in ids]
     if not idx and not ptrs:
         return None
@@ -5141,6 +5410,7 @@ def readonly_private_count(data_dir):
             return None
         if how != "ok":
             return how
-        return sum(1 for b in (st.get("bindings") or {}).values() if isinstance(b, dict) and b.get("private"))
+        return sum(1 for b in (st.get("bindings") or {}).values()
+                   if isinstance(b, dict) and b.get("private") and not b.get("alias_of"))
     except Exception:
         return "unreadable"

@@ -48,7 +48,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tests"))
 import _tags_proxy as px  # noqa: E402
-from _tags_fixtures import block_for  # noqa: E402
+from _tags_fixtures import block_for, slab, ring_group, event, payload  # noqa: E402
 from _isolate import home_env  # noqa: E402
 
 passed = failed = 0
@@ -124,6 +124,28 @@ try:
     check("bookkeeping: the carried and the absent keys partition the card's 19 (kill_switch as switch_path)",
           len(CARD_KEYS) == 19 and sorted(set(CARD_KEYS) - set(absent))
           == sorted(k if k != "switch_path" else "kill_switch" for k in TYPED), absent)
+    # The three keys CHANGES 34 still wants (schema, last_op_at, last_rule_fire_at), as the check that
+    # would prove them: driven (one op applied, one ring fired), then compared with the proxy's own files.
+    hist = slab(3) + ring_group("t29a") + ring_group("t29b") + event("go")
+    px.send(live.port, payload(hist), session="sess-t29")
+    r_ = subprocess.run([sys.executable, str(REPO / "proxy" / "ferry_tag.py"), "--data", str(live.data), "add", "notes",
+                         "--grep", "turn 1:"], capture_output=True, text=True, timeout=30)
+    px.send(live.port, payload(hist), session="sess-t29")
+    px.wait_until(lambda: (live.data / "tags.receipts.jsonl").exists())
+    rec_ts = [json.loads(ln).get("applied_ts") for ln in
+              (live.data / "tags.receipts.jsonl").read_text(encoding="utf-8").splitlines()] if r_.returncode == 0 else []
+    kinds = json.loads((live.data / "tags.json").read_text(encoding="utf-8")).get("kinds") or {}
+    fired = [f.get("ts") if isinstance(f, dict) else f for f in (kinds.get("doorbell-ring") or {}).get("fired") or []]
+    t2 = px.health(live.port).get("tags") or {}
+    check("setup for the absent keys: an op applied (its receipt has applied_ts) and a ring fired (its kind record has "
+          "the time): the values the keys would carry EXIST in the proxy's files", rec_ts and rec_ts[-1] and fired
+          and fired[-1], (rec_ts, fired))
+    px.finding("T29 `schema`: /health.tags.schema == the sidecar's schema", t2.get("schema") == "ferry-tags/1",
+               t2.get("schema", "<absent>"))
+    px.finding("T29 `last_op_at`: == the last applied op's applied_ts", bool(rec_ts) and t2.get("last_op_at") == rec_ts[-1],
+               t2.get("last_op_at", "<absent>"))
+    px.finding("T29 `last_rule_fire_at`: == the last rule fire's time", bool(fired)
+               and t2.get("last_rule_fire_at") == fired[-1], t2.get("last_rule_fire_at", "<absent>"))
     live.stop()
 
     needle_prio = '"spool_trust": self.spool_trust(), "sets": sets, "priority_est": prio,'
