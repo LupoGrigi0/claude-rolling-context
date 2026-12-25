@@ -601,13 +601,18 @@ def subagent_inheritance(root):
         sub3 = sub2 + [{"role": "assistant", "content": "ok"},
                        {"role": "user", "content": "subagent step three"}]
         post(proxy_port, sub3, session_id=PARENT)
+        time.sleep(6)
+        sub4 = sub3 + [{"role": "assistant", "content": "ok"},
+                       {"role": "user", "content": "subagent step four"}]
+        post(proxy_port, sub4, session_id=PARENT)
         time.sleep(1)
     finally:
         proxy.terminate()
         mock.terminate()
 
     chat = [r for r in requests_from(log) if not r["compaction"]]
-    sub2_req, o2_req, sub3_req = chat[2], chat[4], chat[6]
+    # requests arrive in order: p1, sub, sub2, o1, o2, p2, sub3, sub4
+    sub2_req, o2_req, p2_req, sub3_req, sub4_req = chat[2], chat[4], chat[5], chat[6], chat[7]
 
     check(results, "subagent inherits the parent's off, despite no marker",
           not sub2_req["carries_summary"]
@@ -617,10 +622,23 @@ def subagent_inheritance(root):
           o2_req["carries_summary"]
           and o2_req["convo_chars"] < len(json.dumps(o2)) * 0.75,
           f"{o2_req['convo_chars']:,} chars sent vs {len(json.dumps(o2)):,} held")
-    check(results, "subagent follows the parent back on",
-          sub3_req["carries_summary"]
-          and sub3_req["convo_chars"] < len(json.dumps(sub3)) * 0.75,
+    # These three conversations differ only in their first and last messages, and only the
+    # unrelated session has been compressed so far. Its second chain is two messages long
+    # ("question 22", "answer 22"), the same two in all three: matched by content alone it put
+    # the unrelated session's summary in front of the parent, and the chain made from THAT in
+    # front of the subagent. Neither has a summary of its own yet, so any summary is someone else's.
+    check(results, "back on, the parent is not handed another conversation's summary",
+          not p2_req["carries_summary"]
+          and p2_req["convo_chars"] >= len(json.dumps(p2)) * 0.99,
+          f"{p2_req['convo_chars']:,} chars sent vs {len(json.dumps(p2)):,} held")
+    check(results, "... nor is the subagent",
+          not sub3_req["carries_summary"]
+          and sub3_req["convo_chars"] >= len(json.dumps(sub3)) * 0.99,
           f"{sub3_req['convo_chars']:,} chars sent vs {len(json.dumps(sub3)):,} held")
+    check(results, "subagent follows the parent back on: its own history is compressed again",
+          sub4_req["carries_summary"]
+          and sub4_req["convo_chars"] < len(json.dumps(sub4)) * 0.75,
+          f"{sub4_req['convo_chars']:,} chars sent vs {len(json.dumps(sub4)):,} held")
     return sum(1 for ok in results if not ok)
 
 

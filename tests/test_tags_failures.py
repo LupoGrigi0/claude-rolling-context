@@ -27,6 +27,9 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
   M3  a re-thunk with no record of what is behind this conversation's prefix (a fork, a new session id, a
       history just /compacted) waits for one request instead of answering `in-place` and bringing nothing back.
 
+  K   an update across the change of the page keys (thinking left them, 2026-12-24): the recorded keys move all
+      or none; the views of every session keep counting in their own history, whichever session comes first.
+
 In process: the module's four hook calls in the handler's order, on a request parsed from JSON each time, with
 the files read back from disk. Private temp root. Hark, 2026-12-25.
 """
@@ -47,7 +50,7 @@ import _tags_proxy as tp  # noqa: E402
 import _tags_fixtures as fx  # noqa: E402
 from _tags_s3 import Checker  # noqa: E402
 import metrics as mx  # noqa: E402
-from pagekey import hash_messages  # noqa: E402
+from pagekey import hash_messages, legacy_hashes  # noqa: E402
 
 check = Checker()
 root = Path(tempfile.mkdtemp(prefix="ferry-tags-failures-"))
@@ -131,14 +134,16 @@ class Mind:
                           is_main=lambda p, ag, n, s, sess: not ag and n >= 20,
                           curation_busy=lambda: self.busy, **kw)
 
-    def req(self, h, cut=0, sess="S", agent=None, tools=TOOLS, op=None, mark=True, model="m"):
-        """One request: `h` as Claude Code sends it; `cut` > 0: a curated prefix stands for h[:cut]."""
+    def req(self, h, cut=0, sess="S", agent=None, tools=TOOLS, op=None, mark=True, model="m", legacy=False):
+        """One request: `h` as Claude Code sends it; `cut` > 0: a curated prefix stands for h[:cut].
+        legacy: the page hashes as a proxy from before 2026-12-24 made them (thinking in them)."""
         oid = self.queue(op) if op else None
         pl = json.loads(json.dumps({"model": model, "stream": True, "tools": tools, "system": "s", "messages": h}))
         ms, hd = pl["messages"], {"x-claude-code-session-id": sess}
         if agent:
             hd["x-claude-code-agent-id"] = agent
-        dec = self.t.classify(ms, hash_messages(ms), "/v1/messages", hd, pl)
+        hashes = legacy_hashes(ms, hash_messages(ms)) if legacy else hash_messages(ms)
+        dec = self.t.classify(ms, hashes, "/v1/messages", hd, pl)
         if dec.live:
             self.t.consume(dec, pl)
         cur = ([u("=== ARCHIVED TURNS ==="), a("ok")] + ms[cut:]) if cut else ms
@@ -648,6 +653,68 @@ try:
     oid = m.req(h + [u("back")], cut=16, op=RT, model="m2")
     check("CONTROL (must FAIL it): with only its own record it has none and waits", not prob and m.outcome(oid) == "queued",
           (prob, m.receipts(oid)))
+
+    # =====================================================================================
+    print("K an update across the change of the page keys")
+    # =====================================================================================
+    def think(t, on=True):
+        return {"role": "assistant", "content": ([{"type": "thinking", "thinking": "", "signature": "SIG " + t}] if on else [])
+                + [{"type": "text", "text": t}]}
+
+    def k_old():
+        """An old proxy's store: sessions SA and SB, each with a reply that carries thinking; SA's is private."""
+        m = Mind(PRE, new_dir("keys"))
+        ha = hist(4) + [u("A ask"), think("A reply")] + hist(2, start=10)
+        hb = hist(4, start=30) + [u("B ask"), think("B reply")]
+        m.req(ha + [u("go")], sess="SA", legacy=True)
+        m.req(ha + [u("go"), a("k"), u("n1")], sess="SA", legacy=True, op={"op": "add", "tag": "private",
+                                                                            "selector": {"grep": "A reply"}})
+        m.req(hb + [u("go")], sess="SB", legacy=True)
+        return m.d, ha + [u("go"), a("k"), u("n1"), a("k")], hb + [u("go"), a("k")]
+
+    def of(m, keys):
+        return [m.dec.messages[i]["content"][-1]["text"] for i, k in enumerate(m.dec.keys) if k in keys]
+    if PRE:
+        d, ha, hb = k_old()
+        m = Mind(NOW, d)
+        rc, out = m.cli("add", "private", "--ord", "9-10", sess="SB")   # counted in SB's OLD view, before any request
+        oid = out.split()[1].rstrip(":") if rc == 0 else None
+        m.req(ha + [u("n2")], sess="SA")
+        first = (m.outcome(oid), of(m, m.t._private_keys()), m.disk().get("page_keys"))
+        va = [v for o, v in m.disk("tags.view.json")["views"].items() if o.startswith("SA|")]
+        check("K: the first request (session A) moves A's private mark to today's key, on disk, and notes A's view with "
+              "today's keys; B's op waits for B", first == ("queued", ["A ask", "A reply"], 2)
+              and [v["keys"] for v in va] == [m.dec.keys], (rc, out[:200], first))
+        bare = [x if x != think("A reply") else think("A reply", False) for x in ha] + [u("n2")]
+        got = m.t.curation_private(bare, hash_messages(bare), bare) or {}
+        check("K: with the thinking stripped (a model change) curation still gets both pages as private", got.get("idx") == [8, 9], got)
+        m.req(hb + [u("n1")], sess="SB")
+        views = m.disk("tags.view.json")["views"]
+        check("K: B's op, stamped with an old key from its old view, lands on B's turn and on nothing else; B's view then holds "
+              "today's keys", m.outcome(oid) == "applied" and of(m, m.t._private_keys()) == ["B ask", "B reply"]
+              and [v["keys"] for o, v in views.items() if o.startswith("SB|")] == [m.dec.keys], (m.outcome(oid), of(m, m.t._private_keys())))
+
+        def k_broken(mod):
+            """The re-key raises half way; then a request where it does not."""
+            d, ha, _hb = k_old()
+            m = Mind(mod, d)
+            was = sorted(m.t.state["bindings"])
+            real = mod.Tags._alias_private
+
+            def boom(self, *_a):
+                raise RuntimeError("PLANTED")
+            mod.Tags._alias_private = boom
+            m.req(ha + [u("n2")], sess="SA")
+            mod.Tags._alias_private = real
+            half = sorted(m.t.state["bindings"]) == was
+            m.req(ha + [u("n2"), a("k"), u("n3")], sess="SA")
+            return half, of(m, m.t._private_keys())
+        check("K: a re-key that fails half way leaves every key as it was; the next request moves them",
+              k_broken(NOW) == (True, ["A ask", "A reply"]), k_broken(NOW))
+        tree, prob = tp.plant_tree(root, "plant-half-rekey", {"proxy/ferry_tags.py": [(
+            "                    if snapshot:\n                        self._restore(snapshot)\n                    raise\n",
+            "                    raise  # PLANTED: half moved\n")]})
+        check("CONTROL (must FAIL it): without the copy the keys stay half moved", not prob and k_broken(load(tree))[0] is False, prob)
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")

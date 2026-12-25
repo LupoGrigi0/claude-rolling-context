@@ -282,7 +282,8 @@ def seam(data):
                     o = json.loads(line)
                 except Exception:
                     continue
-                have.add(_hash_message({"role": o.get("role", ""), "content": o.get("content", "")}))
+                msg = {"role": o.get("role", ""), "content": o.get("content", "")}
+                have.update((_hash_message(msg), _hash_message(msg, keep_thinking=True)))
         flagged = []
         for i, e in enumerate(entries):
             oh = e.get("original_hashes") or []

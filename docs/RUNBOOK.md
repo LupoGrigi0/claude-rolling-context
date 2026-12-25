@@ -82,6 +82,50 @@ curl -s 127.0.0.1:<port>/health | grep -oE '"(curation_mode|trigger_tokens|targe
 ```
 `curation_mode` must be `"ferry"`. Anything else **summarises** (paraphrases).
 
+### Changing models on a long session
+**The only pair measured safe is claude-opus-5-5 <-> claude-opus-5-6.** For any other change:
+a boundary (`tools/ferry-boundary`) or a fresh session FIRST, then change. What Claude Code
+2.1.353 does to the history it already holds depends on the model it sends it to:
+
+| from opus-5-5 to | what changes in the old messages | stored prefix |
+|---|---|---|
+| opus-5-6 (and back) | the other model's thinking blocks go; they return on the way back | matches (with the fix below) |
+| sonnet-5 | thinking goes AND message 1 (a `system` message) is reworded | a prefix whose span holds message 1 is lost, and any made only of repeated turns |
+| haiku-4-5, sonnet-4-6, opus-4-6 | every `system` message is folded away and `messages[0]` goes from 3 blocks to 9 | none can match: the full raw history goes out |
+
+A model not in this table is unmeasured: treat it like the last row. Page keys change with the
+messages, so on those models pins, sets and `private` marks on changed pages are not found
+either: **do not let Ferry curate a history with private pages there.**
+
+**Claude Code also changes model BY ITSELF if a fallback is configured** (`--fallback-model`,
+or `fallbackModel` in its settings; off by default): on 529 or 404 it resends the same history
+to the other model and tries the main one again at the next turn. On a long session never
+configure any fallback but the measured pair.
+
+The rest of this section is about that pair.
+
+First, does the mind's RUNNING Ferry have the fix (2026-12-24)? Pulling the code is not
+enough, the proxy must have been restarted since:
+```sh
+curl -s 127.0.0.1:<port>/health | grep -o '"page_key_version": [0-9]*'
+```
+- **`2`: the fix is running. It does not say the stored chains are converted.** So, always:
+  **after upgrading Ferry, send one full turn on the OLD model, then change the model.** That
+  turn matches each stored chain by its old hashes, thinking included, and converts it. Without
+  it Ferry can only convert from the archive, which does not hold every page (replies of
+  discarded kinds) and cannot prove a chain made only of repeated keepalives.
+- Then the stored prefix is injected on both models of the pair. Thinking from turns that were curated on
+  the other model stays in Claude Code's own transcript only.
+- **Nothing printed: NOT safe on a long session.** No stored prefix with thinking in its
+  span matches after the change, so the raw history goes out, or almost all of it behind an
+  old, short prefix (the row still says `injected`). Past the window every request is
+  refused and the mind is stuck. **Curating first does not help**: a curation shortens what
+  Ferry sends, not what Claude Code holds, and its prefix is the very thing that stops
+  matching. Only a boundary (`/compact`) or a fresh session shortens the raw history.
+  Upgrade and `ferry-restart` first, send the one turn, then change model.
+- **Already stuck?** Change back to the old model: the thinking is sent again and the stored
+  prefix matches.
+
 ### File modes are owner-only on purpose
 Every file Ferry's scripts create -- ~/ferry-data/*, the watchdog log and lock,
 and `settings.json` when Ferry rewrites it -- is 0600 (dirs 0700). That includes
@@ -170,6 +214,23 @@ no restart, no sudo. To stop several minds, run the command once per mind.
 3. `ferry.tags.kill_switch` (an absolute path in the `"ferry"."tags"` block, then
    `ferry-restart`) overrides the default location; the directory must exist.
 
+**A page shown as `[private, N tokens]` that nobody made private.** Deliberate. While a
+private page key names no page of the request, Ferry cannot tell whether it is a reply whose
+thinking Claude Code has stripped since, so every page of a group whose FIRST page is private
+is treated as private. After a `/compact` the old private pages are gone from the history for
+good, so this stays on for the rest of that tag store, and a later group that opens with the
+same constant prompt as a private one (a keepalive, a `[reflect]`) is private whole. It only
+withholds a gist: the page is archived and fetchable. To lift it, `ferry_tag.py rm private` on
+the group that was tagged, while the history still carries it.
+
+Three limits of `private` around an upgrade, a rollback and a model change:
+- `rm private` on another model than the one the group was tagged on may not reach its
+  replies. The receipt then says so (`unmatched_private`); run it again on the first model.
+- `rm private` done under a rolled-back (older) Ferry is undone by the next upgrade: the older
+  one does not know the second key. Run it again after upgrading.
+- A page tagged only while on the second model has no old-style key until a turn on the first
+  one. A rollback before that turn does not see the page as private.
+
 **`tags config invalid: <field>`** (status.json `ok:false`, `/health.alarm`, an
 `alarm` row; `/health.tags.state = config-error`, `reason` says why). The
 proxy is UP with tags OFF -- a tags setting is never a dead port. Fix the named
@@ -214,14 +275,18 @@ stays UP in every case.
 
 ## Switching a mind to a new model (Forge's wording, Hark's measurement, 2026-12-24)
 
-Don't change a long-lived mind's model until match-survives-model-switch ships. If you
+**For a mind whose running Ferry does not report `page_key_version` 2, and for every change
+but opus-5-5 <-> opus-5-6 whatever it reports.** For that pair with version 2, see §3 "Changing
+models on a long session"; the cache rebuild and the shifted token counts below still apply.
+
+Don't change a long-lived mind's model. If you
 must, check raw_chars in the last request row of metrics.csv: above ~1.5M is a real
 risk, and a boundary (tools/ferry-boundary) or a fresh session is the only mitigation; a
 curation does not shorten the raw history. Hark (12-24): 737k on Opus 5.5 became
-1.098M on the first Opus 5.6 request (over the 1M window; Claude Code halted). Cause (Hark, reproduced with a stub): at a
-model change Claude Code strips the old model's thinking blocks from the history;
+1.098M on the first Opus 5.6 request (over the 1M window; Claude Code halted). Cause (Hark, reproduced with a stub):
+between those two Claude Code strips the old model's thinking blocks from the history;
 Ferry's match hash includes them, so every assistant hash changes, the stored
 curation no longer matches, and the full raw history ships. Expect one full cache
 rebuild, and token counts that shift between models; watch the first curation after
-the switch. A fix (thinking left out of the match hash, legacy hashes still matched)
-is on branch match-survives-model-switch; once it ships, this entry becomes history.
+the switch. The fix for that pair (thinking left out of the match hash, legacy hashes still
+matched) is `page_key_version` 2. Other models change the history in more ways (the table in §3).
