@@ -22,10 +22,11 @@ module under test:
        receipts exist (runtime and at a restart): tag-store-missing, no gists; a fresh dir
        with only a queued spool is NOT missing. control (planted): the evidence rule
        removed -> gisted.
-  T12  (the private half) `private` refuses `pinned`: a pin of a private page -> status 3
-       refused:private. control (planted): the check removed -> the pin applies.
-       DECISION (the design is silent on a pin that PREDATES the private tag): private
-       wins, the pin is released. control (planted): the release removed -> still pinned.
+  T12  (the private half; CHANGED 2026-12-25, Lupo: docs/PRIVATE-PINS.md) a private page can be
+       pinned, and a pinned page made private stays pinned; everything T20 says of the private
+       page still holds with the pin on it, except that the pin puts it back on the mind's own
+       wire. control (from history): before, refused:private, and the earlier pin was released.
+       The rest of private pins: tests/test_tags_private_pins.py.
   U4   late private: a page gisted first, then `add private`: the receipt states the point
        (`gist_removed_at: next-curation; gist still visible in the current prefix until
        then`), the gist is still on the wire and in proxy-state.json until then, and after
@@ -372,9 +373,6 @@ try:
             rc, oid = queue(tree, px.data, "add", "private", "--grep", "PRIVSEL")
             tp.send(px.port, payload(HIST), session=S)                   # consumed
             st = cli(tree, px.data, "status", oid)
-            rcp, opin = queue(tree, px.data, "pin", "--grep", "PRIVSEL")  # private refuses pinned
-            tp.send(px.port, payload(HIST), session=S)
-            st_pin = cli(tree, px.data, "status", opin)
             curated = curate(px, HIST, S)
             first_after = len(rec.got)
             h2 = nxt(HIST, "1")
@@ -382,7 +380,7 @@ try:
             h3 = nxt(h2, "2")
             tp.send(px.port, payload(h3), session=S)
             wires = [g["messages"] for g in rec.got[first_after:]]
-            out = {"rc": rc, "status": st, "pin": st_pin, "curated": curated, "wires": wires,
+            out = {"rc": rc, "status": st, "curated": curated, "wires": wires,
                    "summary": summary_of(wires[-1]) if wires else "", "data": px.data,
                    "leaks": leaks(px.data, BEACON, True), "pub_in_state": PUBLIC in state_text(px.data),
                    "beacon_in_state": BEACON in state_text(px.data), "keys": private_keys(px.data),
@@ -432,8 +430,6 @@ try:
               and "transcript" in str(prv[0].get("transcript_note")), prv)
         check("T20: /health.tags.private == 2, store ok", r20["health"]["tags"].get("private") == 2
               and r20["health"]["tags"].get("store") == "ok", r20["health"]["tags"])
-        check("T12 (private half): a pin of the private page is REFUSED: status exits 3, refused:private",
-              r20["pin"][0] == 3 and "refused:private" in r20["pin"][1], r20["pin"])
         print(f"  info debug/proxy logs carrying the beacon (raw request logging, not an index): {r20['logs']}")
 
         tree_ig, prob = tp.plant_tree(root, "plant-ignore", {"proxy/curation.py": [(
@@ -444,15 +440,8 @@ try:
               and r20p["beacon_in_state"] and BEACON in r20p["summary"], (prob, r20p["leaks"][:3]))
         check("T20 claim holds on the branch (the same predicate the control fails)", t20_claim(r20))
 
-        tree_np, prob = tp.plant_tree(root, "plant-pinpriv", {"proxy/ferry_tags.py": [(
-            "        if n_priv:\n            r[\"outcome\"] = \"refused:private\"",
-            "        if False:  # PLANTED\n            r[\"outcome\"] = \"refused:private\"")]})
-        r20q = t20_run("t20-plant-pin", tree_np)
-        check("CONTROL (must FAIL T12 private half): with the refusal planted out the pin of a private page applies",
-              not prob and r20q["pin"][0] == 0, (prob, r20q["pin"]))
-
         # =========================================================================================
-        print("DECISION private wins over an EARLIER pin: the pin is released")
+        print("T12 (private half) private and pinned, in either order")
         # =========================================================================================
         def pw_run(name, tree):
             px = start(name, tree)
@@ -464,21 +453,27 @@ try:
             _rc, o2 = queue(tree, px.data, "add", "private", "--grep", "PRIVSEL")
             tp.send(px.port, payload(HIST), session=S)
             h2 = tp.health(px.port)["tags"]
-            out = {"s1": cli(tree, px.data, "status", o1), "s2": cli(tree, px.data, "status", o2), "h1": h1, "h2": h2}
+            queue(tree, px.data, "unpin", "--grep", "PRIVSEL")
+            tp.send(px.port, payload(HIST), session=S)
+            _rc, o3 = queue(tree, px.data, "pin", "--grep", "PRIVSEL")       # private first this time
+            tp.send(px.port, payload(HIST), session=S)
+            out = {"s1": cli(tree, px.data, "status", o1), "s2": cli(tree, px.data, "status", o2),
+                   "s3": cli(tree, px.data, "status", o3), "h1": h1, "h2": h2, "h3": tp.health(px.port)["tags"]}
             px.stop()
             return out
 
         rpw = pw_run("pw", REPO)
-        check("private after pin: the pin applied first (pins 1), `add private` applied, the pin RELEASED "
-              "(pins 0, pinned_est 0), the receipt says unpinned=1",
-              rpw["s1"][0] == 0 and rpw["h1"].get("pins") == 1 and rpw["s2"][0] == 0 and rpw["h2"].get("pins") == 0
-              and rpw["h2"].get("pinned_est") == 0 and '"unpinned": 1' in rpw["s2"][1], rpw)
-        tree_pw, prob = tp.plant_tree(root, "plant-pw", {"proxy/ferry_tags.py": [(
-            "        released = [gid for gid, p in pins.items() if set(p.get(\"keys\") or []) & keys]",
-            "        released = []  # PLANTED")]})
-        rpwp = pw_run("pw-plant", tree_pw)
-        check("CONTROL (must FAIL the decision): with the release planted out the private page stays pinned",
-              not prob and rpwp["h2"].get("pins") == 1, (prob, rpwp["h2"]))
+        check("pin, then `add private`: both hold (pins 1, pins_private 1, private 2), the receipt says pinned_kept 1",
+              rpw["s1"][0] == 0 and rpw["h1"].get("pins") == 1 and rpw["s2"][0] == 0 and rpw["h2"].get("pins") == 1
+              and rpw["h2"].get("pins_private") == 1 and rpw["h2"].get("private") == 2
+              and rpw["h2"].get("pinned_est") == rpw["h1"].get("pinned_est") and '"pinned_kept": 1' in rpw["s2"][1], rpw)
+        check("private, then pin: applied (status 0), still private",
+              rpw["s3"][0] == 0 and rpw["h3"].get("pins_private") == 1 and rpw["h3"].get("private") == 2, (rpw["s3"], rpw["h3"]))
+        tree_pw, sha_pw, _i = tp.history_tree(root, "before-private-pins", "pinned_kept", "proxy/ferry_tags.py")
+        rpwp = pw_run("pw-before", tree_pw)
+        check(f"CONTROL (must FAIL both; the tree before, {sha_pw[:10]}): `add private` released the pin, and the pin of a "
+              "private page was refused", rpwp["h2"].get("pins") == 0 and rpwp["s3"][0] == 3
+              and "refused:private" in rpwp["s3"][1], (rpwp["h2"], rpwp["s3"]))
 
         # =========================================================================================
         print("T20 FAIL CLOSED (a): an exception injected in the privacy decision -> no gist for any page")

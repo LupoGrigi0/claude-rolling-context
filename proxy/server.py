@@ -37,6 +37,7 @@ import endpoints
 import lead_context
 import lead_gate
 import upstream_errors
+import tmpfiles
 import switch
 
 # TEST HOOK ONLY (Hark, 2026-12-20; the RSS-growth hunt): with BOTH FERRY_TEST_HOOKS=1 and
@@ -1249,6 +1250,7 @@ except Exception as _e:
     _stacks_file = None
     logging.getLogger(__name__).warning(f"[FERRY] stack-dump handler not installed: {_e!r}")
 
+tmpfiles.sweep(_ferry_data, log)          # before anything here writes: what a killed proxy left of a write
 store = CompressionStore(persist_path=_persist_path)
 
 # Ferry metrics: None in default mode, and every call site is guarded — the
@@ -1802,6 +1804,8 @@ if (ferry_tags is not None and _ferry_curation and _tags_err is None
                                   # result has not landed
                                   curation_busy=lambda: store.any_unlanded(),
                                   prefix_text=_stored_prefix_text,
+                                  # a private pin's receipt names the provider it is sent to (host only)
+                                  upstream=urlparse(UPSTREAM_URL).hostname,
                                   scrub_prefixes=_scrub_private_prefixes,
                                   curation_in_flight=lambda: store.any_in_flight(),
                                   # private-recurate: the ids a promoted stored ack carries

@@ -240,6 +240,10 @@ def store(bindings):
 KEYS = page_keys(HIST)
 PRIVATE_STORE = store({KEYS[P0 + i]: {"private": True, "tokens_est": 50, "pointers": []}
                        for i in (0, 1, 2, 3, 7)})          # PRIV, and MIX's result (HIST[P0+7])
+PINNED_STORE = json.loads(json.dumps(PRIVATE_STORE))      # PRIV is pinned too (docs/PRIVATE-PINS.md); no pin rides in these modes
+for _k in KEYS[P0:P0 + 4]:
+    PINNED_STORE["bindings"][_k].update(tags=["private", "pinned"], pin=KEYS[P0])
+PINNED_STORE["pins"] = {KEYS[P0]: {"keys": KEYS[P0:P0 + 4], "tokens_est": 200, "pointer": None, "sent_to": "127.0.0.1"}}
 NOPRIV_STORE = store({KEYS[P0 + 4]: {"pinned": True, "tokens_est": 50, "pointers": []}})
 
 MODES = {
@@ -407,6 +411,20 @@ try:
               f"record, private: true)",
               len(recs) == 5 and all(x and BEACON in json.dumps(x.get("content")) and x.get("private") is True
                                      for x in recs), recs[:1])
+
+        # ---- a private page that is pinned too: private as before, and the pin does not ride --------
+        r = run(f"{mode}-private-pin", mode, plant=plant_store(PINNED_STORE))
+        wire = json.dumps([g for g in stub.got if not g["summ"]][-1]["body"])
+        check(f"[{mode}] a private page that is PINNED: its words reach no summarizer, and are not in the prefix (its line is)",
+              bool(r["summ"]) and all(BEACON.encode() not in g["raw"] and TOOLNAME.encode() not in g["raw"] for g in r["summ"])
+              and r["prefix"] and BEACON not in r["prefix"] and len(plines(r["prefix"])) == 5, len(plines(r["prefix"])))
+        check(f"[{mode}] ... no pin rides in this mode (the page is off the wire), and the store is left as it was, pin and mark",
+              r["prefix"] and BEACON not in wire
+              and json.loads((r["data"] / "tags.json").read_text(encoding="utf-8")) == PINNED_STORE)
+        if PRE is not None:
+            rc_ = run(f"{mode}-private-pin-ctl", mode, tree=PRE, plant=plant_store(PINNED_STORE))
+            check(f"[{mode}] CONTROL (must FAIL it): the tree before the mask sends it to the summarizer",
+                  any(BEACON.encode() in g["raw"] for g in rc_["summ"]))
 
         # ---- fail closed -----------------------------------------------------------------
         fcs = [("invalid-json", plant_store(None, raw="{not json")),
