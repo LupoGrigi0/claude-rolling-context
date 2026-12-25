@@ -598,6 +598,13 @@ try:
         after_ = carried(gr, hq)
         check(f"...a later version of it that is just its first part does not make the old block two, proven by {who}", before_ == after_ == [(0, block(qf)["text"])]
               and len(gr.judge(hq, gr.sid)[0]) == 1, (before_, after_))
+    proj.write(qf[0], "something else")
+    gl_, kept_q = gate(old()), {}
+    h1 = head_of(gl_, hq, 2, kept_q)
+    proj.write(*qf)
+    h2, h3 = head_of(gl_, hq, 2, kept_q), head_of(gl_, hq, 2, kept_q, {"role": "user", "content": "[ROLLING_CONTEXT_SUMMARY]\nnext"})
+    check("...one that is not proven yet, so that its block falls into two, and is later: the head stays, the next curation carries it", "last rule" not in h1
+          and h1 == h2 and "last rule" in h3 and len(gl_.judge(hq, gl_.sid)[0]) == 1, (h1[-300:], h2[-300:], h3[-300:]))
     os.unlink(qf[0])
     ts_ = old()
     big_ = "\n".join(f"- entry {k}" for k in range(300))

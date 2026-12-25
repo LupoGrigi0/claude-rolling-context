@@ -51,7 +51,7 @@ class Session:
         self.now = {p: w.new_text() for p in w.recorded}        # path -> its text, None: removed
         self.sent, self.gone = {}, {}                           # path -> [(text, step)]; path -> step
         self.history, self.end, self.prefix = [], 0, None       # [(message, [(path, text or None, step)])]
-        self.last, self.settled, self.late, self.fresh = None, False, [], []
+        self.last, self.settled, self.late, self.fresh, self.ranks = None, False, [], [], []
 
     def note(self, p, c):
         self.w.step += 1
@@ -299,9 +299,9 @@ def wrong(w, s, request, answer):
         return err
     ranks = [(r.path[-14:], r.index, r.start, r.end, r.rank) for r in rows if r.index < s.end]
     if s.last is not None and s.last != text and s.settled:
-        return f"STABLE ranks {ranks} {s.last[-300:]!r} -> {text[-300:]!r}"
+        return f"STABLE ranks were {[x for x in s.ranks if x not in ranks]} are {[x for x in ranks if x not in s.ranks]}: {s.last[-300:]!r} -> {text[-300:]!r}"
     s.settled = all(r[4] != w.lib.lead_context.UNREAD for r in ranks)
-    s.last = text if s.settled else None
+    s.last, s.ranks = text if s.settled else None, ranks
     if not (w.clean and s.settled):
         return ""
     newest, have = {p: (c, t) for _m, events in s.history[:s.end] for p, c, t in events}, fz.bare(text)

@@ -327,7 +327,9 @@ def place(wire, head, messages, end, sections, choices=None):
     at = {id(m): i for i, m in enumerate(messages)}
     where = {at[id(m)]: p for p, m in enumerate(wire) if id(m) in at}
     copies = [s for s in sections if s.index < end or s.index not in where]
-    key = (sha(str(head.get("content"))), tuple(map(who, copies)))
+    # (by the blocks, not their sections: a proof that comes later may cut a block in another way, and counts from the next curation)
+    blocks = {(s.index, s.nth): s.block["text"] for s in copies}
+    key = (sha(str(head.get("content"))), tuple((at_, sha(text)) for at_, text in blocks.items()))
     keep, told = (choices or {}).get(key, (None, None))
     if keep is None or not keep <= {who(s) for s in copies if s.rank >= 0}:
         # (or chosen when more was proven than now: by another session with the same history, a fork's first request)
