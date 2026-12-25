@@ -387,7 +387,14 @@ def _watch_landing(entry, msg_hashes, who):
     _convergence["awaiting"] = True
     _convergence["watch"] = {"entry": entry, "count": len(msg_hashes), "who": who,
                              "head": msg_hashes[0] if msg_hashes else None,
+                             "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "missed": False,
                              "overlay_at_plan": None, "landing_deferrals": 0}
+
+
+def _same_history(w, who, msg_hashes):
+    """The conversation the watched curation was made for, no shorter than it was then. Not a
+    subagent, a fork, another session, a /compact (another first message) or a rewind."""
+    return who == w["who"] and len(msg_hashes) >= w["count"] and msg_hashes[:1] == [w["head"]]
 
 
 def _forget_landing(entry):
@@ -429,18 +436,65 @@ def _note_injected(total_input, entry, seen, messages, msg_hashes, who, payload,
     the upstream answered (a count_tokens probe or a 429 has no landing to read)."""
     if _convergence["awaiting"] and not _tags_landing_deferred(tdec, total_input):
         _convergence["awaiting"] = False
+    if turn:
+        _prefix_used(who)
     w = _convergence["watch"]
     if w is None or not turn:
         return []
     # Finished, and this same history, no shorter than it was, still goes out with an OLDER prefix.
     unused = (entry is not w["entry"] and seen[0] is w and seen[1] and not entry.get("recurate")
-              and who == w["who"] and len(messages) >= w["count"] and msg_hashes[:1] == [w["head"]])
+              and _same_history(w, who, msg_hashes))
     if entry is not w["entry"] and not unused:
         return []                 # it ran while this request was sent, or this is another conversation
     if _tags_landing_deferred(tdec, total_input, model, w):
         return []
     late = _late_tokens(total_input, messages, w["count"], payload)
     return _thrash_note_landing(total_input, log, metrics, model=model, window=window, late=late, unused=unused)
+
+
+# CURATIONS THAT NEVER LAND (Crossing, 2026-12-25). When no stored prefix fits a history at all it goes
+# out raw and is curated again and again. That is no strike (a lockout would stop the very curation
+# that might still land) but an ALARM: two curations in a row that their own conversation did not
+# use. A curation counts once, on evidence: it was promoted, and a later answered turn of the SAME
+# conversation went out raw. No such turn (the mind went quiet, the session ended, a /compact, only
+# subagents since) is no evidence. Nor is a curation that failed, that the tags layer discarded
+# (_forget_landing: both have their own alarm), or whose prefix was held back for a private page.
+NOT_LANDING = "curation-not-landing"
+_not_landed = collections.OrderedDict()   # (session, agent) -> {"head", "curations": [the last two]}
+
+
+def _note_raw(seen, who, msg_hashes, total_input, turn, why):
+    """A request went out with no prefix although Ferry is on and looked for one."""
+    w = _convergence["watch"]
+    if (not turn or w is None or seen[0] is not w or not seen[1] or w["missed"]
+            or w["entry"].get("prefix") is None or not _same_history(w, who, msg_hashes)):
+        return
+    w["missed"] = True
+    e = w["entry"]
+    if why == "no match" and w["head"] in e.get("_refused_for", ()):
+        why = "match refused: too short or too repetitive to identify"
+    elif why == "no match" and not any(x is e for x in store.compressions):
+        why = "evicted from the store"
+    n = _not_landed.pop(who, None)
+    if n is None or n["head"] != w["head"]:
+        n = {"head": w["head"], "curations": []}
+    n["curations"] = (n["curations"] + [f"started {w['at']} on {w['count']} messages, replaces "
+                                        f"{len(e.get('original_hashes') or [])}: {why}"])[-2:]
+    _not_landed[who] = n
+    while len(_not_landed) > 16:
+        _not_landed.popitem(last=False)
+    log.warning(f"[FERRY] a finished curation is not used by its own conversation: {n['curations'][-1]}")
+    if len(n["curations"]) == 2:
+        _raise_not_landing(session=who[0][:8], agent=who[1][:8], messages=len(msg_hashes), tokens=total_input,
+                           curation_1=n["curations"][0], curation_2=n["curations"][1])
+
+
+def _prefix_used(who):
+    """An answered turn carried a prefix: that conversation's count is over; the alarm is too, if it
+    is that conversation or any main one (a subagent's own prefix says nothing about its parent)."""
+    _not_landed.pop(who, None)
+    if _standing is not None and (not who[1] or (_standing["session"], _standing["agent"]) == (who[0][:8], who[1][:8])):
+        _clear_not_landing()
 
 
 def _thrash_note_landing(total_input, log, metrics, model=None, window=None, late=0, unused=False):
@@ -1382,7 +1436,11 @@ _curation_failures = 0   # consecutive failed curations (an alarm at 2)
 # private tool_use; a 200 changes nothing, a clean curation landing clears it.
 _PERSISTENT_ALARMS = ("off-over-trigger", "curation-failing", "thrash", "raw-size", "pin-starvation", "pin-starvation-suspended",
                       "private-discard-starvation", "private-recurate-impossible",
-                      "model-leak")
+                      "model-leak", "curation-not-landing")
+# "curation-not-landing" (_note_raw): a 200 is what a raw request gets too; an injected prefix clears it.
+# It never displaces another alarm: while one holds the slot that one says `also: curation-not-landing`
+# with the numbers, and when it clears this one takes the slot.
+_standing = None       # the curation-not-landing alarm while it holds, wherever it is shown
 _last_session = None   # the main session last seen (not subagents)
 # An alarm written while this proxy was NOT running (ferry_config's DEAF, a
 # previous process's F13) is adopted at start, so the next successful turn
@@ -1441,6 +1499,8 @@ def _write_status(state):
 def _raise_alarm(why, **detail):
     global _alarm
     _alarm = dict(alarm=why, at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **detail)
+    if _standing is not None and detail.get("kind") != NOT_LANDING:
+        _alarm.update(also=NOT_LANDING, also_detail=_standing)
     log.error(f"[FERRY] ALARM: {why} {detail}")
     _write_status({"ok": False, **_alarm})
     if _metrics:
@@ -1460,6 +1520,40 @@ def _clear_alarm():
         if was.get("kind") != "thrash" and _convergence.get("locked_out"):
             _raise_alarm("NOT CONVERGING -- curation disabled (thrash lockout)", kind="thrash",
                          floor=_convergence.get("floor_at_lockout"), target=TARGET_TOKENS)
+        elif _standing is not None:
+            _raise_alarm(_NOT_LANDING_WHY, kind=NOT_LANDING, **_standing)
+
+
+_NOT_LANDING_WHY = "curations are not landing: two in a row were not used by the conversation they were made for"
+
+
+def _raise_not_landing(session, agent="", **detail):
+    """Raised once while it holds. Sizes, counts and ids only."""
+    global _standing
+    if _standing is not None:
+        return
+    _standing = dict(detail, session=session, agent=agent,
+                     step="the history goes out raw and is curated again and again: docs/RUNBOOK.md section 4")
+    if _alarm is None:
+        _raise_alarm(_NOT_LANDING_WHY, kind=NOT_LANDING, **_standing)
+        return
+    _alarm.update(also=NOT_LANDING, also_detail=_standing)
+    log.error(f"[FERRY] ALARM: {_NOT_LANDING_WHY} {_standing} (shown beside {_alarm.get('kind')})")
+    _write_status({"ok": False, **_alarm})
+    if _metrics:
+        _metrics.row("alarm", note=f"{_NOT_LANDING_WHY}; kind={NOT_LANDING}; "
+                                   + "; ".join(f"{k}={v}" for k, v in _standing.items()))
+
+
+def _clear_not_landing():
+    global _standing
+    _standing = None
+    if (_alarm or {}).get("kind") == NOT_LANDING:
+        _clear_alarm()
+    elif _alarm is not None and _alarm.pop("also", None):
+        _alarm.pop("also_detail", None)
+        log.info(f"[FERRY] alarm cleared (was: {_NOT_LANDING_WHY})")
+        _write_status({"ok": False, **_alarm})
 
 
 # ---------------------------------------------------------------------------
@@ -1663,7 +1757,7 @@ def _check_model_leak(model, agent_id, n_tools, streaming, session_id):
             _metrics.row("alarm", session=session_id, model=model, window=_window,
                          note=f"model-leak request: model={model}; stream={stream}")
         # One alarm slot: never overwrite another kind; raised at the next leak once free.
-        if _alarm is None:
+        if _alarm is None or _alarm.get("kind") == NOT_LANDING:
             _raise_alarm("model-leak", kind="model-leak", model=model, stream=stream,
                          step="pin ANTHROPIC_DEFAULT_HAIKU_MODEL / _SONNET_MODEL / _OPUS_MODEL and "
                               "CLAUDE_CODE_SUBAGENT_MODEL, or declare ferry.allow_claude_models "
@@ -2866,6 +2960,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # exactly as it was.
         match, match_end = (None, -1) if disabled else store.find_match(msg_hashes, messages)
         injected = False
+        # Why it goes out raw, when that says something about the watched curation (_note_raw). A
+        # prefix held back below for a private page, or a minimal body, does not.
+        _raw_why = "no match" if match is None and not disabled else None
 
         # PRIVATE-RECURATE (Forge's stricter window, Hark's guard): the matched prefix's ack carries
         # a private page's tool_use verbatim (made private after that curation was promoted; a
@@ -2932,6 +3029,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     f"merged={merged_chars:,} >= current={msg_chars:,} chars, removing"
                 )
                 store.remove(match)
+                _raw_why = ("its prefix is no smaller than what it replaces" if match is (_landing_seen[0] or {}).get("entry")
+                            else "no match")
                 match = None
 
         # Save current state for post-response compression trigger
@@ -3380,6 +3479,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
                             total_input, _on_wire, _landing_seen, messages, msg_hashes, _who, payload,
                             _is_turn_path(self.path) and locals().get("_upstream_status") == 200,
                             _tdec, log, _metrics, model=model, window=_window)
+                elif _raw_why and not _is_min:
+                    _note_raw(_landing_seen, _who, msg_hashes, total_input,
+                              _is_turn_path(self.path) and locals().get("_upstream_status") == 200, _raw_why)
                 if disabled:
                     marks.append("off")
                 if locals().get("_gen_id"):

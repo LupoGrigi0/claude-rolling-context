@@ -33,12 +33,17 @@ warnings), so the watchdog never restarts a healthy proxy over one.
 ending clears them. The others clear on the next successful turn. An alarm left in
 `status.json` by a previous process is shown with `carried_over` and clears normally.
 
+There is one alarm slot. `curation-not-landing` never takes it from another alarm: while one
+stands, that one carries `"also": "curation-not-landing"` and `also_detail`; when it clears,
+`curation-not-landing` takes the slot. A script should look at `kind` and `also`.
+
 ## The alarms
 
 | kind | Means | What to do | Persistent |
 |---|---|---|---|
 | `off-over-trigger` | Ferry is OFF (machine-wide, this session, or a marker) and the context has been over the trigger for 3 requests: nothing is curating | Turn it back on (`/rolling-context:on`), or find what turned it off; the alarm names the scope | yes |
 | `curation-failing` | 2+ curations in a row failed (the error is in the alarm) | Read the proxy log's `[BG] Compression failed` line; file it | yes |
+| `curation-not-landing` | Two curations in a row were finished and not used by the conversation they were made for: it goes out raw and is curated again and again. `curation_1` / `curation_2` name each: when it started, on how many messages, how many it replaces, why (no match; match refused; its prefix no smaller; evicted). Not a lockout: curation goes on | RUNBOOK §4. Usually the history changes between requests, or the model was changed. Clears by itself at the first turn that carries a prefix | yes |
 | `thrash` | Curations keep landing above target: curation is locked out | Raise the target above the unevictable floor (system + tools + CLAUDE.md), restart | yes |
 | `raw-size` | Claude Code's own history (raw chars) is over `tags.raw_size_alarm_chars` (off by default) | Plan a boundary fix (`docs/RUNBOOK-boundary-fix.md`) at a calm moment | yes |
 | `model-leak` | A `claude-*` model was sent through a non-Anthropic upstream (unpinned alias) | Pin the alias in settings, or set `ferry.allow_claude_models` if deliberate | yes |

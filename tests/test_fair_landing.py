@@ -12,6 +12,9 @@ The rule (Crossing, 2026-12-25): a landing counts only on a request that carries
 curation's own prefix, and the tokens of messages that joined after it started are taken off,
 by that request's own tokens per character.
 
+A history that no stored prefix fits at all is not a strike but the alarm `curation-not-landing`,
+after two curations its own conversation did not use (parts 1b and 3).
+
 Part 1 calls the detector with the traced numbers and every way a curation can fail to land.
 Part 2 is a real proxy and a stub upstream whose tokens are chars/4 of what it received plus a
 constant nobody can evict. CONTROLS: the same story on the tree from history before the rule, and
@@ -20,12 +23,14 @@ a proxy that really does not converge.
 Run: python3 tests/test_fair_landing.py      (stdlib only)
 """
 import importlib.util
+import json
 import logging
 import os
 import shutil
 import signal
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -56,6 +61,7 @@ def detector():
     spec = importlib.util.spec_from_file_location("srv_landing", REPO / "proxy" / "server.py")
     srv = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(srv)
+    sys.modules["srv_landing"] = srv
     said = Lines()
     log = logging.getLogger("fair-landing")
     log.addHandler(said)
@@ -204,6 +210,95 @@ def detector():
     check("a new curation replaces one that never landed", C["watch"]["entry"] is b and C["watch"]["entry"] is not a)
 
 
+def not_landing():
+    print("\n1b. curations that never land: an alarm, not a strike")
+    srv = sys.modules["srv_landing"]
+    C, ME, KIND = srv._convergence, ("sess-one", ""), "curation-not-landing"
+    H = [f"h{i}" for i in range(500)]
+
+    def fresh():
+        srv._not_landed.clear()
+        srv._standing = srv._alarm = None
+        C.update(strikes=0, locked_out=False, watch=None)
+
+    def miss(who=ME, hashes=H, n=400, promoted=True, stored=True, turn=True, why="no match", forget=False, **entry):
+        """One curation, and the next raw request of `who`."""
+        e = srv.store.add() if stored else {}
+        e.update({"prefix": [{}] if promoted else None, "original_hashes": ["x"] * 330}, **entry)
+        srv._watch_landing(e, H[:n], ME)
+        if forget:
+            srv._forget_landing(e)
+        for _ in range(2):                                # two requests: a curation counts once
+            srv._note_raw(srv._landing_over(), who, hashes, 173000, turn, why)
+        return e
+
+    def kind():
+        return (srv._alarm or {}).get("kind")
+
+    fresh()
+    miss()
+    one = kind()
+    miss()
+    a = srv._alarm or {}
+    check("one unused curation raises nothing, two raise the alarm; no strike, no lockout",
+          one is None and a.get("kind") == KIND and C["strikes"] == 0 and not C["locked_out"], a)
+    check("... naming each: start, sizes, reason", all("on 400 messages, replaces 330: no match" in a.get(k, "")
+                                                       for k in ("curation_1", "curation_2")) and a["tokens"] == 173000, a)
+    check("... and it is persistent: a plain 200 does not clear it", KIND in srv._PERSISTENT_ALARMS)
+    srv._prefix_used(("sess-one", "agent-7"))
+    still = kind()
+    srv._prefix_used(ME)
+    check("a subagent's prefix does not clear it, the first main turn with a prefix does", still == KIND and kind() is None
+          and srv._standing is None)
+    miss()
+    check("... and counting starts again", kind() is None)
+    fresh()
+    for why, kw in (("evicted from the store", {"stored": False}), ("match refused", {"_refused_for": {"h0"}}),
+                    ("its prefix is no smaller than what it replaces", {"why": "its prefix is no smaller than what it replaces"})):
+        fresh()
+        miss(**kw), miss(**kw)
+        check(f"the reason is named: {why}", why in (srv._alarm or {}).get("curation_2", ""), srv._alarm)
+
+    for what, kw in (("a fork or another session goes on instead", {"who": ("sess-two", "")}),
+                     ("only subagents speak", {"who": ("sess-one", "agent-7")}),
+                     ("a /compact (another first message)", {"hashes": ["compacted"] + H[1:]}),
+                     ("a rewind (a shorter history)", {"hashes": H[:300]}),
+                     ("tags discarded the result, or it failed", {"forget": True}),
+                     ("it is still running, or found nothing to evict", {"promoted": False}),
+                     ("a probe, or a request the upstream refused", {"turn": False})):
+        fresh()
+        for _ in range(3):
+            miss(**kw)
+        check(f"no alarm: {what}", kind() is None and srv._standing is None, srv._alarm)
+    fresh()
+    for _ in range(3):                                    # the mind goes quiet after each: no request at all
+        srv._watch_landing({"prefix": [{}]}, H[:400], ME)
+    check("no alarm: the mind goes quiet, or the session ends", kind() is None)
+    fresh()
+    miss()
+    srv._watch_landing({"prefix": [{}]}, ["compacted"] + H[1:100], ME)
+    srv._note_raw(srv._landing_over(), ME, ["compacted"] + H[1:120], 50000, True, "no match")
+    check("no alarm: one before a /compact and one after it are not two in a row", kind() is None)
+
+    # The one slot.
+    fresh()
+    srv._raise_alarm("curation failing", kind="curation-failing")
+    miss(), miss()
+    a = dict(srv._alarm)
+    check("another alarm keeps the slot and names this one beside it", a["kind"] == "curation-failing" and a["also"] == KIND
+          and "curation_2" in a["also_detail"], a)
+    srv._clear_alarm()
+    check("... when that one clears, this one takes the slot", kind() == KIND and "also" not in srv._alarm)
+    srv._raise_alarm("model-leak", kind="model-leak")
+    a = dict(srv._alarm)
+    srv._prefix_used(ME)
+    check("a later alarm takes the slot from it and still shows it; a prefix clears only this one",
+          a.get("also") == KIND and kind() == "model-leak" and "also" not in srv._alarm, (a, srv._alarm))
+    srv._clear_alarm()
+    check("... and it does not come back", kind() is None)
+    fresh()
+
+
 # ---- part 2 -------------------------------------------------------------------------------
 TRIG, TARG = 130000, 75000              # the trace's trigger was 100k: here a landing must not start the next cycle itself
 CEIL = int(TARG * 1.25)
@@ -243,8 +338,49 @@ def story(name, tree, late, extra=18000, cycles=3):
     return o
 
 
+def never_matches():
+    """A history whose old messages change with every request: no stored chain ever fits."""
+    SAY["extra"] = 0
+    m = Mind(root, "never", None, rec, PROCS, trigger=20000, target=12000,
+             env={"ROLLING_CONTEXT_MIN_INTERVAL": "0", "ROLLING_CONTEXT_LANDING_TIMEOUT": "1"})
+
+    def view(k):
+        return [user("the first message stays"), asst("ok")] + [
+            dict(x, content=f"PAGETEXT stamp {k} " + x["content"]) if x["role"] == "user" else x
+            for x in work(100, "w", chars=1100)] + [user("go")]
+
+    def ask(hist):
+        n = len(m.rows("request"))
+        m.hist = hist
+        w = m.send()
+        tp.wait_until(lambda: len(m.rows("request")) > n)
+        return w
+
+    def ready(c):
+        return tp.wait_until(lambda: log_of("never").count("[BG] Compression ready") >= c, timeout=60)
+
+    o = {"raw": [], "alarm": []}
+    for k in (1, 2, 3):
+        o["raw"].append(ask(view(k)) == m.hist)
+        o["alarm"].append((tp.health(m.px.port).get("alarm") or {}).get("kind"))
+        o["ready"] = ready(k)
+        time.sleep(1.2)                                   # past the landing timeout: the next request curates again
+    h = tp.health(m.px.port)
+    o["seen"], o["locked"] = h.get("alarm") or {}, h["curation_locked_out"]
+    o["rows"] = sum("kind=curation-not-landing" in (x["note"] or "") for x in m.rows("alarm"))
+    o["status"] = json.loads((m.data / "status.json").read_text(encoding="utf-8"))
+    w = ask(view(3) + [asst("answer"), user("next")])     # the history stops changing: curation 3 fits
+    o["landed"] = len(w) < len(m.hist)
+    tp.wait_until(lambda: tp.health(m.px.port).get("alarm") is None, timeout=5)
+    o["after"] = tp.health(m.px.port).get("alarm")
+    o["strikes"] = log_of("never").count("-- strike ")
+    m.stop()
+    return o
+
+
 try:
     detector()
+    not_landing()
     old_tree, sha = tp.history_tree_before(root, "old", "_watch_landing", "proxy/server.py")
     check(f"the control tree is the parent of the change, from history ({str(sha)[:10]})", old_tree is not None, sha)
 
@@ -263,6 +399,16 @@ try:
     o = story("over", REPO, [4000], extra=55000)
     check("CONTROL: a floor that keeps every landing over the target, a late turn each time: three strikes, lockout",
           len(o["strikes"]) == 3 and o["locked"] is True and all("curation landed at" in x for x in o["strikes"]), o)
+    print("\n3. a history no stored chain ever matches")
+    o = never_matches()
+    check("three curations, every request raw, no strike and no lockout", o["ready"] and all(o["raw"]) and not o["strikes"]
+          and o["locked"] is False, o)
+    check("the alarm stands after the second unused curation, once", o["alarm"][:2] == [None, None] and o["rows"] == 1
+          and o["seen"].get("kind") == "curation-not-landing" and "no match" in o["seen"].get("curation_1", "")
+          and o["seen"]["curation_1"] != o["seen"]["curation_2"], o)
+    check("... in status.json too, and with no page text in it", o["status"].get("kind") == "curation-not-landing"
+          and "PAGETEXT" not in json.dumps([o["status"], o["seen"]]), o["status"])
+    check("the first turn that carries a prefix clears it", o["landed"] and o["after"] is None, (o["landed"], o["after"]))
 except tp.CouldNotLook as e:
     print(f"COULD-NOT-LOOK: {e}")
     check("the proxies came up", False, e)

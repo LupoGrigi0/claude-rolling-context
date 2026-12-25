@@ -186,6 +186,14 @@ is what arrived after the curation started and is not held against it. `landing=
 strike of the other kind: the curation finished, and the same history still goes out with an
 older prefix.
 
+**`curation-not-landing`** (an alarm, not a lockout): two curations in a row were not used by their
+own conversation, which goes out raw. Ferry keeps curating, since the next one may land. Look at
+the reason in `curation_1` / `curation_2`. `no match`: the old messages change between requests
+(the model was changed: §3 "Changing models"; or something rewrites them). `match refused`: the
+stored turns are too few or too repetitive to say which conversation they are from. Watch the raw
+size meanwhile; if it nears the window, a boundary (`tools/ferry-boundary`). It clears at the first
+turn that carries a prefix.
+
 ## 5. Install / hook refuses: "routes this mind to ..."
 
 The mind is already routed somewhere that may not be Anthropic (a non-Ferry

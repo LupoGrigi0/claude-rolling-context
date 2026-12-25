@@ -205,6 +205,13 @@ def main():
         warn("model-leak", f"{_al.get('model')} on the {_al.get('stream')} stream through a "
                            f"non-Anthropic upstream -- pin the model aliases or declare "
                            f"ferry.allow_claude_models (RUNBOOK section 6)")
+    # curation-not-landing: the mind is served, but raw, and curated again and again. A restart cannot
+    # make a stored prefix fit. It may stand beside another alarm (`also`). A WARNING, never a FAIL.
+    if isinstance(_al, dict) and "curation-not-landing" in (_al.get("kind"), _al.get("also")):
+        _nl = _al.get("also_detail") if _al.get("also") else _al
+        print(f"ferry-canary: WARNING curation-not-landing: session {_nl.get('session')}: "
+              f"{_nl.get('messages')} messages, ~{_nl.get('tokens')} tokens go out raw; "
+              f"{_nl.get('curation_1')}; {_nl.get('curation_2')} -- see RUNBOOK §4")
     # Up and forwarding is not enough: a proxy NOT in ferry mode SUMMARISES the
     # mind's oldest turns -- a paraphrase. First production install, 2026-11-16:
     # nothing could tell which mode a live proxy was in.
