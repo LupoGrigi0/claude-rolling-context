@@ -1679,7 +1679,8 @@ try:
 
     def x_mind(mod, name):
         """A working set for the heartbeat rule, and a set ka-thunked behind the prefix. -> (mind, history)."""
-        m, h = Mind(mod, new_dir(name), block={"rules": [mn.HB]}), hist(12, lambda i: "SETX" if 2 <= i < 6 else "")
+        # `prompt`: a rule with only a text_prefix fires on the exact prompt of a declared KIND, and none is declared here
+        m, h = Mind(mod, new_dir(name), block={"rules": [dict(mn.HB, prompt=mn.KA)]}), hist(12, lambda i: "SETX" if 2 <= i < 6 else "")
         m.req(h + [u("s0")])
         h = h + [u("s0"), a("k")]
         for i, op in enumerate(({"op": "add", "tag": "for:heartbeat", "selector": {"grep": "turn 9"}}, LORE, {"op": "ka-thunk", "set": "lore"})):
@@ -1687,6 +1688,10 @@ try:
             h = h + [u(f"s{i + 1}"), a("k")]
         m.req(h + [u("swept")], cut=16)
         return m, h + [u("swept"), a("k")]
+
+    m, h = x_mind(NOW, "plain")
+    m.req(h + [BEAT], cut=16)
+    check("X setup: with nothing waiting a heartbeat is minimal (its working set and itself, 3 pages)", len(m.wire) == 3, len(m.wire))
 
     def x_run(mod):
         """A new session id (no record of what is behind the prefix), a re-thunk, then heartbeats only."""
@@ -1716,7 +1721,7 @@ try:
         m.busy = True
         m.req(h, cut=16, op={"op": "ka-thunk", "set": "for:heartbeat"})
         m.busy = False
-        return first, len(m.wire) > 10, [r["outcome"] for r in m.receipts() if r.get("op") == "minimal"][-1]
+        return first, len(m.wire) > 10, ([r["outcome"] for r in m.receipts() if r.get("op") == "minimal"] or [None])[-1]
     o = x_loop(NOW)
     check("X: in the middle of a heartbeat's loop: it breaks out, with the usual receipt", o == (
         False, True, "minimal: broke out on a waiting op"), o)
