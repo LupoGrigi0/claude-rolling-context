@@ -583,11 +583,14 @@ import re
 # transcript line byte for byte. These are the production functions under
 # their old names, not copies: tests/test_pagekey.py asserts the identity.
 from pagekey import (  # noqa: E402
+    PAGE_KEY_VERSION,
     VOLATILE_TAGS_RE as _VOLATILE_TAGS_RE,
     strip_volatile_tags as _strip_volatile_tags,
     normalize_content as _normalize_content,
     hash_message as _hash_message,
     hash_messages as _hash_messages,
+    legacy_hash_message as _legacy_hash_message,
+    legacy_hashes as _legacy_hashes,
 )
 
 
@@ -705,6 +708,11 @@ def _session_disabled(messages: list):
 MAX_STORED_COMPRESSIONS = max(1, int(os.environ.get("ROLLING_CONTEXT_MAX_STORED") or "256"))
 
 
+# How long a start may spend reading the archive to convert chains an older Ferry stored
+# (CompressionStore._rehash_from_archive). Once per upgrade; the hooks wait for /health.
+REHASH_BUDGET_SECONDS = 5.0
+
+
 def _debug_view(messages):
     """The part of each message find_match's mismatch DEBUG line prints, nothing more."""
     return [{"role": m.get("role"), "content": str(m.get("content", ""))[:500]}
@@ -717,6 +725,16 @@ class CompressionStore:
     Stores a list of compressions. Each has original_hashes (what was compressed)
     and prefix (the replacement). On ANY request, scans messages — if the hashes
     match a stored compression, replaces them with the prefix.
+
+    TWO HASH LISTS PER ENTRY (2026-12-24). `match_hashes` ignores thinking blocks
+    (pagekey.hash_message): it is what survives a model change, when Claude Code strips the
+    old model's thinking from the history. `original_hashes` keeps the thinking-inclusive
+    hashes every earlier Ferry wrote, for the two moments when only they can match:
+      * after an UPGRADE: an entry written by an older Ferry has no `match_hashes`. It still
+        matches by its own hashes and is converted the first time it does (or at load, from
+        the archive: _rehash_from_archive), so no stored chain is lost;
+      * after a ROLLBACK (bin/ferry-restart rolls back by itself): the older code reads
+        `original_hashes` and ignores the new key.
     """
 
     def __init__(self, persist_path=None, max_entries=None):
@@ -745,8 +763,11 @@ class CompressionStore:
             return
         for e in saved:
             if e.get("prefix") and e.get("original_hashes"):
+                mh = e.get("match_hashes")
                 self._compressions.append({
                     "original_hashes": e["original_hashes"],
+                    "match_hashes": (mh if isinstance(mh, list) and len(mh) == len(e["original_hashes"])
+                                     else None),
                     "prefix": e["prefix"],
                     "pending": None, "pending_hashes": None, "thread": None,
                     "_used": len(self._compressions),
@@ -757,6 +778,61 @@ class CompressionStore:
         if self._compressions:
             log.info(f"[FERRY] restored {len(self._compressions)} compression(s) "
                      f"from {self._persist_path}")
+            try:
+                self._rehash_from_archive()
+            except Exception as err:          # the first match converts what this could not
+                log.error(f"[FERRY] legacy chains not re-hashed at load: {type(err).__name__}: {err}")
+
+    def _rehash_from_archive(self, budget=REHASH_BUDGET_SECONDS):
+        """Chains stored before `match_hashes` existed, converted at load from the archived
+        originals, so a session that changed model at the same moment as the upgrade matches too
+        (its history no longer carries the thinking its chain was hashed with).
+
+        Nothing is guessed from positions or pointers: a record stands for a stored hash only if
+        the legacy hash OF THAT RECORD is that hash, so the record is the exact message, thinking
+        included. A hash no record reproduces stays as it is and still matches by its legacy value
+        (a page curation did not archive: a discard kind's reply, or a missing archive file).
+        Newest file first; past `budget` seconds the scan stops, what it found is used, and the
+        next start scans again."""
+        todo = [e for e in self._compressions if not e.get("match_hashes")]
+        if not todo or not self._persist_path:
+            return
+        want = {h for e in todo for h in e["original_hashes"]}
+        adir = os.path.join(os.path.dirname(self._persist_path), "archive")
+        try:
+            files = sorted((f for f in os.listdir(adir) if f.startswith("archive_") and f.endswith(".jsonl")),
+                           reverse=True)
+        except OSError:
+            files = []
+        t0, swap, whole = time.monotonic(), {}, True
+        for fname in files:
+            try:
+                with open(os.path.join(adir, fname), "rb") as f:
+                    for line in f:
+                        if time.monotonic() - t0 > budget:
+                            whole = False
+                            break
+                        if b'thinking"' not in line:      # no thinking: both hashes are the same
+                            continue
+                        try:
+                            m = json.loads(line)
+                            h = _legacy_hash_message(m)
+                        except (ValueError, AttributeError, TypeError):
+                            continue
+                        if h in want:
+                            swap[h] = _hash_message(m)
+            except OSError as err:
+                log.warning(f"[FERRY] {fname} not read for the re-hash: {err}")
+                whole = False
+            if not whole:
+                break
+        for e in todo:
+            e["match_hashes"] = [swap.get(h, h) for h in e["original_hashes"]]
+            e["_rehash_due"] = not whole              # persist() leaves the key out: scan again next start
+        log.info(f"[FERRY] {len(todo)} stored chain(s) from an older Ferry: {len(swap)} message hash(es) "
+                 f"re-computed without thinking from {len(files)} archive file(s) in "
+                 f"{time.monotonic() - t0:.1f}s{'' if whole else ' (NOT COMPLETE: scanned again at the next start)'}")
+        self.persist()
 
     def persist(self):
         """Atomically write resolved entries. Call after any prefix change."""
@@ -770,7 +846,9 @@ class CompressionStore:
         # The tmp name is per call (pid + thread id) as a belt.
         with self._persist_lock:
             with self._lock:
-                snapshot = [{"original_hashes": e["original_hashes"], "prefix": e["prefix"]}
+                snapshot = [{"original_hashes": e["original_hashes"], "prefix": e["prefix"],
+                             **({"match_hashes": e["match_hashes"]}
+                                if e.get("match_hashes") and not e.get("_rehash_due") else {})}
                             for e in self._compressions if e.get("prefix")]
             tmp = f"{self._persist_path}.tmp.{os.getpid()}.{threading.get_ident()}"
             try:
@@ -791,7 +869,19 @@ class CompressionStore:
         (latest compression = covers the most history).
         Replaces everything up to and including the match, since the
         compression already contains a summary of everything before it.
+
+        `msg_hashes` ignore thinking. A message matches a stored one when either hash
+        agrees: the thinking-free one, or the legacy one an older Ferry stored. Each
+        proves the content is the same, thinking aside. An entry matched by legacy
+        hashes is converted here, while the history still carries the thinking.
         """
+        legacy = _legacy_hashes(messages, msg_hashes) if messages else msg_hashes
+        where = {}                       # hash -> the positions a chain starting with it can start at
+        for i, h in enumerate(msg_hashes):
+            where.setdefault(h, []).append(i)
+            if legacy[i] != h:
+                where.setdefault(legacy[i], []).append(i)
+        converted = 0
         with self._lock:
             best = None
             best_end = -1  # position in msg_hashes where the match ends
@@ -801,16 +891,18 @@ class CompressionStore:
                     continue
                 # Search for the hash chain in msg_hashes
                 chain_len = len(oh)
-                found = False
-                for start in range(len(msg_hashes) - chain_len + 1):
-                    if msg_hashes[start:start + chain_len] == oh:
-                        end = start + chain_len
-                        if end > best_end:
-                            best = entry
-                            best_end = end
-                        found = True
-                        break
-                if not found and chain_len <= len(msg_hashes):
+                mh = entry.get("match_hashes") or oh
+                at = self._chain_at(oh, mh, legacy, msg_hashes, where)
+                if at is not None:
+                    end = at + chain_len
+                    if end > best_end:
+                        best = entry
+                        best_end = end
+                    if entry.get("match_hashes") != msg_hashes[at:end] or entry.get("_rehash_due"):
+                        entry["match_hashes"] = msg_hashes[at:end]
+                        entry["_rehash_due"] = False
+                        converted += 1
+                elif chain_len <= len(msg_hashes):
                     # DEBUG, NOT WARNING -- and the level is the whole point.
                     #
                     # This loop scans EVERY stored compression and keeps the one
@@ -838,7 +930,7 @@ class CompressionStore:
                     # skim is already broken, correct output or not.
                     mismatches = []
                     for i in range(min(chain_len, len(msg_hashes))):
-                        if oh[i] != msg_hashes[i]:
+                        if mh[i] != msg_hashes[i] and oh[i] != legacy[i]:
                             mismatches.append(i)
                     log.debug(
                         f"[MATCH] No match: chain={chain_len} req={len(msg_hashes)} "
@@ -865,7 +957,27 @@ class CompressionStore:
             if best is not None:
                 self._use += 1
                 best["_used"] = self._use
-            return best, best_end
+        if converted:
+            log.info(f"[MATCH] {converted} stored chain(s) converted to thinking-free hashes (matched once "
+                     f"by the hashes an older Ferry stored)")
+            self.persist()
+        return best, best_end
+
+    @staticmethod
+    def _chain_at(oh, mh, legacy, hashes, where):
+        """-> where the chain (`oh` legacy, `mh` thinking-free) starts in the request, or None.
+        The first occurrence, as ever; except that when identical turns make the thinking-free
+        chain fit in several places, the one whose thinking matches too is the right one."""
+        n, first = len(oh), None
+        starts = where.get(oh[0], ()) if mh[0] == oh[0] else sorted({*where.get(mh[0], ()), *where.get(oh[0], ())})
+        for s in starts:
+            if s + n > len(hashes):
+                break
+            if legacy[s:s + n] == oh:
+                return s
+            if first is None and all(mh[j] == hashes[s + j] or oh[j] == legacy[s + j] for j in range(n)):
+                first = s
+        return first
 
     def prune(self) -> int:
         """Hold the store at `max_entries`: evict the least recently used RESOLVED entries
@@ -893,10 +1005,12 @@ class CompressionStore:
 
     def add(self) -> dict:
         entry = {
-            "original_hashes": [],   # hashes of original messages we replaced
+            "original_hashes": [],   # hashes of original messages we replaced (thinking included)
+            "match_hashes": None,    # the same messages' thinking-free hashes: what a request matches
             "prefix": None,          # compressed replacement messages
             "pending": None,         # pending compression result
             "pending_hashes": None,  # hashes for pending
+            "pending_match": None,   # match_hashes for pending
             "thread": None,          # background compression thread
         }
         with self._lock:
@@ -1483,8 +1597,9 @@ def _promote_pending(entry):
             return False
         entry["prefix"] = entry["pending"]
         entry["original_hashes"] = entry["pending_hashes"]
+        entry["match_hashes"] = entry.get("pending_match")
         entry["pending"] = None
-        entry["pending_hashes"] = None
+        entry["pending_hashes"] = entry["pending_match"] = None
     if _tagger is not None:
         _recurate_after_promotion(entry)
     return True
@@ -1878,7 +1993,8 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         if summarized and isinstance(summarized[0].get("content", ""), str):
             if SUMMARY_MARKER in summarized[0]["content"]:
                 start = 2
-        key_hashes = _hash_messages(summarized[start:])
+        match_hashes = _hash_messages(summarized[start:])
+        key_hashes = _legacy_hashes(summarized[start:], match_hashes)
 
         def _land(ptrs):
             """Set the entry's pending prefix (it can be promoted from here on), first
@@ -1895,6 +2011,7 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
                 lines, entries = n + sl, (1 if n else 0) + se
             entry["pending"] = prefix
             entry["pending_hashes"] = key_hashes
+            entry["pending_match"] = match_hashes
             # For mismatch debugging: ONLY what find_match's DEBUG line reads (role and the
             # first 500 chars of str(content)). Holding the message dicts themselves kept every
             # curation's evicted turns alive for the life of the process (~90 KB per stored
@@ -2272,6 +2389,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
             "total_tokens_saved": compressor.total_tokens_saved,
             "stored_compressions": len(store.compressions),
             "active_compressions": active,
+            # 2 = a model change keeps the stored prefix (docs/RUNBOOK.md, "Changing models").
+            "page_key_version": PAGE_KEY_VERSION,
             "curation_locked_out": _convergence["locked_out"],
             # The smallest real context this proxy has recorded (ROLLING_CONTEXT_OBSERVED_FLOOR=1;
             # None when off or not yet measured): an integer, no content.

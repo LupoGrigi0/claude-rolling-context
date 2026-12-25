@@ -1,0 +1,480 @@
+#!/usr/bin/env python3
+"""A model change must not lose the stored prefix.
+
+THE INCIDENT (2026-12-24). Claude Code strips the previous model's thinking blocks from
+the whole history when a session changes model. Ferry's message hash covered them, so
+every assistant hash changed, no stored chain matched, and the full raw history went out:
+60k injected, then 173k raw on the first request after the change (and, on a long session,
+past the window: 1,097,681 tokens).
+
+MEASURED with real Claude Code 2.1.353 against a stub (`--model` on a resume, and
+`--fallback-model` after 529 / 404, which changes model inside one process):
+  * the change drops `thinking` and `redacted_thinking` blocks and NOTHING else: same
+    message count, same order, no message dropped or merged, content stays a list;
+  * back on the first model the same thinking blocks are sent again (and the second
+    model's are dropped);
+  * a reply that held only thinking is never sent, before or after: Claude Code leaves it
+    out and merges its neighbours whatever the model. So no alignment is needed here.
+strip() below is that measurement.
+
+Every claim is made on a real proxy process and read from what the stub upstream received.
+CONTROLS run the same story on the tree from HISTORY just before the fix.
+
+Run: python3 tests/test_match_model_switch.py      (stdlib only)
+"""
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import signal
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tests"))
+sys.path.insert(0, str(REPO / "proxy"))
+import _tags_proxy as tp  # noqa: E402
+from _tags_s3 import Mind, Checker, payload, pairs_ok, contains, summary_of, find_run  # noqa: E402
+import pagekey  # noqa: E402
+
+check = Checker()
+root = Path(tempfile.mkdtemp(prefix="ferry-model-switch-"))
+os.environ.setdefault("ROLLING_CONTEXT_HOME", str(root / "rch"))
+os.environ.setdefault("ROLLING_CONTEXT_LOG", str(root / "debug.log"))
+PROCS = []
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))   # interrupted: the `finally` below stops the proxies
+A, B = "claude-opus-5-5", "claude-opus-5-6"
+TRIG, TARG = 10000, 6000
+FLAG = {"over": False}
+rec = tp.Recorder(tokens_for_body=lambda ms: max(TRIG + 500 if FLAG["over"] else 0, len(json.dumps(ms)) // 4))
+
+
+# ---- histories ----------------------------------------------------------------------------
+def th(n, kind="thinking"):
+    if kind == "redacted":
+        return {"type": "redacted_thinking", "data": f"cmVkYWN0ZWQ{n}"}
+    return {"type": "thinking", "thinking": "" if n % 2 else f"weighing {n}", "signature": f"c2lnbmF0dXJl{n}" * 6}
+
+
+def user(t):
+    return {"role": "user", "content": t}
+
+
+def asst(*blocks):
+    return {"role": "assistant", "content": list(blocks)}
+
+
+def text(t):
+    return {"type": "text", "text": t}
+
+
+def turns(n, tag, think=True, tools=True):
+    """n closed groups: plain ones, and every third a tool loop. Shapes seen in the measurement."""
+    out = []
+    for i in range(n):
+        s = int(hashlib.sha256(f"{tag}{i}".encode()).hexdigest()[:6], 16)
+        t = (lambda k=0: [th(s + k, "redacted" if i % 5 == 4 else "thinking")] if think else [])
+        out.append(user(f"{tag}-{i} " + "lorem ipsum " * 40))
+        if tools and i % 3 == 2:
+            tid = f"toolu_{tag}_{i}"
+            out += [asst(*t(), text("looking"), *t(1), {"type": "tool_use", "id": tid, "name": "Bash",
+                                                        "input": {"command": f"echo {tag}{i}"}}),
+                    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": f"{tag}{i}"}]}]
+        out.append(asst(*t(2), text(f"ok {tag}-{i}")))
+    return out
+
+
+def strip(hist):
+    """What Claude Code sends after a model change (measured): the same messages, no thinking."""
+    return [dict(m, content=[b for b in m["content"] if b.get("type") not in pagekey.THINKING_TYPES])
+            if isinstance(m.get("content"), list) else m for m in hist]
+
+
+class Rig(Mind):
+    """Mind, with the model as an argument, and the request row that came out."""
+    def __init__(self, name, tree=REPO, block=None):
+        super().__init__(root, name, block, rec, PROCS, tree=tree, trigger=TRIG, target=TARG)
+
+    def ask(self, hist, model=A, over=False):
+        """-> (the wire the stub received, injected?)."""
+        n = len(self.rows("request"))
+        FLAG["over"] = over
+        tp.send(self.px.port, dict(payload(hist), model=model), session="sess-switch")
+        FLAG["over"] = False
+        tp.wait_until(lambda: len(self.rows("request")) > n)
+        return rec.last["messages"], "injected" in tp.marks(self.rows("request")[-1])
+
+    def curate(self, hist, model=A):
+        n = self.landed()
+        out = self.ask(hist, model, over=True)
+        ok = tp.wait_until(lambda: self.landed() > n, timeout=60)
+        return out + (ok,)
+
+    def landed(self):
+        log = self.root / self.name / "debug.log"
+        return log.read_text(encoding="utf-8").count("[BG] Compression ready") if log.exists() else 0
+
+    def move_to(self, tree):
+        """The same data dir under another Ferry."""
+        self.tree = Path(tree)
+        self.restart()
+
+    def state(self):
+        p = self.data / "proxy-state.json"
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else []
+
+    def log_text(self):
+        return (self.root / self.name / "debug.log").read_text(encoding="utf-8")
+
+
+def tail_exact(wire, hist, n):
+    """The wire is a prefix pair, then EXACTLY the raw messages after the n matched ones."""
+    return bool(summary_of(wire)) and wire[2:] == hist[n:] and pairs_ok(wire)
+
+
+def more(hist, n):
+    return hist[:-1] + [user(hist[-1]["content"]), asst(th(9000 + n), text(f"answer {n}")), user(f"next {n}")]
+
+
+try:
+    old, sha = tp.history_tree_before(root, "old", "_legacy_hashes", "proxy/server.py")
+    check(f"the control tree is the parent of the fix, from history ({sha[:10]})", old is not None, sha)
+
+    # =============================================================================================
+    print("\n1. the switch: injected prefix + exactly the raw tail; and back")
+    # =============================================================================================
+    H1 = turns(30, "t") + [user("event")]
+    seen = {}
+    for name, tree in (("old", old), ("new", REPO)):
+        m = Rig(f"switch-{name}", tree)
+        _w, _i, ran = m.curate(H1)
+        h2 = more(H1, 1)
+        same = m.ask(h2, A)
+        n = len(m.state()[0]["original_hashes"]) if m.state() else 0
+        h3 = more(h2, 2)
+        switched = m.ask(strip(h3), B)
+        h4 = more(h3, 3)
+        back = m.ask(h4, A)
+        seen[name] = dict(ran=ran, same=same, n=n, switched=switched, back=back, h2=h2, h3=h3, h4=h4, m=m)
+        m.stop()
+    n_, o_ = seen["new"], seen["old"]
+    check("same model: injected, on both trees", n_["same"][1] and o_["same"][1] and n_["ran"] and o_["ran"])
+    check(f"after the switch the prefix is injected (chain of {n_['n']} messages, with thinking and tool loops)",
+          n_["switched"][1] and n_["n"] > 6, n_["n"])
+    check("... and the tail is exactly the raw messages after the matched ones",
+          tail_exact(n_["switched"][0], strip(n_["h3"]), n_["n"]))
+    check("... the same prefix as before the switch", n_["switched"][0][:2] == n_["same"][0][:2])
+    check("back on the first model (thinking sent again) it is injected, tail exact",
+          n_["back"][1] and tail_exact(n_["back"][0], n_["h4"], n_["n"]))
+    check("CONTROL (old tree): the first request after the switch is the full raw history",
+          not o_["switched"][1] and o_["switched"][0] == strip(o_["h3"]), len(o_["switched"][0]))
+    check("... and back on the first model it matches again (the way out docs/RUNBOOK.md gives a stuck mind)",
+          o_["back"][1] and tail_exact(o_["back"][0], o_["h4"], o_["n"]))
+
+    # =============================================================================================
+    print("\n2. no thinking in the history: nothing changes, byte for byte")
+    # =============================================================================================
+    P1 = turns(30, "p", think=False) + [user("event")]
+    p2 = P1 + [asst(text("a1")), user("next 1")]
+    p3 = p2 + [asst(text("a2")), user("next 2")]
+    bodies, states = {}, {}
+    for name, tree in (("old", old), ("new", REPO)):
+        m = Rig(f"plain-{name}", tree)
+        k = len(rec.got)
+        _w, _i, ran = m.curate(P1)
+        inj = [m.ask(p2)[1], m.ask(p3, B)[1]]
+        check(f"setup ({name} tree): curated, then injected on both models", ran and inj == [True, True], (ran, inj))
+        # Ferry prints its own checkout's path (bin/ferry-fetch) into the prefix: the one difference allowed.
+        bodies[name] = [g["raw"].replace(str(tree).encode(), b"<checkout>") for g in rec.got[k:]]
+        states[name] = m.state()
+        m.stop()
+    check("three requests (a curation, two injections, one on another model): identical bodies on both trees",
+          bodies["old"] == bodies["new"] and len(bodies["new"]) == 3,
+          [next((x[max(0, i - 60):i + 60], y[max(0, i - 60):i + 60]) for i in range(len(x)) if x[i:i + 1] != y[i:i + 1])
+           for x, y in zip(bodies["old"], bodies["new"]) if x != y])
+    check("the stored chain is the same list on both trees, and here both hash lists are equal",
+          states["old"][0]["original_hashes"] == states["new"][0]["original_hashes"] == states["new"][0]["match_hashes"])
+
+    # =============================================================================================
+    print("\n3. the upgrade: a proxy-state.json the OLD code wrote")
+    # =============================================================================================
+    def by_old(name):
+        """A state file, an archive and a history made by the old tree. -> (rig stopped, history, chain length)."""
+        m = Rig(name, old)
+        m.curate(H1)
+        h = more(H1, 1)
+        w, inj = m.ask(h)
+        st = m.state()
+        assert inj and st and "match_hashes" not in st[0], "the old tree did not write what this section needs"
+        return m, h, len(st[0]["original_hashes"])
+
+    m, h, n = by_old("up-same")
+    before = m.state()[0]["original_hashes"]
+    m.move_to(REPO)
+    w, inj = m.ask(more(h, 2))
+    check("upgraded, same model, same history: injected, tail exact (no wall)",
+          inj and tail_exact(w, more(h, 2), n))
+    st = m.state()[0]
+    check("the stored chain now has thinking-free hashes too; the old ones are kept as they were",
+          st["original_hashes"] == before and st.get("match_hashes") == pagekey.hash_messages(h[:n])
+          and st["match_hashes"] != before)
+    w, inj = m.ask(strip(more(h, 2)), B)
+    check("then the switch: injected", inj and tail_exact(w, strip(more(h, 2)), n))
+    check("/health says which keys this proxy makes (docs/RUNBOOK.md reads it)",
+          tp.health(m.px.port).get("page_key_version") == pagekey.PAGE_KEY_VERSION)
+    m.move_to(old)
+    w, inj = m.ask(more(h, 2))
+    check("ROLLBACK: the old tree still matches the state the new one wrote", inj and tail_exact(w, more(h, 2), n))
+    m.stop()
+
+    m, h, n = by_old("up-and-switch")
+    m.move_to(REPO)
+    w, inj = m.ask(strip(more(h, 2)), B)
+    check("upgrade AND switch at once: injected (the chain was re-hashed at load from the archived originals)",
+          inj and tail_exact(w, strip(more(h, 2)), n), m.log_text()[-600:])
+    m.stop()
+
+    m, h, n = by_old("up-no-archive")
+    m.px.stop()
+    shutil.rmtree(m.data / "archive")
+    (m.data / "archive").mkdir()
+    keep = root / "up-no-archive-state.json"
+    shutil.copy(m.data / "proxy-state.json", keep)
+    m.move_to(REPO)
+    w1, inj1 = m.ask(more(h, 2))
+    w2, inj2 = m.ask(strip(more(h, 3)), B)
+    check("no archive: the chain still matches by its legacy hashes", inj1 and tail_exact(w1, more(h, 2), n))
+    check("... and that one match converted it: the switch after it is injected", inj2 and tail_exact(w2, strip(more(h, 3)), n))
+    m.px.stop()
+    shutil.copy(keep, m.data / "proxy-state.json")
+    m.move_to(REPO)
+    w3, inj3 = m.ask(strip(more(h, 2)), B)
+    check("NOT COVERED, stated: no archive AND a switch before the first match -> raw (nothing proves the chain)",
+          not inj3 and w3 == strip(more(h, 2)))
+    m.stop()
+
+    # =============================================================================================
+    print("\n4. two stored chains: a stale, shorter prefix must not stand in for the long one")
+    # =============================================================================================
+    # The incident's refused request was logged `injected` at 1,097,681 tokens. Chain 1 covers early
+    # turns that carried no thinking, chain 2 everything after them.
+    E = turns(24, "e", think=False) + [user("event e")]
+    inc = {}
+    for name, tree in (("old", old), ("new", REPO)):
+        m = Rig(f"two-{name}", tree)
+        r1 = m.curate(E)
+        g = E + [asst(text("a"))] + turns(60, "f")[:-1] + [asst(th(1), text("z")), user("event f")]
+        r2 = m.curate(g)                          # goes out injected with chain 1; its tail is curated
+        g2 = more(g, 5)
+        w2, i2 = m.ask(g2)
+        w3, i3 = m.ask(strip(g2), B)
+        inc[name] = dict(chains=[len(e["original_hashes"]) for e in m.state()], ok=(r1[2], r2[2], r2[1], i2),
+                         before=len(json.dumps(w2)), after=len(json.dumps(w3)), inj=i3, wire=w3, g2=g2, w2=w2)
+        m.stop()
+    o_, n_ = inc["old"], inc["new"]
+    check("setup: two chains stored, the second injected before the switch", all(o_["ok"]) and all(n_["ok"])
+          and len(o_["chains"]) == 2 == len(n_["chains"]), (o_["chains"], n_["chains"]))
+    check(f"CONTROL (old tree): at the switch the row says `injected` and the body is {o_['after'] / o_['before']:.1f}x "
+          f"larger: chain 1 matched and the bulk went raw", o_["inj"] and o_["after"] > 1.5 * o_["before"]
+          and o_["wire"][2:] == strip(o_["g2"])[o_["chains"][0]:], (o_["before"], o_["after"]))
+    check("new tree: chain 2 matches; the wire is the pre-switch wire without its thinking",
+          n_["inj"] and n_["wire"] == strip(n_["w2"]) and tail_exact(n_["wire"], strip(n_["g2"]), sum(n_["chains"])),
+          (n_["before"], n_["after"], n_["chains"]))
+
+    # =============================================================================================
+    print("\n5. find_match: identical turns, mixed chains")
+    # =============================================================================================
+    spec = importlib.util.spec_from_file_location("srv_switch", REPO / "proxy" / "server.py")
+    srv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+
+    def stored(msgs, legacy_only=False):
+        s = srv.CompressionStore()
+        e = s.add()
+        new = pagekey.hash_messages(msgs)
+        e["original_hashes"], e["prefix"] = pagekey.legacy_hashes(msgs, new), [user("P")]
+        e["match_hashes"] = None if legacy_only else new
+        return s, e
+
+    beat = [m_ for i in range(6) for m_ in (user("keepalive?"), asst(th(i), text("ok")))]
+    s, _e = stored(beat[6:10])
+    check("a chain of identical turns lands on ITS turns, not on the first look-alikes (their thinking tells)",
+          s.find_match(pagekey.hash_messages(beat), beat)[1] == 10)
+    bare = strip(beat)
+    check("... with the thinking stripped it cannot be told: the first occurrence, so turns are sent twice, never lost",
+          s.find_match(pagekey.hash_messages(bare), bare)[1] == 4)
+    # A chain the old code stored on model B, right after a switch: A's thinking was already gone. Then the
+    # upgrade, and the session is back on A, which sends its thinking again.
+    a_part = turns(3, "a")
+    s, e = stored(strip(a_part), legacy_only=True)
+    now = a_part + strip(turns(3, "b")) + [user("go")]
+    check("a legacy chain made just after an earlier switch matches back on the first model",
+          s.find_match(pagekey.hash_messages(now), now)[1] == len(a_part)
+          and e["match_hashes"] == pagekey.hash_messages(a_part))
+    # On B with both kinds in one chain: A's part stripped, B's thinking present, a legacy entry.
+    s, e = stored(strip(a_part) + turns(3, "b"), legacy_only=True)
+    now = strip(a_part) + turns(3, "b") + [user("go")]
+    check("... and one that spans the switch matches while still on the second model, and is converted",
+          s.find_match(pagekey.hash_messages(now), now)[1] == len(now) - 1
+          and e["match_hashes"] == pagekey.hash_messages(now[:-1]))
+    # The archive scan at load is bounded: out of time, nothing is marked done and the legacy hashes still match.
+    adir = root / "slow" / "archive"
+    adir.mkdir(parents=True)
+    (adir / "archive_20261201.jsonl").write_text("".join(json.dumps(m_) + "\n" for m_ in a_part), encoding="utf-8")
+    p = str(root / "slow" / "proxy-state.json")
+    s, e = stored(a_part, legacy_only=True)
+    s._persist_path = p
+    s._rehash_from_archive(budget=-1)
+    part = json.loads(Path(p).read_text(encoding="utf-8"))[0]
+    s2 = srv.CompressionStore(persist_path=p)
+    done = json.loads(Path(p).read_text(encoding="utf-8"))[0]
+    gone = strip(a_part) + [user("go")]
+    check("an archive scan that ran out of time is not marked done, still matches, and the next start finishes it",
+          "match_hashes" not in part and s.find_match(pagekey.hash_messages(a_part), a_part)[1] == len(a_part)
+          and done.get("match_hashes") == pagekey.hash_messages(a_part)
+          and s2.find_match(pagekey.hash_messages(gone), gone)[1] == len(a_part))
+    s, _e = stored(turns(3, "a") + turns(3, "b"))
+    other = turns(3, "a") + turns(3, "c") + [user("go")]
+    check("a different reply is still a different message", s.find_match(pagekey.hash_messages(other), other) == (None, -1))
+
+    # =============================================================================================
+    print("\n6. tags: pins, sets and private marks across the upgrade and the switch")
+    # =============================================================================================
+    KS = root / "fleet" / "tags-kill-switch"
+    KS.parent.mkdir(parents=True, exist_ok=True)
+    BLOCK = {"enabled": True, "kill_switch": str(KS), "capacity_margin_tokens": 1000}
+
+    def group(tag, k):
+        tid = f"toolu_{tag}"
+        return [user(f"{tag}-ASK please " + "q" * 200),
+                asst(th(k), text(f"{tag}-CALL"), {"type": "tool_use", "id": tid, "name": "Bash",
+                                                  "input": {"command": f"echo {tag}-INPUT"}}),
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": f"{tag}-RESULT"}]},
+                asst(th(k + 1), text(f"{tag}-REPLY"))]
+
+    PIN, PRIV, YEET, LATE = group("PIN", 100), group("PRIV", 200), group("YEET", 300), group("LATE", 400)
+    TH = turns(2, "x") + PIN + PRIV + YEET + LATE + turns(4, "y") + [user("event")]
+
+    def tags_story(name, first, then, switch):
+        """Tag on model A under `first`; move to `then`; curate on A or (switch) on B; look."""
+        m = Rig(name, first, BLOCK)
+        o = {"m": m}
+        m.ask(TH)
+        for v, tag in (("pin", "PIN"), ("private", "PRIV"), ("yeet", "YEET")):
+            args = (["add", "private"] if v == "private" else [v]) + ["--grep", f"{tag}-ASK"]
+            oid, _ = m.queue(*args)
+            o[v] = oid
+        m.ask(TH)
+        o["applied"] = [m.status(o[v])[1].get("outcome") for v in ("pin", "private", "yeet")]
+        if then is not first:
+            m.move_to(then)
+        model, view = (B, strip) if switch else (A, list)
+        h = TH[:-1] + [user("event"), asst(th(7), text("go on"))] + turns(24, "z") + [user("event 2")]
+        w0, _ = m.ask(view(h), model)
+        o["withheld"] = not contains(w0, "YEET-RESULT")
+        _w, _i, o["ran"] = m.curate(view(h), model)
+        h = more(h, 6)
+        o["wire"], o["inj"] = m.ask(view(h), model)
+        o["index"] = summary_of(o["wire"])
+        o["pin"] = find_run(o["wire"], view(PIN)) is not None
+        o["gist"] = [x for x in ("PRIV-ASK", "PRIV-CALL", "PRIV-RESULT", "PRIV-REPLY") if x in o["index"]]
+        o["late_before"] = "LATE-REPLY" in o["index"]
+        return o, h, view, model
+
+    KEEP = dict(applied=["applied"] * 3)
+    for name, first, then, switch, what in (
+            ("t-switch", REPO, REPO, True, "tagged on A, switched to B"),
+            ("t-up", old, REPO, False, "tagged under the old Ferry, upgraded"),
+            ("t-up-switch", old, REPO, True, "tagged under the old Ferry, upgraded AND switched at once")):
+        o, h, view, model = tags_story(name, first, then, switch)
+        check(f"{what}: setup (3 ops applied, curated, injected)", o["applied"] == KEEP["applied"] and o["ran"] and o["inj"]
+              and o["late_before"], (o["applied"], o["ran"], o["inj"]))
+        check(f"{what}: no gist of any PRIVATE page, reply included", o["index"] and not o["gist"], o["gist"])
+        if name == "t-up-switch":
+            check("NOT COVERED, stated: a pin and a yeet recorded only under legacy keys do not follow an upgrade and "
+                  "a switch at once: the pin is not re-inserted, the yeeted group is sent again (nothing is lost)",
+                  not o["pin"] and not o["withheld"], (o["pin"], o["withheld"]))
+        else:
+            check(f"{what}: the pin rides again after the curation, the yeeted group stays off the wire",
+                  o["pin"] and o["withheld"], (o["pin"], o["withheld"]))
+        o["m"].stop()
+
+    o, h, view, model = tags_story("t-control", old, old, True)
+    check("CONTROL (old tree): at the switch the private replies get a gist, the pin is gone, the yeeted group is back",
+          "PRIV-REPLY" in o["gist"] and not o["pin"] and not o["withheld"], (o["gist"], o["pin"], o["withheld"]))
+    o["m"].stop()
+
+    late = {}
+    for name, tree in (("old", old), ("new", REPO)):
+        m = Rig(f"t-late-{name}", tree, BLOCK)
+        h = TH[:-1] + turns(24, "z") + [user("event 2")]
+        m.curate(h)
+        h = more(h, 6)
+        w, _ = m.ask(h)
+        had = "LATE-REPLY" in summary_of(w)
+        m.queue("add", "private", "--now", "--grep", "LATE-ASK")
+        w, _ = m.ask(strip(more(h, 7)), B)                      # archived on A, made private on B
+        w2, inj = m.ask(more(h, 7), A)
+        late[name] = (had, [x for x in ("LATE-ASK", "LATE-CALL", "LATE-REPLY") if x in summary_of(w2)], inj)
+        m.stop()
+    check("late `private --now` after a switch: every gist line of the group goes, in every stored prefix",
+          late["new"] == (True, [], True), late["new"])
+    check("CONTROL (old tree): the replies' gist lines stay (their archive records carry the thinking the page lost)",
+          late["old"][0] and "LATE-REPLY" in late["old"][1], late["old"])
+
+    # ---- the sidecar itself -------------------------------------------------------------------
+    import ferry_tags as ft
+    from _tags_fixtures import make, turn
+    msgs = [user("hb"), asst(th(1), text("ok")), user("hb"), asst(text("ok")), user("hb"), asst(th(2), text("ok")), user("go")]
+    new_k, old_k = pagekey.page_keys(msgs), pagekey.legacy_page_keys(msgs)
+    t, _d, _r, _a = make(root, "rekey")
+    t.state.pop("page_keys")
+    t.state["bindings"] = {k: {"tags": ["private"], "private": True, "pointers": [f"p{i}"]} for i, k in enumerate(old_k)
+                           if i in (3, 5)}
+    t.state["pins"] = {old_k[0]: {"keys": old_k[0:2], "tokens_est": 1}}
+    t.state["sets"] = {"s": {"groups": {old_k[4]: {"keys": old_k[4:6]}}, "members": {old_k[5]: "resident"}}}
+    d = t.classify(msgs, pagekey.hash_messages(msgs), "/v1/messages", {}, payload(msgs))
+    t.consume(d, payload(msgs))
+    st = t.state
+    check("re-key: the old `ok.1` (the reply without thinking) becomes `ok.2`, not the first reply's key",
+          set(st["bindings"]) == {new_k[3], new_k[5]} and st["bindings"][new_k[3]]["pointers"] == ["p3"], st["bindings"])
+    check("... pins, set groups and member states moved with it",
+          st["pins"][old_k[0]]["keys"] == new_k[0:2] and st["sets"]["s"]["groups"][old_k[4]]["keys"] == new_k[4:6]
+          and st["sets"]["s"]["members"] == {new_k[5]: "resident"} and st["page_keys"] == pagekey.PAGE_KEY_VERSION)
+    snap = json.dumps(st["bindings"], sort_keys=True)
+    t.consume(d, payload(msgs))
+    check("... once: a second request changes nothing", json.dumps(t.state["bindings"], sort_keys=True) == snap)
+    d2, _w = turn(t, msgs)
+    t.state["ledger"][d2.owner]["counts"] = {h_: 9 for h_ in pagekey.legacy_hashes(msgs, pagekey.hash_messages(msgs))}
+    d3 = t.classify(msgs, pagekey.hash_messages(msgs), "/v1/messages?beta=true",
+                    {"x-claude-code-session-id": "sess-rules"}, dict(payload(msgs), system=[{"type": "text", "text": "sys"}]))
+    check("the seen ledger an older Ferry wrote still says these pages were seen", d3.owner == d2.owner and not d3.new_idx,
+          (d3.owner, d2.owner, d3.new_idx))
+    check("an op stamped with an old key before the upgrade still names its page",
+          ft.Tags._history_changed(d, {"selector": {"ord": "6"}, "expect": {"n": 7, "key": old_k[5]}}) is None
+          and "is page" in (ft.Tags._history_changed(d, {"selector": {"ord": "6"}, "expect": {"n": 7, "key": "nope.1"}}) or ""))
+    raw = strip(PRIV) + [user("go")]
+    dec = ft.private_decision({k: {"private": True} for k in pagekey.legacy_page_keys(PRIV)}, raw,
+                              pagekey.hash_messages(raw), raw)
+    check("private_decision with only legacy keys and a stripped history: the whole group is private",
+          dec and dec["idx"] == [0, 1, 2, 3], dec)
+    dec = ft.private_decision({new_k[2]: {"private": True}}, msgs, pagekey.hash_messages(msgs), msgs)
+    check("... and with every key accounted for, only the pages marked are", dec and dec["idx"] == [2], dec)
+    old_ok = {old_k[3]: {"private": True}}                   # `ok` with no thinking, never re-keyed (tags off, or the kill switch)
+    dec = ft.private_decision(old_ok, msgs, pagekey.hash_messages(msgs), msgs)
+    check("a legacy key whose ordinal moved: its page is private (so is the look-alike the key names today: closed)",
+          dec and 3 in dec["idx"], dec)
+except tp.CouldNotLook as e:
+    print(f"COULD-NOT-LOOK: {e}")
+    check("the proxies came up", False, e)
+finally:
+    tp.stop_all(PROCS)
+    if check.failed or not check.passed:
+        print(f"(kept {root} for inspection: {check.failed} failed)")
+    else:
+        shutil.rmtree(root, ignore_errors=True)
+
+print(f"\n{check.passed} passed, {check.failed} failed")
+sys.exit(1 if check.failed or not check.passed else 0)
