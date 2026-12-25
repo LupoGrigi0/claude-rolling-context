@@ -371,16 +371,16 @@ def _now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-def json_text(obj, separators=(",", ":")):
+def json_text(obj, separators=(",", ":"), **kw):
     """`obj` as JSON text that UTF-8 can always hold. A page is whatever JSON Claude Code sent, and JSON can
     carry half of a surrogate pair (a sender's name cut inside an emoji): Python keeps it as a lone
     surrogate, and writing it out as UTF-8 raises. Then, and only then, everything is escaped
     (`\\ud83d`), which every JSON reader turns back into the same string."""
-    s = json.dumps(obj, ensure_ascii=False, separators=separators)
+    s = json.dumps(obj, ensure_ascii=False, separators=separators, **kw)
     try:
         s.encode("utf-8")
     except UnicodeEncodeError:
-        s = json.dumps(obj, ensure_ascii=True, separators=separators)
+        s = json.dumps(obj, ensure_ascii=True, separators=separators, **kw)
     return s
 
 
@@ -1595,8 +1595,8 @@ class Tags:
         only (never archived_ts), one 0x1e between records."""
         h = hashlib.sha256()
         for r in records:
-            h.update(utf8(json.dumps({"role": r["role"], "content": r["content"]},
-                                     ensure_ascii=False, sort_keys=True)))
+            h.update(json_text({"role": r["role"], "content": r["content"]}, separators=None,
+                               sort_keys=True).encode("utf-8"))
             h.update(b"\x1e")
         return h.hexdigest()
 

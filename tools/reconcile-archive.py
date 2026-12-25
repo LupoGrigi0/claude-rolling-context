@@ -67,8 +67,12 @@ DEFAULT_DATA = Path("/mnt/lupoportfolio/ferry-testbed/ferry-data")
 def batch_digest(records):
     h = hashlib.sha256()
     for r in records:
-        h.update(json.dumps({"role": r["role"], "content": r["content"]},
-                            ensure_ascii=False, sort_keys=True).encode("utf-8", "surrogatepass"))
+        rec = {"role": r["role"], "content": r["content"]}
+        try:                                  # curation._json_text's bytes: escaped only when UTF-8 cannot hold it
+            b = json.dumps(rec, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        except UnicodeEncodeError:
+            b = json.dumps(rec, ensure_ascii=True, sort_keys=True).encode("utf-8")
+        h.update(b)
         h.update(b"\x1e")
     return h.hexdigest()
 

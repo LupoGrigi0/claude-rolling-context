@@ -239,6 +239,15 @@ try:
           "the archive", o["fired"] == [[HALF], [HALF]] and o["discard_row"] and o["example"], o)
     check("B1: an ordinary sender behaves the same (the text is not the point)", clean["disk"] == clean["after"] == 2
           and clean["fired"] == [["Bob"], ["Bob"]], clean)
+    import curation as cur
+    spec_ = importlib.util.spec_from_file_location("reconcile_archive", str(REPO / "tools" / "reconcile-archive.py"))
+    rec_ = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(rec_)
+    recs_ = [{"role": "user", "content": HALF}, {"role": "assistant", "content": [{"type": "text", "text": "h\u00e9llo"}]}]
+    digs_ = {NOW.Tags.batch_digest(recs_), rec_.batch_digest(recs_),
+             cur.FerryCurationProducer(str(new_dir("b1-digest")))._batch_digest(recs_)}
+    check("B1: the three programs that compute a batch's digest agree on such a page (else the reconcile tool reads it as "
+          "rewritten)", len(digs_) == 1, digs_)
     m = Mind(NOW, new_dir("b1-owner"))                    # the owner key itself (model) carries one
     for x in ([u("go")], [u("go"), a("k"), u("n1")]):
         m.req(hist(8) + x, model=HALF)
