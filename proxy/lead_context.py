@@ -43,6 +43,7 @@ from collections import namedtuple
 log = logging.getLogger("rolling-context")
 
 OPEN, CLOSE = "<system-reminder>", "</system-reminder>"
+CARRYING = False          # server.py says so once the gate has started: only then are these files part of the frame
 # CLAUDE CODE'S WORDS AROUND A FILE'S TEXT. What is carried is composed of these, never copied.
 INSTRUCTIONS, REREAD, MEMORY = ("Codebase and user instructions are shown below", "Instruction files were re-read",
                                 "Auto-memory is shown below")

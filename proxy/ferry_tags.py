@@ -260,12 +260,12 @@ def _flock(fd, on):
 
 
 def frame_est(payload):
-    """system + tools + the latest copy of each CLAUDE.md file in the messages (evicted, then
-    carried on every request: lead_context.py), chars/4: the frame no curation can evict
-    (floor_est, §6.4)."""
+    """system + tools, chars/4: the frame no curation can evict (floor_est, §6.4). With the carry on, the latest
+    copy of each CLAUDE.md file in the messages too: evicted, then put back on every request
+    (lead_context.py). With it off they are pages like any other, and the first curation takes them away."""
     if not isinstance(payload, dict):
         return 0
-    chars = lead_context.newest_chars(payload.get("messages"))
+    chars = lead_context.newest_chars(payload.get("messages")) if lead_context.CARRYING else 0
     system = payload.get("system")
     if isinstance(system, str):
         chars += len(system)

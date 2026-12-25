@@ -346,6 +346,40 @@ try:
         check("...no alarm of its kind; /health: enabled false, no file named, the frame measured", not str((h["alarm"] or {}).get("kind")).startswith("carry")
               and h["carry"]["enabled"] is False and not h["carry"]["paths"] and not h["carry"]["not_carried"] and h["carry"]["transcript"] is None
               and (h["carry"]["frame"] or {}).get("tokens") if headers is None else h["carry"]["enabled"] is False, h["carry"])
+    FRAME_BLK = {"enabled": True, "kill_switch": str(KS), "pin_budget_tokens": 4000, "capacity_margin_tokens": 1000, "set_op_max_per_window": 50}
+
+    def big_file(tree, label, carry=None):
+        """34,000 characters of CLAUDE.md on a 12,000 target, tags on: two groups pinned, two ka-thunked, then curations.
+        -> (the bodies, how the ka-thunk was decided, how often pin_starvation was raised)."""
+        if SWAP.exists():
+            shutil.rmtree(SWAP)
+        shutil.copytree(tree, SWAP)
+        mm = mind(label, FRAME_BLK, tree=SWAP, carry=carry)
+        h_ = [first("BEACON-A", pad=34000), asst()]
+        for tag_ in ("PINME 1", "PINME 2", "SETME 1", "SETME 2"):
+            h_ += [user(tag_), asst()]
+        out = ship(mm, h_ := [*h_, user("go", 300)])
+        ops_ = [mm.queue("pin", "--grep", "PINME")[0], mm.queue("add", "lore", "--grep", "SETME")[0]]
+        out += ship(mm, h_ := [*h_, asst(), user("go on", 300)])
+        ops_.append(mm.queue("ka-thunk", "lore")[0])
+        out += ship(mm, h_ := [*h_, asst(), user("and on", 300)])
+        said_ = [str(mm.status(o_)[1].get("outcome")) for o_ in ops_]
+        out += [b_ for _h, b_ in drive(mm, h_, 12)]
+        mm.stop()
+        return [b_["raw"] for b_ in out], said_, sum("pin_starvation" in r_["note"] for r_ in mm.rows("alarm"))
+    x, was_said, was_starved = big_file(base_, "frame-master")
+    y, now_said, now_starved = big_file(new, "frame-off")
+    check(f"off, 34,000 characters of CLAUDE.md on a 12,000 target, tags on: the ka-thunk is applied and nothing starves, as on {MASTER}; "
+          f"{len(y)} bodies byte-identical to it, over curations", was_said == now_said == ["applied"] * 3 and was_starved == now_starved == 0
+          and x == y and sum(b"[ROLLING_CONTEXT_SUMMARY]" in r_ for r_ in y) >= 3, (was_said, now_said, was_starved, now_starved,
+                                                                                   [i for i, (p_, q_) in enumerate(zip(x, y)) if p_ != q_][:4]))
+    _y, on_said, on_starved = big_file(new, "frame-on", carry="1")
+    check("...with the carry ON the file is frame, for no curation takes it away: the ka-thunk is refused, the starvation said",
+          on_said[2].startswith("refused:capacity") and on_starved >= 1, (on_said, on_starved))
+    counted, sha = tp.history_tree_before(root, "frame-before", "CARRYING", "proxy/lead_context.py")
+    z, old_said, old_starved = big_file(counted, "frame-ctl")
+    check(f"CONTROL (must FAIL it): the tree before ({str(sha)[:7]}) counts it with the carry off: refused, a false starvation alarm, other bodies",
+          old_said[2].startswith("refused:capacity") and old_starved >= 1 and z != x, (old_said, old_starved, z == x))
     m = mind("switch-back")                                 # on, with an alarm; then the line is taken out
     ship(m, [first("BEACON-A", pad=20000), asst(), user("q")])
     was_ = alarm(m)
@@ -758,10 +792,12 @@ try:
 
     import ferry_tags
     b0 = first("BEACON-A", pad=4000)["content"][2]
-    check("tags: frame_est (pin starvation, set budgets) counts the block, from the raw or the carried body alike",
-          [ferry_tags.frame_est({"system": "s" * 400, "messages": [{"role": "user", "content": c}]}) > 1000
-           for c in ("hi", [proj.env(), b0, DATE, {"type": "text", "text": "hi"}], [b0, {"type": "text", "text": "index"}])]
-          == [False, True, True])
+    counts = {}
+    for lc.CARRYING in (True, False):                      # (server.py sets it once the gate has started)
+        counts[lc.CARRYING] = [ferry_tags.frame_est({"system": "s" * 400, "messages": [{"role": "user", "content": c}]}) > 1000
+                               for c in ("hi", [proj.env(), b0, DATE, {"type": "text", "text": "hi"}], [b0, {"type": "text", "text": "index"}])]
+    check("tags: frame_est (pin starvation, set budgets) counts the block, from the raw or the carried body alike; with the carry off, never",
+          counts == {True: [False, True, True], False: [False] * 3}, counts)
     BIG = 23000                                            # ~5,800 tokens of a 12,000 target, under the cap
     m = mind("plan")
     L = landings(m, bodies(drive(m, [first("BEACON-A", pad=BIG)], 30, 3000)))

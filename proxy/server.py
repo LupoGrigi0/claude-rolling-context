@@ -2300,6 +2300,7 @@ if _ferry_curation and (os.environ.get("FERRY_CARRY_INSTRUCTIONS") or "").strip(
     try:
         _carry_gate = lead_gate.Gate(_ferry_data, endpoints.config_dir())
         _carry_state.update(enabled=True, store_lost=_carry_gate.lost)
+        lead_context.CARRYING = True
         if _carry_gate.lost:
             _raise_alarm("carry: the store of verified instruction files is not usable", kind="carry-store",
                          reason=_carry_gate.lost, step="files are checked again (RUNBOOK section 4b)")
