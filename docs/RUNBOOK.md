@@ -231,7 +231,9 @@ Four limits of tags around an upgrade, a rollback and a model change:
 - A page tagged only while on the second model has no old-style key until a turn on the first
   one. A rollback before that turn does not see the page as private.
 - Pins and hidden sets are not kept under a second key: after a rollback an older Ferry may
-  not find them (the pages go out in place, nothing is lost) until the next upgrade.
+  not find them (the pages go out in place, nothing is lost) until the next upgrade. One MADE
+  under the older Ferry is found again after the upgrade, unless its group holds a page in the
+  same words as another page and the two versions count those differently: then make it again.
 
 **`tags config invalid: <field>`** (status.json `ok:false`, `/health.alarm`, an
 `alarm` row; `/health.tags.state = config-error`, `reason` says why). The

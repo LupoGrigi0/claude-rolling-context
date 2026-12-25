@@ -2685,6 +2685,7 @@ class Tags:
                     by_thinking = old & set(moved)
                     self._place_unkeyed(d, old, int(pend.get("from") or 1), moved, seen)
                     seen |= by_thinking
+                self._place_after_rollback(d, set(pend.get("keys") or ()), moved)
                 moved = {o: k for o, k in moved.items() if o != k}
                 n = self._rekey_state(moved, self.KEYED if seen else self.KEYED[:3]) if moved else 0
                 if seen:
@@ -2700,6 +2701,32 @@ class Tags:
         except Exception as e:
             self._log("error", f"[TAGS] re-key failed: {type(e).__name__}: {e}")
             self._row("error", f"tags: re-key failed: {type(e).__name__}", session=d.session)
+
+    def _keyed_groups(self):
+        """The key list of every recorded group: pins, priority, set members."""
+        st = self.state
+        groups = list((st.get("pins") or {}).values()) + list((st.get("priority") or {}).values())
+        for x in (st.get("sets") or {}).values():
+            groups.extend((x.get("groups") or {}).values())
+        return [g.get("keys") or [] for g in groups]
+
+    def _place_after_rollback(self, d, unkeyed, moved):
+        """A Ferry of version 1 leaves `page_keys: 3` in the store, so a pin or set made under it
+        after a rollback is on no list at the next upgrade. It shows itself: a key whose HASH is
+        this page's older one and not today's. Its group is moved when it stands here whole. Not
+        when only the ordinal of another page of it differs: that key also names a page of today,
+        and moving it would take that page's marks along. Caller holds the lock."""
+        differ = {o for _v, ks in d.older_keys for o, k in zip(ks, d.keys)
+                  if o.partition(".")[0] != k.partition(".")[0]}
+        for ks in self._keyed_groups() if differ else ():
+            if differ.isdisjoint(ks) or not unkeyed.isdisjoint(ks):
+                continue
+            for _v, older in d.older_keys:
+                loc = self._locate({k: i for i, k in enumerate(older)}, ks)
+                now = d.keys[loc[0]:loc[1]] if loc else []
+                if now and all(o == k or o in differ for o, k in zip(ks, now)):
+                    moved.update(zip(ks, now))
+                    break
 
     def _place_unkeyed(self, d, old, frm, moved, seen):
         """Fill `moved` (old key -> today's) and `seen` for the keys in `old` this request places.
@@ -2718,11 +2745,7 @@ class Tags:
                     seen.add(o)
                     moved.setdefault(o, k)
 
-        groups = list((st.get("pins") or {}).values()) + list((st.get("priority") or {}).values())
-        for x in (st.get("sets") or {}).values():
-            groups.extend((x.get("groups") or {}).values())
-        for g in groups:
-            ks = g.get("keys") or []
+        for ks in self._keyed_groups():
             if ks and old.issuperset(ks) and seen.isdisjoint(ks):
                 loc = next((p for p in (self._locate(pos, ks) for _l, pos in at) if p), None)
                 if loc:

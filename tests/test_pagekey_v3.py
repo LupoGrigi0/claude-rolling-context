@@ -386,6 +386,38 @@ try:
     t._rekey(d)
     t.persist = keep
     check("moved once, written once", one == 1 and len(writes) == 1 and "unkeyed" not in t.state, (one, len(writes)))
+    # A rollback to version 1, a pin and a hidden set made there, and the upgrade: that Ferry left `page_keys: 3`.
+    lone = {"role": "user", "content": [text("PINME")]}
+    D = [user("d0"), asst(th(21), text("ok")), lone, asst(th(22), text("PIN reply")),
+         user("SETME", rem()), asst(text("SET reply")), user("go")]
+    lk, now = pagekey.legacy_page_keys(D), pagekey.page_keys(D)
+    t, _d, _r, _a = make(root, "rolled-back")
+    t.state["pins"] = {lk[2]: {"keys": lk[2:4], "tokens_est": 1}}
+    t.state["bindings"] = {k: {"tags": ["pinned"], "pin": lk[2], "private": False} for k in lk[2:4]}
+    t.state["sets"] = {"s": {"state": "thunked", "groups": {lk[4]: {"keys": lk[4:6], "hidden": True}},
+                             "members": {k: "withheld" for k in lk[4:6]}}}
+    for who, msgs in (("sB", B), ("sD", D)):
+        d = t.classify(msgs, pagekey.hash_messages(msgs), "/v1/messages", {"x-claude-code-session-id": who}, payload(msgs))
+        t._rekey(d)
+    st = t.state
+    check("made under version 1 after a rollback, then upgraded: the pin and the set are on their pages",
+          "unkeyed" not in st and lk[2] != now[2] and lk[4] != now[4]
+          and {k: p["keys"] for k, p in st["pins"].items()} == {now[2]: now[2:4]}
+          and set(st["bindings"]) == set(now[2:4]) and all(b["pin"] == now[2] for b in st["bindings"].values())
+          and {k: g["keys"] for k, g in st["sets"]["s"]["groups"].items()} == {now[4]: now[4:6]}
+          and set(st["sets"]["s"]["members"]) == set(now[4:6]), (st["pins"], st["bindings"], st["sets"]))
+    # `ok` with no thinking is .1 in version 1 and .2 today; today's .1 is another page, and that one is private.
+    E = [user("e0"), asst(th(23), text("ok")), lone, asst(text("ok")), user("go")]
+    lk, now = pagekey.legacy_page_keys(E), pagekey.page_keys(E)
+    t, _d, _r, _a = make(root, "rolled-back-2")
+    t.state["pins"] = {lk[2]: {"keys": lk[2:4], "tokens_est": 1}}
+    t.state["bindings"] = {k: {"tags": ["private"], "private": True, "pointer": None} for k in now[0:2]}
+    d = t.classify(E, pagekey.hash_messages(E), "/v1/messages", {"x-claude-code-session-id": "sE"}, payload(E))
+    t._rekey(d)
+    dec = ft.private_decision(t.state["bindings"], E, pagekey.hash_messages(E), E)
+    check("... but never by renaming a key that names another page today: its private mark stays where it is",
+          lk[3] == now[1] and all(t.state["bindings"].get(k, {}).get("private") for k in now[0:2])
+          and dec and {0, 1} <= set(dec["idx"]) and t.state["pins"][lk[2]]["keys"] == lk[2:4], (t.state["bindings"], dec))
     # The first page of a conversation has reminder blocks: its older hash is still the same head.
     t, _d, _r, _a = make(root, "head")
     C = [user("hello", rem("instructions"))] + turns(4, "c", 700) + [user("go")]
