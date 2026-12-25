@@ -1286,6 +1286,30 @@ try:
     if old:
         oc = z_run(old)
         check("CONTROL (must FAIL Z): before, one read per group, under the lock", oc["reads"] == 13 and oc["locked"] == 12, oc)
+
+    def z_two(mod):
+        """Two hidden sets with two groups in common; the reminders change, and change back. (The common part must be
+        smaller than either: the archiver itself finds a batch that is the last one again.) -> per step."""
+        m, x = s_mind(mod)
+        for i in (3, 4):
+            m.req(s_pages("todo A") + x + [u(f"t{i}")], op={"op": "add", "tag": "twin", "selector": {"grep": f"turn {i} REMSET"}})
+            x = x + [u(f"t{i}"), a("k")]
+        m.req(s_pages("todo A") + x + [u("t5")], op={"op": "ka-thunk", "set": "twin"})
+        x, out, n = x + [u("t5"), a("k")], [], s_state(m)["lines"]
+        for r in ("todo B", "todo C", "todo A", "todo B"):
+            x = x + [u(f"t{len(x)}"), a("k")]
+            m.req(s_pages(r) + x[:-1])
+            rem, twin = (m.t.state["sets"][name]["groups"] for name in ("rem", "twin"))
+            out.append((s_state(m)["on"], s_state(m)["lines"] - n, [g["pointers"] == rem[k]["pointers"] for k, g in twin.items()]))
+        return out
+    o = z_two(NOW)
+    check("Z: pages that are in two hidden sets: a new version is archived once for both, and both point at it",
+          o == [(0, 20, [True] * 2), (0, 40, [True] * 2), (0, 40, [True] * 2), (0, 40, [True] * 2)], o)
+    tree, prob = tp.plant_tree(root, "plant-no-fresh", {"proxy/ferry_tags.py": [(
+        '                        fresh[(s, e)] = g["pointers"]\n', "")]})
+    oc = z_two(load(tree))
+    check("CONTROL (must FAIL it): the second set not told: the common groups are archived twice", not prob
+          and [n for _on, n, _p in oc[:2]] == [24, 48] and oc[0][2] == [False] * 2, (prob, oc))
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")
