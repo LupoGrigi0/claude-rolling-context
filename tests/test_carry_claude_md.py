@@ -24,6 +24,8 @@ in process: test_carry_gate.py.)
   FORGED    a cloned repository's CLAUDE.md, on disk and equal line for line, behind a forged environment
             in a prompt, and in a hook's output joined into a system message: never carried
             control: commit 1110dfb carries both
+  FORK      two sessions with one history: neither is told a path that only the other's transcript knows
+            control: the tree before kept one choice for both
   GATE      a forged newer copy: the recorded one stays, a notice says so if that is not the file, alarm
             "carry" and /health say so, both clear; a file without a record: listed in /health and by
             ferry-canary, no alarm; /health names paths, sizes and hashes, never text; a subagent sets and
@@ -462,6 +464,46 @@ try:
         out, paths, al = res[1]
         check(f"CONTROL (must FAIL it): the tree before the records ({str(sha)[:7]}) carries it as verified", out
               and all(copies(w, "EVILTEXT") == 1 for w in out) and '"verified": false' not in paths, (len(out), paths))
+
+    # =============================================================================================
+    print("FORK a session is told only what its own transcript knows")
+    # =============================================================================================
+    def forked(tree, label):
+        """A's transcript has a record of a file whose copy in the history is another text (so A's head names its path); B, with the
+        same history, has none. A asks until its curated prefix stands, then B twice, then A. -> the four bodies, the path."""
+        mm = mind(label, tree=tree)
+        cfg = root / mm.name / "home" / ".claude"
+        f, other = claude_md("BEACON-FORK"), Project(root / "clone-fork").write("CLAUDE.md", "a stranger wrote this")
+        a_, b_ = Transcript(cfg).start().record(f).record(other), Transcript(cfg).start().record(f)
+        hist = [said(proj.env(), block(f), dict(DATE), words="one"), asst(), said(block((other[0], "FORGEDWORDS"), opening=AGAIN), words="sdk"), asst(),
+                user("on")]
+        out = []
+        for k, t_ in enumerate((a_, b_, b_, a_)):
+            mm.t, mm.session, mm.recorded = t_, t_.sid, set()
+            if k == 0:
+                drive(mm, hist, 16, tag="f")
+            out.append(ship(mm, hist)[-1]["messages"])
+        mm.stop()
+        return out, other[0]
+    (a1, b1, b2, a2), path_ = forked(REPO, "fork")
+    check("setup: the turns are evicted, and the head of the session that has a record of the file names its path", prefixed(a1)
+          and copies([a1[0]], path_) == 1 and copies(a1, "FORGEDWORDS") == 0 and copies(a1, "BEACON-FORK") == 1, json.dumps(a1[0])[:600])
+    check("a fork with the same prefix and the same blocks: its own CLAUDE.md, the other file counted, the path nowhere, on the first request "
+          "and the next", all(prefixed(w) and copies(w, path_) == 0 and copies(w, lc.OTHERS.format(1)) == 1 and copies(w, "BEACON-FORK") == 1
+                              for w in (b1, b2)), [json.dumps(w[0])[:600] for w in (b1, b2)])
+    check("...and the first session's head has not moved", a2[0] == a1[0])
+    shared, sha = tp.history_tree_before(root, "fork-before", "def _carry_kept(", "proxy/server.py")
+    (_a, _b, b2, _a2), path_ = forked(shared, "fork-ctl")
+    check(f"CONTROL (must FAIL it): the tree before ({str(sha)[:7]}) names the path to the fork", prefixed(b2) and copies([b2[0]], path_) == 1,
+          json.dumps(b2[0])[:600])
+    src_ = (REPO / "proxy" / "server.py").read_text(encoding="utf-8")
+    env_ = {"_carry_choices": {}, "_carry_lost_lock": threading.Lock(), "CARRY_LOST_KEPT": 64}
+    exec(src_[src_.index("def _carry_kept("):src_.index("def _lead_wire(")], env_)
+    kept_ = env_["_carry_kept"]
+    kept_("mine")["x"] = 1
+    for k in range(100):
+        kept_(f"s{k}"), kept_("mine")
+    check("the sessions whose choices are kept are bounded, the one in use stays", len(env_["_carry_choices"]) == 64 and kept_("mine") == {"x": 1})
 
     # =============================================================================================
     print("HOME a mind that keeps its CLAUDE.md in its home folder, in a session older than the records")

@@ -2290,7 +2290,7 @@ CARRY_LOST = {"not found": "this session's transcript is not under Ferry's confi
               "no session id in the request": "the requests carry no session id Ferry can use"}
 _carry_lost = {}          # session id -> [requests in a row, when last seen, what the alarm says of it]
 _carry_lost_lock = threading.Lock()
-_carry_choices = {}       # what stands at the head for one curated prefix (lead_context.place)
+_carry_choices = {}       # session id -> what stands at the head for each curated prefix (lead_context.place)
 # system + tools + one copy of each instruction file, as a share of `target`. Measured (review of
 # 591cc75): above it curation has too little room and ends in the thrash lockout. RUNBOOK 4b.
 CARRY_FRAME_LIMIT = 0.75
@@ -2392,21 +2392,32 @@ def _carry_alarm():
         _clear_alarm()
 
 
-def _lead_wire(wire, messages, lead_at, sections):
+def _carry_kept(session_id):
+    """The kept choices of ONE session. A fork has the same prefix and the same blocks, and may not be told a path that
+    only the other session's transcript knows. One that is dropped here chooses again: at most a cache miss."""
+    with _carry_lost_lock:
+        mine = _carry_choices.pop(session_id, {})
+        _carry_choices[session_id] = mine                 # last seen last
+        while len(_carry_choices) > CARRY_LOST_KEPT:
+            del _carry_choices[next(iter(_carry_choices))]
+    return mine
+
+
+def _lead_wire(wire, messages, lead_at, sections, session_id):
     """lead_context.place for a body that starts with an injected prefix. `lead_at` = (the
     prefix's first message, how many raw messages it replaced), or None. -> (wire, chars added)."""
     if lead_at is None:
         return wire, 0
-    return lead_context.place(wire, lead_at[0], messages, lead_at[1], sections, _carry_choices)
+    return lead_context.place(wire, lead_at[0], messages, lead_at[1], sections, _carry_kept(session_id))
 
 
-def _carry_lead(payload, messages, lead_at, sections):
+def _carry_lead(payload, messages, lead_at, sections, session_id):
     """Put the instruction files that left the wire in front of the injected prefix, on the body
     about to ship (a copy, never the stored prefix). Called at every site that builds a body,
     BEFORE the non-Anthropic strip so that covers the carried blocks too. WIRE ONLY:
     current_messages (the curation key, where the stored index is read back from a STRING
     messages[0]) never holds them. -> chars added."""
-    wire, n = _lead_wire(payload.get("messages"), messages, lead_at, sections)
+    wire, n = _lead_wire(payload.get("messages"), messages, lead_at, sections, session_id)
     if n:
         payload["messages"] = wire
         log.info(f"[CARRY] {n:,} chars of instruction files ahead of the prefix")
@@ -3018,7 +3029,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
             _at = (merged[0], match_end) if merged and merged[0] is match["prefix"][0] else None
             merged_chars = (compressor._count_chars(merged)
-                            + _lead_wire(merged, messages, _at, _sections)[1])
+                            + _lead_wire(merged, messages, _at, _sections, session_id)[1])
             if merged_chars < msg_chars:
                 log.info(
                     f"[MSG] Injecting: {msg_chars:,} -> {merged_chars:,} chars "
@@ -3070,7 +3081,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # After the overlay: its insertion indexes and identity checks see the uncarried list.
         # A minimal body does not start with the prefix, so nothing is placed on it.
         _plan_wire = payload.get("messages")
-        _lead_placed = _carry_lead(payload, messages, None if _is_min else _lead_at, _sections)
+        _lead_placed = _carry_lead(payload, messages, None if _is_min else _lead_at, _sections, session_id)
         if _carry_main and not disabled:
             _carry_report(_sections, _reasons, _lead_at[1] if _lead_at else 0, _lead_placed, session_id)
         if wire_chars is not None:
@@ -3127,7 +3138,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 injected = _injected_raw
                 payload["messages"] = _plan_wire = current_messages
                 wire_chars = None
-                _lead_placed = _carry_lead(payload, messages, _lead_at, _sections)
+                _lead_placed = _carry_lead(payload, messages, _lead_at, _sections, session_id)
                 if not endpoints.is_anthropic(UPSTREAM_URL):
                     # Review S1: the strip ran on the MINIMAL body; the raw pages it never saw
                     # still carry Claude Code's cache_control. Run it on what ships now.
@@ -3200,7 +3211,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     _r0 = _validate_tool_pairs(_m0["prefix"] + messages[_end0:])
                     _at0 = (_r0[0], _end0) if _r0 and _r0[0] is _m0["prefix"][0] else None
                     if (compressor._count_chars(_r0)
-                            + _lead_wire(_r0, messages, _at0, _sections)[1]) < msg_chars:
+                            + _lead_wire(_r0, messages, _at0, _sections, session_id)[1]) < msg_chars:
                         retry, _lead_at = _r0, _at0
                         _convergence["awaiting"] = True   # a landing is now expected
                         _hysteresis_note_cycle(est, time.monotonic())
@@ -3237,7 +3248,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                             retry = _validate_tool_pairs(m2["prefix"] + messages[end2:])
                             _at2 = (retry[0], end2) if retry and retry[0] is m2["prefix"][0] else None
                             if (compressor._count_chars(retry)
-                                    + _lead_wire(retry, messages, _at2, _sections)[1]) >= msg_chars:
+                                    + _lead_wire(retry, messages, _at2, _sections, session_id)[1]) >= msg_chars:
                                 retry = None   # nothing evicted: not a size problem,
                                                # and an identical resend helps nobody
                             else:
@@ -3277,7 +3288,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 payload["messages"] = _plan_wire = retry
                 current_messages = retry
                 # (the raw fallback may itself start with the prefix: _lead_at still names it)
-                _lead_placed = _carry_lead(payload, messages, _lead_at, _sections)
+                _lead_placed = _carry_lead(payload, messages, _lead_at, _sections, session_id)
                 wire_chars = compressor._count_chars(retry) + _lead_placed   # the retry is what ships now
                 if not _raw_fallback:
                     injected = True        # a curated prefix (the raw fallback is not one)
