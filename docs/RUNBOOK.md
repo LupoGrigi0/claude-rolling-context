@@ -146,8 +146,9 @@ limit per version; a steward sets it from that measurement (Forge: an absolute d
 healthy mind at 2.84M raw chars). When set, the alarm is the state of the LAST MAIN TURN: a main
 request over the limit raises it, a main request under it clears it, side calls never touch it; a
 mind idle after a big main turn keeps it held, correctly. It is for a human: `/health.alarm`,
-`status.json`, the alarm row. The watchdog must never restart on it (a restart cannot shrink a
-transcript); the right channel is an alert.
+`status.json`, the alarm row, and one HACS message from `tools/ferry-watchdog` per window (an
+hour, or `alarm_rearm_seconds` when longer; stamp `<data dir>/raw-size-alerted`). The watchdog
+never restarts on it: a restart cannot shrink a transcript.
 
 **Turning tags off in a hurry (the kill switch).** The switch is a flag file in the
 mind's own data dir, and it stops tags for THAT mind's Ferry only, at the next request,

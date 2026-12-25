@@ -20,7 +20,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _isolate import home_env  # noqa: E402
-from _tags_proxy import finding  # noqa: E402
+from _tags_proxy import history_tree, TREE_DIRS  # noqa: E402
 
 if not hasattr(os, "getuid"):
     print("SKIP(env): bash watchdog + cron")
@@ -248,9 +248,34 @@ try:
     check("T43: with /health.alarm.kind == raw-size the watchdog takes NO restart action, twice: exit 0, the same pid, no "
           "`restarting` line", (c1, c2) == (0, 0) and p1 == raw_pid and holder() == raw_pid
           and "restarting" not in o1 + o2, (c1, c2, raw_pid, holder(), (o1 + o2)[-300:]))
-    finding("T43: the watchdog sends ONE human alert naming raw-size per rearm window (two runs, one alert)",
-            n_alerts == 1 and "raw-size" in alerts.read_text(), f"{n_alerts} alert(s) in two runs")
+    a = alerts.read_text() if alerts.exists() else ""
+    check("T43: the watchdog sends ONE human alert per rearm window (two runs, one alert): it names raw-size, the size and "
+          "the limit, and says a restart cannot help", n_alerts == 1 and "raw-size" in a and "limit of 1000" in a
+          and "cannot shrink" in a, (n_alerts, a[:400]))
+    rstamp = home / "ferry-data" / "raw-size-alerted"
+    check("T43: the window's stamp is in this mind's own data dir, owner-only", rstamp.exists()
+          and not (_st.S_IMODE(rstamp.stat().st_mode) & 0o077), str(rstamp))
     alerts.unlink(missing_ok=True)
+    rstamp.write_text(f"{int(time.time()) - 3601}\n", encoding="utf-8")        # the window has passed
+    k3 = raw_alarm()
+    c3, o3 = wd()
+    c4, o4 = wd()
+    n3 = alerts.read_text().count("TO=") if alerts.exists() else 0
+    check("T43: once the window has passed and the alarm still holds: one more alert, not two; still no restart",
+          k3 == "raw-size" and (c3, c4) == (0, 0) and n3 == 1 and holder() == raw_pid and "restarting" not in o3 + o4,
+          (k3, c3, c4, n3, holder(), raw_pid))
+    alerts.unlink(missing_ok=True)
+    htree, hsha, _i = history_tree(root, "before-t43", "raw-size-alerted", "tools/ferry-watchdog",
+                                   dirs=TREE_DIRS + ("tools", "docs"))
+    check("T43 control setup: the tree before it, from history", htree is not None, hsha)
+    if htree is not None:
+        rstamp.unlink(missing_ok=True)
+        k5 = raw_alarm()
+        subprocess.run(["bash", str(htree / "tools" / "ferry-watchdog")], env=env, capture_output=True, text=True, timeout=180)
+        check(f"CONTROL (must FAIL T43): {hsha[:10]}'s watchdog, with no stamp and the alarm raised, tells nobody",
+              k5 == "raw-size" and not alerts.exists() and holder() == raw_pid,
+              (k5, alerts.read_text()[:200] if alerts.exists() else "", holder()))
+        rstamp.write_text(f"{int(time.time())}\n", encoding="utf-8")            # no alert in the sections below
     # CONTROL (must fail the claim): a watchdog whose canary fails on ANY alarm restarts over it.
     ctl = root / "any-alarm"
     for d_ in ("proxy", "hooks", "core", "bin", "tools", "docs"):

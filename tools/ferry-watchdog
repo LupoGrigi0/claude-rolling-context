@@ -80,6 +80,46 @@ if [ -n "$disk" ]; then
     fi
 fi
 
+# RAW-SIZE (card T43): /health.alarm.kind == "raw-size" says the history CLAUDE CODE holds is
+# over ferry.tags.raw_size_alarm_chars. Nothing here can shrink it: a restart brings the same
+# history back, so it is a message to a human, like DISK LOW, and never a restart (the canary
+# exits 0 on it). ONE alert per window: an hour, or the mind's own alarm_rearm_seconds when that
+# is longer (its default, 300 s, is this cron's own interval: every run would be an alert). The
+# stamp stays in this mind's data dir, and is NOT cleared when the alarm goes: /health has one
+# alarm slot, and another alarm passing through it would re-open the window. No stamp, no alert:
+# a data dir that cannot be written has its own alert above.
+raw=$(python3 - 9>&- 2>/dev/null <<'PY'
+import http.client, json, os
+c = http.client.HTTPConnection("127.0.0.1", int(os.environ["ROLLING_CONTEXT_PORT"]), timeout=10)
+c.request("GET", "/health")
+a = json.loads(c.getresponse().read()).get("alarm") or {}
+if a.get("kind") == "raw-size":
+    try:
+        rearm = int(json.loads(os.environ.get("FERRY_TAGS_JSON") or "{}").get("alarm_rearm_seconds") or 0)
+    except (TypeError, ValueError, AttributeError):
+        rearm = 0
+    print(int(a.get("raw_chars") or 0), int(a.get("limit") or 0), max(3600, rearm))
+PY
+)
+if [ -n "$raw" ]; then
+    set -- $raw
+    rstamp="$DATA/raw-size-alerted"
+    last=$(cat "$rstamp" 2>/dev/null || echo 0); case "$last" in ''|*[!0-9]*) last=0 ;; esac
+    now=$(date +%s)
+    if [ $(( now - last )) -ge "$3" ]; then
+        if ( echo "$now" > "$rstamp" ) 2>/dev/null; then
+            rmsg="[ferry-watchdog] raw-size: Claude Code's own history for this mind is $1 characters, over the limit of $2 (ferry.tags.raw_size_alarm_chars). Ferry keeps the requests small, but Claude Code still holds all of it and has a limit of its own. A human (or the mind, at a pause) should end the session at a boundary: /compact, or tools/ferry-boundary (docs/RUNBOOK-boundary-fix.md). The watchdog will not restart anything over this: a restart cannot shrink it. Next alert in $(( $3 / 60 )) min at the earliest."
+            echo "$rmsg"
+            for to in $("$HACS" whoami 2>/dev/null) ${FERRY_ALERT_TO:-}; do
+                printf '%s\n' "$rmsg" | "$HACS" send "$to" "[ferry-watchdog] raw-size: $1 characters, limit $2" - >/dev/null 2>&1 \
+                    || echo "ferry-watchdog: raw-size alert to $to FAILED" >&2
+            done
+        else
+            echo "ferry-watchdog: raw-size alarm ($1 characters, limit $2) but $rstamp cannot be written: no alert sent" >&2
+        fi
+    fi
+fi
+
 canary_out=$(python3 "$HERE/tools/ferry-canary" 9>&- 2>&1); canary_rc=$?
 if [ $canary_rc -eq 4 ]; then
     # Proxy healthy, UPSTREAM down. Restarting Ferry cannot fix that, and the
