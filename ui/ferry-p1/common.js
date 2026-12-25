@@ -5,7 +5,7 @@
 // Explain-mode registry, and the proposal composer (D-03).
 // SHELL.md documents every export. Change an export = change SHELL.md.
 
-export const UI_VERSION = "0.6.1";
+export const UI_VERSION = "0.6.2";
 
 /* =========================================================================
    1. Fetch with schema check (Cairn's canary)

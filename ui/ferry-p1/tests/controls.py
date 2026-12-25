@@ -72,6 +72,13 @@ DESCRIPTION = {
     "T3": "\"felt it\" back to the first main-chain reading below target",
     "T4": "jumps next to a model change not detected",
     "TA": "Events derives its own attribution (pre-fix rule: any unused curation at or before the drop)",
+    # the Kept tab (Ferry's tags): rows K1-K6
+    "K1": "the pinned list's total keeps only the largest row (a summing bug)",
+    "K2": "the row-privacy check returns \"public\" for every row (Ferry's private flag and the mind's rules ignored)",
+    "K3": "an older Ferry's missing /tags/view is drawn as an empty \"ok\" view (zeros), not the /health summary",
+    "K4": "the removed rows say \"yeeted: N×\" instead of \"discarded: N×\"",
+    "K5": "the tab ignores the off state and draws the quota (zeros) anyway",
+    "K6": "the legacy page-key function is not looked for (pins under the legacy key stop joining)",
 }
 # extra controls: (control id, the row module it must make FAIL)
 EXTRA = [("O4-D1", "test_O04_private"), ("O10-hatch", "test_O10_blank_estimate"),
@@ -430,6 +437,24 @@ def apply(row, server):
         server.curation_relief = cr
     elif row == "T4":
         server.MODEL_JUMP_FRACTION = 1e9
+    elif row == "K1":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), "else tot += +r.est_tokens;",
+                                        "else tot = Math.max(tot, +r.est_tokens);"))
+    elif row == "K2":
+        server.tags_row_private = lambda row, joined, rules: False
+    elif row == "K3":
+        server.tags_fallback = lambda port, why: {"view": "ok", "tags_view": {
+            "state": "on", "enabled": True, "quota": {"pinned_est": 0, "pin_budget": 0, "priority_est": 0,
+                                                      "priority_budget": 0, "target": 0, "set_by": None},
+            "pins": [], "priority": [], "removed": [], "sets": [], "receipts": [], "alarms": []}}
+    elif row == "K4":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), "<b>discarded: ${numHTML(fmt(x.count))}×",
+                                        "<b>yeeted: ${numHTML(fmt(x.count))}×"))
+    elif row == "K5":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), "if (isOff(V.state, V.enabled)) {",
+                                        "if (false && isOff(V.state, V.enabled)) {"))
+    elif row == "K6":
+        server.PAGEKEY_LEGACY_NAMES = ()
     elif row == "TA":
         orig = server._build_events_core
 

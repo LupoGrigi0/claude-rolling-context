@@ -7,6 +7,7 @@
 //   layout              every tab, phone 384x694 + desktop 1440x900: page scroll width, targets under 44 px, console errors
 //   text                every tab (phone): the visible text of the tab panel + the top bar (SYNTHETIC fixtures only)
 //   est                 Events tab (desktop): candles drawn as estimates vs events whose provenance is an estimate
+//   kept                the Kept tab, phone + desktop: text, markup, quota geometry, layout, the composer (K rows)
 //   touch               phone: two-finger pinch inside each chart (chart changes, page zoom/scroll does not);
 //                       one-finger drag outside charts (the page scrolls)
 import { spawn } from "node:child_process";
@@ -45,13 +46,14 @@ const wsUrl = await Promise.race([
   sleep(20000).then(() => null)]);
 if (!wsUrl) { console.error("COULD-NOT-RUN: Chrome gave no DevTools URL in 20 s"); process.exit(3); }
 const ws = new WebSocket(wsUrl); await new Promise(r => ws.onopen = r);
-let id = 0; const pend = {}; const errors = {};
+let id = 0; const pend = {}; const errors = {}; const handlers = []; const targetOf = {};
 ws.onmessage = e => {
   const m = JSON.parse(e.data);
   if (m.id && pend[m.id]) { pend[m.id](m); delete pend[m.id]; }
   const sid = m.sessionId;
   if (m.method === "Runtime.exceptionThrown") (errors[sid] ||= []).push("exception: " + (m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text || "").split("\n")[0].slice(0, 160));
   if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") (errors[sid] ||= []).push("console.error: " + m.params.args.map(a => a.value ?? a.description).join(" ").slice(0, 160));
+  for (const h of handlers) h(m);
   if (m.method === "Log.entryAdded" && m.params.entry.level === "error") (errors[sid] ||= []).push("log: " + (m.params.entry.text || "").slice(0, 160));
 };
 const send = (method, params = {}, sessionId) => new Promise(r => { const i = ++id; pend[i] = r; ws.send(JSON.stringify({ id: i, method, params, sessionId })); });
@@ -64,6 +66,7 @@ async function page(w, h, mobile) {
   const t = await send("Target.createTarget", { url: "about:blank" });
   const a = await send("Target.attachToTarget", { targetId: t.result.targetId, flatten: true });
   const sid = a.result.sessionId;
+  targetOf[sid] = t.result.targetId;
   await send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: mobile ? 2 : 1, mobile }, sid);
   if (mobile) await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 }, sid);
   await send("Page.enable", {}, sid); await send("Runtime.enable", {}, sid); await send("Log.enable", {}, sid);
@@ -199,6 +202,74 @@ if (mode === "layout") {
   await gesture([[pt.x, pt.y + 150 > 650 ? 600 : pt.y + 150]], [[pt.x, 120]]);
   out.results.outside = { pageDy: (await ev(sid, "scrollY")) - y0, docH: await ev(sid, "document.documentElement.scrollHeight"),
     vvScale: await ev(sid, "visualViewport.scale") };
+} else if (mode === "kept") {
+  // the Kept tab (rows K1..K6), phone and desktop: its text and markup (SYNTHETIC fixtures only), the quota
+  // bar's geometry, the layout checks, and (desktop) the composer after one "Propose" click
+  // ONE target for both views (re-emulated between them): a second target's first load had its stylesheets,
+  // modules and fetches canceled (net::ERR_ABORTED) about 1 run in 3 under the full proof pass (load 20+ on 4 cores)
+  let sid = null;
+  for (const [vn, w, h, mob] of [["phone", 384, 694, true], ["desktop", 1440, 900, false]]) {
+    if (!sid) sid = await page(w, h, mob);
+    else {
+      await send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: mob ? 2 : 1, mobile: mob }, sid);
+      await send("Emulation.setTouchEmulationEnabled", { enabled: mob, maxTouchPoints: mob ? 5 : 1 }, sid);
+      await send("Page.navigate", { url: "about:blank" }, sid); await sleep(300);
+    }
+    // every request that failed at the network level, named (a diagnosis for a flaky load, not a check)
+    const netFail = [];
+    await send("Network.enable", {}, sid);
+    handlers.length = 0;
+    handlers.push(msg => { if (msg.sessionId === sid && msg.method === "Network.loadingFailed")
+      netFail.push(`${msg.params.type || "?"} ${msg.params.errorText}${msg.params.canceled ? " (canceled)" : ""}`); });
+    const t0 = Date.now();
+    let retried = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt) { await send("Page.navigate", { url: "about:blank" }, sid); await sleep(2000 * attempt); }
+      await open(sid, "kept");
+      // the tab has drawn a state (not "Loading…"): at most 20 s more, on a busy machine
+      let st = null;
+      for (let t = 0; t < 20000 && !st; t += 250) {
+        try { st = await ev(sid, `(${PANEL}.querySelector('[data-kept]') || {dataset: {}}).dataset.state || null`); } catch (e) {}
+        if (!st) await sleep(250);
+      }
+      // a page whose own load failed (its modules or its API call canceled by the browser, net::ERR_ABORTED, seen
+      // only on the SECOND view under the full proof pass at load 20+ on 4 cores; never a server error: its stderr
+      // has no traceback) is loaded again, at most twice, and every retry is reported; the tab's behaviour is the check
+      const loadFailed = !st || st === "failed" || (errors[sid] || []).some(e => /dynamically imported module|Failed to fetch/.test(e));
+      if (!loadFailed || attempt === 2) break;
+      retried = { attempt: attempt + 1, state: st, after_ms: Date.now() - t0, errors: (errors[sid] || []).slice(0, 4), net: netFail.slice(0, 6),
+        doc: await ev(sid, `({ready: document.readyState, booted: !!window.__coBooted, text: (${PANEL}.innerText || '').slice(0, 160)})`).catch(e => String(e)) };
+    }
+    await sleep(300);
+    const m = await ev(sid, `(() => { const P = ${PANEL}; const K = P.querySelector('[data-kept]');
+      const q = P.querySelector('[data-quota]'); const pct = el => el ? parseFloat(el.style.width || el.style.left) : null;
+      return { panel: P.innerText, html: P.innerHTML, state: K ? K.dataset.state : null,
+        quota: q ? { pinned: q.dataset.pinned, priority: q.dataset.priority, target: q.dataset.target, max: q.dataset.max,
+          pinnedPct: pct(q.querySelector('[data-q="pinned"]')), targetPct: pct(q.querySelector('[data-q-target]')),
+          wall: !!q.querySelector('[data-wall]') } : null,
+        totals: Object.fromEntries([...P.querySelectorAll('[data-total]')].map(e => [e.dataset.total, e.innerText])),
+        removed: [...P.querySelectorAll('[data-removed]')].map(e => e.innerText),
+        removedSection: (P.querySelector('details[data-twisty="removed"]') || {innerText: null}).innerText,
+        goev: [...P.querySelectorAll('[data-goev]')].map(e => e.innerText),
+        notFound: P.querySelectorAll('[data-notfound]').length }; })()`);
+    m.waitMs = Date.now() - t0; m.retried = retried; m.netFail = netFail.slice(0, 10);
+    Object.assign(m, await ev(sid, LAYOUT));
+    if (!mob) {
+      // one "Propose" click; up to three tries a second apart (a 15 s refresh that failed under load redraws the tab
+      // as a failure and drops the rows; the tries are reported)
+      m.compose = null; m.composeTries = 0;
+      for (let k = 0; k < 3 && !(m.compose && m.compose.cmd); k++) {
+        m.composeTries++;
+        const clicked = await ev(sid, `(() => { const b = ${PANEL}.querySelector('[data-pick]:not([disabled])'); if (!b) return false; if (b.getAttribute('aria-pressed') !== 'true') b.click(); return true; })()`);
+        await sleep(300);
+        m.compose = clicked ? await ev(sid, `(() => { const P = ${PANEL}; return { cmd: (P.querySelector('[data-cmd]') || {}).textContent || null,
+          msg: (P.querySelector('[data-msg]') || {}).value || null, html: P.innerHTML }; })()`) : null;
+        if (!(m.compose && m.compose.cmd)) await sleep(1000);
+      }
+    }
+    m.errors = (errors[sid] || []).slice();
+    out.results[vn] = m;
+  }
 } else {
   console.error("unknown mode " + mode); process.exit(2);
 }

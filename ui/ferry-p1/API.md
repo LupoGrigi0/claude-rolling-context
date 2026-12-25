@@ -555,3 +555,32 @@ only from that file, so when it is not `ok` an empty `curations` list means **co
 has not curated" (ship card O9). A synthetic shrink event's `note` then says the cause is unknown instead of
 "no Ferry curation before it". The page words its curation counts, Tide's headline and the drop label
 ("drop, cause unknown (metrics.csv unread)") from this field and from `/meta`'s `sources.metrics.state`.
+
+## v0.6.3: `GET /api/v1/tags` (the Kept tab, 2026-12-25)
+
+Ferry's TAGS as Ferry reports them. The server asks the mind's Ferry for `GET /tags/view` (schema
+`ferry-tags-view/1`) on every request: **never cached, never logged**.
+
+| `view` | meaning |
+|---|---|
+| `ok` | `tags_view` holds Ferry's view, re-shaped to a whitelist (no paths). Its own `state` (`ok` · `off` · `unreadable` · `config-error`) says whether tags are on. |
+| `unavailable` | Ferry answered 404 (or another schema) on `/tags/view`: `health_tags` is the `/health` `"tags"` summary (pinned_est, pin_budget, priority_est, priority_budget, target, set_by, pins, private, sets, kinds, alarm, state). `reason`: "this Ferry has no /tags/view yet (needs a newer Ferry)". |
+| `could-not-look` | no Ferry port, Ferry not answering, or neither endpoint usable. `reason` names which. |
+
+Each pin / priority row: `key, ord, ptr, role, est_tokens, tags, pinned_at, reason, private, ferry_private,
+gist, join, join_state, seq, preview, preview_state`.
+
+- **The join.** Ferry never reads the transcript (`line` is always null). This server maps each row's page key to
+  a transcript line with `proxy/pagekey.py` from the mind's OWN Ferry clone (`--ferry-repo` /
+  `FERRY_UI_FERRY_REPO`, else `~/preferences.json` `ferry.repo`, else the clone Ferry's SessionStart hook runs;
+  none = `join_state: "could-not-look"`, never a vendored copy). Keys are computed over the live chain since the
+  boundary, read two ways (one message per record; assistant blocks merged per `message.id`), with the current
+  `page_keys` and then, when the module has a `VERSION` and a legacy function, the legacy one. `join`:
+  `current` · `legacy` · `pre-versioned` (today's module, no VERSION) · `none`. A key matches exactly or the row
+  is `not-found` ("not found in this session's transcript").
+- **Privacy, belt and braces.** A row is `private` when Ferry says so, when its joined line is private by the
+  mind's declared rules, or when those rules failed closed and the row could not be joined. A private row has
+  `gist: null` and `preview: null`. Any gist that names a declared-private path is nulled too. `preview` is at
+  most 80 characters from `/event`'s own renderer (so the same D-01 and P1-P6 rules), checked again with the
+  rules' text check (`preview_state: shown | private | withheld | none | not-joined`).
+- `join` (top level): `{state, reason, records, module: {state, source, versioning, version}, matched, of}`.
