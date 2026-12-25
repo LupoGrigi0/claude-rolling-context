@@ -208,7 +208,7 @@ try:
         return False
 
     CARRIED = [("tags config invalid", ("Fix the named", "ferry-restart")),
-               ("raw-size", ("watchdog must never restart", "alert"))]
+               ("raw-size", ("never restarts on it", "one HACS message"))]
     for alarm, words in CARRIED:
         check(f"§6 names `{alarm}` with its operator step ({' / '.join(words)})", names_step(sec6, alarm, words))
     # DESIGN §8's tags alarm strings (and the kinds the product raises) not in §6:
