@@ -389,6 +389,8 @@ def slab_run(root, name, cfg, tags, tree=REPO):
     o["ids"], o["extra"] = ids, extra
     o["rss1"] = d.rss_mb()
     tp.wait_until(lambda: not (d.data / "tags.ops.jsonl.consuming").exists(), timeout=5)
+    # A curation the last requests started writes its row when it ends: give it the time to.
+    tp.wait_until(lambda: not over_trigger_silent(d.rows(), trig, sess)[0], timeout=30)
     o["rows"], o["receipts"] = d.rows(), d.receipts()
     o["growth"] = archive_growth(d.data)
     o["health"] = tp.health(d.px.port)
