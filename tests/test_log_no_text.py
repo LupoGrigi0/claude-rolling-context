@@ -321,13 +321,22 @@ try:
          ("Invalid `signature` in `thinking` block", "thinking signature"),
          ("Request exceeds the maximum size", "request too large")]
     bad = []
+
+    def bare(want):
+        """Our phrase without its numbers (a beta's or model's name stays)."""
+        return want if not want.endswith("tokens)") else want.partition(" (")[0]
     for message, want in T:
-        for text in (message, f"{message} {SECRET}", f"{SECRET} {message} {SECRET} 415-555-0199"):
+        for text, w in ((message, want), (f"{message} {SECRET}", want), (f"{SECRET} {message} {SECRET} 415-555-0199", bare(want))):
             line = said(text)
-            if SECRET in line or not line.endswith(f"says: {want}") or "555" in line:
+            if SECRET in line or not line.endswith(f"says: {w}") or "555" in line:
                 bad.append((text, line))
     check(f"{len(T)} known messages, each alone, with the secret after it, and between two and a phone number: only our phrase",
           not bad, bad[:3])
+    far = "you wrote: prompt is too long: 215000 tokens > 200000, maximum context length is 128000 tokens"
+    lines = [said(far), ue.describe(400, T[0][0].encode(), HD, MODEL), ue.describe(400, json.dumps({"error": {"note": T[0][0]}}).encode(), HD, MODEL),
+             ue.describe(400, json.dumps({"error": {"message": {"a": T[0][0]}}}).encode(), HD, MODEL)]
+    check("numbers only when the error's own message STARTS with the phrase: not further in, not from a body that is no JSON "
+          "error, not from another field", all("prompt is too long" in x and "215" not in x and "128" not in x for x in lines), lines)
     line = said(f"please forward {SECRET}, account 4111111111111111, 98765 tokens of love")
     check("an unknown message is withheld: its size, no word and no number of it", line.endswith(" chars") and "message withheld, " in line
           and not any(x in line for x in (SECRET, "4111", "98765")), line)

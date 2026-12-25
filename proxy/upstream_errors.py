@@ -6,7 +6,8 @@ when the log line can no longer be taken back. So nothing here ever copies the p
     status 400, type invalid_request_error, 312 bytes, says: prompt is too long (250,000 > 200,000 tokens)
 
 status and size always; the type only when it is one of TYPES; and of the message only which of OUR phrases
-(PHRASES) it matches, in our wording. A number only from a strict pattern right beside its phrase. The name of a beta or a
+(PHRASES, COUNTS) it matches, in our wording. Its numbers only when the error's own `message` field STARTS with that
+phrase: further in, they may be the request's. The name of a beta or a
 model only when it stands in this request's own anthropic-beta header or model field. Anything else is
 "message withheld, N chars".
 
@@ -37,9 +38,13 @@ TYPES = frozenset((
     "rate_limit_exceeded", "invalid_prompt", "tokens", "requests"))
 
 _N = r"(?<![\w.,])(\d{1,3}(?:,\d{3}){1,2}|\d{4,8})(?![\d,]*\d)"
-_LONG = re.compile(r"prompt is too long:?\s{0,3}" + _N + r"\s{0,3}tokens?\s{0,3}>\s{0,3}" + _N, re.I)
-TOKENS_OVER = re.compile(_N + r"\s{0,3}tokens?\s{0,3}>\s{0,3}" + _N, re.I)
-_CONTEXT = re.compile(r"maximum context length (?:is|of)\s{0,3}" + _N, re.I)
+_OVER = _N + r"\s{0,3}tokens?\s{0,3}>\s{0,3}" + _N
+# (how the phrase is found anywhere, the whole start of a message that gives its numbers, our words, our words for them)
+COUNTS = [(re.compile(rx, re.I), re.compile(start, re.I), words, numbers) for rx, start, words, numbers in (
+    (r"prompt is too long", r"prompt is too long:?\s{0,3}" + _OVER, "prompt is too long", "{} > {} tokens"),
+    (_OVER, r"(?:(?:the |your )?input is\s{1,3})?" + _OVER, "over the token limit", "{} > {} tokens"),
+    (r"maximum context length", r"(?:(?:this|the) (?:model|endpoint)(?:'s)?\s{1,3})?maximum context length (?:is|of)\s{0,3}" + _N,
+     "maximum context length", "{} tokens"))]
 PHRASES = [(re.compile(rx, re.I), says) for rx, says in (
     (r"(?:unexpected|unsupported|unknown|invalid|not supported)[^\n]{0,200}anthropic-beta"
      r"|anthropic-beta[^\n]{0,120}(?:unexpected|unsupported|unknown|invalid|not supported)"
@@ -82,7 +87,8 @@ def _text(body):
 
 
 def _fields(text):
-    """-> (type or None, message). A JSON error's own, from an SSE `error` event too; else the whole text."""
+    """-> (type or None, message, is that the error's own message field). From a JSON error, in an SSE `error` event too;
+    else the whole text."""
     candidates = [text] + [ln[5:] for ln in text.split("\n") if ln.startswith("data:") and '"error"' in ln]
     for c in candidates:
         try:
@@ -91,12 +97,12 @@ def _fields(text):
             continue
         err = obj.get("error") if isinstance(obj, dict) else None
         if isinstance(err, str):
-            return None, err
+            return None, err, True
         if isinstance(err, dict):
             kind = next((err.get(k) for k in ("type", "code") if isinstance(err.get(k), str) and err.get(k) in TYPES), None)
             msg = err.get("message")
-            return kind, msg if isinstance(msg, str) else json.dumps(err)
-    return None, text
+            return (kind, msg, True) if isinstance(msg, str) else (kind, json.dumps(err), False)
+    return None, text, False
 
 
 def _names(pattern, own, message):
@@ -112,21 +118,14 @@ def _comma(n):
     return f"{int(n.replace(',', '')):,}"
 
 
-def says(message, betas=(), model=None):
-    """The known phrases in a provider's message, in our words. -> [str]"""
+def says(message, betas=(), model=None, own=True):
+    """The known phrases in a provider's message, in our words. `own`: it is the error's message field. -> [str]"""
     message, out = message[:_SCAN], []
-    m = _LONG.search(message)
-    if m:
-        out.append(f"prompt is too long ({_comma(m.group(1))} > {_comma(m.group(2))} tokens)")
-    elif re.search(r"prompt is too long", message, re.I):
-        out.append("prompt is too long")
-    else:
-        m = TOKENS_OVER.search(message)
-        if m:
-            out.append(f"over the token limit ({_comma(m.group(1))} > {_comma(m.group(2))} tokens)")
-    m = _CONTEXT.search(message)
-    if m:
-        out.append(f"maximum context length ({_comma(m.group(1))} tokens)")
+    for rx, start, words, numbers in COUNTS:
+        if not rx.search(message) or words == "over the token limit" and out:
+            continue
+        m = start.match(message.lstrip()) if own else None
+        out.append(f"{words} ({numbers.format(*map(_comma, m.groups()))})" if m else words)
     for rx, phrase in PHRASES:
         if not rx.search(message):
             continue
@@ -146,9 +145,9 @@ def describe(status, body, headers=None, model=None):
 
 def _describe(status, body, headers, model):
     text = _text(body)
-    kind, message = _fields(text)
+    kind, message, own = _fields(text)
     beta = next((str(v) for k, v in dict(headers or {}).items() if str(k).lower() == "anthropic-beta"), "")
-    known = says(message, [b.strip() for b in beta.split(",") if b.strip()], model)
+    known = says(message, [b.strip() for b in beta.split(",") if b.strip()], model, own)
     if LOG_BODY and body_sink is not None:
         try:
             body_sink(f"[ERRBODY] FERRY_LOG_ERROR_BODY=1: status {status}: {text[:500]!r}")
