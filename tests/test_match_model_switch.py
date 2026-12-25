@@ -639,8 +639,9 @@ try:
     dec = ft.private_decision({new_k[0]: {"private": True}, new_k[5]: {"private": True},
                                old_k[5]: {"private": True, "alias_of": new_k[5]}}, bare_,
                               pagekey.hash_messages(msgs), bare_)
-    check("... and is no unaccounted private key (which would make page 1 private with page 0)",
-          dec and dec["idx"] == [0, 5], dec)
+    # Since 2026-12-25 a closed group with one private page is private whole (ferry_tags.private_indices):
+    # pages 1 and 4 come with 0 and 5; the group between them (2, 3), nobody's, stays as it is.
+    check("... and spreads nothing past the groups the two marks are in", dec and dec["idx"] == [0, 1, 4, 5], dec)
     t._op_unprivate(d, {}, [(4, 6), (2, 4)])
     check("`rm private` removes both", not any(b.get("private") for b in t.state["bindings"].values())
           and old_k[5] not in t.state["bindings"], t.state["bindings"])
@@ -704,7 +705,7 @@ try:
     check("private_decision with only legacy keys and a stripped history: the whole group is private",
           dec and dec["idx"] == [0, 1, 2, 3], dec)
     dec = ft.private_decision({new_k[2]: {"private": True}}, msgs, pagekey.hash_messages(msgs), msgs)
-    check("... and with every key accounted for, only the pages marked are", dec and dec["idx"] == [2], dec)
+    check("... and with every key accounted for, only the marked page's own closed group is", dec and dec["idx"] == [2, 3], dec)
     old_ok = {old_k[3]: {"private": True}}                   # `ok` with no thinking, never re-keyed (tags off, or the kill switch)
     dec = ft.private_decision(old_ok, msgs, pagekey.hash_messages(msgs), msgs)
     check("a legacy key whose ordinal moved: its page is private (so is the look-alike the key names today: closed)",

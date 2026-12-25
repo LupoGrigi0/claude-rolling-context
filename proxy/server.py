@@ -2150,7 +2150,7 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
             _decided = ("all" if private and private.get("all")
                         else set((private or {}).get("idx") or ()))
             _tagger.reconcile_curation(_batch, page_keys, _btoks, _decided, _land,
-                                       ack_ids=_ack_tool_ids(prefix))
+                                       ack_ids=_ack_tool_ids(prefix), raw=messages)
         else:
             _land(private.get("ptrs") if private else None)
         log.info(

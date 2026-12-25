@@ -94,8 +94,9 @@ a boundary (`tools/ferry-boundary`) or a fresh session FIRST, then change. What 
 | haiku-4-5, sonnet-4-6, opus-4-6 | every `system` message is folded away and `messages[0]` goes from 3 blocks to 9 | none can match: the full raw history goes out |
 
 A model not in this table is unmeasured: treat it like the last row. Page keys change with the
-messages, so on those models pins, sets and `private` marks on changed pages are not found
-either: **do not let Ferry curate a history with private pages there.**
+messages, so on those models pins and sets on changed pages are not found. A `private` mark holds
+for its whole group while ONE page of the group is still what it was; a group whose every page
+changed (a short one at the very start, whose reply had thinking too) is not recognised: **do not let Ferry curate a history with private pages there.**
 
 **Claude Code also changes model BY ITSELF if a fallback is configured** (`--fallback-model`,
 or `fallbackModel` in its settings; off by default): on 529 or 404 it resends the same history
@@ -214,12 +215,11 @@ no restart, no sudo. To stop several minds, run the command once per mind.
 3. `ferry.tags.kill_switch` (an absolute path in the `"ferry"."tags"` block, then
    `ferry-restart`) overrides the default location; the directory must exist.
 
-**A page shown as `[private, N tokens]` that nobody made private.** Deliberate. While a
-private page key names no page of the request, Ferry cannot tell whether it is a reply whose
-thinking Claude Code has stripped since, so every page of a group whose FIRST page is private
-is treated as private. After a `/compact` the old private pages are gone from the history for
-good, so this stays on for the rest of that tag store, and a later group that opens with the
-same constant prompt as a private one (a keepalive, a `[reflect]`) is private whole. It only
+**A page shown as `[private, N tokens]` that nobody made private.** Deliberate. A group (a user
+turn and everything up to the next one) is private whole as soon as one of its pages is: Claude
+Code rewrites old pages when the model changes, and the page still recognised speaks for the ones
+that are not. So a later group that contains the same constant text as a private one (a keepalive,
+a `[reflect]`, a bare `ok`) is private whole too. It never spreads past that group. It only
 withholds a gist: the page is archived and fetchable. To lift it, `ferry_tag.py rm private` on
 the group that was tagged, while the history still carries it.
 

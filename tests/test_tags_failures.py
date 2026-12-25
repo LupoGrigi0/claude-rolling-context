@@ -30,6 +30,10 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
   K   an update across the change of the page keys (thinking left them, 2026-12-24): the recorded keys move all
       or none; the views of every session keep counting in their own history, whichever session comes first.
 
+  G   a group is private whole while one of its pages still carries the mark: a model change rewrites the others
+      (page 1 rebuilt, thinking stripped). Curation, the archive flags and the end of a running curation agree;
+      nothing past that group becomes private.
+
 In process: the module's four hook calls in the handler's order, on a request parsed from JSON each time, with
 the files read back from disk. Private temp root. Hark, 2026-12-25.
 """
@@ -724,6 +728,51 @@ try:
             "                    if snapshot:\n                        self._restore(snapshot)\n                    raise\n",
             "                    raise  # PLANTED: half moved\n")]})
         check("CONTROL (must FAIL it): without the copy the keys stay half moved", not prob and k_broken(load(tree))[0] is False, prob)
+
+    # =====================================================================================
+    print("G a group is private whole, whatever a model change did to its other pages")
+    # =====================================================================================
+    def g_run(mod):
+        m = Mind(mod, new_dir("group"))
+        rest = hist(4) + [u("go"), a("k")]
+        m.req([u("SECRET question"), think("SECRET diagnosis")] + rest + [u("n0")])
+        m.req([u("SECRET question"), think("SECRET diagnosis")] + rest + [u("n0"), a("k"), u("n1")],
+              op={"op": "add", "tag": "private", "selector": {"grep": "SECRET"}})
+        first = {"role": "user", "content": [{"type": "text", "text": x} for x in ("rebuilt", "by Claude Code", "SECRET question")]}
+        h = [first, think("SECRET diagnosis", False)] + rest + [u("n0"), a("k"), u("n1"), a("k")]      # another model's form
+        full = h + [u("n2")]
+        got = m.t.curation_private(full, hash_messages(full), full) or {}
+        oid = m.req(full, op={"op": "yeet", "selector": {"grep": "SECRET"}})
+        recs = [json.loads(x) for f in (m.d / "archive").glob("archive_*.jsonl") for x in f.read_text(encoding="utf-8").splitlines()]
+        return m, full, got.get("idx"), m.outcome(oid), [r.get("private") for r in recs]
+    m, full, idx, out, flags = g_run(NOW)
+    check("G: page 1 rebuilt and the reply's thinking gone: curation gets both pages as private, and no other",
+          idx == [0, 1], idx)
+    check("G: archived by a yeet, both records carry the private flag", out == "applied" and flags == [True, True], (out, flags))
+    landed = {}
+    batch = {"file": "archive_20261225.jsonl", "first": 7, "start": 0, "n": 4}
+    keys = m.t.page_keys_of(hash_messages(full))
+    m.t.reconcile_curation(batch, keys, [11, 12, 13, 14], set(), lambda p: landed.update(p) or (0, 0), raw=full)
+    mine = {p: n for p, n in landed.items() if p in {f"archive_20261225.jsonl#L{x}" for x in range(7, 11)}}
+    check("G: a curation that was running when the mark came: the lines of both pages are rewritten at its end, no other",
+          sorted(mine) == ["archive_20261225.jsonl#L7", "archive_20261225.jsonl#L8"], landed)
+    plain_ = [u("one"), a("ok"), u("two"), a("ok"), u("three")]
+    pk = NOW.Tags.page_keys_of(hash_messages(plain_))
+    dec = NOW.private_decision({pk[3]: {"private": True}, "feedfeedfeedfeed.1": {"private": True}}, plain_,
+                               hash_messages(plain_), plain_)
+    check("G: with a private key that names no page here, only the group of the page that is marked is private, not the history",
+          dec["idx"] == [2, 3], dec)
+    open_ = [u("one"), a("checking"), a("again"), u("three")]    # two assistant pages: not a closed group
+    ok_ = NOW.Tags.page_keys_of(hash_messages(open_))
+    decs = [NOW.private_decision(dict({ok_[2]: {"private": True}}, **x), open_, hash_messages(open_), open_)["idx"]
+            for x in ({}, {"feedfeedfeedfeed.1": {"private": True}})]
+    check("G: in a group that is not closed the marked page alone; the whole group while a private key is unaccounted for",
+          decs == [[2], [0, 1, 2]], decs)
+    old = before("def private_indices(")
+    if old:
+        _m, _f, idx, out, flags = g_run(old)
+        check("CONTROL (must FAIL G): before, the rebuilt page 1 is not private: its gist would be written, its record unflagged",
+              idx == [1] and flags == [None, True], (idx, out, flags))
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")

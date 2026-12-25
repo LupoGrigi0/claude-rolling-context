@@ -400,7 +400,7 @@ def _archive_lock():
 
 def is_private(group, private_keys):
     """A set group holds a private page: any of its page keys is bound `private` (stage
-    2b, Tags._private_keys()). Stage 3 counts it in a ka-thunk / yeet receipt's
+    2b, Tags._private_here()). Stage 3 counts it in a ka-thunk / yeet receipt's
     `private_n`; the archive flags and the curation slugs read the same keys."""
     return bool(private_keys) and any(k in private_keys for k in (group.get("keys") or []))
 
@@ -2039,7 +2039,7 @@ class Tags:
         composed, copied or rewritten (never synthesise). `current_messages` (the
         curation key) is never touched; `base` is not mutated."""
         with self.lock:
-            private_keys = self._private_keys()
+            private_keys = self._private_here(d)
             # Private wins over pinned (§6.6 "private refuses pinned"; a stated decision for a
             # pin that predates the private tag): a private page is never re-inserted verbatim.
             pins = {g: dict(p) for g, p in (self.state.get("pins") or {}).items()
@@ -2323,7 +2323,7 @@ class Tags:
                        if not any(k in pinned_keys for k in (d.keys or [])[m["start"]:m["end"]])]
         # `private` beats everything (§3.5): a private group is never removed, so it is
         # never a kind's verbatim example either (§6.6).
-        private_keys = self._private_keys()
+        private_keys = self._private_here(d)
         if private_keys:
             removed = [m for m in removed
                        if not any(k in private_keys for k in (d.keys or [])[m["start"]:m["end"]])]
@@ -2470,7 +2470,7 @@ class Tags:
             if not d.main:
                 self._min_row(d, rule.name, f"not minimal: owner is not main ({d.f3}); FULL")
                 return None
-            if keys[gs] in self._private_keys():
+            if keys[gs] in self._private_here(d):
                 self._min_row(d, rule.name, "not minimal: the event is private; FULL")
                 return None
             return self._minimal_body(d, rule, gs, ge, current_messages, validate, cont=False, op_=None)
@@ -2574,7 +2574,7 @@ class Tags:
         sets = self.state.get("sets") or {}
         pos = self._pos(d)
         closed = {s: e for (s, e) in self._segs(d)}
-        private = self._private_keys()
+        private = self._private_here(d)
         found, n_priv = {}, 0
         for ctx in rule.context:
             st = sets.get(ctx)
@@ -3702,7 +3702,7 @@ class Tags:
         a reviewer) to see WHICH pages an op landed on. A group holding a private page is
         SIZE ONLY (pages, chars, `private: true`): no key, no role (§6.6). Caller holds the lock."""
         raw = d.messages
-        priv = self._private_keys()
+        priv = self._private_here(d)
         out = []
         for (s, e) in groups[:FP_MAX]:
             chars = sum(page_chars(raw[i]) for i in range(s, e))
@@ -3749,7 +3749,7 @@ class Tags:
         pins = self.state.setdefault("pins", {})
         raw = d.messages
         # `private` refuses `pinned` (§6.6; card T12): refused before any write.
-        priv = self._private_keys()
+        priv = self._private_here(d)
         n_priv = sum(1 for (s, e) in groups if priv & set(d.keys[s:e]))
         if n_priv:
             r["outcome"] = "refused:private"
@@ -3987,6 +3987,15 @@ class Tags:
     def _private_keys(self):
         return {k for k, b in (self.state.get("bindings") or {}).items() if b.get("private")}
 
+    def _private_here(self, d):
+        """The private page keys as THIS request must read them: the marked ones, and every page of this
+        history private_indices adds to them (a group is private whole). Caller holds the lock."""
+        priv = self._private_keys()
+        if not priv or not d.keys or not d.messages or len(d.keys) != len(d.messages):
+            return priv
+        hit = private_indices(self.state.get("bindings") or {}, d.messages, d.keys, d.legacy_keys or d.keys, self._segs(d))
+        return priv | {d.keys[i] for i in hit}
+
     def _private_ptrs_locked(self):
         out = {}
         for b in (self.state.get("bindings") or {}).values():
@@ -4073,7 +4082,7 @@ class Tags:
                 return False
         return True
 
-    def reconcile_curation(self, batch, page_keys, batch_tokens, decided, land, ack_ids=None):
+    def reconcile_curation(self, batch, page_keys, batch_tokens, decided, land, ack_ids=None, raw=None):
         """THE END OF ONE CURATION (review F3/F4; §6.6, U4), before its prefix can be promoted.
         Under the sidecar lock (no op applies meanwhile) the bindings are re-read: every
         evicted page of `batch` ({file, first, start, n}: messages[start+k] archived at
@@ -4087,7 +4096,9 @@ class Tags:
         exception (then fail closed for the batch). -> receipts written. Never raises.
         `ack_ids`: the tool_use ids the landing prefix's ack carries verbatim; an op whose page
         is among them gets no done receipt here (the promotion gate discards that result and
-        writes its receipt: PROMOTION_DISCARDED)."""
+        writes its receipt: PROMOTION_DISCARDED).
+        `raw`: the messages `page_keys` are of. A page whose GROUP became private meanwhile, under a key of
+        its own that nobody marked (private_indices), is bound private here, with its pointer."""
         landed = []
 
         def _land(ptrs):
@@ -4095,7 +4106,7 @@ class Tags:
             return land(ptrs)
 
         try:
-            return self._reconcile(batch, page_keys or [], batch_tokens, decided, _land, ack_ids)
+            return self._reconcile(batch, page_keys or [], batch_tokens, decided, _land, ack_ids, raw)
         except Exception as e:
             self._log("error", f"[TAGS] end-of-curation reconcile failed, FAIL CLOSED for this batch: "
                                f"{type(e).__name__}: {e}")
@@ -4105,7 +4116,7 @@ class Tags:
                 land(ptrs)
             return 0
 
-    def _reconcile(self, batch, page_keys, batch_tokens, decided, land, ack_ids=None):
+    def _reconcile(self, batch, page_keys, batch_tokens, decided, land, ack_ids=None, raw=None):
         with self.lock:
             bad = self.store_bad or (("unreadable", self.off) if self.off else None)
             if bad or (batch and not page_keys):
@@ -4115,12 +4126,18 @@ class Tags:
             if batch and decided != "all":
                 bindings = self.state.get("bindings") or {}
                 start, n = int(batch["start"]), int(batch["n"])
+                here = (private_indices(bindings, raw, page_keys, page_keys)
+                        if raw is not None and len(raw) == len(page_keys) else set())
                 for k in range(n):
                     i = start + k
                     if i in decided:
                         continue                          # written `[private]` by this very curation
                     key = page_keys[i] if 0 <= i < len(page_keys) else None
                     b = bindings.get(key) if key else None
+                    if key and i in here and not (b and b.get("private")):
+                        b = self._binding(key)
+                        b.update(private=True, tokens_est=int((batch_tokens or [])[k]) if k < len(batch_tokens or []) else 0)
+                        b["tags"] = list(dict.fromkeys([*(b.get("tags") or []), "private"]))
                     if b and b.get("private"):
                         p = self._batch_ptr(batch, k)
                         if p and p not in (b.get("pointers") or []):
@@ -5316,7 +5333,7 @@ class Tags:
         pages = [d.messages[i] for (s, e, _g) in todo for i in range(s, e)]
         # Stage 2b (§6.6): a private page's record carries "private": true, exactly as a
         # curation would write it. Caller holds the lock (the bindings are this moment's).
-        priv = self._private_keys()
+        priv = self._private_here(d)
         keys = d.keys or []
         flags = [bool(priv) and i < len(keys) and keys[i] in priv
                  for (s, e, _g) in todo for i in range(s, e)]
@@ -5405,7 +5422,7 @@ class Tags:
             slugs.append(f"- [set:{name}] {n_rec} turn{'s' if n_rec != 1 else ''} → {batch}")
             del slugs[:-PENDING_SLUGS_MAX]
         withheld, left_pinned, private_n = 0, 0, 0
-        priv = self._private_keys()
+        priv = self._private_here(d)
         for gid, g in groups.items():
             g["mapped_in"] = False
             g["hidden"] = True
@@ -5864,6 +5881,27 @@ def store_evidence(data_dir):
     return None
 
 
+def private_indices(bindings, raw, keys, old_keys, segs=None):
+    """The indices of `raw` that are private: every page whose key (today's, or an older Ferry's) is
+    marked, and THE GROUP IS PRIVATE WHOLE: `private` is put on whole closed groups, so one marked page
+    in a closed group says what the group is, whatever Claude Code did to the others for another model
+    (it strips thinking, rewords system pages, rebuilds page 1: their keys name nothing any more).
+
+    FAIL CLOSED: while some private key names no page of this history, its page may be here under another
+    key, in a group that rewriting left open (two assistant pages in a row): then any group with a marked
+    page is private whole, closed or not. This contains the rule of 2026-12-24 (only a group whose FIRST
+    page was marked). Neither can spread: a group ends at the next user turn, and a history with no marked
+    page has nothing private, so a group whose pages ALL changed is not seen (docs/RUNBOOK.md)."""
+    priv = {k: b for k, b in bindings.items() if isinstance(b, dict) and b.get("private")}
+    hit = {i for i, k in enumerate(keys) if k in priv or old_keys[i] in priv}
+    if hit:
+        lost = not {k for k, b in priv.items() if not b.get("alias_of")} <= {*keys, *old_keys}
+        for (s, e) in (segment(raw) if segs is None else segs):
+            if not hit.isdisjoint(range(s, e)) and (lost or is_closed(raw, s, e)):
+                hit.update(range(s, e))
+    return hit
+
+
 def private_decision(bindings, raw, hashes, current_messages):
     """THE privacy decision from a set of bindings (Tags._curation_private and the read-only
     path share it, so tags on and tags off decide alike). `bindings`: {page key: binding};
@@ -5872,10 +5910,7 @@ def private_decision(bindings, raw, hashes, current_messages):
     count that does not match the request (the caller fails closed).
 
     A page is private by its key or by the key an older Ferry gave it (thinking was in the hash
-    until 2026-12-24). And FAIL CLOSED: while some private key names no page of this request, it
-    may be a reply whose thinking Claude Code has since stripped, so every page of a group whose
-    first page is private is private too. `private` is put on whole closed groups and a group's
-    first page is a user page, whose key never changed, so that is the group the key belonged to."""
+    until 2026-12-24), or by its group (private_indices)."""
     priv = {k for k, b in bindings.items() if isinstance(b, dict) and b.get("private")}
     if not priv:
         return None
@@ -5889,12 +5924,7 @@ def private_decision(bindings, raw, hashes, current_messages):
         raise ValueError(f"{len(keys)} hashes for {len(raw)} pages")
     old = legacy_hashes(raw, hashes)
     old_keys = Tags.page_keys_of(old) if old is not hashes else keys
-    hit = {i for i, k in enumerate(keys) if k in priv or old_keys[i] in priv}
-    if not {k for k in priv if not bindings[k].get("alias_of")} <= {*keys, *old_keys}:
-        for (s, e) in segment(raw):
-            if s in hit:
-                hit.update(range(s, e))
-    ids = {id(raw[i]) for i in hit}
+    ids = {id(raw[i]) for i in private_indices(bindings, raw, keys, old_keys)}
     idx = [i for i, m in enumerate(current_messages) if id(m) in ids]
     if not idx and not ptrs:
         return None

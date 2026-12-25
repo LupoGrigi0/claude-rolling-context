@@ -357,7 +357,7 @@ def nxt(hist, tag):
 # of defence that re-reads the bindings -- hides what the control measures.
 NO_RECONCILE = {"proxy/server.py": [(
     "            _tagger.reconcile_curation(_batch, page_keys, _btoks, _decided, _land,\n"
-    "                                       ack_ids=_ack_tool_ids(prefix))\n",
+    "                                       ack_ids=_ack_tool_ids(prefix), raw=messages)\n",
     "            _land(private.get(\"ptrs\") if private else None)  # PLANTED: no reconcile\n")]}
 
 try:
@@ -645,7 +645,7 @@ try:
         BAD = '            bad = self.store_bad or (("unreadable", self.off) if self.off else None)\n'
         NO_BAD = "            bad = self.store_bad                          # PLANTED: `off` is not looked at\n"
         DEC = "    def _curation_private(self, raw, hashes, current_messages):\n        with self.lock:\n"
-        REC = "    def _reconcile(self, batch, page_keys, batch_tokens, decided, land, ack_ids=None):\n        with self.lock:\n"
+        REC = "    def _reconcile(self, batch, page_keys, batch_tokens, decided, land, ack_ids=None, raw=None):\n        with self.lock:\n"
         CHK = ("        if self.off:\n            return (\"unreadable\", f\"{self.off}: set aside at start",
                "        if self.off:  # PLANTED: a store set aside at start is not `bad`\n            return None\n"
                "            return (\"unreadable\", f\"{self.off}: set aside at start")
