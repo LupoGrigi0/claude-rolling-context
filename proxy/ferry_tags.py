@@ -926,6 +926,7 @@ MINIMAL_LABEL = "produced-on:minimal:"     # the label a reply produced on minim
 DEFAULT_MINIMAL_MAX_TOKENS = 60000
 DEFAULT_MINIMAL_MAX_STEPS = 8
 DEFAULT_MINIMAL_LABEL_MAX = 200           # produced-on:minimal labels kept per owner (review S3)
+REARCHIVE_MAX = 5                         # versions of one hidden group archived because a reminder changed (_rearchive)
 WS_OVERSIZE_ALARM_AFTER = 3               # consecutive ws_oversize fall-backs before the alarm (§8)
 
 
@@ -1198,8 +1199,9 @@ class Tags:
         self._starve_at = 0.0
         self._starve_detail = {}
         self._receipts_alarm_at = 0.0
-        self._persist_alarm_at = 0.0
+        self._persist_alarm_at = self._changes_alarm_at = 0.0
         self._rec_sha = {}                                # archive pointer -> sha of what that line holds ("": unreadable)
+        self._rec_say = {}                                # the same line -> sha of what it SAYS (said_key)
         self._rec_seen, self._rec_said = {}, set()        # file -> (size, mtime) when last read; files complained about
         self._save_owed = False                           # a write of tags.json failed: owed at the next request
         self._untrusted_at = 0.0
@@ -2211,6 +2213,7 @@ class Tags:
                 files.setdefault(m.group(1), {})[int(m.group(2))] = p
         if len(self._rec_sha) > 20000:                    # what this request needs stays, the rest goes
             self._rec_sha = {p: x for p, x in ((p, self._rec_sha.get(p)) for p in ptrs) if x is not None}
+            self._rec_say = {p: x for p, x in ((p, self._rec_say.get(p)) for p in ptrs) if x is not None}
         for fname, want in files.items():
             path, why = os.path.join(self.archive_dir, fname), None
             try:
@@ -2227,8 +2230,7 @@ class Tags:
                         for n, ln in enumerate(f, 1):
                             if n in want:
                                 try:
-                                    got[want[n]] = hashlib.sha256(utf8(self._canon(
-                                        json.loads(ln.decode("utf-8"))))).hexdigest()
+                                    got[want[n]] = self._record_shas(json.loads(ln.decode("utf-8")))
                                 except (ValueError, AttributeError):
                                     pass
                             if n >= top:
@@ -2236,7 +2238,8 @@ class Tags:
             except OSError as e:
                 why = f"{type(e).__name__}: {e}"
             self._rec_seen[fname] = sig
-            self._rec_sha.update({p: got.get(p, "") for p in want.values()})
+            self._rec_say.update({p: x[1] for p, x in got.items()})
+            self._rec_sha.update({p: got[p][0] if p in got else "" for p in want.values()})
             bad = len(want) - len(got)
             if bad and fname not in self._rec_said:
                 self._rec_said.add(fname)
@@ -2244,6 +2247,53 @@ class Tags:
                                    + (f" ({why})" if why else "") + ": those pages are not taken for archived")
             elif not bad:
                 self._rec_said.discard(fname)
+
+    def _record_shas(self, m):
+        """(the whole of a page or a record, as archived; what it says)."""
+        return (hashlib.sha256(utf8(self._canon(m))).hexdigest(),
+                hashlib.sha256(utf8(said_key(m.get("role"), m.get("content")))).hexdigest())
+
+    def _adopt_keys(self, d):
+        """Claude Code sends a reminder as a block of its own and may drop it later (or add one): the page says
+        the same words under ANOTHER page key, and a hidden group with such a page was not found any more, so
+        it came back on the wire by itself. For this request such a page goes by the key it is recorded
+        under: when the group's last page (its reply) is where a closed group of the same length ends, and
+        every page with another key says exactly what its archived record says (said_key). Nothing in the
+        state changes; a page that says nothing without its reminder is never taken for another. Reads
+        the archive, so never under the lock. Never raises."""
+        try:
+            with self.lock:
+                hid = [(list(g["keys"]), list(g["pointers"])) for st in (self.state.get("sets") or {}).values()
+                       for g in (st.get("groups") or {}).values()
+                       if g.get("hidden") and not g.get("mapped_in") and g.get("keys")
+                       and len(g.get("pointers") or []) == len(g["keys"]) and all(g["pointers"])]
+            if not hid or not d.keys:
+                return
+            pos, raw, look = self._pos(d), d.messages, []
+            ends = {e: s for (s, e) in self._segs(d)}
+            for keys, ptrs in hid:
+                at = pos.get(keys[-1])
+                if at is None or self._locate(pos, keys) is not None:
+                    continue
+                s, e = ends.get(at + 1), at + 1
+                if s is None or e - s != len(keys) or not is_closed(raw, s, e):
+                    continue
+                odd = [i for i in range(e - s) if d.keys[s + i] != keys[i]]
+                if not any(keys[i] in pos for i in odd):
+                    look.append((s, keys, ptrs, odd))
+            if not look:
+                return
+            self._load_records({ptrs[i] for (_s, _k, ptrs, odd) in look for i in odd})
+            mine, nothing = list(d.keys), said_key("", "")
+            for (s, keys, ptrs, odd) in look:
+                if all(said_key("", raw[s + i].get("content")) != nothing
+                       and self._rec_say.get(ptrs[i]) == self._record_shas(raw[s + i])[1] for i in odd):
+                    for i in odd:
+                        mine[s + i] = keys[i]
+            if mine != d.keys and len(set(mine)) == len(mine):
+                d.keys, d.pos = mine, None
+        except Exception as e:
+            self._log("error", f"[TAGS] hidden pages with another reminder not looked for: {type(e).__name__}: {e}")
 
     def _warm_records(self, d):
         """The records this request's pages will be compared with, read BEFORE the consume step takes the
@@ -3007,6 +3057,7 @@ class Tags:
         if d is None or not d.live or d.shape != "FULL" or d.agent:
             return None
         self._warm_records(d)
+        self._adopt_keys(d)
         try:
             out = self._consume(d, payload)
         except Exception as e:
@@ -4892,11 +4943,19 @@ class Tags:
             if len(ptrs) != len(g["keys"]) or not all(ptrs):
                 missing += 1                              # ARCHIVE-FIRST: no pointer, never hidden
                 continue
-            ready.append((name, g, s, e, ptrs))
-        same = iter(self._names_page([x for (_n, _g, s, e, ptrs) in ready for x in zip(raw[s:e], ptrs)]))   # one read
-        for (name, g, s, e, _p) in ready:
-            if not all([next(same) for _ in range(s, e)]):
-                other += 1                                # the same key, another text: this one is not archived
+            ready.append((name, gid, g, s, e, ptrs))
+        same = iter(self._names_page([x for (_n, _i, _g, s, e, ptrs) in ready for x in zip(raw[s:e], ptrs)]))   # one read
+        agree = [all([next(same) for _ in range(s, e)]) for (_n, _i, _g, s, e, _p) in ready]
+        # The same key, another text. Where every page still says something of its own, only what Claude Code
+        # hangs on it changed: this version is archived too, and the group stays hidden. A page that is NOTHING
+        # but a reminder may be anyone's, and a record that cannot be read proves nothing: those stay on the wire.
+        changed = [(name, gid, s, e, ptrs) for (name, gid, _g, s, e, ptrs), ok in zip(ready, agree)
+                   if not ok and all(self._rec_sha.get(p) or not volatile_page(m) for m, p in zip(raw[s:e], ptrs))
+                   and all(said_key("", m.get("content")) != said_key("", "") for m in raw[s:e])]
+        now_archived = self._rearchive(d, changed) if changed else set()
+        for (name, gid, g, s, e, _p), ok in zip(ready, agree):
+            if not ok and (name, gid) not in now_archived:
+                other += 1
                 continue
             drop.update(id(raw[i]) for i in range(s, e))
             est += int(g.get("chars") or 0) // 4
@@ -4926,6 +4985,82 @@ class Tags:
         self._log("info", f"[TAGS] overlay: withheld {len(base) - len(wire)} page(s) of {len(names)} set(s) "
                           f"(~{est:,} est; wire-only, every page archived)")
         return wire
+
+    def _rearchive(self, d, changed):
+        """Hidden groups whose pages Claude Code sent with another reminder than the archived ones (it dropped
+        a todo list, say). `changed`: [(set, gid, s, e, pointers)]. They used to come back on the wire by
+        themselves, a whole set at once, while the state said thunked (review S3). Now this version is
+        archived, the pointer moves to it, the old pointer is kept (`versions`: a version seen before costs
+        no write), and there is a receipt per set. REARCHIVE_MAX new versions per group: something that
+        changes on every request must not grow the archive on every request; it stays on the wire, with an
+        alarm. Archive-first: durable before the wire drops anything. -> {(set, gid)} now archived. Never raises."""
+        raw, done, before, receipts, worn = d.messages, set(), [], [], {}
+        try:
+            with self.lock:
+                sets, fresh = self.state.get("sets") or {}, {}
+                for name in dict.fromkeys(c[0] for c in changed):
+                    write, ready = [], []
+                    for (_n, gid, s, e, ptrs) in (c for c in changed if c[0] == name):
+                        g = ((sets.get(name) or {}).get("groups") or {}).get(gid)
+                        if not g or not g.get("hidden") or g.get("mapped_in") or g.get("pointers") != ptrs:
+                            continue                      # decided otherwise meanwhile
+                        past = [v for v in reversed(g.get("versions") or [])
+                                if len(v) == e - s and all(self._names_page(list(zip(raw[s:e], v))))]
+                        if not past and (s, e) not in fresh and int(g.get("changes") or 0) >= REARCHIVE_MAX:
+                            worn[name] = worn.get(name, 0) + 1
+                            continue
+                        before.append((g, {k: g.get(k) for k in ("pointers", "versions", "changes")}))
+                        g["versions"] = [v for v in (g.get("versions") or []) if v not in past] + [ptrs]
+                        ready.append(gid)
+                        if past:
+                            g["pointers"] = past[0]
+                        elif (s, e) in fresh:             # the same pages are in another hidden set
+                            g["pointers"] = list(fresh[(s, e)])
+                        else:
+                            g["changes"] = int(g.get("changes") or 0) + 1
+                            write.append((s, e, g))
+                    wrote = self._archive_groups(d, write)
+                    for (s, e, g) in write:
+                        fresh[(s, e)] = g["pointers"]
+                        for m, p in zip(raw[s:e], g["pointers"]):
+                            self._rec_sha[p], self._rec_say[p] = self._record_shas(m)
+                    if wrote:
+                        n = sum(e - s for (s, e, _g) in write)
+                        sets[name].setdefault("pointers", []).append(wrote)
+                        slugs = self.state.setdefault("pending_slugs", [])
+                        slugs.append(f"- [set:{name}] {n} turn{'s' if n != 1 else ''} → {wrote}")
+                        del slugs[:-PENDING_SLUGS_MAX]
+                    if ready:
+                        done.update((name, gid) for gid in ready)
+                        receipts.append(dict(op="re-archive", set=name, groups=len(ready), archived=len(write), pointers=wrote,
+                                             owner=d.owner, outcome="applied", applied_ts=d.ts, provenance="auto", by="ferry",
+                                             note="Claude Code changed a reminder on hidden pages: this version is archived too, "
+                                                  "the set stays hidden, the earlier version keeps its pointer"))
+                if done:
+                    self._dirty = True
+                    if not self.persist(force=True):
+                        raise OSError("tags.json not written")
+                for r in receipts:
+                    self._min_receipt(**r)
+        except Exception as e:
+            with self.lock:                               # nothing moved: the groups ride the wire this time
+                for g, was in before:
+                    for k, v in was.items():
+                        if v is None:
+                            g.pop(k, None)
+                        else:
+                            g[k] = v
+            self._log("error", f"[TAGS] changed pages of a hidden set not archived again: {type(e).__name__}: {e}")
+            return set()
+        for r in receipts:
+            self.tag(d.session, op="re-archive", owner=d.owner, applied_ts=d.ts, provenance="auto",
+                     outcome=f"applied set={r['set']} groups={r['groups']} archived={r['archived']} pointer={r['pointers']}")
+        if worn and (not self._changes_alarm_at or time.monotonic() - self._changes_alarm_at >= self.alarm_rearm):
+            self._changes_alarm_at = time.monotonic()
+            self._alarm("tags: a hidden set keeps changing", kind="tags-set-changes",
+                        sets=",".join(f"{k}:{v}" for k, v in sorted(worn.items())), versions=REARCHIVE_MAX,
+                        step="those groups are on the wire again: `ferry_tag.py ka-thunk <set>` hides them as they are now")
+        return done
 
     # -- H2: what rides after the ack besides the pins ------------------------------------
     def _priority_kept(self, d, pos=None):
@@ -5489,6 +5624,7 @@ class Tags:
         for gid, g in groups.items():
             g["mapped_in"] = False
             g["hidden"] = True
+            g.pop("changes", None)                        # asked for again: _rearchive counts anew
             if any(k in pinned for k in g["keys"]):
                 left_pinned += 1
             else:

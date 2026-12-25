@@ -39,6 +39,9 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
   R   comparing pages with their archived records reads each archive file once per request at most, and not again
       while nothing changed: not for a set of many groups, not for a file that is missing or torn; said once.
 
+  S   a hidden group whose reminder Claude Code changed or dropped stays hidden: the new version is archived, the
+      pointer moves, a receipt says so; a version seen before costs no write; five new versions at most.
+
 In process: the module's four hook calls in the handler's order, on a request parsed from JSON each time, with
 the files read back from disk. Private temp root. Hark, 2026-12-25.
 """
@@ -592,10 +595,15 @@ try:
     for page, what in ((note, "a page that is only a reminder"), (mixed, "words and a reminder")):
         full_one, full_two = (page(x)["content"][0]["text"] for x in ("orders ONE", "orders TWO"))
         o = m1_run(NOW, page, "orders TWO")
-        check(f"M1 {what}: the same key with another text stays on the wire, and curation (live, and under the kill switch) gets "
-              "no pointer for it: only its reply's, which is the same text", o["on_wire"] and o["ptr_text"] == full_one
-              and o["live"] == o["switch"] == ["read it"], o)
-        check(f"M1 {what}: ka-thunk again archives THAT text, points at it, and then it leaves the wire",
+        if page is note:
+            check(f"M1 {what}: the same key with another text stays on the wire, and curation (live, and under the kill switch) "
+                  "gets no pointer for it: only its reply's, which is the same text", o["on_wire"] and o["ptr_text"] == full_one
+                  and o["live"] == o["switch"] == ["read it"], o)
+        else:                                             # the same words, another reminder: section S (round 2, S3)
+            check(f"M1 {what}: the same words with another reminder: hidden, but archived first, and curation's pointer names "
+                  "THAT text", not o["on_wire"] and o["ptr_text"] == full_one
+                  and o["live"] == o["switch"] == [full_two, "read it"], o)
+        check(f"M1 {what}: after another ka-thunk the pointer names THAT text, each text is archived once, and it is off the wire",
               o["after"] == full_two and o["gone"] and o["lines"] == 4, o)
         s = m1_run(NOW, page, "orders ONE")
         check(f"M1 {what}: the same key with the SAME text is still withheld and still reuses its pointer (no second line)",
@@ -890,6 +898,92 @@ try:
         oc = r_run(old)
         check("CONTROL (must FAIL R): before, one read per group, and a torn line is looked for on every request",
               oc["restart"][0] == 30 and oc["torn again"][0] >= 1, oc)
+
+    # =====================================================================================
+    print("S a hidden set whose reminders Claude Code changes")
+    # =====================================================================================
+    def s_pages(r, n=10, block=True):
+        """n groups of the set, then 3 others. The reminder `r` is a block of its own (Claude Code's usual form: without
+        it the page has another key) or stands inside the text (the key is the same)."""
+        out = []
+        for i in range(n + 3):
+            g, t = grp(i, "REMSET" if i < n else ""), f"<system-reminder>{r}</system-reminder>"
+            if r and i < n and block:
+                g[0]["content"].append({"type": "text", "text": t})
+            elif r and i < n:
+                g[0]["content"][0]["text"] += t
+            out += g
+        return out
+
+    def s_mind(mod, block=True):
+        m, h = Mind(mod, new_dir("reminders"), csv=True), s_pages("todo A", block=block)
+        m.req(h + [u("go")])
+        m.req(h + [u("go"), a("k"), u("n1")], op={"op": "add", "tag": "rem", "selector": {"grep": "REMSET"}})
+        m.req(h + [u("go"), a("k"), u("n1"), a("k"), u("n2")], op={"op": "ka-thunk", "set": "rem"})
+        return m, [u("go"), a("k"), u("n1"), a("k"), u("n2"), a("k")]
+
+    def s_state(m):
+        recs = [json.loads(x) for f in (m.d / "archive").glob("archive_*.jsonl") for x in f.read_text(encoding="utf-8").splitlines()]
+        return {"on": sum("REMSET" in json.dumps(x) for x in m.wire), "lines": len(recs),
+                "said": [r["groups"] for r in m.receipts() if r.get("op") == "re-archive"]}
+
+    def s_run(mod, block=True):
+        m, x = s_mind(mod, block)
+        o = {"thunk": s_state(m)}
+        for r in ("todo A", None, "todo B", "todo A"):
+            x = x + [u(f"next {len(x)}"), a("k")]
+            m.req(s_pages(r, block=block) + x[:-1])
+            o[f"{r}{'' if f'{r}' not in o else ' again'}"] = s_state(m)
+        g = next(iter(m.disk()["sets"]["rem"]["groups"].values()))
+        o["now"] = "todo A" in json.dumps(held_blocks(m, g["pointers"][0]))
+        o["rows"] = (m.d / "metrics.csv").read_text(encoding="utf-8").count("op=re-archive")
+        return o
+
+    def held_blocks(m, ptr):
+        f, n = ptr.split("#L")
+        return json.loads((m.d / "archive" / f).read_text(encoding="utf-8").split("\n")[int(n) - 1])["content"]
+    for block in (True, False):
+        o, how = s_run(NOW, block), "a block of its own" if block else "inside the text"
+        check(f"S: reminders as {how}, dropped: the set stays off the wire, nothing to archive (the archived page holds every word)",
+              o["thunk"] == o["todo A"] == o["None"] == {"on": 0, "lines": 20, "said": []}, o)
+        check(f"S: ... another reminder: still off the wire, the new version archived once (20 pages), a receipt and a tag row",
+              o["todo B"] == {"on": 0, "lines": 40, "said": [10]} and o["rows"] == 2, o)
+        check(f"S: ... back to the first one: no write to the archive, the pointer goes back to it",
+              o["todo A again"] == {"on": 0, "lines": 40, "said": [10, 10]} and o["now"], o)
+    m, x = s_mind(NOW)
+    seen = []
+    for k in range(7):
+        x = x + [u(f"next {k}"), a("k")]
+        m.req(s_pages(f"the time is {k}") + x[:-1])
+        seen.append((s_state(m)["on"], s_state(m)["lines"]))
+    check("S: a reminder that changes on every request: five versions archived, then the set is on the wire, the archive grows no "
+          "more, and one alarm says so", seen == [(0, 40), (0, 60), (0, 80), (0, 100), (0, 120), (20, 120), (20, 120)]
+          and len(m.alarmed("keeps changing")) == 1, (seen, m.alarms))
+    x = x + [u("again"), a("k")]
+    m.req(s_pages("the time is 7") + x[:-1], op={"op": "ka-thunk", "set": "rem"})
+    first = s_state(m)["on"]
+    x = x + [u("more"), a("k")]
+    m.req(s_pages("the time is 8") + x[:-1])
+    check("S: ... until ka-thunk is asked for again", (first, s_state(m)["on"]) == (0, 0), (first, s_state(m)))
+    m, x = s_mind(NOW)
+    real = os.replace
+
+    def no_store(p, q):
+        if str(q).endswith("tags.json"):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(p, q)
+    NOW.os = FakeOs(replace=no_store)
+    m.req(s_pages("todo B") + x + [u("full")])
+    NOW.os = os
+    on = s_state(m)["on"]
+    m.req(s_pages("todo B") + x + [u("full"), a("k"), u("well")])
+    check("S: the new pointers could not be saved: the groups ride the wire on that request, and are hidden on the next",
+          (on, s_state(m)["on"]) == (20, 0), (on, s_state(m)))
+    old = before("def _rearchive(")
+    if old:
+        oc = s_run(old)
+        check("CONTROL (must FAIL S): before, dropping the reminder block, or changing it, brings the whole set back with no receipt",
+              oc["None"] == oc["todo B"] == {"on": 20, "lines": 20, "said": []}, oc)
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")
