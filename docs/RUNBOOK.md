@@ -15,6 +15,19 @@ Run every command below **as that user** (`sudo -u USER -i`, or from the mind).
 | Proxy debug log (rotates, 10 MB × 3) | `~USER/.claude/rolling-context-debug-<basename of data_dir>.log` (in the dir of `S` if `~/.claude` does not exist) |
 | Metrics / archive (never delete) | `<data_dir>/metrics.csv`, `<data_dir>/` |
 
+**Which file holds what of a mind's words.** The archive (`<data_dir>/archive/`): everything, verbatim.
+`proxy-state.json`: the stored prefixes, so one line (a gist) per archived page and the carry; a private page has its size
+there. Everything else (`tags*.json*`, `metrics.csv`, `status.json`, the debug log, the proxy log, `/health`): sizes, names and
+page keys, no text. One name is there on purpose: when a doorbell ring is removed, `metrics.csv` and `tags.json` keep its
+SENDER, so that a mind can see which ring went. Text typed after `ferry_tag.py --grep` is in the spool until the op is read.
+A file written by an older Ferry may still hold text: debug logs from before 2026-12-25 print up to 500 characters of a page.
+
+**A provider's error** can repeat the request, so its words are not written: the log gives the status, the error type, the size
+and which KNOWN phrase it contains (`prompt is too long (250,000 > 200,000 tokens)`, `unexpected or unsupported beta`, ...), or
+`message withheld, N chars`. To read one in full while you look for a fault: start the proxy with `FERRY_LOG_ERROR_BODY=1` in
+its environment (`FERRY_LOG_ERROR_BODY=1 bin/ferry-restart`). The first 500 characters of each error then go to the debug log,
+private pages included, and `/health` says `log_error_body: true`. Restart without it when you are done.
+
 ## 1. Is Ferry broken for this mind?
 
 ```sh
