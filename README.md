@@ -362,6 +362,13 @@ curl http://127.0.0.1:<port>/health # <port> = ferry.port in ~/preferences.json
 
 Returns compression stats: how many compressions, tokens saved, etc.
 
+## Alarms
+
+Ferry never blocks a mind over a problem; it raises an **alarm** you can check from a
+script: `~/ferry-data/status.json` (`"ok": false`, `"kind"`, `"alarm"`) or
+`curl 127.0.0.1:<port>/health` (field `"alarm"`, `null` when healthy). Every kind, what it
+means and what to do: [docs/ALARMS.md](docs/ALARMS.md).
+
 ## Debug
 
 ```bash
