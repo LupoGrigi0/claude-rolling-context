@@ -261,7 +261,7 @@ try:
     class SetLedgerTags(ft.Tags):
         @staticmethod
         def page_keys_of(hashes):
-            return list(hashes)                          # the same prompt is ONE key: a set
+            return [f"{h}.1" for h in hashes]            # the same prompt is ONE key: a set
 
         def _mark(self, d):
             changed = super()._mark(d)
