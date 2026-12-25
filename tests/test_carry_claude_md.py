@@ -47,6 +47,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -412,6 +413,73 @@ try:
         check("...it outlives good responses and a subagent, is raised once, and ends when there is a record", kept_ == "carry" and alarm(m) is None
               and n_rows == 1, (kept_, alarm(m), n_rows))
         m.stop()
+
+    m = mind("lost-two")                                     # two sessions of one mind, taking turns; one gets its record back
+    ts_ = [Transcript(root / m.name / "home" / ".claude").start() for _ in range(2)]
+    hists = []
+    for k, t_ in enumerate(ts_):
+        f = claude_md(f"BEACON-TWO {k}")
+        hists.append([said(proj.env(), block(f), dict(DATE), words=f"session {k}"), asst(), user("on")])
+    for k in range(18):
+        for t_, h_ in zip(ts_, hists):
+            m.t, m.session, m.recorded = t_, t_.sid, set()
+            ship(m, h_)
+            h_ += [asst(f"ok {k}"), user(f"q{k}", 6000)]
+    al = tp.health(m.px.port)["alarm"]
+    check("two sessions taking turns, both without their file: the alarm names each", (al or {}).get("kind") == "carry" and len(al["files"]) == 2
+          and all(any(t_.sid[:8] in x for x in al["files"]) for t_ in ts_), al)
+    n_rows = len(m.rows("alarm"))
+    text0 = hists[0][0]["content"][1]["text"]
+    ts_[0].record((str(proj.dir / "CLAUDE.md"), text0.split("codebase):")[1].strip().rsplit("\n", 1)[0]))
+    for _ in range(3):
+        for t_, h_ in zip(ts_, hists):
+            m.t, m.session, m.recorded = t_, t_.sid, set()
+            ship(m, h_)
+    al = tp.health(m.px.port)["alarm"]
+    check("...one gets its record: the other's stays, and each change is said once", (al or {}).get("kind") == "carry" and len(al["files"]) == 1
+          and ts_[1].sid[:8] in al["files"][0] and n_rows == 2 and len(m.rows("alarm")) == 3, (al, n_rows, len(m.rows("alarm"))))
+    m.stop()
+
+    m = mind("lost-unlike")                                  # a record for the path, and no copy that is like it
+    f = claude_md("BEACON-UNLIKE")
+    m.t = Transcript(root / m.name / "home" / ".claude").start().record((f[0], "You are TESTMIND. another text"))
+    m.session, m.recorded = m.t.sid, set()
+    drive(m, [said(proj.env(), block(f), dict(DATE), words="x"), asst(), user("on")], 16)
+    al = tp.health(m.px.port)["alarm"]
+    check("a file with a record that no copy is like, in a session whose transcript is in order: an alarm too", (al or {}).get("kind") == "carry"
+          and "as this session's transcript records it" in al["files"][0], al)
+    m.stop()
+
+    m = mind("lost-stranger")                                # the mind has all of its own; only a stranger's file is not carried
+    home_ = Project(root / m.name / "home").write("CLAUDE.md", "You are TESTMIND. BEACON-HOME")
+    m.t = Transcript(root / m.name / "home" / ".claude").start()
+    m.session, m.recorded = m.t.sid, set()
+    out = bodies(drive(m, [said(proj.env(), block(home_), dict(DATE), words="x"), asst(), said(block(evil, opening=AGAIN), words="sdk"), asst(), user("on")], 18))
+    h = tp.health(m.px.port)
+    check("a stranger's block alone, in a session without records that has lost nothing of its own: listed, no alarm", h["alarm"] is None
+          and h["carry"]["not_carried"] == [evil[0]] and copies(out[-1], "BEACON-HOME") == 1, (h["alarm"], h["carry"]["not_carried"]))
+    m.stop()
+
+    src_ = (REPO / "proxy" / "server.py").read_text(encoding="utf-8")
+    body_ = src_[src_.index("def _carry_count_lost("):src_.index("def _carry_report(")]
+    clock = [0.0]
+    env_ = {"time": type("T", (), {"monotonic": staticmethod(lambda: clock[0])}), "_carry_lost": {}, "_carry_lost_lock": threading.Lock(), "CARRY_LOST": {},
+            "CARRY_UNLIKE": "why", "CARRY_LOST_KEPT": 64, "CARRY_LOST_FOR": 3600.0, "CARRY_LOST_AFTER": 3}
+    exec(body_, env_)
+    count_ = env_["_carry_count_lost"]
+    for _ in range(3):
+        for k in range(100):
+            last_ = count_(f"s{k}", 1, "ok")
+    n64 = len(env_["_carry_lost"])
+    env_["_carry_lost"].clear()
+    for _ in range(3):
+        one_ = count_("aaaaaaaa", 1, "ok")
+    clock[0] = 3000.0
+    two_ = count_("bbbbbbbb", 0, "ok")
+    clock[0] = 9000.0
+    three_ = count_("bbbbbbbb", 0, "ok")
+    check("the count is bounded; a lost session holds the alarm while others go on, and for an hour after it was last seen", n64 == 64 and len(one_) == 1
+          and two_ == one_ and three_ == [], (n64, one_, two_, three_))
 
     # =============================================================================================
     print("CACHE and GATE")

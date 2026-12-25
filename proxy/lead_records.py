@@ -31,9 +31,9 @@ import stat
 import threading
 import time
 
-from lead_context import EACH_LINE, LABELS, MARKED, log
+from lead_context import EACH_LINE, LABELS, QUOTED, log, quoted_line, unmarked, well_marked
 
-VERSION = 2
+VERSION = 3
 SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 WAIT, RUN = 0.25, 2.0         # seconds: a request waits for the reader; one run of the reader
 CHUNK, BLOCK = 1 << 20, 1024
@@ -61,18 +61,22 @@ def _hash(kind, text):
     return kind + hashlib.blake2b(text.encode("utf-8", "surrogatepass"), digest_size=16).hexdigest()
 
 
-def _unquoted(text):
-    return "\n".join(re.sub(r"^> ?", "", ln) for ln in text.split("\n")).strip()
+def as_memory(text):
+    """The lines of a MEMORY.md as 2.1.353 puts them on the wire."""
+    return "\n".join("> " + re.sub(r"^(?:> )+", "", ln) for ln in text.split("\n"))
 
 
 def normal(text):
-    """The hashes, one of which a record of this copy has. `text`: as it stands on the wire, without its heading. Only marks
-    that lead_context.compose() writes itself are left out of account."""
-    text = text.strip()
-    if text.startswith(EACH_LINE + "\n"):                # MEMORY.md on 2.1.353: "> " before each line
-        return (_hash("m", MARKED.sub("", _unquoted(text[len(EACH_LINE):]))),)
-    plain = MARKED.sub("", text)
-    return (_hash("t", text),) if plain == text else (_hash("t", text), _hash("t", plain))
+    """The hashes, one of which a record of this copy has. `text`: as it stands on the wire, without its heading. Claude Code's
+    marks are left out on both sides, wherever they stand: a rule for where it puts them would lose a file it is wrong
+    about, and the marks that are sent are chosen by lead_context.well_marked(). "e": for a file that holds such words itself:
+    the very text, or that without the marks Claude Code puts there."""
+    plain = unmarked(text).strip()                       # (in this order: compose() does the same)
+    if plain.startswith(EACH_LINE + "\n"):               # MEMORY.md on 2.1.353: "> " before each line
+        return (_hash("m", "\n".join(map(quoted_line, plain[len(EACH_LINE):].strip("\n").split("\n")))),)
+    if QUOTED not in text:
+        return (_hash("t", plain),)
+    return _hash("e", text.strip()), _hash("e", well_marked(text, keep=False).strip()), _hash("t", plain)
 
 
 class _File:
@@ -173,9 +177,9 @@ class _File:
             return
         self.bad, self.lines = False, self.lines + 1
         for f in files:
-            text = f["content"].strip()
+            text = f["content"]
             self.kinds[f["path"]] = f["type"] if f.get("type") in LABELS else ""
-            for h in (_hash("t", text), _hash("m", _unquoted(text))):
+            for h in (*normal(text), _hash("m", as_memory(unmarked(text).strip()))):
                 self.texts.pop((f["path"], h), None)
                 self.texts[(f["path"], h)] = when
         self.gone.update({p: when for p in gone})

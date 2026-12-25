@@ -35,7 +35,9 @@ once per curated prefix, so message 0 changes only when a curation does.
 """
 import hashlib
 import logging
+import os
 import re
+import unicodedata
 from collections import namedtuple
 
 log = logging.getLogger("rolling-context")
@@ -66,7 +68,8 @@ LABELS = {"User": "user's private global instructions for all projects", "Projec
           "Local": "user's private project instructions, not checked in", "AutoMem": "user's auto-memory, persists across conversations",
           "Managed": "organization-managed policy instructions"}          # by the record's `type`; any other: "instructions"
 QUOTED = "[text of this file, not a heading from Claude Code] "
-MARKED = re.compile("^" + re.escape(QUOTED) + r"(?=Contents of |Instructions no longer present: )", re.M)
+BREAKS = "\n\r\x0b\x0c\x85\u2028\u2029"
+_HEADING = re.compile(r"[\W\d_]*(?:contents[\W\d_]*of|instructions[\W\d_]*no[\W\d_]*longer[\W\d_]*present)", re.I)
 EACH_LINE = "Each line's leading \"> \" was added here: leave it out of edits to the file."
 CUT_SHORT = re.compile(r"(?:> )?WARNING: .* Only part of it was loaded: ")
 SHORT = "> WARNING: only the first part of this file was loaded."
@@ -85,7 +88,9 @@ _NAMES_A_FILE = re.compile(r"(?:^|\n)Contents of " + _ABS)
 # two proven copies the current one has the higher (1, 2, ...); or one of these. `tell` (looked at only
 # for a stale path): "name" it in a NOTICE, "count" it among the OTHERS, or "": the copy that is sent
 # is the file, or there is no file. `kind`: a key of LABELS. `disk`: proven by the disk, not by a record.
-Section = namedtuple("Section", "index block path gone start end sha rank kind disk tell", defaults=("", False, ""))
+# `exact`: the record has this text with these marks, but for those Claude Code puts there. `mine`: a file of this mind's (lead_gate.judge).
+Section = namedtuple("Section", "index block path gone start end sha rank kind disk exact mine tell",
+                     defaults=("", False, False, False, ""))
 UNPROVEN, UNREAD = -1, -2                 # not Claude Code's as far as Ferry can tell; cannot tell yet
 
 _cuts = {}          # sha of a block's text -> its cuts. Offsets and paths only, no text.
@@ -136,7 +141,7 @@ def _blocks(message):
 
 def body(section_text):
     """A section without its heading line."""
-    return section_text[_CUT.match(section_text).end():]
+    return section_text[_CUT.match(section_text + "\n").end():]          # (it may end with its heading)
 
 
 def cuts(text):
@@ -192,6 +197,52 @@ def notices(sections, copies):
     return named, len(told) - len(named)
 
 
+def headish(line):
+    """Does Claude Code 2.1.353 put QUOTED before this line of a file? MEASURED on 153 shapes, one is other: letters of another
+    alphabet that look like these. Nothing depends on it but which marks are sent: a text is compared without any."""
+    line = "".join(c for c in unicodedata.normalize("NFKD", line[:400]) if unicodedata.category(c) not in ("Mn", "Cf"))
+    return bool(_HEADING.match(line) or _HEADING.match(re.sub(r"<[^<>]*>|&#?\w+;", "", line)))
+
+
+def unmarked(text):
+    return text.replace(QUOTED, "")
+
+
+def well_marked(text, keep=True):
+    """`text` with only those of its marks that stand where Claude Code puts one (the others may be anybody's); or, `keep`
+    False, with only the others."""
+    out, *parts = text.split(QUOTED)
+    for part in parts:
+        here = (not out or out[-1] in BREAKS) and headish(re.split(f"[{BREAKS}]", part, maxsplit=1)[0])
+        out += (QUOTED if here == keep else "") + part
+    return out
+
+
+def quoted_line(line):
+    """A line of a MEMORY.md on the wire as 2.1.353 writes it (measured): "> ", and the line without any "> " of its own."""
+    return line if line.startswith("> ") else "> " + ("" if line.strip() == ">" else line)
+
+
+def without_notice(text):
+    """-> (`text` without Claude Code's notice of a cut and what is empty behind it, was there one). THE place that says what is
+    such a notice: the check against the disk and what is sent must agree on it, its words are nobody's proof."""
+    lines = text.split("\n")
+    while lines and lines[-1].strip() in ("", ">"):
+        lines.pop()
+    if lines and CUT_SHORT.match(lines[-1].strip()):
+        return "\n".join(lines[:-1]), True
+    return text, False
+
+
+def cut_short(s):
+    """Does this copy end in the notice of a cut, and is it of a file that may be cut?"""
+    return may_be_cut(s.path) and without_notice(unmarked(body(s.block["text"][s.start:s.end])))[1]
+
+
+def may_be_cut(path):
+    return os.path.basename(path) == "MEMORY.md"
+
+
 def heading(s):
     """What Claude Code writes before a file's text, or for one that is gone; from what is proven alone."""
     if s.gone:
@@ -204,15 +255,14 @@ def compose(s):
     """One section as it is carried: heading() and the proven text."""
     if s.gone:
         return heading(s)
-    text = body(s.block["text"][s.start:s.end]).strip()
+    text = body(s.block["text"][s.start:s.end])
+    text, cut = (text if s.exact else well_marked(text)).strip(), False      # (marks first: that is how it was compared)
+    if s.disk and may_be_cut(s.path):           # (a record holds the notice of a cut; on the disk it is not)
+        text, cut = without_notice(text)
     if text.startswith(EACH_LINE + "\n"):
         lines = text[len(EACH_LINE):].strip("\n").split("\n")
-        text = EACH_LINE + "\n\n" + "\n".join(ln if ln.startswith(">") else "> " + ln for ln in lines)
-    if s.disk:                                  # (a record holds the notice of a cut; on the disk it is not)
-        rest, _nl, last = text.rpartition("\n")
-        if CUT_SHORT.match(last):
-            text = f"{rest}\n{SHORT}"
-    return f"{heading(s)}\n\n{text}"
+        text = EACH_LINE + "\n\n" + "\n".join(map(quoted_line, lines))
+    return f"{heading(s)}\n\n{text}" + (f"\n{SHORT}" if cut else "")
 
 
 def opening(block):

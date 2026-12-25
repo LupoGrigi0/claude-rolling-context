@@ -3,6 +3,7 @@
 transcript lines Claude Code writes beside them."""
 import json
 import os
+import re
 import uuid
 from pathlib import Path
 
@@ -43,7 +44,7 @@ def memory(path, text, again=False):
     """2.1.353's own block for MEMORY.md."""
     return rem("Auto-memory is shown below.\n\n" + ("This replaces any earlier copy of the file.\n" if again else "")
                + heading(path) + "\n\nEach line's leading \"> \" was added here: leave it out of edits to the file.\n\n"
-               + "\n".join("> " + ln for ln in text.split("\n")), end="\n" if again else "")
+               + "\n".join("> " + re.sub(r"^(?:> )+", "", ln) for ln in text.split("\n")), end="\n" if again else "")
 
 
 def said(*blocks, words="words"):

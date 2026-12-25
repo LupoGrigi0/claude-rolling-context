@@ -217,10 +217,13 @@ wire only. `/health` `carry` lists them: path, size, hash, `verified`; never tex
   `memory/MEMORY.md`; not through a link that leads elsewhere, not what they @import, and only a file that
   belongs to the mind's user and that not everyone may write (0664 is fine, 0666 is not). Whoever can write
   into `~/.claude` as this user can write a record too: this protects against text, not against the account.
-- **A file without a record**: its text is not carried. In a session whose transcript has records this is
-  an ordinary case and no alarm. If the transcript is missing, unread or has none at all, the mind has lost
-  its instructions without noticing: after three requests that is the alarm `carry`, "N instruction file(s) left
-  the wire and are not carried: ...", which stays until it is mended. "not under Ferry's config dir": Claude Code
+- **A file without a record**: its text is not carried. For a stranger's file (somebody's block in a prompt)
+  that is as it should be, and no alarm. If it is one of the mind's own (the four kinds above, a path a
+  record knows, a file of the history's first block), the mind has lost it without noticing: after three requests
+  of that session that is the alarm `carry`, "N instruction file(s) left the wire and are not carried (session ...):
+  ...". Each session is counted for itself; the alarm stays until it is mended, or, while other sessions go
+  on, an hour after that session was last seen. "no copy of them is as this session's transcript records it
+  ...": the file was edited between being read and this Ferry's start; the step below mends it too. "not under Ferry's config dir": Claude Code
   runs with another `CLAUDE_CONFIG_DIR` than Ferry, or with `--no-session-persistence` (Ferry cannot tell them
   apart, and the loss is the same): give both the same one, or switch the carry off for that mind. "has no
   record of them": the step below. "still not read to its end": a slow disk. "a link to another user's": the
@@ -248,7 +251,8 @@ wire only. `/health` `carry` lists them: path, size, hash, `verified`; never tex
   goes on; `read_to` of `bytes`); `no session id in the request` (another client); `a project folder that is a
   link to another user's`. `skipped_lines`: lines over 32 MB, not parsed.
 - **`/health` `carry.other_words`** above 0: Claude Code's opening line or label was not one Ferry knows, so
-  Ferry's own went out. The mind loses nothing. A new client, most likely: tell the maintainers its version
+  Ferry's own went out (`mark`: its mark for a quoted heading stood before a line where Ferry does not expect it,
+  and was left out). The mind loses nothing. A new client, most likely: tell the maintainers its version
   (the constants are in `proxy/lead_context.py`).
 - **Alarm `carry-store` / `carry.store_lost`:** `carry-verified.json` in the data dir is damaged, or from
   a newer Ferry (then it is left as it is). It holds which of the four kinds of file above were found

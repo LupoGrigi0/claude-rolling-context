@@ -15,6 +15,9 @@ request makes a copy trusted. A copy is PROVEN only if
 A removal: the record names it, or (2), the path is absent and the disk had proven a copy of it before
 (else the NAME of a file that never was could be a sentence).
 
+A MEMORY.md may be cut: the disk proves its first lines then. No other file may, and of several copies
+proven by the disk a cut one does not stand for a longer one: its notice proves nothing.
+
 Any other copy is UNPROVEN: its text is not sent. A fixed line names the file if there is one and
 its path is the mind's own: one of (2), or one this session's records know. "Read the file" about any
 other path would be a stranger's instruction in Ferry's voice, so those are only counted
@@ -53,9 +56,9 @@ import time
 import lead_context
 import lead_records
 import upstream_errors
-from lead_context import CUT_SHORT, EACH_LINE, QUOTED, UNPROVEN, UNREAD, Section, log
+from lead_context import EACH_LINE, UNPROVEN, UNREAD, Section, log, unmarked
 
-VERSION = 3                   # 1 trusted directories named in a text, 2 the words around a text: checked again
+VERSION = 4                   # 1 trusted directories named in a text, 2 the words around it, 3 any cut: checked again
 RECORDED = 10 ** 6            # ranks of recorded copies start here, those proven by the disk at 1
 MAX_FILE = 1 << 20            # bytes
 MAX_READS, MAX_EACH = 64, 4   # copies compared with the disk per request, and of one path (its newest)
@@ -90,15 +93,14 @@ def _mask_comments(text):
     return "".join(out) + text[i:]
 
 
-def renders(disk, copy):
-    """Does Claude Code render the file text `disk` to `copy` (a section without its heading)?"""
+def renders(disk, copy, may_be_cut=True):
+    """Does Claude Code render the file text `disk` to `copy` (a section without its heading)? Its marks do not count."""
+    disk, copy = unmarked(disk), unmarked(copy)
+    copy, short = lead_context.without_notice(copy) if may_be_cut else (copy, False)
+    memory = copy.lstrip().startswith(EACH_LINE + "\n")
+    if memory:                                      # both sides as the client writes them, then without the "> "
+        copy = "\n".join(lead_context.quoted_line(ln)[2:] for ln in copy.lstrip()[len(EACH_LINE):].strip("\n").split("\n"))
     want = [ln for ln in (x.strip() for x in copy.split("\n")) if ln]
-    memory = bool(want) and want[0] == EACH_LINE
-    if memory:
-        want = [ln for ln in want[1:] if ln != ">"]
-    short = bool(want) and CUT_SHORT.match(want[-1])
-    if short:
-        want.pop()
     if not want:
         return False
     disk = disk.lstrip("\ufeff")
@@ -107,16 +109,15 @@ def renders(disk, copy):
         disk = disk[end.end():] if end else disk
     n, kept = 0, False                              # kept: the comment this line is in was not removed
     for raw, masked in zip(disk.split("\n"), _mask_comments(disk).split("\n")):
-        inner, raw = masked.startswith("\1"), raw.strip()
-        bare = masked.replace("\0", "").replace("\1", "").strip()
+        inner, bare = masked.startswith("\1"), masked.replace("\0", "").replace("\1", "")
+        raw, bare = ((lead_records.as_memory(x)[2:] if memory else x).strip() for x in (raw, bare))
         if not raw:
             continue
         now = want[n] if n < len(want) else None
-        mark = QUOTED if raw.startswith(("Contents of ", lead_context.GONE)) else ""
-        whole = now in (raw, mark + raw) or memory and now == "> " + raw
+        whole = now == raw
         if whole and (kept or not inner):
             n, kept = n + 1, True
-        elif bare and (now in (bare, mark + bare) or memory and now == "> " + bare):
+        elif bare and now == bare:
             n, kept = n + 1, False
         elif bare and not (short and now is None):
             return False
@@ -145,7 +146,7 @@ class Gate:
         self.verified = {}                             # path -> [sha], last confirmed last
         self.seen = {}                                 # (path, sha) -> (file signature, renders, could a longer cut)
         self.hashes, self.said = {}, set()             # (sha of a block, start, end) -> normal(); told in the log
-        self.strangers, self.odd = {}, {"opening": set(), "heading": set()}     # (path, the session's folders) -> until when; other_words()
+        self.strangers, self.odd = {}, {"opening": set(), "heading": set(), "mark": set()}     # (path, the session's folders) -> until when; other_words()
         self.writing, self.dirty = threading.Lock(), False         # held over the write; `lock` never is
         self.lost, self.newer, self.failed = None, False, ""
         try:
@@ -155,7 +156,7 @@ class Gate:
             self.newer = isinstance(version, int) and version > VERSION
             if version == VERSION:
                 self.verified = _shas(st["verified"])
-            elif version not in (1, 2):
+            elif version not in (1, 2, 3):
                 raise ValueError(f"version {version!r}")
         except FileNotFoundError:
             pass
@@ -166,7 +167,8 @@ class Gate:
         return [x for x in (self.failed, self.transcripts.unwritten) if x]
 
     def other_words(self):
-        """How many openings and headings around proven texts were not in words Ferry knows."""
+        """How many openings and headings around proven texts were not in words Ferry knows, and how many texts had Claude
+        Code's mark for a quoted heading where Ferry does not expect one."""
         return {k: len(v) for k, v in self.odd.items()}
 
     # ---- by the disk ---------------------------------------------------------------------------
@@ -212,7 +214,7 @@ class Gate:
             return was[1:]
         try:
             disk = _read(path)
-            ok = renders(disk, lead_context.body(text))
+            ok = renders(disk, lead_context.body(text), lead_context.may_be_cut(path))
             longer = not ok and ("Contents of " in disk or "Instructions no longer present: " in disk)
         except OSError:
             ok = longer = False
@@ -247,18 +249,24 @@ class Gate:
             for k, cut in enumerate(cuts):
                 at.setdefault(cut[0], []).append((n, k))
         may_read = {x for v in at.values() for x in v[-MAX_EACH:]}
+        # The files of this mind's, for the alarm that one is lost: those a record or the disk rule knows, and those of the first
+        # block of the history, which is Claude Code's own (a MEMORY.md block belongs to it).
+        first = {c[0] for i, b, cuts in found[:2] if cuts and i == found[0][0] and (
+            b is found[0][1] and lead_context.opening(b).startswith(lead_context.INSTRUCTIONS)
+            or lead_context.opening(b).startswith(lead_context.MEMORY)) for c in cuts[:MAX_PATHS]}
         reads, rows = MAX_READS, []
         for n, (i, block, cuts) in enumerate(found):
             text, block_sha, k = block["text"], lead_context.sha(block["text"]), 0
             while k < len(cuts):
                 path, gone, start, end = cuts[k]
                 rank, to, known, disk = None, k, index.get(path) if k < MAX_PATHS else None, False
+                exact = False
                 # A 285 file may quote a heading: if this cut is not its file, is it with the next?
                 for j in range(k, min(k + 8, len(cuts))) if known else ():
-                    when = known.get(None) if gone else next((known[h] for h in self._normal(
-                        block_sha, text, start, cuts[j][3]) if h in known), None)
+                    hit = None if gone else next((h for h in self._normal(block_sha, text, start, cuts[j][3]) if h in known), "")
+                    when = known.get(hit)
                     if when:
-                        rank, to = order[when], j
+                        rank, to, exact = order[when], j, not gone and hit.startswith("e")
                     if when or gone:
                         break
                 if rank is None and k < MAX_PATHS:
@@ -284,7 +292,8 @@ class Gate:
                     rank = UNREAD if i > answered or not ready else UNPROVEN
                 end = cuts[to][3]
                 rows.append(Section(i, block, path, gone, start, end, lead_context.sha(text[start:end]), rank,
-                                    own.get(path, "") if disk else session.kind(path), disk))
+                                    own.get(path, "") if disk else session.kind(path), disk, exact,
+                                    path in index or bool(own.get(path)) or path in first))
                 k = to + 1
         rows = self._by_the_book(rows)
         why, places = [], {}
@@ -322,8 +331,10 @@ class Gate:
                 self.said.add((s.path, s.sha, "words"))
                 text = s.block["text"]
                 line, head = lead_context.opening(s.block), text[s.start:s.end]
+                said = "" if s.gone or s.exact else lead_context.body(head)
                 head = head if s.gone else head[:len(head) - len(lead_context.body(head))]
-                for what, words, known in (("opening", line, line in lead_context.LINES), ("heading", head, head == lead_context.heading(s))):
+                for what, words, known in (("opening", line, line in lead_context.LINES), ("heading", head, head == lead_context.heading(s)),
+                                           ("mark", said, lead_context.well_marked(said) == said)):
                     if not known and lead_context.sha(words) not in self.odd[what] and len(self.odd[what]) < 1000:
                         self.odd[what].add(lead_context.sha(words))
                         log.warning(f"[CARRY] the {what} of an instructions block ({len(words):,} chars) is not in words Ferry knows: "
@@ -344,7 +355,12 @@ class Gate:
             ranks = {p: {sha: i + 1 for i, sha in enumerate(v)} for p, v in self.verified.items()}
         if (self.dirty or self.failed) and not self.newer:
             threading.Thread(target=self._save, daemon=True).start()         # no request waits for the disk
-        return [s._replace(rank=ranks[s.path][s.sha]) if s.rank == 1 else s for s in rows]
+        length = lambda s: len(lead_context.body(s.block["text"][s.start:s.end]))
+        longest = {}
+        for s in mine:
+            longest[s.path] = max(longest.get(s.path, 0), 0 if s.gone else length(s))
+        return [s if s.rank != 1 else s._replace(rank=0 if not s.gone and lead_context.cut_short(s) and length(s) < longest[s.path]
+                                                 else ranks[s.path][s.sha]) for s in rows]
 
     def _save(self):
         with self.writing:

@@ -2274,14 +2274,17 @@ _carry_state = {"enabled": False, "paths": [], "not_carried": [], "store_lost": 
                 "transcript": None, "other_words": None, "frame": None}
 _carry_why = {"files": [], "lost": [], "frame": []}       # the parts of the one alarm of kind "carry"
 # A mind that loses its CLAUDE.md does not notice: after this many main requests of a session in a row without
-# it, for a reason that lies in the transcript, it is an alarm. (By lead_records.Session.about()'s state.)
+# it, it is an alarm. The reason by lead_records.Session.about()'s state; any other: CARRY_UNLIKE.
 CARRY_LOST_AFTER = 3
+CARRY_LOST_KEPT, CARRY_LOST_FOR = 64, 3600.0     # sessions counted; seconds one that is not seen any more holds the alarm
+CARRY_UNLIKE = "no copy of them is as this session's transcript records it or, where it does not, as the file on disk is"
 CARRY_LOST = {"not found": "this session's transcript is not under Ferry's config dir (another CLAUDE_CONFIG_DIR, or --no-session-persistence)",
               "no record in it": "this session's transcript has no record of them (it is older than those records)",
               "reading": "this session's transcript is still not read to its end",
               "a project folder that is a link to another user's": "this session's project folder is a link to another user's",
               "no session id in the request": "the requests carry no session id Ferry can use"}
-_carry_lost = {"session": None, "turns": 0}
+_carry_lost = {}          # session id -> [requests in a row, when last seen, what the alarm says of it]
+_carry_lost_lock = threading.Lock()
 _carry_choices = {}       # what stands at the head for one curated prefix (lead_context.place)
 # system + tools + one copy of each instruction file, as a share of `target`. Measured (review of
 # 591cc75): above it curation has too little room and ends in the thrash lockout. RUNBOOK 4b.
@@ -2312,10 +2315,26 @@ def _carry_read(messages, session_id):
         return [], [f"reading them failed: {type(e).__name__}"]
 
 
+def _carry_count_lost(session_id, lost, state):
+    """Count this main request of a session. -> what the alarm says of all sessions that have lost a file of the mind's own."""
+    now = time.monotonic()
+    with _carry_lost_lock:
+        was = _carry_lost.pop(session_id, None)
+        if lost:
+            turns, reason = (was[0] if was else 0) + 1, CARRY_LOST.get(state, CARRY_UNLIKE)
+            text = was[2] if was and reason in was[2] else (          # (the first count stays, or each change would be a new alarm)
+                f"{lost} instruction file(s) left the wire and are not carried (session {str(session_id)[:8] or '?'}): {reason}. "
+                f"RUNBOOK 4b, \"A file without a record\"")
+            _carry_lost[session_id] = [turns, now, text]              # last seen last
+        for sid in [k for k, v in _carry_lost.items() if now - v[1] > CARRY_LOST_FOR] + list(_carry_lost)[:-CARRY_LOST_KEPT]:
+            _carry_lost.pop(sid, None)
+        return sorted(v[2] for v in _carry_lost.values() if v[0] >= CARRY_LOST_AFTER)
+
+
 def _carry_report(sections, why, end, placed, session_id):
     """/health "carry" and the alarm, from a MAIN request whose first `end` messages left the wire.
     Never text: paths, sizes, hashes. `not_carried`: files whose text left the wire unproven and is not
-    in front of the prefix (no alarm: an ordinary case for a session older than the records)."""
+    in front of the prefix (a stranger's among them; one of the mind's own is an alarm, _carry_count_lost)."""
     broken, kind = _carry_broken, (_alarm or {}).get("kind")
     if _carry_gate is not None and _carry_gate.unwritten():
         broken = "not written: " + ", ".join(_carry_gate.unwritten())
@@ -2327,7 +2346,7 @@ def _carry_report(sections, why, end, placed, session_id):
     if _carry_gate is None:
         return
     said = {lead_context.UNPROVEN: "unproven: no record of it in this session's transcript",
-            lead_context.UNREAD: "not checked yet"}
+            lead_context.UNREAD: "not checked yet", 0: "cut short, and a longer copy is proven"}
     away, newest = {s.path: s for s in sections if s.index < end}, {s.path: s for s in sections}
     _carry_state.update(
         chars=placed, transcript=_carry_gate.transcripts.about(session_id), other_words=_carry_gate.other_words(),
@@ -2336,14 +2355,8 @@ def _carry_report(sections, why, end, placed, session_id):
         paths=[{"path": upstream_errors.path_shown(s.path), "chars": s.end - s.start, "sha": s.sha, "verified": s.rank > 0, "removed": s.gone,
                 **({"note": said[s.rank]} if s.rank in said else {})} for s in list(newest.values())[:100]], more_paths=max(0, len(newest) - 100))
     _carry_why["files"] = sorted(set(why))
-    lost = len({p for p, s in away.items() if not s.gone} - {s.path for s in sections if s.index < end and s.rank > 0})
-    reason = CARRY_LOST.get(_carry_state["transcript"]["state"]) if lost else None
-    _carry_lost.update(session=session_id, turns=(_carry_lost["turns"] + 1 if _carry_lost["session"] == session_id else 1) if reason else 0)
-    if _carry_lost["turns"] < CARRY_LOST_AFTER:
-        _carry_why["lost"] = []
-    elif not _carry_why["lost"]:
-        _carry_why["lost"] = [f"{lost} instruction file(s) left the wire and are not carried: {reason}. RUNBOOK 4b, "
-                              f"\"A file without a record\""]
+    lost = {p for p, s in away.items() if s.mine and not s.gone} - {s.path for s in sections if s.index < end and s.rank > 0}
+    _carry_why["lost"] = _carry_count_lost(session_id, len(lost), _carry_state["transcript"]["state"])
     _carry_alarm()
 
 
