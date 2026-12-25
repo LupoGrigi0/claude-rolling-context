@@ -2316,8 +2316,8 @@ def _carry_report(sections, why, end, placed):
             lead_context.UNREAD: "not checked yet"}
     _carry_state.update(
         refused=len(_carry_gate.refused), chars=placed,
-        not_carried=sorted({lead_context.shown(p) for i, _r, p in why if p and i is not None and i < end})[:20],
-        paths=[{"path": s.path, "chars": s.end - s.start, "sha": s.sha, "verified": s.rank > 0, "removed": s.gone,
+        not_carried=sorted({upstream_errors.path_shown(p) for i, _r, p in why if p and i is not None and i < end})[:20],
+        paths=[{"path": upstream_errors.path_shown(s.path), "chars": s.end - s.start, "sha": s.sha, "verified": s.rank > 0, "removed": s.gone,
                 **({"note": said[s.rank]} if s.rank in said else {})} for s in {s.path: s for s in sections}.values()])
     _carry_why["files"] = sorted({r for i, r, _p in why if i is None or i >= end})
     _carry_alarm()

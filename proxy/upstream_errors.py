@@ -17,11 +17,16 @@ FERRY_LOG_ERROR_BODY=1 (off by default) writes the first 500 characters of the b
 /health says `log_error_body: true` while it is on. Private pages included: turn it off again.
 """
 import gzip
+import hashlib
 import http.client
 import json
 import os
 import re
+import threading
+import time
 import traceback
+
+import lead_context
 
 TYPES = frozenset((
     # Anthropic
@@ -174,6 +179,33 @@ def path_of(target):
     if not t.startswith("/") and "://" in t:
         t = "/" + t.split("://", 1)[1].partition("/")[2]
     return t.partition("?")[0].partition("#")[0]
+
+
+_paths = {}                            # path -> (good until, how it is written)
+_hung = 0                              # lookups that never came back
+
+
+def path_shown(path):
+    """A file's path as it may be written or shown. A path out of a request may be somebody's sentence, so it is named
+    only if that file is on disk; else its length and a short hash, by which two lines can be compared. The lookup runs
+    beside the request, half a second at most: the name may point at a mount that hangs. A network name is not looked up."""
+    global _hung
+    now = time.monotonic()
+    until, text = _paths.get(path, (0, ""))
+    if now < until:
+        return text
+    there = []
+    if os.path.isabs(path) and not path.startswith(("//", "\\\\")) and _hung < 3:
+        t = threading.Thread(target=lambda: there.append(os.path.isfile(path)), daemon=True)
+        t.start()
+        t.join(0.5)
+        _hung += not there
+    text = (lead_context.shown(path) if there == [True] else f"a path of {len(path)} characters that is not on disk "
+            f"(#{hashlib.sha256(path.encode('utf-8', 'surrogatepass')).hexdigest()[:8]})")
+    if len(_paths) > 4096:
+        _paths.clear()
+    _paths[path] = (float("inf") if there == [True] else now + 60, text)
+    return text
 
 
 def safe(e):

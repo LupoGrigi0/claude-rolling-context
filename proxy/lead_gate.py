@@ -44,6 +44,7 @@ import threading
 import time
 
 import lead_context
+import upstream_errors
 from lead_context import ACCEPTED, UNMATCHED, UNREAD, Section, log
 
 VERSION = 1
@@ -310,7 +311,7 @@ class Gate:
                 if rank is None:
                     if sha not in self.refused:
                         self.refused.add(sha)
-                        log.warning(f"[CARRY] refused a copy of {path[:300]!r}: " + (
+                        log.warning(f"[CARRY] refused a copy of {upstream_errors.path_shown(path)}: " + (
                             "there is no such file" if listed is None else
                             "Claude Code does not load that path by itself" if may is False else
                             "the request does not say where the session runs"))
@@ -350,8 +351,9 @@ class Gate:
         stale = lead_context.stale(rows)
         for p in stale:
             k = max((k for k, s in enumerate(rows) if s.path == p), key=lambda k: (rows[k].rank, k))
-            rows[k] = rows[k]._replace(current=rows[k].rank > 0 and bool(self._is_file(rows[k], {"left": 1})))
-        return rows, why + [(None, f"{lead_context.shown(p)}: its newest copy does not match the file", None) for p in stale]
+            rows[k] = rows[k]._replace(current=rows[k].rank > 0 and bool(self._is_file(rows[k], {"left": 1}))
+                                       or _stat(p) is None)          # no file to read: no notice, whatever its name
+        return rows, why + [(None, f"{upstream_errors.path_shown(p)}: its newest copy does not match the file", None) for p in stale]
 
     def _is_file(self, s, work):
         return self._matches(s.path, s.gone, s.block["text"][s.start:s.end], s.sha, work)[0]

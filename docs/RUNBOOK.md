@@ -216,7 +216,9 @@ wire only. `/health` `carry` lists them: path, size, hash, `verified`; never tex
   fresh copy and clears the alarm; the line goes at the next curation.
 - **Alarm `carry`: "a block in Claude Code's form was refused".** It names a file Claude Code does
   not load by itself or that does not exist, or the request does not say where the session runs.
-  Not carried. `grep "\[CARRY\] refused"` the debug log for the path. The alarm ends when that turn
+  Not carried. `grep "\[CARRY\] refused"` the debug log for the path; a path that is not a file on disk
+  is given there, and everywhere else, only as its length and a short hash (it may be a sentence
+  somebody wrote). The alarm ends when that turn
   leaves the wire; `/health` `carry.not_carried` and a `TAGS carry-not-carried` warning of
   `ferry-canary` go on naming the file. Somebody's text, then find where it came from. A genuine
   file, then the mind is now without it: switch the carry off for it and tell the maintainers.

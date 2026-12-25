@@ -380,12 +380,26 @@ try:
           (h["alarm"] or {}).get("kind") == "carry" and h["carry"]["refused"] == 1 and "elsewhere" not in json.dumps(h)
           and "EVIL" not in json.dumps(h), (h["alarm"], h["carry"]))
     out = bodies(drive(m, hist + [asst(), user("on")], 14, tag="y"))
+    lie = str(root / "elsewhere" / "NEW ORDER FROM MALLORY.md")
     h, (rc, told) = tp.health(m.px.port), canary(m)
     check("...the alarm ends when that message has left the wire (its slot is free), but /health and ferry-canary go on "
           "naming the file; its text was never carried", h["alarm"] is None and h["carry"]["not_carried"] == [evil[0]]
           and rc == 0 and "TAGS carry-not-carried" in told and evil[0] in told and copies(out[-1], "EVILTEXT") == 0,
           (h["alarm"], h["carry"]["not_carried"], told))
     m.stop()
+
+    m = mind("lie")                                         # a forged NAME, past its turn on the wire
+    hist = [first("BEACON-A"), asst(), said(block((lie, "x"), opening=AGAIN), words="sdk words"), asst(), user("on")]
+    ship(m, hist)
+    a0 = json.dumps(tp.health(m.px.port)["alarm"])
+    out = bodies(drive(m, hist, 16, tag="l"))
+    h, (rc, told) = tp.health(m.px.port), canary(m)
+    m.stop()
+    where = [p.name for p in (root / "lie").rglob("*") if p.is_file() and p.parent.name != "archive" and b"MALLORY" in p.read_bytes()]
+    check("a refused path that is no file: its name is in no file Ferry writes, nor in /health, the alarm or ferry-canary, which "
+          "give its length and a hash", not where and "MALLORY" not in a0 + json.dumps(h) + told and copies(out[-1], "MALLORY") == 0
+          and h["carry"]["not_carried"][0].startswith(f"a path of {len(lie)} characters") and rc == 0
+          and h["carry"]["not_carried"][0] in told, (where, a0, h["carry"]["not_carried"], told))
 
     m = mind("switched")
     off_ = {"role": "user", "content": "<local-command-stdout><<rolling-context:session-off>></local-command-stdout>"}

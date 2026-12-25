@@ -56,7 +56,7 @@ _NAMES_A_FILE = re.compile(r"(?:^|\n)Contents of " + _ABS)
 
 # One file's part of one block: block["text"][start:end]. `sha` identifies that text. `rank`:
 # the order in which the disk confirmed the copies of this path (1, 2, ...), or one of these.
-# `current`: the copy confirmed last is still the file (looked at only for a stale path).
+# `current`: no NOTICE: the copy confirmed last is still the file, or there is no file (only for a stale path).
 Section = namedtuple("Section", "index block path gone start end sha rank current", defaults=(False,))
 ACCEPTED, UNMATCHED, UNREAD = 0, -1, -2   # taken over at the first start; not the file; not looked at yet
 

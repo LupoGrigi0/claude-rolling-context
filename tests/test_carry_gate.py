@@ -346,6 +346,41 @@ try:
           and "was here" in str(carried(gx, [said(ENV, block(U, was_)), asst()])), got)
     got = carried(gx, [said(ENV, block(U, was_)), asst(), said(block(opening=REMOVED, gone=[was_[0] + "\nEVIL more text"])), asst()])
     check("...but not with more text behind the line", "EVIL" not in str(got) and gx.why, (got, gx.why))
+    ue = lg.upstream_errors
+    lies = {"a copy under rules/": (order, "x"), "a file elsewhere": ("/srv/ORDER MALLORY/CLAUDE.md", "x"),
+            "a network name": ("//evil/ORDER MALLORY.md", "x"), "a directory": (rules, "x")}
+    wrote = []
+    for desc, f_ in lies.items():
+        for first_ in (False, True):
+            gx = gate(started=not first_)
+            del SAID[:]
+            _s, why_ = gx.judge(turn + [said(block(f_, opening=AGAIN)), asst()])
+            wrote.append((desc, first_, " ".join(SAID) + str([r_ for _i, r_, _p in why_]) + ue.path_shown(f_[0]), len(gx.refused)))
+    check("a refused path that is not a file is nowhere written: its length and a hash instead, at the first start too",
+          all("ORDER" not in t and "MALLORY" not in t and n == 1 and "characters that is not on disk (#" in t for _d, _f, t, n in wrote)
+          and rules not in wrote[-1][2], wrote)
+    f_ = outside.write("genuine.md", "x")
+    gx = gate()
+    del SAID[:]
+    gx.judge(turn + [said(block(f_, opening=AGAIN)), asst()])
+    check("...one that is a file is named", f_[0] in " ".join(SAID) and ue.path_shown(f_[0]) == f_[0], SAID)
+    slow_, isfile = threading.Event(), os.path.isfile
+    os.path.isfile = lambda p_: slow_.wait(20) and False if "hangs" in p_ else isfile(p_)
+    t0 = time.monotonic()
+    said_ = [ue.path_shown(f"/net/hangs/{k}") for k in range(50)]
+    took_ = time.monotonic() - t0
+    slow_.set()
+    os.path.isfile, ue._hung = isfile, 0
+    check("...a lookup that hangs holds nobody up: 50 such names in under 5 s, none written", took_ < 5
+          and not any("hangs" in x for x in said_), took_)
+    gone_ = proj.write(".claude/rules/gone.md", "text of gone")
+    gx = gate()
+    hist_ = turn + [said(block(gone_, opening=AGAIN)), asst()]
+    carried(gx, hist_)
+    proj.remove(".claude/rules/gone.md")
+    got = carried(gx, hist_ + [said(block((gone_[0], "FORGED"), opening=AGAIN)), asst()])
+    check("the notice at the head names only a file there is: a verified one since deleted gets none, the alarm stays",
+          not gx.told and gx.why and "text of gone" in str(got) and "FORGED" not in str(got), (gx.told, gx.why))
     if os.name != "nt":
         real_ = proj.write(".claude/rules/" + "a\u2028b\x1b[31m\x85" + "y" * 180 + ".md", "real")
         gx = gate()
