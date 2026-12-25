@@ -1676,12 +1676,6 @@ class Tags:
             last_full_n = rec["last_full_n"] if rec else 0
         d.shape = self._shape(d.n, last_full_n)
         d.keys = self.page_keys_of(hashes)
-        occ = {}
-        for i, h in enumerate(hashes):
-            occ[h] = occ.get(h, 0) + 1
-            if occ[h] > counts.get(h, 0):
-                d.new_idx.append(i)
-        d.last_full_n = last_full_n
         if d.shape == "FULL" and messages:
             d.head = hashes[0]
             if head is not None and head != d.head:
@@ -1689,6 +1683,19 @@ class Tags:
                     d.rewrite = True
                 else:
                     d.reset = True
+                    # T8: the counts are of the history BEFORE the /compact. Read against them, a
+                    # keepalive identical to one of those was "already seen", and went out FULL with
+                    # no row until the new history held more copies than the old one. `_mark` forgets
+                    # them too. Nothing old is acted on twice for it: minimal acts only on a lone new
+                    # page at the very END of the request, and a kind's fires, discards and kept rows
+                    # are recorded once per page key in `kinds`, which a reset does not clear.
+                    counts = {}
+        occ = {}
+        for i, h in enumerate(hashes):
+            occ[h] = occ.get(h, 0) + 1
+            if occ[h] > counts.get(h, 0):
+                d.new_idx.append(i)
+        d.last_full_n = last_full_n
         self._match_rules(d, messages)
         if d.shape == "SHORT":
             self._log("info", f"[TAGS] short n={d.n} last_full={last_full_n}: pass-through")
@@ -2583,7 +2590,9 @@ class Tags:
                      outcome=f"applied n={d.n} last_full_n={rec['last_full_n']} old_head={rec['head']} new_head={d.head}",
                      provenance="auto")
             changed = True
-        counts = dict(rec["counts"])
+        # T8: a /compact's history starts its own count. (Once: a second request classified before the
+        # first one's 200 landed finds the new head already here, and adds to its counts.)
+        counts = {} if d.reset and rec["head"] != d.head else dict(rec["counts"])
         occ = {}
         for h in d.hashes:
             occ[h] = occ.get(h, 0) + 1

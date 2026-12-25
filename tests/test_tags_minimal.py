@@ -526,8 +526,8 @@ try:
             ms_.hist = [u("This session is being continued from a previous conversation."), a("ok")] \
                 + work(4, "after-compact", 600) + [u("on we go")]
             send(ms_)
-            # The ledger keeps the occurrence counts of the history BEFORE the compact, so the first
-            # byte-identical keepalive after it reads as already seen (the finding below); the second is new.
+            # Two byte-identical keepalives after the compact, each a new event (T8). Before 2026-12-25 the
+            # ledger kept the old history's counts, and the first one read as already seen (the control below).
             n_rows = len(min_rows(ms_))
             ms_.hist += [a("ok"), u(KA)]
             send(ms_)
@@ -555,10 +555,15 @@ try:
     check("T9: a history that no longer carries the page (a /compact) sends the keepalive FULL, whole, with a row `ws: "
           "page unavailable` (never a partial working set)", o9["hb2"] == o9["hist2"] and o9["rows2"] == 1
           and "ws: page unavailable" in o9["row2"], (len(o9["hb2"]), len(o9["hist2"]), o9["rows2"], o9["row2"]))
-    check.finding("T8 `byte-identical repeated events are each new` ACROSS A /COMPACT: the first keepalive after it is "
-                  "seen as a new event (a `minimal` row for it, whatever it decides)", o9["first_rows"] >= 1,
-                  "no row at all: the ledger still holds the pre-compact occurrence count, so as many identical "
-                  "keepalives as the old history carried are judged already seen and go out FULL, silently")
+    check("T8 `byte-identical repeated events are each new` ACROSS A /COMPACT: the first keepalive after it is seen as a "
+          "new event (one `minimal` row for it)", o9["first_rows"] == 1, o9["first_rows"])
+    t8tree, t8sha, _i = tp.history_tree(root, "before-t8", "T8: a /compact's history starts its own count",
+                                        "proxy/ferry_tags.py")
+    check("control setup: the tree before it, from history", t8tree is not None, t8sha)
+    if t8tree is not None:
+        ob = swept_run("m-swept-before-t8", t8tree, compacted=True)
+        check(f"CONTROL (must fail T8 across a /compact): on {t8sha[:10]} the first keepalive after it leaves no row at all",
+              ob["cur"] and ob["first_rows"] == 0, ob["first_rows"])
     check.finding("T9 `re-read verbatim from the archive by pointer`: after a /compact the page is still in the archive "
                   "under its pointer; the keepalive would be minimal with GUIDE read back from there",
                   o9["hb2"][:2] == json.loads(json.dumps(GUIDE)), f"FULL, {len(o9['hb2'])} messages")

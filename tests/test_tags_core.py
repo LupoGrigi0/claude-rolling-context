@@ -84,6 +84,7 @@ import ferry_tags as ft  # noqa: E402
 import metrics as mx  # noqa: E402
 import ferry_config as fc  # noqa: E402
 from pagekey import hash_messages  # noqa: E402
+import _tags_proxy as tp  # noqa: E402
 
 FIXDIR = REPO / "tests" / "fixtures" / "tags"
 passed = failed = 0
@@ -394,6 +395,57 @@ try:
     d, w = turn(tc, compact, session=S)
     check("CONTROL (must fail the claim): the relative heuristic reads the n=11 post-compact request as SHORT, "
           "nothing removed, no reset", d.shape == "SHORT" and w is None and not d.reset, (d.shape, w, d.reset))
+
+    # =========================================================================================
+    print("T8 across a /compact: a repeated event is new again, and nothing old is acted on twice (2026-12-25)")
+    # =========================================================================================
+    HEARTBEAT = {"name": "heartbeat", "policy": "minimal", "context": ["for:heartbeat"],
+                 "match": {"role": "user", "text_prefix": [KEEPALIVE["prompt"]], "only_content": True},
+                 "loop_tools": [{"tool": "Bash", "command_exact": [KEEPALIVE["reply_command"]]}]}
+    BMIN = dict(BLOCK, rules=BLOCK["rules"] + [HEARTBEAT])
+    KA_PAGE = keepalive_group()[:1]                       # the keepalive as an EVENT: the last page, unanswered
+    OLD = (slab(40) + ring_group("o1") + ring_group("o2") + keepalive_group() + keepalive_group() + slab(1, "x", 50)
+           + event("before the compact"))
+    HEAD2 = [{"role": "user", "content": "This session is being continued: a summary"},
+             {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}]
+
+    def compacted(name, mod, after):
+        """OLD, then the compacted history `after`, then the same again. -> what each of the last two did."""
+        t_, _d, r_, _a = make(name, mod.Tags, block=BMIN)
+        turn(t_, OLD)
+        def seen():
+            return {"count": {k_: v_.get("count") for k_, v_ in t_.state["kinds"].items()}, "minimal": len(r_.tags("minimal")),
+                    "discard": len(r_.tags("discard")), "receipts": len(receipts(t_, "discard"))}
+        out = [seen()]
+        for _ in range(2):
+            d_, _w = turn(t_, after)
+            out.append(dict(seen(), reset=d_.reset, last_new=(d_.n - 1) in d_.new_idx))
+        return out
+
+    ka_event = HEAD2 + slab(3, "post", 900) + KA_PAGE
+    b0, b1, b2 = compacted("t8-compact-event", ft, ka_event)
+    check("the first request after the /compact ends in a keepalive byte-identical to two of the old history's: it is a "
+          "history-reset, the keepalive reads as NEW, and the minimal rule decides it (one `minimal` row)",
+          b1["reset"] and b1["last_new"] and b1["minimal"] == b0["minimal"] + 1, (b0, b1))
+    check("the same request resent after its 200: no second reset, the keepalive is seen, no second `minimal` row",
+          not b2["reset"] and not b2["last_new"] and b2["minimal"] == b1["minimal"], (b1, b2))
+    c0, c1, c2 = compacted("t8-compact-old", ft, HEAD2 + ring_group("o1") + ring_group("o2") + keepalive_group()
+                           + keepalive_group() + slab(1, "post", 900) + event("after the compact"))
+    check("a /compact that KEEPS two old rings and two old keepalives, answered and discarded once already: no fire is "
+          "counted again, no second discard row or receipt, nothing answered minimal",
+          c0["discard"] == c0["receipts"] == 2 and c1["reset"]
+          and all(x[k_] == c0[k_] for x in (c1, c2) for k_ in ("count", "discard", "receipts", "minimal")), (c0, c1, c2))
+    htree, hsha, _i = tp.history_tree(root, "before-t8-compact", "T8: a /compact's history starts its own count",
+                                      "proxy/ferry_tags.py")
+    check("CONTROL setup: the tree before it, from history", htree is not None, hsha)
+    if htree is not None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ferry_tags_before_t8", str(htree / "proxy" / "ferry_tags.py"))
+        old_ft = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(old_ft)
+        h0, h1, _h2 = compacted("t8-compact-before", old_ft, ka_event)
+        check(f"CONTROL (must fail the claim): on {hsha[:10]} the same keepalive reads as already seen and leaves no row",
+              h1["reset"] and not h1["last_new"] and h1["minimal"] == h0["minimal"], (h0, h1))
 
     # =========================================================================================
     print("T6 + T35 + T8, added 2026-12-19 (the card's UNBUILT clauses, in-process)")
