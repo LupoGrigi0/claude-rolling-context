@@ -505,6 +505,9 @@ def set_show(ddir, name):
     n = sum(counts.values())
     print(f"set {name}: {s.get('state')}, session {s.get('session')}, {len(s.get('groups') or {})} groups, "
           f"{counts.get('mapped-in', 0)} of {n} mapped in")
+    if s.get("returned"):
+        print(f"{s['returned']} group(s) BACK ON THE WIRE: their text is not the archived text any more "
+              f"(receipt `returned`); `ka-thunk {name}` archives them as they are now and hides them")
     print("members " + " ".join(f"{k}={v}" for k, v in counts.items()))
     print(f"pointers {' '.join(s.get('pointers') or []) or '-'}")
     print(f"synopsis {len(s.get('synopsis') or [])} group(s), set-session {s.get('synopsis_session')}; "
@@ -519,7 +522,8 @@ def sets(ddir):
         mem = s.get("members") or {}
         mi = sum(1 for v in mem.values() if v == "mapped-in")
         print(f"set {name}: {s.get('state')} groups={len(s.get('groups') or {})} "
-              f"{mi} of {len(mem)} mapped in{' (yeet)' if s.get('anon') else ''}")
+              f"{mi} of {len(mem)} mapped in{' (yeet)' if s.get('anon') else ''}"
+              + (f"; {s['returned']} group(s) back on the wire" if s.get("returned") else ""))
     sys.exit(0)
 
 

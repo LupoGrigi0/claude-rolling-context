@@ -498,8 +498,8 @@ try:
           s8[:3] == (True, True, True), s8[:3])
     check("S8: main's next full-history request takes it", not s8[3], s8[3])
     tree_any, p8 = tp.plant_tree(root, "plant-anyshape", {"proxy/ferry_tags.py": [(
-        '        if d is None or not d.live or d.shape != "FULL" or d.agent:\n            return None\n        self._warm_records(d)\n        self._adopt_keys(d)\n        try:\n            out = self._consume',
-        '        if d is None or not d.live:  # PLANTED: any shape consumes\n            return None\n        self._warm_records(d)\n        self._adopt_keys(d)\n        try:\n            out = self._consume')]})
+        '        if d is None or not d.live or d.shape != "FULL" or d.agent:\n            return None\n        self._warm_records(d)\n        try:\n            out = self._consume',
+        '        if d is None or not d.live:  # PLANTED: any shape consumes\n            return None\n        self._warm_records(d)\n        try:\n            out = self._consume')]})
     s8p = s8_run(load_ft(tree_any), "s8-plant")
     check("CONTROL (must FAIL S8): consume on any shape takes the op on the SHORT request",
           not p8 and s8p[0] is False, (p8, s8p[:3]))
@@ -546,8 +546,8 @@ try:
         "proxy/server.py": [("        if _tdec is not None and _tdec.live:\n            _tagger.consume(_tdec, payload)",
                              "        if _tdec is not None:  # PLANTED: consume not gated on the decision\n"
                              "            _tagger.consume(_tdec, payload)")],
-        "proxy/ferry_tags.py": [('        if d is None or not d.live or d.shape != "FULL" or d.agent:\n            return None\n        self._warm_records(d)\n        self._adopt_keys(d)\n        try:\n            out = self._consume',
-                                 '        if d is None:  # PLANTED\n            return None\n        self._warm_records(d)\n        self._adopt_keys(d)\n        try:\n            out = self._consume')]})
+        "proxy/ferry_tags.py": [('        if d is None or not d.live or d.shape != "FULL" or d.agent:\n            return None\n        self._warm_records(d)\n        try:\n            out = self._consume',
+                                 '        if d is None:  # PLANTED\n            return None\n        self._warm_records(d)\n        try:\n            out = self._consume')]})
     r9p = s9_run("s9-plant", tree_ug)
     check("CONTROL (must FAIL S9): consume not gated on the decision reads the spool under the kill switch "
           "(the op is decided, status is not 1)",
