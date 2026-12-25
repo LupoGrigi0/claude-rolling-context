@@ -323,6 +323,7 @@ try:
             rec.statuses[:] = []
             return [(bool(summary(g["messages"])), BEACON in json.dumps(g["messages"])) for g in rec.got[n:]]
         o["first"] = refused(HIST)                        # nothing curated yet: F13 curates now
+        o["ls"] = "pointer=archive_" in r.cli("ls")[1]
         h = more(HIST, "1")
         w = r.send(h)
         o["then"] = (bool(summary(w)), find_run(w, PRIV) is not None, BEACON in summary(w))
@@ -332,9 +333,17 @@ try:
         o["after"] = (bool(summary(w)), find_run(w, PRIV) is not None, BEACON in summary(w))
         r.look()
         r.px.stop()
+        o["told"] = [x["pins"] for x in (json.loads(ln) for ln in (r.data / "tags.receipts.jsonl").read_text(encoding="utf-8").splitlines())
+                     if x["op"] == "pin-off-wire"]
         o.update(files=places(r, BEACON), said=[a_ for a_, out in r.said if BEACON in out])
         return o
     o = f13_run("f13")
+    check("each retry without the pin has a receipt, by size only, that says why; and `ls` has the pointer at once", len(o["told"]) == 2 and o["ls"]
+          and all(len(x) == 1 and x[0].get("private") is True and "key" not in x[0] and x[0]["off"] == "wholly"
+                  and "refused this request (400)" in x[0]["why"] for x in o["told"]), (o["told"], o["ls"]))
+    tree = before("before-retry-told", "def note_retry(")
+    oc = f13_run("ctl-f13-told", tree)
+    check("CONTROL (must FAIL it): before, a reply was written without the pin and nobody said so", oc["first"] == o["first"] and not oc["told"], oc["told"])
     check("a 400 before any curation: the raw body with the page, then the curated one without it; the next request has the prefix "
           "and the pin", o["first"] == [(False, True), (True, False)] and o["then"] == (True, True, False), o)
     check("a 400 on a body with the pin riding: sent again as prefix and tail, without the pin; the next request has it again",
@@ -543,6 +552,58 @@ try:
     tree = before("before-off-wire", "def _note_off_wire(")
     rr, _kk, _out = off_wire(load(tree), "off-old", "straddle")
     check("CONTROL (must FAIL it): before, a pin off the wire was a log line and nothing else", not rr, rr)
+
+    def waits(mod, name):
+        """The cut fell into a long run of tool calls, so no pin can stand behind the prefix; three requests; then the run ends.
+        -> (the receipts, is the pin on the wire: in the run, after it)."""
+        steps = [x for i in range(6) for x in (dict(role="assistant", content=[fx.tool_use(f"toolu_w{i}", "Bash", command="x")]),
+                                               {"role": "user", "content": [fx.tool_result(f"toolu_w{i}", "out")]})]
+        h = fx.slab(2) + PRIV + fx.slab(1, start=10) + [fx.user("work alone")] + steps
+        t, data, _r, _a = make(name, cls=mod.Tags)
+        do(t, data, H)
+        do(t, data, H, PRIVATE, PIN)
+        cut, on = len(h) - 9, []                          # h[cut] answers toolu_w1, which the ack carries
+        prefix = [fx.user("=== ARCHIVED TURNS ==="), dict(role="assistant", content=[{"type": "text", "text": "ok"}, *h[cut - 1]["content"]])]
+        for hh in (h, h, h, h + [fx.assistant("done"), fx.user("and now?")]):
+            d = t.classify(hh, hash_messages(hh), "/v1/messages?beta=true", {"x-claude-code-session-id": "sess-rules"}, fx.payload(hh))
+            cur = prefix + hh[cut:]
+            w = t.resolve(d, cur, lambda x: x)
+            on.append(find_run(w if w is not None else cur, PRIV) is not None)
+        return [x for x in receipts(data) if x["op"] == "pin-off-wire"], on
+    rr, on = waits(NOW, "off-waits")
+    check("a pin that has no place in a run of tool calls: one receipt that says it waits; after the run it rides", on == [False] * 3 + [True]
+          and len(rr) == 1 and "waits for a place" in rr[0]["pins"][0]["why"] and rr[0]["pins"][0].get("private") is True, (on, rr))
+    tree = before("before-waits", "waits for a place")
+    rr, on = waits(load(tree), "off-waits-old")
+    check("CONTROL (must FAIL it): before, that was a log line", on == [False] * 3 + [True] and not rr, (on, rr))
+
+    def after_unpin(tree, name):
+        """What `status` says of a pin op, and of the `add private` on it, before and after `unpin`: is it still sent?"""
+        t, data, _r, _a = make(name, cls=NOW.Tags, upstream="one.example")
+        do(t, data, H)
+        do(t, data, H, PIN)
+        first_ = f"op-pp-{seq[0]:03d}"
+        do(t, data, H, PRIVATE)
+        second = f"op-pp-{seq[0]:03d}"
+        do(t, data, H, PIN)                               # pinned already: its receipt says where it is sent all the same
+        third = f"op-pp-{seq[0]:03d}"
+
+        def ask():
+            out = []
+            for oid in (first_, second, third):
+                r = subprocess.run([sys.executable, str(Path(tree) / "proxy" / "ferry_tag.py"), "--data", str(data), "status", oid],
+                                   capture_output=True, text=True, timeout=60)
+                out.append(str(json.loads(r.stdout).get("sent_to")).split(":")[0])
+            return out
+        was = ask()
+        do(t, data, H, dict(sel("PRIVSEL"), op="unpin"))
+        return was, ask()
+    o = after_unpin(REPO, "ops-unpin")
+    check("`status` of an op says where the pinned page is sent, and after `unpin` that it is not sent any more", o == (
+        ["None", "one.example", "one.example"], ["None", "nobody any more", "nobody any more"]), o)
+    tree = before("before-still-pinned", "def still_pinned(", "proxy/ferry_tag.py")
+    oc = after_unpin(tree, "ops-unpin-old")
+    check("CONTROL (must FAIL it): before, the old op said for ever that the page goes out on every request", oc[1][1:] == ["one.example"] * 2, oc)
 
     def held(mod, name):
         busy = [False]

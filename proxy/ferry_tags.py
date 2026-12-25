@@ -153,6 +153,7 @@ DEFAULT_OVERLAY_TOLERANCE = 20000
 HELD_OPS_MAX = 200
 VIEWS_MAX = 16                           # recorded views, one per owner (LRU; pin-rollout fix 1)
 FULL_PER_OP = 3                           # heartbeats that go FULL for one waiting op (_full_for_op)
+FULL_MAX, FULL_WINDOW = 9, 3600.0         # ... and for all of them together, in so many seconds
 HOLDS_MAX = 3                             # requests a re-thunk waits for a record of its conversation (_re_thunk)
 PRIVATE_MATCH = 1                         # how a private page was looked for in the archive (binding["match"]): by page hash
 PENDING_SLUGS_MAX = 500
@@ -941,8 +942,9 @@ MINIMAL_LABEL = "produced-on:minimal:"     # the label a reply produced on minim
 DEFAULT_MINIMAL_MAX_TOKENS = 60000
 DEFAULT_MINIMAL_MAX_STEPS = 8
 DEFAULT_MINIMAL_LABEL_MAX = 200           # produced-on:minimal labels kept per owner (review S3)
-OFF_WIRE_NOTE = ("these pins are not (or not wholly) in your context now. The pages are in the archive. A group the cut fell "
-                 "into rides again after the next curation; one whose pages were reworded must be pinned again")
+OFF_WIRE_NOTE = ("these pins are not (or not wholly) in your context for the reason given with each. Nothing is lost: `ferry_tag.py "
+                 "ls` shows the pointer, ferry-fetch brings the page. A group the cut fell into rides again after the next "
+                 "curation; one whose pages were reworded must be pinned again")
 RETURNED_NOTE = "their text is not the archived text any more (another reminder or command output in them)"
 WS_OVERSIZE_ALARM_AFTER = 3               # consecutive ws_oversize fall-backs before the alarm (§8)
 
@@ -1223,6 +1225,7 @@ class Tags:
         self._persist_alarm_at = self._two_alarm_at = 0.0
         self._rec_sha = {}                                # archive pointer -> sha of what that line holds ("": unreadable)
         self._rec_seen, self._rec_said = {}, set()        # file -> (size, mtime) when last read; files complained about
+        self._full_at = []                                # when heartbeats went FULL for an op (monotonic)
         self._full_for = {}                               # waiting op -> heartbeats sent FULL for it (_full_for_op)
         self._save_owed = False                           # a write of tags.json failed: owed at the next request
         self._untrusted_at = 0.0
@@ -2315,8 +2318,11 @@ class Tags:
         if at is None:
             # Inside an unbroken tool run (the ack carried tool_use and no plain user turn
             # has followed yet): there is no legal place, so the pin rides from the first
-            # request that has one. Logged, not alarmed: nothing is wrong.
+            # request that has one. A receipt, no alarm: nothing is wrong, but the mind cannot see it.
             self._log("info", f"[TAGS] {len(chosen)} pinned group(s) wait for a legal insertion point")
+            self._note_off_wire(d, base, [(g, "waits for a place: everything after the prefix is one run of tool calls; it rides again "
+                                              "after the next message that is not a tool result", "wholly")
+                                          for (_s, _e, g) in chosen if g in pins])
             return None
         insert = [raw[i] for (s, e, _g) in chosen for i in range(s, e)]
         wire = list(base[:at]) + insert + list(base[at:])
@@ -2372,20 +2378,28 @@ class Tags:
         except Exception:
             return None, ""
 
-    def _note_off_wire(self, d, base, skipped):
+    def _note_off_wire(self, d, base, skipped, once=True):
         """Pins that are not, or not wholly, on this mind's wire [(gid, why, "wholly" | "partly")]: one receipt per
-        curated prefix, so that a mind which pinned a page learns when it cannot see it. Size only for a private one.
-        Nothing on a subagent's wire is this mind's to know."""
+        curated prefix and reason, so that a mind which pinned a page learns when it cannot see it. Size only for a
+        private one. Nothing on a subagent's wire is this mind's to know. once=False: an event, said each time."""
         if d.agent or not skipped:
             return
-        prefix_id, _text = self._prefix_of(base)
+        prefix_id, summary = self._prefix_of(base)
+        pos = self._pos(d)
         with self.lock:
             pins, private_keys, out = self.state.get("pins") or {}, self._private_here(d), []
             for gid, why, off in skipped:
                 p = pins.get(gid)
-                if p is None or p.get("off_seen") == prefix_id:
+                if p is None:
                     continue
-                p["off_seen"] = prefix_id
+                seen = p.get("off_seen") if isinstance(p.get("off_seen"), list) else []
+                seen = seen if seen[:1] == [prefix_id] else [prefix_id]
+                if once and why in seen:
+                    continue
+                p["off_seen"] = seen if why in seen else [*seen, why]
+                loc = self._locate(pos, p.get("keys"))
+                if loc and off == "wholly":               # so that `ferry_tag.py ls` says where the archive has it
+                    self._point(p, summary, d.messages[loc[0]:loc[1]])
                 who = {"private": True} if not private_keys.isdisjoint(p.get("keys") or []) else {"key": gid}
                 out.append({**who, "pages": len(p.get("keys") or []), "est": int(p.get("tokens_est") or 0), "off": off, "why": why})
             if not out:
@@ -2398,6 +2412,37 @@ class Tags:
                              f"partly={sum(x['off'] == 'partly' for x in out)}")
             self.persist(force=True)
 
+    def _point(self, p, summary, pages):
+        """The archive lines of a pinned group, found once through the prefix's own pointers. Caller holds the lock."""
+        ptrs = self._find_pointers(summary, pages) if not p.get("pointer") else None
+        if ptrs:
+            bindings = self.state.setdefault("bindings", {})
+            for k, ptr in zip(p["keys"], ptrs):
+                bindings.setdefault(k, {"tags": ["pinned"], "pointer": None, "tokens_est": None,
+                                        "private": False, "pin_reason": None})["pointer"] = ptr
+            f0, l0 = ptrs[0].split("#L")
+            l1 = ptrs[-1].split("#L")[1]
+            p["pointer"] = f"{f0}#L{l0}" + (f"-L{l1}" if l1 != l0 else "")
+
+    def note_retry(self, d, sent, status):
+        """server.py, after a refused (400/413) request: `sent`, the body of the one retry, is built without the overlay.
+        The pins that are not on it get a receipt: this reply was written without them. Never raises."""
+        try:
+            if d is None or not d.live or d.agent or not d.keys or not sent:
+                return
+            on, pos, off = {id(m) for m in sent}, self._pos(d), []
+            with self.lock:
+                pins = {g: list(p.get("keys") or []) for g, p in (self.state.get("pins") or {}).items()}
+            for gid, keys in pins.items():
+                loc = self._locate(pos, keys)
+                n = sum(id(d.messages[i]) in on for i in range(*loc)) if loc else 0
+                if loc and n < loc[1] - loc[0]:
+                    off.append((gid, f"the provider refused this request ({int(status)}) and it was sent again without pins: only "
+                                     f"this one reply was written without them", "partly" if n else "wholly"))
+            self._note_off_wire(d, sent, off, once=False)
+        except Exception as e:
+            self._log("error", f"[TAGS] a retry without pins, not said: {type(e).__name__}: {e}")
+
     def _note_reinserted(self, d, base, chosen, at, raw):
         """Once per pin per curated prefix: one `tag` row (landed after-ack) and, the
         first time, the pointer where curation archived the group (bindings[key].pointer
@@ -2405,7 +2450,6 @@ class Tags:
         prefix_id, summary = self._prefix_of(base)
         with self.lock:
             pins = self.state.get("pins") or {}
-            bindings = self.state.setdefault("bindings", {})
             changed, private_keys, elsewhere, untold = False, self._private_here(d), 0, 0
             for (s, e, gid) in chosen:
                 p = pins.get(gid)
@@ -2420,15 +2464,7 @@ class Tags:
                     continue
                 p["prefix_seen"] = prefix_id
                 changed = True
-                if not p.get("pointer"):
-                    ptrs = self._find_pointers(summary, raw[s:e])
-                    if ptrs:
-                        for k, ptr in zip(p["keys"], ptrs):
-                            bindings.setdefault(k, {"tags": ["pinned"], "pointer": None, "tokens_est": None,
-                                                    "private": False, "pin_reason": None})["pointer"] = ptr
-                        f0, l0 = ptrs[0].split("#L")
-                        l1 = ptrs[-1].split("#L")[1]
-                        p["pointer"] = f"{f0}#L{l0}" + (f"-L{l1}" if l1 != l0 else "")
+                self._point(p, summary, raw[s:e])
                 self.tag(d.session, op="pin-reinsert", owner=d.owner, applied_ts=d.ts,
                          applied_at_ord=d.n, provenance="auto",
                          outcome=f"applied pinned group={'private' if private else gid} pages={e - s} "
@@ -2832,10 +2868,18 @@ class Tags:
         ordinary request leaves (a record of what is behind the prefix, for a re-thunk), and a mind that sends
         nothing but heartbeats would never make one. FULL_PER_OP times per op, then minimal again: what still waits
         then waits for something else (a spool that cannot be opened, receipts that cannot be written, a curation
-        that never ends), and every heartbeat would be full for as long as that lasts. Said once per op. The
-        counts are in memory: a restart gives each op its tries again. Caller holds the lock."""
+        that never ends), and every heartbeat would be full for as long as that lasts. Said once per op. FULL_MAX in
+        FULL_WINDOW for all ops together: while the fault lasts each NEW op would buy three more. An op that finds
+        that spent keeps its tries for later. The counts are in memory: a restart gives them again. Caller holds
+        the lock."""
         waits = self._op_waits(d)
+        now = time.monotonic()
+        self._full_at = [t for t in self._full_at if now - t < FULL_WINDOW]
         if any(self._full_for.get(k, 0) < FULL_PER_OP for k in waits):
+            if len(self._full_at) >= FULL_MAX:
+                self._min_row(d, rule, f"minimal although an op waits: {FULL_MAX} heartbeats went FULL for ops within the hour")
+                return False
+            self._full_at.append(now)
             for k in waits:
                 self._full_for[k] = self._full_for.pop(k, 0) + 1
             while len(self._full_for) > 500:
@@ -4338,6 +4382,7 @@ class Tags:
             if s not in quiet:
                 continue
             pins[d.keys[s]]["sent_to"] = self.upstream    # what the receipt below tells the mind
+            pins[d.keys[s]]["told_ops"] = [*(pins[d.keys[s]].get("told_ops") or []), r["op_id"]][-20:]
             for i in range(s, e):
                 b = self._binding(d.keys[i])
                 b["private"] = True
@@ -4406,6 +4451,7 @@ class Tags:
         kept = [p for p in pins.values() if set(p.get("keys") or []) & keys]
         for p in kept:
             p["sent_to"] = self.upstream                  # told by this receipt
+            p["told_ops"] = [*(p.get("told_ops") or []), r["op_id"]][-20:]
         try:
             cands = self._gist_slugs(self._prefix_text())
         except Exception as e:                            # never a reason to apply less privacy

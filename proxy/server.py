@@ -3130,6 +3130,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 log.warning(f"[TAGS] upstream {resp.status} on a minimal body "
                             f"({len(payload.get('messages') or [])} messages): retrying with the raw body; {_min_said}")
                 _tagger.minimal_failed(_tdec, resp.status)
+                _tagger.note_retry(_tdec, current_messages, resp.status)
                 _raise_alarm("tags: overlay dropped on retry", kind="tags-overlay",
                              cause=f"upstream {resp.status} on the minimal body", owner=_tdec.owner,
                              said=_min_said)
@@ -3300,6 +3301,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         log.info(f"[FERRY] non-Anthropic upstream: stripped {_stripped} (retry)")
                 body = json.dumps(payload).encode()
                 headers = _forward_headers(req_headers, body, strip_encoding=True)
+                if _tagger is not None:
+                    _tagger.note_retry(_tdec, retry, resp.status)     # which pins this one reply is written without
                 log.warning(f"[FERRY] retrying curated: {len(messages)} -> {len(retry)} messages "
                             f"({len(body):,} bytes)")
                 conn = _upstream_conn()

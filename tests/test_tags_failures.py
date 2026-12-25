@@ -1768,6 +1768,32 @@ try:
         check(f"X: an op that no request can decide ({how}): three FULL heartbeats, then minimal again and one alarm; a second op "
               "gets its own three", o == [(THREE, 1), (THREE, 2)], o)
         old = before("FULL_PER_OP")
+        if how == "receipts":
+            m, h = x_mind(NOW, "stuck-many")
+            m.t._append_receipts = lambda _rs: False
+            full = []
+            for n in range(6):                            # a new op before every third heartbeat, none can be decided
+                m.queue({"op": "pin", "selector": {"grep": f"turn {n}"}})
+                for _ in range(3):
+                    m.req(h + [BEAT], cut=16)
+                    full.append(len(m.wire) > 10)
+                    h = h + [BEAT, a("fresh")]
+                if n == 4:
+                    m.t._full_at = [t - 3601 for t in m.t._full_at]     # an hour later
+            check("X: ... and new ops while the fault lasts do not buy three more each for ever: nine an hour", full[:15] == [True] * 9 + [False] * 6
+                  and full[15:] == [True] * 3, full)
+            uncapped = before("FULL_MAX")
+            if uncapped:
+                m, h = x_mind(uncapped, "stuck-many-old")
+                m.t._append_receipts = lambda _rs: False
+                n_full = 0
+                for n in range(5):
+                    m.queue({"op": "pin", "selector": {"grep": f"turn {n}"}})
+                    for _ in range(3):
+                        m.req(h + [BEAT], cut=16)
+                        n_full += len(m.wire) > 10
+                        h = h + [BEAT, a("fresh")]
+                check("CONTROL (must FAIL it): before, each new op bought three more", n_full == 15, n_full)
         if old:
             oc = x_stuck(old, how)
             check("CONTROL (must FAIL it): before, every heartbeat was FULL, and nobody was told", oc[0] == ([True] * 6, 0), oc)

@@ -488,6 +488,12 @@ def so_far(rows):
     return out
 
 
+def still_pinned(st, op_id):
+    """Is a page this op pinned, or made private while pinned, still pinned? Its receipt says where it is SENT, and
+    `unpin` is another op with a receipt of its own. (`told_ops`: the ops whose receipt said so of a pin.)"""
+    return any(op_id in (p.get("told_ops") or []) for p in (st.get("pins") or {}).values())
+
+
 def status(ddir, op_id):
     st = read_store(ddir)
     rows = [r for r in read_receipts(ddir) if r.get("op_id") == op_id]
@@ -495,6 +501,8 @@ def status(ddir, op_id):
         rows = [r for r in st.get("receipts", []) if r.get("op_id") == op_id]
     if rows:
         r = size_only(so_far(rows), private_keys(st))
+        if r.get("sent_to") and not still_pinned(st, op_id):
+            r["sent_to"] = "nobody any more: what this op was about is not pinned now"
         out = str(r.get("outcome", ""))
         print(json.dumps(r, ensure_ascii=False))
         if out == "applied":
