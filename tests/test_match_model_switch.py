@@ -28,6 +28,7 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -172,6 +173,30 @@ try:
           not o_["switched"][1] and o_["switched"][0] == strip(o_["h3"]), len(o_["switched"][0]))
     check("... and back on the first model it matches again (the way out docs/RUNBOOK.md gives a stuck mind)",
           o_["back"][1] and tail_exact(o_["back"][0], o_["h4"], o_["n"]))
+
+    # The switch on the VERY NEXT request after a curation: nothing has matched its chain yet, so what
+    # the promotion stored is all there is.
+    m = Rig("next-request")
+    ran = m.curate(H1)[2]
+    w, inj = m.ask(strip(more(H1, 1)), B)
+    st = m.state()[0]
+    check("curated on A, the very next request on B: injected, tail exact",
+          ran and inj and tail_exact(w, strip(more(H1, 1)), len(st["original_hashes"])))
+    check("... an entry is stored with both hash lists and its lineage", st["original_hashes"] != st.get("match_hashes")
+          and st.get("match_hashes") == pagekey.hash_messages(H1)[:len(st["original_hashes"])]
+          and (st.get("lineage") or "").startswith(f"{len(st['original_hashes'])}:"), st.get("lineage"))
+    seam = [subprocess.run([sys.executable, str(REPO / "tools" / "reconcile-archive.py"), "--seam", "--data",
+                            str(m.data.parent)], capture_output=True, text=True, timeout=60)]
+    arch = sorted((m.data / "archive").glob("archive_*.jsonl"))[0]
+    arch_lines = arch.read_text(encoding="utf-8").splitlines(keepends=True)
+    hole = next(i for i, ln in enumerate(arch_lines) if '"thinking"' in ln)
+    m.stop()
+    arch.write_text("".join(arch_lines[:hole] + arch_lines[hole + 1:]), encoding="utf-8")
+    seam.append(subprocess.run(seam[0].args, capture_output=True, text=True, timeout=60))
+    check("reconcile-archive --seam finds every evicted message with thinking in the archive",
+          seam[0].returncode == 0 and "SEAM: 0 of 1 " in seam[0].stdout, (seam[0].stdout[-500:], seam[0].stderr[-300:]))
+    check("CONTROL: ... and says so when one is gone", seam[1].returncode == 1 and "SEAM: 1 of 1 " in seam[1].stdout,
+          seam[1].stdout[-500:])
 
     # =============================================================================================
     print("\n2. no thinking in the history: nothing changes, byte for byte")
@@ -598,6 +623,36 @@ try:
     t._op_unprivate(d, {}, [(4, 6), (2, 4)])
     check("`rm private` removes both", not any(b.get("private") for b in t.state["bindings"].values())
           and old_k[5] not in t.state["bindings"], t.state["bindings"])
+    # A history first seen long after the upgrade (`page_keys` is already 2): its keys move too.
+    late_msgs = [user("another day"), asst(th(31), text("noted")), user("go")]
+    lk, nk = pagekey.legacy_page_keys(late_msgs), pagekey.page_keys(late_msgs)
+    t.state["bindings"][lk[1]] = {"tags": ["later"], "private": False, "pointer": None}
+    dl = t.classify(late_msgs, pagekey.hash_messages(late_msgs), "/v1/messages", {}, payload(late_msgs))
+    t._rekey(dl)
+    check("an old key met only later is moved as well", t.state["page_keys"] == pagekey.PAGE_KEY_VERSION
+          and t.state["bindings"].get(nk[1], {}).get("tags") == ["later"] and lk[1] not in t.state["bindings"],
+          t.state["bindings"])
+    for order in ((lk[1], nk[1]), (nk[1], lk[1])):
+        for priv in (lk[1], nk[1]):
+            t.state["bindings"] = {k: {"tags": ["private"] if k == priv else ["x"], "private": k == priv,
+                                       "pointers": [f"p-{k == priv}"]} for k in order}
+            t._rekey(dl)
+            b_ = t.state["bindings"].get(nk[1], {})
+            check(f"two bindings of one page meet, the {'old' if priv == lk[1] else 'new'} one private, "
+                  f"{'old' if order[0] == lk[1] else 'new'} one first: private, nothing dropped",
+                  b_.get("private") is True and set(b_["tags"]) == {"private", "x"}
+                  and set(b_["pointers"]) == {"p-True", "p-False"}, b_)
+    # Two groups in the same words: the pointers of the one whose thinking is the page's own.
+    twins = [user("hb"), asst(th(41), text("ok")), user("hb"), asst(th(42), text("ok"))]
+    ta, da, _r, _a = make(root, "twins")
+    (da / "archive").mkdir(exist_ok=True)
+    (da / "archive" / "archive_20261201.jsonl").write_text(lines(twins), encoding="utf-8")
+    index = "\n".join(f"- [{m_['role']}] x → archive_20261201.jsonl#L{i + 1}" for i, m_ in enumerate(twins))
+    ptr = [f"archive_20261201.jsonl#L{i}" for i in range(1, 5)]
+    check("pointers of a group that has a look-alike: its own records", ta._find_pointers(index, twins[2:]) == ptr[2:]
+          and ta._find_pointers(index, twins[:2]) == ptr[:2], ta._find_pointers(index, twins[2:]))
+    check("... stripped, they cannot be told apart: the first, which says the same", ta._find_pointers(index, strip(twins[2:]))
+          == ptr[:2])
     d2, _w = turn(t, msgs)
     t.state["ledger"][d2.owner]["counts"] = {h_: 9 for h_ in pagekey.legacy_hashes(msgs, pagekey.hash_messages(msgs))}
     d3 = t.classify(msgs, pagekey.hash_messages(msgs), "/v1/messages?beta=true",
