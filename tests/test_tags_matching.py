@@ -57,7 +57,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tests"))
 sys.path.insert(0, str(REPO / "proxy"))
 from _tags_fixtures import ring_group, slab, event, payload, block_for  # noqa: E402
-from pagekey import hash_messages  # noqa: E402
+from pagekey import hash_messages, legacy_hashes  # noqa: E402
 from compressor import SUMMARY_MARKER  # noqa: E402
 import _tags_proxy as px  # noqa: E402
 import ferry_tags as ft  # noqa: E402
@@ -93,6 +93,7 @@ HIST = slab(3) + ring_group("w1") + ring_group("w2") + ring_group("w3") + slab(2
 RAW_N = len(HIST)                                                  # 413
 WIRE_N = RAW_N - 4                                                 # w1, w2 removed
 RING_HASHES = hash_messages(HIST)[6:10]                            # the four pages of w1 and w2
+RING_HASHES_V1 = legacy_hashes(HIST, hash_messages(HIST))[6:10]    # as `original_hashes` (version 1) holds them
 HIST_B = HIST[:-1] + [{"role": "assistant", "content": [{"type": "text", "text": "ok go"}]}] + slab(1, "n", 9000)
 check("history: 413 messages, the two removed rings are pages 6-9, request B is 415",
       RAW_N == 413 and len(HIST_B) == 415 and HIST[6]["content"][0]["text"].startswith(HIST[8]["content"][0]["text"][:40]),
@@ -116,11 +117,11 @@ def first_text(msg):
     return ""
 
 
-def original_hashes(data):
+def original_hashes(data, field="original_hashes"):
     p = Path(data) / "proxy-state.json"
     if not p.exists():
         return []
-    return [h for e in json.loads(p.read_text(encoding="utf-8")) for h in e.get("original_hashes", [])]
+    return [h for e in json.loads(p.read_text(encoding="utf-8")) for h in e.get(field, [])]
 
 
 def run(proxy, label):
@@ -135,7 +136,8 @@ def run(proxy, label):
     rows = px.request_rows(proxy.data)
     time.sleep(0.5)
     return {"a_n": a["n"], "planned": planned, "b_n": b["n"], "b_first": first_text(b["messages"][0]),
-            "b_marks": px.marks(rows[-1]) if rows else [], "orig": original_hashes(proxy.data)}
+            "b_marks": px.marks(rows[-1]) if rows else [], "orig": original_hashes(proxy.data),
+            "orig3": original_hashes(proxy.data, "v3_hashes")}
 
 
 try:
@@ -151,8 +153,10 @@ try:
     check(f"request B: fewer messages than raw ({r['b_n']} < {len(HIST_B)}) and the request row carries `injected`",
           r["b_n"] < len(HIST_B) and "injected" in r["b_marks"], (r["b_n"], r["b_marks"]))
     check("the curation key (proxy-state.json original_hashes) CONTAINS the four ring pages the overlay removed from A's wire: "
-          "the key is the raw list, never the overlay", all(h in r["orig"] for h in RING_HASHES) and len(r["orig"]) > 10,
-          (len(r["orig"]), sum(h in r["orig"] for h in RING_HASHES)))
+          "the key is the raw list, never the overlay", all(h in r["orig"] for h in RING_HASHES_V1) and len(r["orig"]) > 10,
+          (len(r["orig"]), sum(h in r["orig"] for h in RING_HASHES_V1)))
+    check("... and so does the list matched today (v3_hashes)", all(h in r["orig3"] for h in RING_HASHES) and len(r["orig3"]) > 10,
+          (len(r["orig3"]), sum(h in r["orig3"] for h in RING_HASHES)))
     tj = json.loads((live.data / "tags.json").read_text()) if (live.data / "tags.json").exists() else {}
     check("tags.json: kind doorbell-ring count 3 (the sidecar is unaffected by the curation)",
           tj.get("kinds", {}).get("doorbell-ring", {}).get("count") == 3, tj.get("kinds"))
@@ -180,7 +184,9 @@ try:
               "is the raw one, no `injected` mark", not c["b_first"].startswith(SUMMARY_MARKER) and "injected" not in c["b_marks"],
               (c["b_first"][:60], c["b_marks"], c["b_n"]))
         check("CONTROL (must fail the claim): the planted key LACKS the removed ring pages (it is the wire's chain)",
-              c["orig"] and not any(h in c["orig"] for h in RING_HASHES), (len(c["orig"]), sum(h in c["orig"] for h in RING_HASHES)))
+              c["orig"] and c["orig3"] and not any(h in c["orig"] for h in RING_HASHES_V1)
+              and not any(h in c["orig3"] for h in RING_HASHES),
+              (len(c["orig"]), sum(h in c["orig"] for h in RING_HASHES_V1), len(c["orig3"]), sum(h in c["orig3"] for h in RING_HASHES)))
         ctl.stop()
 
     # =========================================================================================
