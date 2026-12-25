@@ -1,0 +1,197 @@
+"""What Ferry may WRITE about an answer it got from a provider, and about an exception (2026-12-25).
+
+A provider's error can echo the request, so its body can hold a page: a private one, or one made private later,
+when the log line can no longer be taken back. So nothing here ever copies the provider's words. A line says:
+
+    status 400, type invalid_request_error, 312 bytes, says: prompt is too long (250,000 > 200,000 tokens)
+
+status and size always; the type only when it is one of TYPES; and of the message only which of OUR phrases
+(PHRASES) it matches, in our wording. A number only from a strict pattern right beside its phrase. The name of a beta or a
+model only when it stands in this request's own anthropic-beta header or model field. Anything else is
+"message withheld, N chars".
+
+Ferry still DECIDES on the text where it has to (server._estimate_tokens_from_400); it just does not write it.
+
+FERRY_LOG_ERROR_BODY=1 (off by default) writes the first 500 characters of the body to the debug log, and only there;
+/health says `log_error_body: true` while it is on. Private pages included: turn it off again.
+"""
+import gzip
+import http.client
+import json
+import os
+import re
+import traceback
+
+TYPES = frozenset((
+    # Anthropic
+    "invalid_request_error", "authentication_error", "billing_error", "permission_error", "not_found_error",
+    "request_too_large", "rate_limit_error", "api_error", "timeout_error", "overloaded_error",
+    # OpenAI-shaped
+    "server_error", "insufficient_quota", "context_length_exceeded", "invalid_api_key", "model_not_found",
+    "rate_limit_exceeded", "invalid_prompt", "tokens", "requests"))
+
+_N = r"(?<![\w.,])(\d{1,3}(?:,\d{3}){1,2}|\d{4,8})(?![\d,]*\d)"
+_LONG = re.compile(r"prompt is too long:?\s{0,3}" + _N + r"\s{0,3}tokens?\s{0,3}>\s{0,3}" + _N, re.I)
+TOKENS_OVER = re.compile(_N + r"\s{0,3}tokens?\s{0,3}>\s{0,3}" + _N, re.I)      # what Ferry decides on (F13)
+_CONTEXT = re.compile(r"maximum context length (?:is|of)\s{0,3}" + _N, re.I)
+PHRASES = [(re.compile(rx, re.I), says) for rx, says in (
+    (r"(?:unexpected|unsupported|unknown|invalid|not supported)[^\n]{0,200}anthropic-beta"
+     r"|anthropic-beta[^\n]{0,120}(?:unexpected|unsupported|unknown|invalid|not supported)"
+     r"|(?:unexpected|unsupported) beta|\bbeta\b[^\n]{0,40}\bnot (?:yet )?(?:available|supported|enabled)", "unexpected or unsupported beta"),
+    (r"model_not_found|no such model|not a valid model"
+     r"|\bmodel\b[^\n]{0,100}(?:not found|does not exist|is not available|not supported)|\bmodel: ?[\w.:/@-]{3,64}",
+     "model not found"),
+    (r"\boverloaded\b", "overloaded"),
+    (r"\brate.?limit|too many requests", "rate limit"),
+    (r"credit balance|insufficient (?:funds|credits|balance|quota)|insufficient_quota", "credit balance"),
+    (r"invalid x-api-key|invalid (?:bearer|api.?key|authentication)|authentication (?:error|failed)|\bunauthorized\b"
+     r"|oauth (?:token|authentication)", "authentication"),
+    (r"tool_use[`'\"]? ids? (?:were |was )?found without|unexpected [`'\"]?tool_use_id"
+     r"|tool_(?:use|result)[^\n]{0,80}(?:corresponding|must (?:have|be followed)|without)", "tool_use/tool_result pairing"),
+    (r"invalid [`'\"]?signature|thinking[^\n]{0,80}(?:cannot be modified|signature)|must start with a thinking block",
+     "thinking signature"),
+    (r"request_too_large|request (?:entity |body )?(?:is )?too large|payload too large|exceeds the maximum size",
+     "request too large"))]
+BETA_NAME = re.compile(r"[a-z][a-z0-9-]{2,60}")
+MODEL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9._:/@-]{1,63}")
+_SCAN = 20000                          # characters of a message looked at
+BODY_MAX = 65536                       # bytes of an error a relay keeps to describe it
+
+LOG_BODY = (os.environ.get("FERRY_LOG_ERROR_BODY") or "").strip() == "1"
+body_sink = None                       # server.py: writes one line to the debug log's file only
+
+
+class SummarizerError(RuntimeError):
+    """An error of the summarizer call. Its text is ours (describe()), so it may be logged."""
+
+
+def _text(body):
+    b = bytes(body or b"")
+    if b[:2] == b"\x1f\x8b":
+        try:
+            b = gzip.decompress(b)
+        except Exception:
+            return ""
+    return b.decode("utf-8", "replace")
+
+
+def _fields(text):
+    """-> (type or None, message). A JSON error's own, from an SSE `error` event too; else the whole text."""
+    candidates = [text] + [ln[5:] for ln in text.split("\n") if ln.startswith("data:") and '"error"' in ln]
+    for c in candidates:
+        try:
+            obj = json.loads(c)
+        except ValueError:
+            continue
+        err = obj.get("error") if isinstance(obj, dict) else None
+        if isinstance(err, str):
+            return None, err
+        if isinstance(err, dict):
+            kind = next((err.get(k) for k in ("type", "code") if isinstance(err.get(k), str) and err.get(k) in TYPES), None)
+            msg = err.get("message")
+            return kind, msg if isinstance(msg, str) else json.dumps(err)
+    return None, text
+
+
+def _names(pattern, own, message):
+    """Those of `own` (what this request itself sent) that are short plain names and stand in the message whole."""
+    out = []
+    for n in own:
+        if pattern.fullmatch(n) and re.search(r"(?<![\w.:/@-])" + re.escape(n) + r"(?![\w:/@-])", message):
+            out.append(n)
+    return out[:4]
+
+
+def _comma(n):
+    return f"{int(n.replace(',', '')):,}"
+
+
+def says(message, betas=(), model=None):
+    """The known phrases in a provider's message, in our words. -> [str]"""
+    message, out = message[:_SCAN], []
+    m = _LONG.search(message)
+    if m:
+        out.append(f"prompt is too long ({_comma(m.group(1))} > {_comma(m.group(2))} tokens)")
+    elif re.search(r"prompt is too long", message, re.I):
+        out.append("prompt is too long")
+    else:
+        m = TOKENS_OVER.search(message)
+        if m:
+            out.append(f"over the token limit ({_comma(m.group(1))} > {_comma(m.group(2))} tokens)")
+    m = _CONTEXT.search(message)
+    if m:
+        out.append(f"maximum context length ({_comma(m.group(1))} tokens)")
+    for rx, phrase in PHRASES:
+        if not rx.search(message):
+            continue
+        own = (_names(BETA_NAME, betas, message) if "beta" in phrase
+               else _names(MODEL_NAME, [model] if isinstance(model, str) else [], message) if "model" in phrase else [])
+        out.append(phrase + (f" ({', '.join(own)})" if own else ""))
+    return out
+
+
+def describe(status, body, headers=None, model=None):
+    """One line about a provider's error, safe to write anywhere. `headers`, `model`: this REQUEST's own. Never raises."""
+    try:
+        return _describe(status, body, headers, model)
+    except Exception as e:                 # (a body nested too deep for the JSON reader, say)
+        return f"status {status}, type unknown, {len(body or b'')} bytes, not read ({type(e).__name__})"
+
+
+def _describe(status, body, headers, model):
+    text = _text(body)
+    kind, message = _fields(text)
+    beta = next((str(v) for k, v in dict(headers or {}).items() if str(k).lower() == "anthropic-beta"), "")
+    known = says(message, [b.strip() for b in beta.split(",") if b.strip()], model)
+    if LOG_BODY and body_sink is not None:
+        try:
+            body_sink(f"[ERRBODY] FERRY_LOG_ERROR_BODY=1: status {status}: {text[:500]!r}")
+        except Exception:
+            pass
+    return (f"status {status}, type {kind or 'unknown'}, {len(body or b'')} bytes, "
+            + (f"says: {'; '.join(known)}" if known else f"message withheld, {len(message)} chars"))
+
+
+def reason(status):
+    """The standard phrase of a status code; the provider's own reason phrase is its text too."""
+    return http.client.responses.get(status, "")
+
+
+_SAFE_HEADER = re.compile(r"(?:x-)?request-id|x-generation-id|cf-ray|retry-after|content-(?:type|length|encoding)|date"
+                          r"|transfer-encoding|connection|(?:anthropic|x)-ratelimit-[a-z0-9-]{1,60}")
+
+
+def headers_view(headers):
+    """A provider's response headers for the debug log: every name, the value only of the known harmless ones."""
+    return ", ".join(f"{k.lower()}: {v}" if _SAFE_HEADER.fullmatch(k.lower()) and re.fullmatch(r"[\w.,:;/=+ -]{0,100}", v)
+                     else k.lower() for k, v in headers if re.fullmatch(r"[A-Za-z0-9-]{1,64}", k))
+
+
+def path_of(target):
+    """A request target without its query string."""
+    t = str(target or "")
+    if not t.startswith("/") and "://" in t:
+        t = "/" + t.split("://", 1)[1].partition("/")[2]
+    return t.partition("?")[0].partition("#")[0]
+
+
+def safe(e):
+    """An exception as it may be written, `Class: text`. Its text only where the text cannot hold a provider's words: the
+    system's errors (connection refused, timed out, a TLS failure), our own RuntimeErrors, and the errors of
+    code that name types and attributes. A ValueError quotes what it could not read, an HTTP protocol error the line
+    it did not understand: their class name only."""
+    name = type(e).__name__
+    if (isinstance(e, (OSError, RuntimeError, AttributeError, TypeError, NameError, ImportError))
+            and not isinstance(e, gzip.BadGzipFile) and str(e)):
+        return f"{name}: {e}"
+    return name
+
+
+def trace(e):
+    """The traceback of an exception and of those behind it, each with safe() for its text."""
+    out, seen = [], set()
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        out.append("".join(traceback.format_tb(e.__traceback__)) + safe(e))
+        e = e.__cause__ if e.__cause__ is not None else (None if e.__suppress_context__ else e.__context__)
+    return "\n-- while handling, or caused by --\n".join(out)
