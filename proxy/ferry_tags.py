@@ -5193,8 +5193,8 @@ class Tags:
         back = []
         for (name, gid, g, s, e, ptrs), ok in zip(ready, agree):
             if not ok:
-                # On the wire. Another text than the archived one: the group is hidden no longer (_put_back). A
-                # record that cannot be READ proves nothing: this request only (said once, _load_records).
+                # On the wire. Another text than the archived one: in the session that hid it the group is hidden
+                # no longer (_put_back). A record that cannot be READ proves nothing: this request only (said once, _load_records).
                 if all(p and (self._rec_sha.get(p) or not volatile_page(m)) for m, p in zip(raw[s:e], ptrs)):
                     back.append((name, gid, s, e))
                 continue
@@ -5234,12 +5234,21 @@ class Tags:
         true (overlay_est, _would_not_fit) and this is said once: a receipt and a tag row per set, one alarm.
         A PRECAUTION as far as one conversation goes (see volatile_page): UNOBSERVED (as of 2026-12-25: 10
         sessions, about 640 request pairs, 2.1.353 and 2.1.285).
-        `ka-thunk` again archives the pages as they are now and hides them. Never raises."""
+        `ka-thunk` again archives the pages as they are now and hides them.
+
+        ONLY FOR THE SESSION THAT HID THE SET (`hidden_by`). A page is known by what it says, so another
+        conversation, or a subagent, can hold the same words with another reminder: there the page is on the
+        wire for that request, and nothing changes for the conversation that hid it. A set hidden before the
+        session was recorded is treated the same way. Never raises."""
+        if d.agent or not d.session:
+            return
         done = {}
         try:
             with self.lock:
                 sets = self.state.get("sets") or {}
                 for name, gid in back:
+                    if (sets.get(name) or {}).get("hidden_by") != d.session:
+                        continue
                     g = ((sets.get(name) or {}).get("groups") or {}).get(gid)
                     if g and g.get("hidden") and not g.get("mapped_in"):
                         g["hidden"] = False
@@ -5836,6 +5845,7 @@ class Tags:
                 withheld += int(g.get("chars") or 0) // 4
             private_n += 1 if is_private(g, priv) else 0
         st["state"] = "thunked"
+        st["hidden_by"] = d.session or None               # whose history may give it up (_put_back)
         st.pop("returned", None)
         st["open_from"] = None
         st["last_ka_thunk"] = d.ts

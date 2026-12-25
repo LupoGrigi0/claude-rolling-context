@@ -985,6 +985,27 @@ try:
         seen.append(s_state(m))
     NOW.os = os
     check("S: tags.json cannot be written: on the wire all the same, said once, nothing archived", seen == [BACK] * 3, seen)
+    def s_other(mod):
+        """Another conversation, then a subagent of this one, hold the set's words with another reminder. -> what each
+        of them has on its wire, then this conversation's own next request."""
+        m, x = s_mind(mod)
+        out = {}
+        for who, kw in (("other session", {"sess": "S-other"}), ("subagent", {"agent": "ag-1"})):
+            for k in range(2):
+                m.req([u(f"hello from the {who}"), a("hi")] + s_pages("todo B") + [u(f"q{k}")], **kw)
+            now_ = s_state(m)
+            out[who] = (now_["on"], now_["state"], now_["said"], now_["alarms"])
+        m.req(s_pages("todo A") + x + [u("mine")])
+        return dict(out, own=s_state(m))
+    o = s_other(NOW)
+    check("S: another conversation, or a subagent, with the same words and another reminder has them on ITS wire; the set stays "
+          "hidden for the conversation that hid it: no receipt, no alarm, no state change",
+          o == {"other session": (20, "thunked", 0, 0), "subagent": (20, "thunked", 0, 0), "own": HIDDEN}, o)
+    old = before('"hidden_by"')
+    if old:
+        oc = s_other(old)
+        check("CONTROL (must FAIL it): before, the other conversation gave this one's set up",
+              oc["other session"][1:3] == ("closed", 1) and oc["own"]["on"] == 20, oc)
     old = before("def _rearchive(")
     if old:
         m, x = s_mind(old)
