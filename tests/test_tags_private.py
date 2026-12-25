@@ -1434,10 +1434,19 @@ try:
         check("store_bad guard: a request classified before the store went bad persists after B saw it bad: "
               "the bad file is NOT overwritten from memory (proxy stopped before any restore)",
               not prob and rg["rc"] == 0 and rg["hb"] == "unreadable" and rg["same"], (prob, rg))
+        # Two layers since 2026-12-25: `store_bad`, and the re-read of a file this process did not write
+        # (_merge_other_writer raises on one it cannot read). Either alone saves the evidence.
+        NO_REREAD = ("            self._merge_other_writer()                    # raises: refused, the file stays as it is\n",
+                     "            pass  # PLANTED: another writer's file is not looked at\n")
+        for name, out_, what in (("store-bad", NO_REREAD, "the store_bad guard"), ("reread", NO_GUARD, "the re-read before a write")):
+            tree_g1, prob = tp.plant_tree(root, f"plant-hold-{name}", {"proxy/server.py": [HOLD], "proxy/ferry_tags.py": [out_]})
+            rg1 = guard_run(f"guard-{name}", tree_g1)
+            check(f"one layer at a time: {what} alone keeps the bad file from being overwritten",
+                  not prob and rg1["hb"] == "unreadable" and rg1["same"], (prob, rg1))
         tree_gn, prob = tp.plant_tree(root, "plant-hold-noguard", {"proxy/server.py": [HOLD],
-                                                                   "proxy/ferry_tags.py": [NO_GUARD]})
+                                                                   "proxy/ferry_tags.py": [NO_GUARD, NO_REREAD]})
         rgn = guard_run("guard-plant", tree_gn)
-        check("CONTROL (must FAIL the guard): with the guard planted out the same sequence writes memory over "
+        check("CONTROL (must FAIL the guard): with both planted out the same sequence writes memory over "
               "the evidence", not prob and rgn["hb"] == "unreadable" and not rgn["same"], (prob, rgn))
 
         # (2) _key_out: a rule fire (the found-mail keepalive: a `kept` row) on a PRIVATE page names
