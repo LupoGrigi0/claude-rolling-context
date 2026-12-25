@@ -42,7 +42,8 @@ from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
 REPO = TESTS.parent
-TIMEOUT = 300                      # a hang is a failure, not a wait
+TIMEOUT = 900                      # a hang is a failure, not a wait. 300 until 2026-12-25: test_tags_private
+                                   # took 307 s and 363 s, all green, on a loaded box: a timeout there is not a hang
 ZERO_CHECK_ALLOWED = set()         # see ALLOW-LIST above. Keep it empty.
 
 # ENV-BOUND SUITES -- named HERE, by a human, with the reason. A suite may ANNOUNCE
