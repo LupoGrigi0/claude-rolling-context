@@ -549,7 +549,11 @@ VOLATILE_OPEN_RE = re.compile(r"<(system-reminder|local-command-caveat|local-com
 def volatile_page(msg):
     """Does this page carry one of the blocks a page key ignores (pagekey.normalize_content's own places: string
     content, any block's `text`, any block's nested `content`)? Then its key does not say what it says: a page
-    that is nothing but a <system-reminder> has the key of every other such page with its ordinal."""
+    that is nothing but a <system-reminder> has the key of every other such page with its ordinal.
+
+    Two ways a key can stand for another text. By construction: another conversation holds the same words with
+    another reminder. A PRECAUTION: Claude Code drops or changes a reminder in an old message; that is
+    UNOBSERVED (as of 2026-12-25: 10 sessions, about 640 request pairs, 2.1.353 and 2.1.285)."""
     def has(c):
         if isinstance(c, str):
             return VOLATILE_OPEN_RE.search(c) is not None
@@ -4244,8 +4248,9 @@ class Tags:
 
     def _finish_private(self, d):
         """A `private` op looks its pages up in the archive once, to have their gists taken out of the stored
-        prefixes. An older Ferry compared whole pages: one reminder gone since the curation, and the line was
-        not found, the receipt said "none", and the gist stays for good (round 3, S6). So each private page is
+        prefixes. An older Ferry compared whole pages: thinking stripped by a model change (observed), a list
+        that became a string (observed), a reminder gone since (UNOBSERVED, see volatile_page), and the line
+        was not found, the receipt said "none", and the gist stays for good (round 3, S6). So each private page is
         looked for ONCE more by what it says, at the first request that carries it: per page, not per store,
         since other sessions' pages are not in this history. What is found is rewritten at the stated point,
         the next curation, which writes the op's receipt. The archive is read outside the lock. Never raises."""
@@ -5227,6 +5232,8 @@ class Tags:
         in a page with the same key): the archive does not hold this text, so it goes back on the wire, and
         the set says so. The group is not hidden any more, so every number that counts hidden groups stays
         true (overlay_est, _would_not_fit) and this is said once: a receipt and a tag row per set, one alarm.
+        A PRECAUTION as far as one conversation goes (see volatile_page): UNOBSERVED (as of 2026-12-25: 10
+        sessions, about 640 request pairs, 2.1.353 and 2.1.285).
         `ka-thunk` again archives the pages as they are now and hides them. Never raises."""
         done = {}
         try:
@@ -5882,7 +5889,7 @@ class Tags:
             return r
         if not ov or d.reset or d.rewrite:
             # NEVER FOR EVER (a new session id on every request, a first page that changes on every request,
-            # two histories taking turns under one owner): decided on the newest main record there is, and
+            # two histories taking turns under one owner; a precaution, a reviewer built these): decided on the newest main record there is, and
             # said so. It may be of another history, so a group it calls resident is mapped in as well, within
             # the budget: mapped in is where it comes back if it is behind the prefix, and changes nothing if not.
             sure = False
@@ -6308,11 +6315,12 @@ def store_evidence(data_dir):
 def private_indices(bindings, raw, lists, segs=None):
     """The indices of `raw` that are private: every page whose key (today's, or an older Ferry's) is
     marked, and THE GROUP IS PRIVATE WHOLE: `private` is put on whole closed groups, so one marked page
-    in a closed group says what the group is, whatever Claude Code did to the others for another model
-    (it strips thinking, rewords system pages, rebuilds page 1: their keys name nothing any more).
+    in a closed group says what the group is, whatever Claude Code did to the others for another model.
+    OBSERVED (2026-12-25, 2.1.353): it strips thinking, rewords system pages, rebuilds page 1, and their keys
+    name nothing any more (pagekey, OTHER MODELS).
 
-    FAIL CLOSED: while some private key names no page of this history, its page may be here under another
-    key, in a group that rewriting left open (two assistant pages in a row): then any group with a marked
+    FAIL CLOSED, a precaution: while some private key names no page of this history, its page may be here
+    under another key, in a group that rewriting left open (two assistant pages in a row; not seen): then any group with a marked
     page is private whole, closed or not. This contains the rule of 2026-12-24 (only a group whose FIRST
     page was marked). Neither can spread: a group ends at the next user turn, and a history with no marked
     page has nothing private, so a group whose pages ALL changed is not seen (docs/RUNBOOK.md).

@@ -40,7 +40,9 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
       while nothing changed: not for a set of many groups, not for a file that is missing or torn; said once.
 
   S   a hidden page whose text is not its archived record's any more goes back on the wire: one receipt, one alarm,
-      the set's state and every number say so. Nothing is archived again until ka-thunk is asked again.
+      the set's state and every number say so. Nothing is archived again until ka-thunk is asked again. A
+      precaution: Claude Code changing a reminder in an old message is UNOBSERVED (as of 2026-12-25: 10 sessions,
+      about 640 request pairs, 2.1.353 and 2.1.285).
 
   H   that wait ends: after three holds the re-thunk is decided from the newest main record, says so, and what it
       says came back is on the wire even when that record was of another history.
