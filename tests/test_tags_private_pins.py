@@ -10,6 +10,13 @@
          re-insertion row naming the group; the tree before private pins (no pin on the wire).
   AGENT  the same history sent by a subagent: Ferry does not put the page on its wire; a forked session gets it.
          Control (planted): without the rule the subagent gets it.
+  F13    a full-history request refused (400) before any curation, and one refused with the pin riding on it: the retry is
+         the curated prefix without the pin; the next request carries it again. Control: F13 without the decision.
+  RECUR  another group, its tool_use already in a stored ack, is made private: the forced re-curation, with a private
+         pin beside it. The pin is on every wire, the words in no prefix. Control: curation ignoring the decision.
+  OTHERS another session's own history and prefix never carry the pin (its pages are taken from the request itself, so there
+         is nothing to plant); a session whose history holds the same page has it private and pinned too.
+         (Summarize mode, where no pin rides: tests/test_private_summarizer.py.)
   OPS    in process: rm private keeps the pin, unpin keeps the mark; a full budget refuses and drops nothing; an op
          held in tags.json holds no typed words; a private pinned kind page is never a `discard`; another
          provider is said once; a start removes the temp files a killed proxy left (proxy/tmpfiles.py, all three stores); refusals and old receipts are printed without key or position; tags off, the mark
@@ -292,6 +299,139 @@ try:
         "        return private_keys if d.agent else frozenset()", "        return frozenset()  # PLANTED")]})
     oc = agent_run("ctl-agent", tree)
     check("CONTROL (must FAIL it): without the rule the subagent's wire carries it", not prob and oc["agent"] == (True, True), (prob, oc))
+
+    IGNORED = {"proxy/curation.py": [("        if private:\n            _all, _idx", "        if False:  # PLANTED\n            _all, _idx")],
+               "proxy/server.py": [("            _tagger.reconcile_curation(_batch, page_keys, _btoks, _decided, _land,\n"
+                                    "                                       ack_ids=_ack_tool_ids(prefix), raw=messages)\n",
+                                    "            _land(None)  # PLANTED\n")]}
+    SIZE_400 = (400, json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message":
+                                 "prompt is too long: 250000 tokens > 200000 maximum"}}).encode())
+
+    print("F13")
+
+    def f13_run(name, tree=REPO):
+        r, o = Run(name, tree), {}
+        r.send(HIST)
+        r.op("add", "private", "--grep", "PRIVSEL")
+        r.op("pin", "--grep", "PRIVSEL")
+
+        def refused(msgs):
+            """-> per body the upstream got for one request: (has a curated prefix, has the page)."""
+            n = len(rec.got)
+            rec.statuses[:] = [SIZE_400]
+            r.send(msgs)
+            rec.statuses[:] = []
+            return [(bool(summary(g["messages"])), BEACON in json.dumps(g["messages"])) for g in rec.got[n:]]
+        o["first"] = refused(HIST)                        # nothing curated yet: F13 curates now
+        h = more(HIST, "1")
+        w = r.send(h)
+        o["then"] = (bool(summary(w)), find_run(w, PRIV) is not None, BEACON in summary(w))
+        h = more(h, "2")
+        o["riding"] = refused(h)                          # refused with the pin on it: sent again without the overlay
+        w = r.send(more(h, "3"))
+        o["after"] = (bool(summary(w)), find_run(w, PRIV) is not None, BEACON in summary(w))
+        r.look()
+        r.px.stop()
+        o.update(files=places(r, BEACON), said=[a_ for a_, out in r.said if BEACON in out])
+        return o
+    o = f13_run("f13")
+    check("a 400 before any curation: the raw body with the page, then the curated one without it; the next request has the prefix "
+          "and the pin", o["first"] == [(False, True), (True, False)] and o["then"] == (True, True, False), o)
+    check("a 400 on a body with the pin riding: sent again as prefix and tail, without the pin; the next request has it again",
+          o["riding"] == [(True, True), (True, False)] and o["after"] == (True, True, False), o)
+    check("... its words are in no file but private archive records, and in no output", not o["files"] and not o["said"], (o["files"], o["said"]))
+    tree, prob = tp.plant_tree(root, "plant-f13", {"proxy/server.py": [
+        ("                    _f13_priv = _curation_private(messages, msg_hashes, messages)\n", "                    _f13_priv = None  # PLANTED\n"),
+        *IGNORED["proxy/server.py"]]})
+    oc = f13_run("ctl-f13", tree)
+    check("CONTROL (must FAIL it): F13's curation without the privacy decision writes the words into the store of prefixes",
+          not prob and any("proxy-state.json" in f for f in oc["files"]), (prob, oc["files"]))
+
+    print("RECUR")
+    RUNB = "RUNBEACON" + secrets.token_hex(6)
+
+    def run_pages(lo, hi):
+        out = []
+        for i in range(lo, hi):
+            tid = f"toolu_pp_{i:03d}"
+            out.append({"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": f"step {i} {RUNB} RUNSEL"}}]})
+            out.append({"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": "o" * 300}]})
+        return out
+
+    def recur(name, tree=REPO):
+        r, o = Run(name, tree), {}
+        log = r.dirs[0] / "debug.log"
+
+        def ready():
+            return log.read_text(encoding="utf-8", errors="replace").count("Compression ready")
+
+        def curate(msgs):
+            n = ready()
+            return r.curate(msgs) and tp.wait_until(lambda: ready() > n, timeout=30)
+        H0 = plain(2, "a") + PRIV + plain(4, "rc") + [{"role": "user", "content": "start the long task"}] + run_pages(0, 20)
+        r.send(H0)
+        o["ops"] = [r.op("add", "private", "--grep", "PRIVSEL", then=H0)[0], r.op("pin", "--grep", "PRIVSEL", then=H0)[0]]
+        o["curated"] = [curate(H0), curate(H0 + run_pages(20, 40))]
+        h = H0 + run_pages(20, 40) + [reply("the task is done"), {"role": "user", "content": "next"}]
+        w = r.send(h)
+        ack = w[1].get("content")
+        o["ack"] = isinstance(ack, list) and RUNB in json.dumps(ack)
+        o["rides"] = [find_run(w, PRIV) is not None]
+        n = ready()
+        h = more(h, "1")
+        rc, rcpt = r.op("add", "private", "--grep", "RUNSEL", then=h)
+        o["op"], o["raw"] = (rc, str(rcpt.get("recurate"))[:13]), rec.last["messages"] == json.loads(json.dumps(h))
+        o["rides"].append(find_run(rec.last["messages"], PRIV) is not None)
+        o["landed"] = tp.wait_until(lambda: ready() > n, timeout=60)
+        o["prefix"] = []
+        for i in range(3):
+            h = more(h, f"r{i}")
+            w = r.send(h)
+            o["rides"].append(find_run(w, PRIV) is not None)
+            o["prefix"].append((bool(summary(w)), any(x in json.dumps(w[:2]) for x in (BEACON, RUNB))))
+        r.look()
+        r.px.stop()
+        o.update(files=places(r, BEACON), said=[a_ for a_, out in r.said if BEACON in out],
+                 run_files=[f for f in places(r, RUNB) if "/archive/" not in f])
+        return o
+    o = recur("recur")
+    check("setup: a private pin; another group's tool_use, public so far, carried in a promoted ack", o["ops"] == [0, 0]
+          and o["curated"] == [True, True] and o["ack"], o)
+    check("that group made private: the raw history is sent until the forced re-curation lands, then a prefix with neither one's words",
+          o["op"] == (0, "private from ") and o["raw"] and o["landed"] and o["prefix"] == [(True, False)] * 3, o)
+    check("the private pin is on the wire before, meanwhile and after", o["rides"] == [True] * 5, o["rides"])
+    check("... and its words in no file but private archive records, nor the other group's but in the archive",
+          not o["files"] and not o["said"] and not o["run_files"], (o["files"], o["said"], o["run_files"]))
+    tree, prob = tp.plant_tree(root, "plant-recur", IGNORED)
+    oc = recur("ctl-recur", tree)
+    check("CONTROL (must FAIL it): curation ignoring the decision writes them into the store of prefixes",
+          not prob and any("proxy-state.json" in f for f in oc["files"]), (prob, oc["files"]))
+
+    print("OTHERS")
+    r = Run("others")
+    r.send(HIST)
+    r.op("add", "private", "--grep", "PRIVSEL")
+    r.op("pin", "--grep", "PRIVSEL")
+    got = [r.curate(HIST)]
+    mine = more(HIST, "1")
+    r.send(mine)
+    HB = plain(20, "z") + [{"role": "user", "content": "event of b"}]
+    HC = plain(3, "y") + PRIV + plain(18, "x") + [{"role": "user", "content": "event of c"}]
+    wires = {}
+    for who, hh in (("b", HB), ("c", HC)):
+        r.send(hh, session=f"sess-{who}")
+        got.append(r.curate(hh, session=f"sess-{who}"))
+        wires[who] = r.send(more(hh, "1"), session=f"sess-{who}")
+    w = r.send(more(mine, "2"))
+    r.look()
+    r.px.stop()
+    check("another session with a history and a prefix of its own never gets the pin", got == [True] * 3 and summary(wires["b"])
+          and BEACON not in json.dumps(wires["b"]), got)
+    check("a session whose history holds the same page: private in its prefix, and pinned there too; the first session keeps it",
+          summary(wires["c"]) and BEACON not in summary(wires["c"]) and find_run(wires["c"], PRIV) is not None
+          and find_run(w, PRIV) is not None and BEACON not in summary(w), len(wires["c"]))
+    check("... its words are in no file but private archive records, and in no output",
+          not places(r, BEACON) and not [a_ for a_, out in r.said if BEACON in out], places(r, BEACON))
 
     print("OPS")
     NOW, BEFORE = load(REPO), load(OLD)
