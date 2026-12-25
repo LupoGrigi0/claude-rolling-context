@@ -1142,6 +1142,7 @@ class Tags:
         # waiting for the first main row after them (process memory: a restart leaves their receipts null).
         self._cache_seen = OrderedDict()
         self._cache_wait = []
+        self._switch_on = None                            # the kill switch as the last main request found it
         # Stage 2b (§6.6). `prefix_text()` -> every stored prefix's text (server.py's
         # CompressionStore, read-only); `scrub_prefixes(ptrs)` -> (lines, entries): the
         # curation-side write that replaces each gisted slug line pointing at a private
@@ -1652,6 +1653,8 @@ class Tags:
         d = Decision(hashes)
         try:
             bad = self.check_store()                      # fail closed (§6.6); reads only
+            if self._switch_on is not True and self.kill_switch_on():
+                self._switch_moved(d, True, messages, path, headers, payload)
             if self.kill_switch_on():
                 d.reason = "off:kill-switch"
                 return d
@@ -1667,6 +1670,41 @@ class Tags:
             self._row("error", f"tags: classify failed: {type(e).__name__}",
                       session=self._hdr(headers, "x-claude-code-session-id"))
             return Decision(hashes, reason=f"error:{type(e).__name__}")
+
+    def _switch_moved(self, d, on, messages, path, headers, payload):
+        """The kill switch moves the main chain like any op (U2): every overlay goes at the first request
+        that finds it on, and is back at the first that finds it gone. Each leaves ONE `tag` row,
+        `kill-switch-on` / `kill-switch-off`, naming the first MAIN full request that saw it (its
+        applied_ts is that request row's ts_iso): a side call or a subagent in between is not the
+        request whose size moved. A proxy that starts with the switch on writes the `on` row at its
+        first main request. THE GAP: a switch lifted while the proxy is DOWN leaves no `off` row (the
+        next process never saw it on; under the switch the sidecar is not written, so it could not have
+        been told): the last `kill-switch-on` row and the proxy_start row after it say when.
+        Only a metrics row: the decision stays null, nothing else is written. Never raises."""
+        try:
+            if on == self._switch_on:
+                return
+            session = self._hdr(headers, "x-claude-code-session-id")
+            agent = self._hdr(headers, "x-claude-code-agent-id") or None
+            tools, stream = len(payload.get("tools") or []), bool(payload.get("stream", False))
+            if len(messages) < SHORT_FLOOR or not self._is_main(path, agent, tools, stream, session):
+                return
+            with self.lock:
+                if on == self._switch_on:
+                    return
+                was, self._switch_on = self._switch_on, on
+            if not on and was is None:
+                return                                    # never on in this process: nothing moved
+            if d.ts is None:
+                d.ts = _now()                             # server.py gives the request row this ts_iso
+            self.tag(session, op="kill-switch-on" if on else "kill-switch-off", applied_ts=d.ts,
+                     owner=self.owner_key(session, agent, self.f3_key(payload.get("model", "unknown"), tools, stream)),
+                     applied_at_ord=len(messages), provenance="auto",
+                     outcome=("applied every overlay off, the spool unread" if on else "applied overlays back")
+                             + (" (already on when this proxy started)" if on and was is None else "")
+                             + f" switch={self.kill_switch}")
+        except Exception as e:
+            self._log("error", f"[TAGS] kill-switch row failed: {type(e).__name__}: {e}")
 
     @staticmethod
     def _shape(n, last_full_n):
@@ -1713,6 +1751,8 @@ class Tags:
             d.shape = "PROBE"
             d.reason = "probe"
             return d
+        if self._switch_on is not False:
+            self._switch_moved(d, False, messages, path, headers, payload)
         with self.lock:
             rec = self._owner_rec(d.owner, create=False)
             counts = dict(rec["counts"]) if rec else {}
@@ -3013,7 +3053,7 @@ class Tags:
                 self._await_cache(d, r)
             self.tag(d.session, op=r["op"], op_id=r["op_id"], owner=d.owner,
                      applied_ts=r.get("applied_ts"), applied_at_ord=r.get("applied_at_ord"),
-                     withheld_est=r.get("withheld_est"), mapped_in_est=r.get("mapped_in_est"),
+                     withheld_est=r.get("withheld_est"), mapped_in_est=self._back_est(r),
                      outcome=self._outcome_note(r), provenance=r["provenance"])
         if not written:
             # Review S3: a refusal or a failure lives ONLY in the receipts file (it writes
@@ -3051,6 +3091,13 @@ class Tags:
         self._row("error", f"tags: {len(lines)} spool line(s) are not ops; moved to {REJECTED_NAME}",
                   session=d.session)
         return True
+
+    @staticmethod
+    def _back_est(r):
+        """A tag row's mapped_in_est: the est of everything the op put BACK on the wire (U2): the groups
+        mapped in after the ack plus those whose hide was lifted in place. The receipt keeps the two
+        apart (mapped_in_est, which the budget is spent on, and in_place_est)."""
+        return (int(r.get("mapped_in_est") or 0) + int(r.get("in_place_est") or 0)) or None
 
     @staticmethod
     def _outcome_note(r):
@@ -4650,7 +4697,7 @@ class Tags:
                         self._await_cache(d, r)
                     self.tag(d.session, op=r["op"], op_id=r["op_id"], owner=d.owner,
                              applied_ts=r.get("applied_ts"), applied_at_ord=r.get("applied_at_ord"),
-                             withheld_est=r.get("withheld_est"), mapped_in_est=r.get("mapped_in_est"),
+                             withheld_est=r.get("withheld_est"), mapped_in_est=self._back_est(r),
                              outcome=self._outcome_note(r), provenance=r["provenance"])
         except Exception as e:
             self._log("error", f"[TAGS] stage-3 pre-step failed: {type(e).__name__}: {e}")
@@ -5049,8 +5096,12 @@ class Tags:
             budget = want
         pos = self._pos(d)
         in_place, behind, unplaced, unplaced_ptrs = 0, [], 0, []
+        in_place_est, pinned = 0, self._pinned_keys()
         for gid, g in groups.items():
             loc = self._locate(pos, g.get("keys"))
+            # Was it off the wire? (hidden, archived, not a pin's: _withhold's own conditions)
+            held = (g.get("hidden") and not g.get("mapped_in") and all(g.get("pointers") or [None])
+                    and not any(k in pinned for k in g["keys"]))
             g["hidden"] = False
             g["mapped_in"] = False
             if loc is None:
@@ -5059,6 +5110,7 @@ class Tags:
                 continue
             if loc[0] >= evicted:
                 in_place += 1
+                in_place_est += int(g.get("chars") or 0) // 4 if held else 0
             else:
                 behind.append((loc[0], gid, g))
         behind.sort(reverse=True)                         # newest first
@@ -5079,7 +5131,8 @@ class Tags:
         st["last_re_thunk"] = d.ts
         st["budget"] = budget
         landed = "+".join(x for x, n in (("in-place", in_place), ("after-ack", mapped)) if n) or "nothing"
-        r.update(outcome="applied", groups=len(groups), in_place=in_place, mapped_in=mapped,
+        r.update(outcome="applied", groups=len(groups), in_place=in_place, in_place_est=in_place_est or None,
+                 mapped_in=mapped,
                  mapped_in_est=spent or None, remainder=len(behind) - mapped, remainder_pointers=rest[:FP_MAX],
                  remainder_est=rest_est or None, next_group_est=next_est,
                  shortfall_est=(next_est - (budget - spent)) if next_est is not None else None,

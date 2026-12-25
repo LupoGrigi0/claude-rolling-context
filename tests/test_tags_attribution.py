@@ -16,9 +16,10 @@ by honest growth (a pin rides after the ack), a budgeted map-in re-thunk, turns.
   O  applied_at_ord on the LIVE rows: the ka-thunk's, the yeet's and the re-thunks' tag rows name
      the page count of the request they took effect on, and applied_ts names that very row.
   E  withheld_est / mapped_in_est are the measured move, within 10% (ka-thunk, yeet, map-in).
-     FINDING (printed, not counted): an IN-PLACE re-thunk's row carries no est at all.
-  K  FINDING (printed, not counted): the kill switch's lift and return move the main chain too and
-     leave no row that says so.
+     An IN-PLACE re-thunk's row carries the est of its jump too (mapped_in_est: all that came back).
+  K  the kill switch's lift and return move the main chain too: one `kill-switch-on` and one
+     `kill-switch-off` row, each naming the main request that moved, whatever side call came between.
+     control: the tree before, from history: no such rows, and an in-place re-thunk's row without an est.
   P  FINDING (printed, not counted): ts_iso has one-second resolution, so two requests inside one
      second share it and applied_ts names both. The run above is paced: every request in its own second.
   C  T16's cache clause: the wire before and after the ka-thunk agree up to the first hidden
@@ -43,7 +44,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tests"))
 import _tags_proxy as tp  # noqa: E402
-from _tags_s3 import Mind, Checker, work, table_group, user, asst, honest, find_run  # noqa: E402
+from _tags_s3 import Mind, Checker, work, table_group, user, asst, honest, find_run, payload  # noqa: E402
 
 check = Checker()
 root = Path(tempfile.mkdtemp(prefix="ferry-tags-attr-"))
@@ -84,6 +85,7 @@ rec = tp.Recorder(events_for=events)
 SETG = [table_group(100 + i, beacon=f"ATTRSET{i:02d}X", chars=600) for i in range(24)]
 YEETG = [table_group(200 + i, beacon=f"ATTRYEET{i}X", chars=3000) for i in range(4)]
 PIN = table_group(300, beacon="ATTRPIN", chars=2400)
+AGENT = [user("a subagent"), asst("ok")] + work(4, "ag", 200) + [user("go")]      # its own small history
 
 
 def field(note, k):
@@ -181,10 +183,13 @@ def run(name, tree=REPO):
     o["rows"] = m.rows()
     n0 = len(o["rows"])
     KS.touch()
+    tp.send(m.px.port, payload(AGENT), session="sess-s3", extra_headers={"x-claude-code-agent-id": "agent-k"})
     m.send()
+    m.send()                                              # still on: no second row
     KS.unlink()
     m.send()
-    tp.wait_until(lambda: len(m.rows("request")) >= sum(1 for r_ in o["rows"] if r_["event"] == "request") + 2)
+    m.send()
+    tp.wait_until(lambda: len(m.rows("request")) >= sum(1 for r_ in o["rows"] if r_["event"] == "request") + 5)
     o["rows_ks"], o["n0"] = m.rows(), n0
     o["same"] = None
     for i in range(5):                                    # two requests inside one second, the op on the second
@@ -255,12 +260,23 @@ try:
     t = applied_row(rows, ops["in-place"]["r"].get("op_id"))
     ts = field(t.get("note"), "applied_ts")
     mv = next((x[1] for x in moves if rows[x[0]]["ts_iso"] == ts), None)
-    check.finding(f"U2 an IN-PLACE re-thunk's row carries the est of its jump ({mv:+,} measured)",
-                  mv is not None and abs((num(field(t.get("note"), "mapped_in_est")) or 0) - mv) <= 0.10 * abs(mv),
-                  f"mapped_in_est={field(t.get('note'), 'mapped_in_est')}, withheld_est={field(t.get('note'), 'withheld_est')}")
-    ksm = [x for x in attribute(o["rows_ks"]) if x[0] >= o["n0"]]
-    check.finding(f"U2 the kill switch's own moves are attributed too (lift and return: "
-                  f"{', '.join(f'{x[1]:+,}' for x in ksm)})", len(ksm) == 2 and all(x[2] for x in ksm), ksm)
+    est = num(field(t.get("note"), "mapped_in_est")) or 0
+    check(f"U2 in-place: the IN-PLACE re-thunk's row carries the est of its jump: mapped_in_est={est} is within 10% of the "
+          f"measured move ({mv:+,})", mv is not None and est > 500 and abs(est - mv) <= 0.10 * abs(mv), (est, mv))
+    print("K the kill switch's own moves")
+
+    def switch_rows(rs):
+        return [(field(r["note"], "op"), field(r["note"], "applied_ts"), num(field(r["note"], "applied_at_ord")))
+                for r in rs if r["event"] == "tag" and (field(r["note"], "op") or "").startswith("kill-switch")]
+    rk = o["rows_ks"]
+    ksm = [x for x in attribute(rk) if x[0] >= o["n0"]]
+    sw = switch_rows(rk)
+    check(f"U2: turned on and lifted, the kill switch leaves exactly ONE row each ({[s[0] for s in sw]}), and none before",
+          [s[0] for s in sw] == ["kill-switch-on", "kill-switch-off"] and not switch_rows(rows), sw)
+    check(f"U2: ... and they name the two requests that moved ({', '.join(f'{x[1]:+,} {x[2]}' for x in ksm)}), not the "
+          "subagent's in between: applied_ts is that main request row's ts_iso", len(ksm) == 2
+          and [x[2] for x in ksm] == ["kill-switch-on", "kill-switch-off"]
+          and [rk[x[0]]["ts_iso"] for x in ksm] == [s[1] for s in sw], (ksm, sw))
 
     check.finding("U2 applied_ts names exactly ONE request row when two requests land in the same second",
                   o["same"] == 1, f"{o['same']} request rows share the applied_ts (ts_iso has 1 s resolution)")
@@ -324,6 +340,28 @@ try:
         ln = c_run("cache-before", rec, htree)
         check(f"CONTROL (must FAIL it): on {hsha[:10]}, with an upstream that does report it, the receipt has neither field",
               len(ln) == 1 and ln[0].get("outcome") == "applied" and not any(x in ln[0] for x in BA), ln)
+
+    utree, usha, _i = tp.history_tree(root, "before-u2", "in_place_est", "proxy/ferry_tags.py")
+    check("control setup: the tree before the in-place est and the switch rows, from history", utree is not None, usha)
+    if utree is not None:
+        mu = Mind(root, "attr-before-u2", BLOCK, rec, PROCS, tree=utree, trigger=TRIG, target=TARG)
+        mu.hist = work(4, "u0", 600) + YEETG[0] + work(2, "u1", 600) + [user("go")]
+        mu.send()
+        oy = mu.queue("yeet", "--grep", "ATTRYEET")[0]
+        mu.send()
+        ob = mu.queue("re-thunk", mu.status(oy)[1].get("set") or "none")[0]
+        mu.send()
+        rcb = mu.status(ob)
+        KS.touch()
+        mu.send()
+        KS.unlink()
+        mu.send()
+        tp.wait_until(lambda: len(mu.rows("request")) >= 5)
+        tb = applied_row(mu.rows(), ob)
+        mu.stop()
+        check(f"CONTROL (must FAIL U2): on {usha[:10]} an in-place re-thunk's row has no est, and the switch leaves no row",
+              rcb[0] == 0 and rcb[1].get("in_place") == 1 and tb and field(tb["note"], "mapped_in_est") is None
+              and not switch_rows(mu.rows()), (rcb, tb.get("note")))
 
     print("CONTROLS (each must FAIL A)")
     ty = applied_row(rows, ops["yeet"]["r"].get("op_id"))

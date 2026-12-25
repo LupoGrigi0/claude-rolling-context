@@ -3015,8 +3015,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         # its own delta chain, never a main-chain reading. Else unchanged.
                         _stream, _skey = _tagger.minimal_stream(_tdec, _stream, _skey)
                     _tkw = {}
-                    if _tdec is not None and _tdec.live and _tdec.ts:
-                        # U2 (ferry-tags §5): the row an applied tag op names by applied_ts
+                    if _tdec is not None and _tdec.ts:
+                        # U2 (ferry-tags §5): the row an applied tag op names by applied_ts. A null
+                        # decision has a ts only when a `kill-switch-on` row names this request.
                         _tkw["ts_iso"] = _tdec.ts
                         marks.extend(_tagger.request_marks(_tdec))
                     _metrics.row("request", session=session_id,
