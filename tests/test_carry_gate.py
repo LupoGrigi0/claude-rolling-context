@@ -251,6 +251,11 @@ try:
     got = carried(gate(), [said(odd_dir.env(), block(f)), asst()])
     check("...from a directory that is itself called \"... (was here)\"", got == [(0, block(f)["text"])], got)
     text = "# Environment\nx\n" + there
+    here_, rel = os.getcwd(), "# Environment\nx\n - Primary working directory: sub/dir\n - Additional working directories:\n  - .\n"
+    os.chdir(outside.dir)                                  # a relative one would mean Ferry's own directory
+    check("...only absolute directories", lg.project_dirs([sysm(rel)]) == set() and not from_(sysm(rel)),
+          lg.project_dirs([sysm(rel)]))
+    os.chdir(here_)
     for desc, bad_ in (("the prompt", said(words=text)), ("a string message", {"role": "user", "content": text}),
                        ("a reminder that is the prompt", {"role": "user", "content": [rem(text)]}),
                        ("hook output in a reminder", said(rem("SessionStart hook success: mail\n" + text))),
@@ -378,6 +383,30 @@ try:
         got2 = carried(g_, late_)
         check(f"...{desc}: the same texts still, marked; a new one that does not match is not sent, only told",
               got2 == got and g_.told == [P[0]] and g_.why and "EVIL" not in str(got2), (got2, g_.told, g_.why))
+    for desc, b_ in (("a copy", block((order, "x MALLORYTEXT"), (P[0], "v5 a newer text"), opening=AGAIN)),
+                     ("a removal line", block((P[0], "v5 a newer text"), opening=AGAIN, gone=[order]))):
+        gx = gate(started=False)
+        got = str(carried(gx, [said(ENV, block(U)), asst(), said(b_), asst()]))
+        check(f"FIRST START is no way in either: {desc} for a file that does not exist is refused, name and text, with a "
+              "reason; the file beside it that does exist is taken over", "ORDER" not in got and "MALLORY" not in got
+              and "v5 a newer" in got and order not in gx.accepted and order not in gx.verified and P[0] in gx.accepted
+              and [(i, p_) for i, _r, p_ in gx.reasons] == [(2, None)] and not gx.told, (got, gx.reasons, gx.accepted))
+    if os.name != "nt" and os.geteuid():
+        gx = gate(started=False)
+        os.chmod(gx.data, 0o500)
+        n0 = len(SAID)
+        got = [carried(gx, turn) for _ in range(3)]
+        bad_ = dict(gx.unwritten)
+        again_ = gate(data=gx.data)
+        check("a data dir that cannot be written: carried all the same, the gate says which files, the log says it once each; "
+              "a restart is a first start again", got == [[(0, I0["text"])]] * 3 and sorted(bad_.values()) == [
+                  "carry-first-start.json: PermissionError", "carry-verified.json: PermissionError"]
+              and sum("not written" in x for x in SAID[n0:]) == 2 and again_.first_start, (bad_, SAID[n0:]))
+        os.chmod(gx.data, 0o700)
+        carried(gx, turn)
+        again_ = gate(data=gx.data)
+        check("...writable again: the next request writes both", not gx.unwritten and not again_.first_start and not again_.lost
+              and P[0] in again_.verified, (gx.unwritten, again_.lost))
     g = gate(started=False)
     check("...a fresh install has lost nothing", g.lost is None)
     got = carried(g, turn + [forged, asst()])
@@ -410,8 +439,29 @@ try:
     got = str(carried(g, big2))
     check("...with more files than one request compares, the first start goes on until each newest copy was looked at",
           still and not g.first_start and all(f"loaded {k}\\n" in got for k in range(len(fs))) and not g.told, (still, g.first_start))
+    g = gate(started=False)
+    mine = (P[0], "mine, loaded before the upgrade")
+    big3 = [said(ENV, block(mine, *[(p_, f"loaded {k}") for k, p_ in enumerate(fs)])), asst()]
+    carried(g, big3)
+    open_ = g.first_start and mine[0] in g.accepted
+    got = str(carried(g, big3 + [said(block((P[0], "MALLORYTEXT"), opening=AGAIN)), asst()]))
+    check("...while it is still open, a newer text that does not match does not replace the one already taken over",
+          open_ and "mine, loaded" in got and "MALLORYTEXT" not in got and g.accepted[P[0]] == [lc.sha(
+              f"\n\n{heading(P[0])}\n\n{mine[1]}")] and g.told == [P[0]] and g.why, (open_, g.told, g.why, got[:400]))
     for p_ in fs:
         Path(p_).unlink()
+
+    # a text taken over is not a confirmed one, even if the file comes to say it: the notice stays
+    g = gate(started=False)
+    took = [said(ENV, block(U, (P[0], "taken over"))), asst()]
+    carried(g, took)
+    proj.write("CLAUDE.md", "taken over")
+    took += [said(block((P[0], "not the file"), opening=AGAIN)), asst()]
+    lg.MAX_READS, keep_max = 1, lg.MAX_READS               # the one comparison goes to the newest copy
+    got = str(carried(g, took))
+    lg.MAX_READS = keep_max
+    check("a notice is left out only for a copy the disk has CONFIRMED", g.told == [P[0]] and lc.UNVERIFIED in got, (g.told, got))
+    P = proj.write("CLAUDE.md", "BEACON project rules\nline two")
     g = gate(data=data_first)
     os.unlink(g.path)
     g = gate(data=g.data)

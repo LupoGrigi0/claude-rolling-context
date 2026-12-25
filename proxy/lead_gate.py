@@ -156,6 +156,7 @@ class Gate:
         self.refused = set()                           # shas, this process
         self.seen = {}                                 # (path, sha) -> (file signature, what it said)
         self.lost, self.newer = None, False
+        self.unwritten = {}                            # file -> why it could not be written; tried again
         self.first_start = not os.path.exists(self.started)
         try:
             with open(self.path, encoding="utf-8") as f:
@@ -177,8 +178,11 @@ class Gate:
             with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
                 json.dump(data, f)
             os.replace(tmp, path)
+            self.unwritten.pop(path, None)
         except OSError as e:
-            log.error(f"[CARRY] {os.path.basename(path)} not written: {e}")
+            if path not in self.unwritten:
+                log.error(f"[CARRY] {os.path.basename(path)} not written: {e}")
+            self.unwritten[path] = f"{os.path.basename(path)}: {type(e).__name__}"
 
     # ---- the path ------------------------------------------------------------------------------
     def _loads(self, path, dirs):
@@ -300,7 +304,7 @@ class Gate:
                 if rank == 1 or first and may is not False:
                     imports |= self._imports(path, text[start:end])
                     rank = UNMATCHED if rank is None else rank
-                if not first and (gone or rank == UNMATCHED) and path not in self.verified \
+                if (gone or rank == UNMATCHED) and path not in self.verified \
                         and path not in self.accepted and _stat(path) is None:
                     rank, may, listed = None, False, None    # no such file, and nobody ever verified one
                 if rank is None:
@@ -336,8 +340,9 @@ class Gate:
                         self.accepted[path] = [s.sha]
                 if not any(s.rank == UNREAD for s in newest.values()):
                     self.first_start = False
-                    self._write(self.started, {"version": VERSION, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
-            if changed and not self.newer:
+            if first and not self.first_start or self.started in self.unwritten:
+                self._write(self.started, {"version": VERSION, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+            if (changed or self.path in self.unwritten) and not self.newer:
                 self._write(self.path, {"version": VERSION, "verified": self.verified, "accepted": self.accepted})
             ranks = {p: {sha: i + 1 for i, sha in enumerate(v)} for p, v in self.verified.items()}
         rows = [s._replace(rank=ranks.get(s.path, {}).get(s.sha) or (

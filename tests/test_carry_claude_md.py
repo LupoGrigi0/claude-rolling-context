@@ -23,6 +23,7 @@ evidence is what the stub RECEIVED. (What may be carried, in process: test_carry
             nothing is read while Ferry is switched off
   FRAME     system + tools + instruction files against the target: /health, ferry-canary, an alarm with
             the numbers above 0.75 -- and the number alone while the carry is switched off
+  ALARMS    model-leak takes the slot from a carry alarm, which comes back; a store that cannot be written
   F13       the 400 retry carries it: emergency curation, a stored prefix promoted in the retry, a
             body with a re-inserted pin
   PLAN      a 5,800-token block with a 12,000 target lands under target x 1.25, in messages[0] or in a
@@ -412,6 +413,53 @@ try:
               and ((al or {}).get("kind") == "carry" and f"{TARGET:,}" in al["files"][0] and "above 75%" in al["files"][0]
                    if high and not env else al is None), (fr, al, told))
         m.stop()
+
+    # the limit has two sides: raised above 0.75, ended below 0.72 (chars of padding set the share)
+    m = mind("frame-flicker")
+    trail = []
+    for want in (0.70, 0.74, 0.77, 0.74, 0.73, 0.70, 0.74):
+        ship(m, [first("BEACON-A", pad=int((want * TARGET - TOOLS) * 4) - 240), asst(), user("q", 40)])
+        h = tp.health(m.px.port)
+        trail.append((want, h["carry"]["frame"]["share"], (h["alarm"] or {}).get("kind")))
+    check(f"the frame alarm is raised above 0.75 and ends only below 0.72 {trail}",
+          [k for _w, _s, k in trail] == [None, None, "carry", "carry", "carry", None, None]
+          and all(abs(w - s) <= 0.01 for w, s, _k in trail))
+    m.stop()
+
+    # =============================================================================================
+    print("ALARMS one slot")
+    # =============================================================================================
+    m = mind("leak", env={"FERRY_ALLOW_CLAUDE_MODELS": ""})
+    big_ = [first("BEACON-A", pad=20000), asst(), user("q")]
+    ship(m, big_, model="z-ai/glm-5")
+    a0 = alarm(m)
+    ship(m, big_)                                           # a claude-* model through a non-Anthropic upstream
+    a1 = tp.health(m.px.port)["alarm"]
+    for _ in range(3):
+        ship(m, big_, model="z-ai/glm-5")
+    a2 = alarm(m)
+    for _ in range(20):
+        ship(m, big_, model="z-ai/glm-5")
+    check("a standing carry alarm does not hide model-leak: it takes the slot, keeps it over later carry reports, and the "
+          "carry alarm comes back when it clears", a0 == "carry" and a1["kind"] == "model-leak" and a1["model"] == "claude-opus-5-5"
+          and a2 == "model-leak" and alarm(m) == "carry", (a0, a1, a2, alarm(m)))
+    m.stop()
+
+    broken_ = root / "store" / "ferry-data"
+    (broken_ / "carry-verified.json").mkdir(parents=True)    # nothing can be written there, whoever runs this
+    m = mind("store")
+    q_ = [first("BEACON-A"), asst(), user("q", 40)]
+    ship(m, q_)
+    ship(m, q_)
+    h, (rc, told) = tp.health(m.px.port), canary(m)
+    check("the store cannot be written: alarm carry-store, it outlives good responses, ferry-canary warns and exits 0",
+          (h["alarm"] or {}).get("kind") == "carry-store" and "not written: carry-verified.json" in h["alarm"]["reason"]
+          and rc == 0 and "TAGS carry-store" in told and copies(rec.last["messages"], "BEACON-A") == 1, (h["alarm"], told))
+    (broken_ / "carry-verified.json").rmdir()
+    ship(m, q_)
+    ship(m, q_)
+    check("...it ends once the store is written", alarm(m) is None and (broken_ / "carry-verified.json").is_file(), alarm(m))
+    m.stop()
 
     # =============================================================================================
     print("F13 the 400 retry")

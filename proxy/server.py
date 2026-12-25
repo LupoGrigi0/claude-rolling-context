@@ -1293,7 +1293,7 @@ _curation_failures = 0   # consecutive failed curations (an alarm at 2)
 # private tool_use; a 200 changes nothing, a clean curation landing clears it.
 _PERSISTENT_ALARMS = ("off-over-trigger", "curation-failing", "thrash", "raw-size", "pin-starvation", "pin-starvation-suspended",
                       "private-discard-starvation", "private-recurate-impossible",
-                      "model-leak", "carry")
+                      "model-leak", "carry", "carry-store")
 _last_session = None   # the main session last seen (not subagents)
 # An alarm written while this proxy was NOT running (ferry_config's DEAF, a
 # previous process's F13) is adopted at start, so the next successful turn
@@ -1573,8 +1573,9 @@ def _check_model_leak(model, agent_id, n_tools, streaming, session_id):
         if _metrics:
             _metrics.row("alarm", session=session_id, model=model, window=_window,
                          note=f"model-leak request: model={model}; stream={stream}")
-        # One alarm slot: never overwrite another kind; raised at the next leak once free.
-        if _alarm is None:
+        # One alarm slot: never overwrite another kind; raised at the next leak once free. Except
+        # the carry's: those can stand for good, and the next main request raises them again.
+        if _alarm is None or _alarm.get("kind") in ("carry", "carry-store"):
             _raise_alarm("model-leak", kind="model-leak", model=model, stream=stream,
                          step="pin ANTHROPIC_DEFAULT_HAIKU_MODEL / _SONNET_MODEL / _OPUS_MODEL and "
                               "CLAUDE_CODE_SUBAGENT_MODEL, or declare ferry.allow_claude_models "
@@ -2254,6 +2255,8 @@ _carry_choices = {}       # what stands at the head for one curated prefix (lead
 # system + tools + one copy of each instruction file, as a share of `target`. Measured (review of
 # 591cc75): above it curation has too little room and ends in the thrash lockout. RUNBOOK 4b.
 CARRY_FRAME_LIMIT = 0.75
+CARRY_FRAME_CLEAR = 0.72        # the alarm ends below this, so that it does not flicker at the limit
+_carry_broken = ""              # why the gate did not start
 if _ferry_curation and (os.environ.get("FERRY_CARRY_INSTRUCTIONS") or "1") != "0":
     try:
         _carry_gate = lead_gate.Gate(_ferry_data, endpoints.config_dir())
@@ -2263,7 +2266,8 @@ if _ferry_curation and (os.environ.get("FERRY_CARRY_INSTRUCTIONS") or "1") != "0
                          reason=_carry_gate.lost, step="files are checked against the disk again (RUNBOOK section 4b)")
     except Exception as _e:
         log.error(f"[CARRY] off, the gate did not start: {type(_e).__name__}: {_e}")
-        _raise_alarm("carry: instruction files are not carried", kind="carry-store", reason=type(_e).__name__)
+        _carry_broken = f"the carry did not start: {type(_e).__name__}"
+        _raise_alarm("carry: instruction files are not carried", kind="carry-store", reason=_carry_broken)
 
 
 def _carry_read(messages, system, main):
@@ -2281,6 +2285,14 @@ def _carry_report(sections, why, end, placed):
     """/health "carry" and the alarm, from a MAIN request whose first `end` messages left the wire.
     Never text: paths, sizes, hashes. A refused copy is an alarm while it is on the wire; after
     that it is only listed, so that it does not hold the one alarm slot."""
+    broken, kind = _carry_broken, (_alarm or {}).get("kind")
+    if _carry_gate is not None and _carry_gate.unwritten:
+        broken = "not written: " + ", ".join(sorted(_carry_gate.unwritten.values()))
+    if broken and (_alarm is None or kind == "carry"):
+        _raise_alarm("carry: the store of verified instruction files cannot be kept", kind="carry-store", reason=broken,
+                     step="make the data dir writable by the mind's user (RUNBOOK section 4b)")
+    elif not broken and kind == "carry-store":
+        _clear_alarm()
     if _carry_gate is None:
         return
     said = {lead_context.ACCEPTED: "taken over at the first start", lead_context.UNMATCHED: "does not match the file",
@@ -2303,9 +2315,9 @@ def _carry_frame(payload, messages, total_input, sent_chars):
     tokens += int(lead_context.newest_chars(messages) * (msg_tokens / sent_chars if sent_chars else 0.25))
     share = round(tokens / TARGET_TOKENS, 2)
     _carry_state["frame"] = {"tokens": tokens, "target": TARGET_TOKENS, "share": share, "limit": CARRY_FRAME_LIMIT}
-    if _carry_gate is None or share <= CARRY_FRAME_LIMIT:
+    if _carry_gate is None or share < CARRY_FRAME_CLEAR:
         _carry_why["frame"] = []
-    elif not _carry_why["frame"]:             # the numbers of the first time; /health has today's
+    elif share > CARRY_FRAME_LIMIT and not _carry_why["frame"]:   # the first time's numbers; /health has today's
         _carry_why["frame"] = [f"system, tools and instruction files take ~{tokens:,} tokens, {share:.0%} of "
                                f"ferry.target {TARGET_TOKENS:,}; above {CARRY_FRAME_LIMIT:.0%} curation may lock itself out"]
     _carry_alarm()

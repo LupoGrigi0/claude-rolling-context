@@ -184,7 +184,7 @@ wire only. `/health` `carry` lists them: path, size, hash, `verified`; never tex
      each instruction file, in tokens and as a `share` of `target`. Up to 0.75 is safe. Measured:
      trigger/target 100k/75k is safe up to about 55k, marginal at 60k, and locks itself out from
      70k; 800k/600k and 200k/140k were safe at 90k. Above it: raise `target` first, or leave the carry
-     off. With the carry on, more than 0.75 is an alarm of kind `carry`, with the numbers.
+     off. With the carry on, more than 0.75 is an alarm of kind `carry`, with the numbers; it ends below 0.72.
   2. No organization-wide managed-policy CLAUDE.md on the machine (Linux: `/etc/claude-code/`). Ferry does not carry one: **do
      not enable the carry on such a mind.**
 - **What passes.** The block must have Claude Code's form, its path must be one Claude Code
@@ -207,7 +207,12 @@ wire only. `/health` `carry` lists them: path, size, hash, `verified`; never tex
   not verified against the file on disk]`, until a verified one replaces it. No alarm.
 - **Alarm `carry-store` / `carry.store_lost`:** `carry-verified.json` in the data dir is gone,
   damaged, or from a newer Ferry (then it is left as it is). Files are checked against the disk
-  again; one edited since it was read gets the line above instead of its text.
+  again; one edited since it was read gets the line above instead of its text. `not written: ...`:
+  the data dir cannot be written, so every restart would be a first start again. Make it writable;
+  the next turn writes the files and clears the alarm.
+- **Outdated text and no word about it**, in two cases, until the next resume: a file removed and then
+  put back while the session runs; a file edited while the session runs, which Claude Code announces
+  only at a resume.
 - **Switch it off** without a rollback: `"carry_instructions": false` in the `ferry` block of
   `~/preferences.json`, then `ferry-restart`.
 - **Hooks.** A hook's output (a SessionStart hook that prints HACS messages, say) is other
