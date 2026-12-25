@@ -15,8 +15,8 @@ request makes a copy trusted. A copy is PROVEN only if
 A removal: the record names it, or (2), the path is absent and the disk had proven a copy of it before
 (else the NAME of a file that never was could be a sentence).
 
-A MEMORY.md may be cut: the disk proves its first lines then. No other file may, and of several copies
-proven by the disk a cut one does not stand for a longer one: its notice proves nothing.
+A MEMORY.md may be cut: the disk proves its first lines then. No other file may, and a cut copy does not
+stand for a longer one proven by the disk that begins with the same lines: its notice proves nothing.
 
 Any other copy is UNPROVEN: its text is not sent. A fixed line names the file if there is one and
 its path is the mind's own: one of (2), or one this session's records know. "Read the file" about any
@@ -132,6 +132,14 @@ def _shas(book):
             isinstance(v, list) and all(isinstance(s, str) for s in v) for v in book.values()):
         raise ValueError("not {path: [hash]}")
     return {p: list(v) for p, v in book.items() if v}
+
+
+def _proven_lines(s):
+    """The lines of a MEMORY.md copy that the disk proves: without the notice of a cut and blank lines, which are anybody's."""
+    text = lead_context.without_notice(unmarked(lead_context.body(s.block["text"][s.start:s.end])))[0].lstrip()
+    memory = text.startswith(EACH_LINE + "\n")
+    lines = (text[len(EACH_LINE):] if memory else text).split("\n")
+    return [x for x in ((lead_context.quoted_line(ln)[2:] if memory else re.sub(r"^(?:> )+", "", ln)).strip() for ln in lines) if x]
 
 
 class Gate:
@@ -254,8 +262,9 @@ class Gate:
         first = {c[0] for i, b, cuts in found[:2] if cuts and i == found[0][0] and (
             b is found[0][1] and lead_context.opening(b).startswith(lead_context.INSTRUCTIONS)
             or lead_context.opening(b).startswith(lead_context.MEMORY)) for c in cuts[:MAX_PATHS]}
-        reads, rows = MAX_READS, []
+        reads, rows, blocks = MAX_READS, [], {}
         for n, (i, block, cuts) in enumerate(found):
+            nth = blocks[i] = blocks.get(i, -1) + 1
             text, block_sha, k = block["text"], lead_context.sha(block["text"]), 0
             while k < len(cuts):
                 path, gone, start, end = cuts[k]
@@ -293,7 +302,7 @@ class Gate:
                 end = cuts[to][3]
                 rows.append(Section(i, block, path, gone, start, end, lead_context.sha(text[start:end]), rank,
                                     own.get(path, "") if disk else session.kind(path), disk, exact,
-                                    path in index or bool(own.get(path)) or path in first))
+                                    path in index or bool(own.get(path)) or path in first, nth=nth))
                 k = to + 1
         rows = self._by_the_book(rows)
         why, places = [], {}
@@ -326,11 +335,16 @@ class Gate:
 
     def _listen(self, rows):
         """Count the words around proven texts that are not the ones Ferry will write there."""
+        lines = {}
         for s in rows:
-            if s.rank > 0 and (s.path, s.sha, "words") not in self.said and len(self.said) < 20000:
-                self.said.add((s.path, s.sha, "words"))
-                text = s.block["text"]
-                line, head = lead_context.opening(s.block), text[s.start:s.end]
+            if s.rank <= 0:
+                continue
+            if (s.index, s.nth) not in lines:           # (the same section may stand under another opening)
+                lines[(s.index, s.nth)] = lead_context.opening(s.block)
+            line = lines[(s.index, s.nth)]
+            if (s.path, s.sha, line in lead_context.LINES or line) not in self.said and len(self.said) < 20000:
+                self.said.add((s.path, s.sha, line in lead_context.LINES or line))
+                head = s.block["text"][s.start:s.end]
                 said = "" if s.gone or s.exact else lead_context.body(head)
                 head = head if s.gone else head[:len(head) - len(lead_context.body(head))]
                 for what, words, known in (("opening", line, line in lead_context.LINES), ("heading", head, head == lead_context.heading(s)),
@@ -355,12 +369,17 @@ class Gate:
             ranks = {p: {sha: i + 1 for i, sha in enumerate(v)} for p, v in self.verified.items()}
         if (self.dirty or self.failed) and not self.newer:
             threading.Thread(target=self._save, daemon=True).start()         # no request waits for the disk
-        length = lambda s: len(lead_context.body(s.block["text"][s.start:s.end]))
-        longest = {}
+        longer = {}
         for s in mine:
-            longest[s.path] = max(longest.get(s.path, 0), 0 if s.gone else length(s))
-        return [s if s.rank != 1 else s._replace(rank=0 if not s.gone and lead_context.cut_short(s) and length(s) < longest[s.path]
-                                                 else ranks[s.path][s.sha]) for s in rows]
+            if not s.gone and lead_context.may_be_cut(s.path):
+                longer.setdefault(s.path, []).append(_proven_lines(s))
+
+        def beaten(s):
+            if s.gone or not lead_context.cut_short(s):
+                return False
+            have = _proven_lines(s)
+            return any(len(x) > len(have) and x[:len(have)] == have for x in longer[s.path])
+        return [s if s.rank != 1 else s._replace(rank=0 if beaten(s) else ranks[s.path][s.sha]) for s in rows]
 
     def _save(self):
         with self.writing:

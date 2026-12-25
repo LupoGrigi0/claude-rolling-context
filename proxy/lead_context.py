@@ -88,9 +88,10 @@ _NAMES_A_FILE = re.compile(r"(?:^|\n)Contents of " + _ABS)
 # two proven copies the current one has the higher (1, 2, ...); or one of these. `tell` (looked at only
 # for a stale path): "name" it in a NOTICE, "count" it among the OTHERS, or "": the copy that is sent
 # is the file, or there is no file. `kind`: a key of LABELS. `disk`: proven by the disk, not by a record.
+# `nth`: which of its message's instructions blocks it is in.
 # `exact`: the record has this text with these marks, but for those Claude Code puts there. `mine`: a file of this mind's (lead_gate.judge).
-Section = namedtuple("Section", "index block path gone start end sha rank kind disk exact mine tell",
-                     defaults=("", False, False, False, ""))
+Section = namedtuple("Section", "index block path gone start end sha rank kind disk exact mine tell nth",
+                     defaults=("", False, False, False, "", 0))
 UNPROVEN, UNREAD = -1, -2                 # not Claude Code's as far as Ferry can tell; cannot tell yet
 
 _cuts = {}          # sha of a block's text -> its cuts. Offsets and paths only, no text.
@@ -176,10 +177,17 @@ def _by_path(sections):
     return out
 
 
+def who(s):
+    """What a section is known by when a decision about it is looked up again: message, block of the message, offset AND text.
+    (6fb77d4 left out the block: two blocks with the same opening have their first section at the same offset, and what was
+    proven of Claude Code's was done with the forged one beside it.)"""
+    return s.index, s.nth, s.start, s.sha
+
+
 def select(copies):
-    """{(index, start)} of the sections to carry: per path the proven copy of the highest rank."""
-    best = [max(group, key=lambda s: (s.rank, s.index)) for group in _by_path(copies).values()]
-    return {(s.index, s.start) for s in best if s.rank > 0}
+    """{who()} of the sections to carry: per path the proven copy of the highest rank."""
+    best = [max(group, key=lambda s: (s.rank, s.index, s.nth)) for group in _by_path(copies).values()]
+    return {who(s) for s in best if s.rank > 0}
 
 
 def stale(sections):
@@ -276,12 +284,13 @@ def _block(line, spans="", end=""):
 
 
 def build(sections, keep, held=()):
-    """[(index, block)]: the kept sections, composed. A re-read says that the "preamble above still applies": where no block
-    with it is kept before it, nor stands on the wire in an older message (`held`), it goes first, alone."""
+    """[(index, block)]: the kept sections, composed; one that is not proven in THIS request never, whoever chose it. A re-read
+    says that the "preamble above still applies": where no block with it is kept before it, nor stands on the wire in an
+    older message (`held`), it goes first, alone."""
     groups, out, full = {}, [], False
     for s in sections:
-        if (s.index, s.start) in keep:
-            groups.setdefault(id(s.block), []).append(s)
+        if s.rank > 0 and who(s) in keep:
+            groups.setdefault((s.index, s.nth), []).append(s)
     for group in groups.values():
         index, b, line = group[0].index, group[0].block, opening(group[0].block)
         if line not in LINES:
@@ -317,21 +326,23 @@ def place(wire, head, messages, end, sections, choices=None):
     at = {id(m): i for i, m in enumerate(messages)}
     where = {at[id(m)]: p for p, m in enumerate(wire) if id(m) in at}
     copies = [s for s in sections if s.index < end or s.index not in where]
-    key = (sha(str(head.get("content"))), tuple((s.index, s.start, s.sha) for s in copies))
-    if choices is not None and key in choices:
-        keep, told = choices[key]
-    else:
+    key = (sha(str(head.get("content"))), tuple(map(who, copies)))
+    keep, told = (choices or {}).get(key, (None, None))
+    if keep is None or not keep <= {who(s) for s in copies if s.rank > 0}:
+        # (or chosen when more was proven than now: by another session with the same history, a fork's first request)
+        known = keep is not None
         keep, (named, others) = select(copies), notices(sections, copies)
         told = [NOTICE.format(p) for p in named] + ([OTHERS.format(others)] if others else [])
         if told:
             log.warning(f"[CARRY] a line in place of the text: {', '.join([*named, *([f'{others} other(s)'] if others else [])])}")
-        if choices is not None and all(s.rank != UNREAD for s in copies):
+        if choices is not None and not known and all(s.rank != UNREAD for s in copies):
             while len(choices) >= 256:
                 choices.pop(next(iter(choices)), None)
             choices[key] = keep, told
     holds = {s.index for s in sections} & set(where)
+    with_preamble = {s.index for s in sections if s.index in where and s.rank > 0 and opening(s.block) == FULL}
     out, added = list(wire), {}
-    for i, b in build(sections, keep, holds):
+    for i, b in build(sections, keep, with_preamble):
         if i in holds:
             continue
         behind = max((where[h] for h in holds if h < i), default=None)
