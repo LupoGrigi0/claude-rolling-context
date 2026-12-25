@@ -106,17 +106,26 @@ try:
 
     print("P the sidecar's bytes")
 
+    # "The same state" is handed to both, the one a fresh store has today. A fresh store of the old module lacks one
+    # key since 2026-12-24: `page_keys` (thinking left the page keys; the store says which form it holds).
+    fresh, was = ft.Tags.fresh_state("cfg"), old.Tags.fresh_state("cfg")
+    check("a fresh store differs from the old one by `page_keys: 2` and nothing else, order included",
+          list(fresh) == list(was) + ["page_keys"] and fresh["page_keys"] == ft.PAGE_KEY_VERSION == 2
+          and {k: v for k, v in fresh.items() if k != "page_keys"} == was, (list(fresh), list(was)))
+
     def written(mod, name):
         d = root / name
         d.mkdir()
         t = mod.Tags({"enabled": True, "kill_switch": str(root / "none")}, str(d), flush_seconds=0)
         mod._now = lambda: "2026-12-25T00:00:00Z"
+        t.state = dict(json.loads(json.dumps(fresh)), config_hash=t.config_hash)
         t.state["kinds"] = {"k": {"why": "café \U0001f600 \"q\" \\ \n", "count": 2, "fired": [None, 1.5, {"from": ["a", "b"]}]}}
         t.state["bindings"] = {"0123456789abcdef.1": {"tags": [], "private": True}}
         t.flush()
         return (d / "tags.json").read_bytes()
     a, b = written(ft, "p-now"), written(old, "p-before")
-    check(f"persist() writes the same bytes for the same state ({len(a)})", a == b and len(a) > 200, (a[:200], b[:200]))
+    check(f"persist() writes the same bytes for the same state ({len(a)})", a == b and len(a) > 200, next(((i, a[max(0, i - 60):i + 60], b[max(0, i - 60):i + 60])
+                                              for i in range(max(len(a), len(b))) if a[i:i + 1] != b[i:i + 1]), None))
 
     print("D what resolve decides")
     o = {}
