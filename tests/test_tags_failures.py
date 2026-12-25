@@ -1611,6 +1611,26 @@ try:
         check("Q: (b) an older Ferry that keeps the marker for ever writes over a mark made after the update, before our request and "
               "before our own write: the mark stays both times, and the note of the reset with it",
               o == ((0, True), dict(KEPT, said=0), KEPT, KEPT), o)
+    def q_told(mod):
+        """Two pages private; a reset; then the file is replaced by one that lacks the reset's id; then a restart."""
+        m, h = Mind(mod, new_dir("reset-told")), hist(6)
+        m.req(h + [u("go")])
+        m.req(h + [u("go"), a("k"), u("n1")], op=MARK)
+        empty = json.loads(q_reset(m))
+        m.req(h + [u("go"), a("k"), u("n1"), a("k"), u("n2")])
+        told = [k.get("private") for k in m.alarmed("a reset forgot")]
+        del empty["reset"]                                # another writer's file: no marker, no note of it
+        (m.d / "tags.json").write_text(json.dumps(empty), encoding="utf-8")
+        m.req(h + [u("go"), a("k"), u("n1"), a("k"), u("n2")], mark=False)      # (the same history: nothing else to save)
+        return told, len(m.disk().get("reset_seen") or []), len(m.alarmed("a reset forgot"))
+    o = q_told(NOW)
+    check("Q: a reset that is honoured says how many private pages it forgot (2), once; a file that lacks the reset's id gets it "
+          "back at the next request, before the forward", o == ([2], 1, 1), o)
+    old = before("tags-reset-private")
+    if old:
+        oc = q_told(old)
+        check("CONTROL (must FAIL it): before, neither: nobody was told, and the id was not written back",
+              oc[0] == [] and oc[1] == 0, oc)
     m, h = Mind(NOW, new_dir("reset-twice")), hist(6)
     m.req(h + [u("go")])
     q_reset(m)
@@ -1635,8 +1655,8 @@ try:
         check("CONTROL (must FAIL Q): before, the old marker was honoured again both times: the marks gone, nobody told",
               all(x is None or (x["memory"] == x["disk"] == 0 and not x["said"]) for x in oc), oc)
     for where, needle, plant in (
-            ("adoption", '        marker, new = self._take_reset(st, self.state.get("reset_seen") or ())\n',
-             '        mark_ = st.get("reset")\n        marker, new = self._take_reset(st, self.state.get("reset_seen") or ())\n'
+            ("adoption", '        marker, new = self._take_reset(st, ours)\n',
+             '        mark_ = st.get("reset")\n        marker, new = self._take_reset(st, ours)\n'
              '        st.update({"reset": mark_} if mark_ else {})  # PLANTED: left in the state\n'),
             ("load", "            if self._take_reset(st, ())[0]:               # nothing in memory to forget; noted as seen, and owed:\n",
              '            mark_ = st.get("reset")\n            if self._take_reset(st, ())[0]:\n'

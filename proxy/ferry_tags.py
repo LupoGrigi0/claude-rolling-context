@@ -1438,14 +1438,25 @@ class Tags:
         self._view_on_disk = self._view_disowned = False
         # Authoritative, a backup an operator restored or another proxy's: except that it does not take a private
         # mark away. Only `ferry_tag.py reset --confirm`, which says so, does.
-        marker, new = self._take_reset(st, self.state.get("reset_seen") or ())
+        ours = self.state.get("reset_seen") or ()
+        lacks = not set(ours) <= set(st.get("reset_seen") or ())
+        marker, new = self._take_reset(st, ours)
         kept = 0 if new else self._keep_private(st)
+        forgot = sum(1 for b in (self.state.get("bindings") or {}).values()
+                     if b.get("private") and not b.get("alias_of")) if new else 0
         self.state = st
         self._sig = sig
         self._synced = text
         self._terminal = None
-        if kept or marker:                                # owed: this request writes them back, and the note
+        if kept or marker or lacks:                       # owed: this request writes them back, and the ids: a file
+            # that lacks one would let that reset act again after a restart, when nothing else knows it
             self._last_flush, self._dirty, self._save_owed = 0.0, True, True
+        if forgot:
+            self._alarm("tags: a reset forgot private pages", kind="tags-reset-private", private=forgot,
+                        reason="ferry_tag.py reset --confirm wrote an empty tag store: these pages get gists again at the "
+                               "next curation",
+                        step="meant: nothing to do. Not meant: mark them again (add private) before the next curation; the "
+                             "old store, if there was one, is tags.json.reset.<ts>")
         if kept:
             self._two_writers(f"nothing; {kept} private page(s) the file lacked were kept")
         return None
