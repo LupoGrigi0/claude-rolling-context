@@ -16,6 +16,10 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
       takes them out, whichever request writes first and wherever a kill lands. After a rollback and forward
       again, the newer views (tags.json's) win over the stale file, in the proxy and in the CLI.
 
+  S3  a view file that could not be rewritten is never counted in: it is removed, or, when it cannot be removed,
+      disowned (a generation number in tags.json); the CLI refuses --ord / --last instead of marking the wrong
+      turn private, and the next request that can write puts it right. 0600 whatever the umask.
+
 In process: the module's four hook calls in the handler's order, on a request parsed from JSON each time, with
 the files read back from disk. Private temp root. Hark, 2026-12-25.
 """
@@ -398,6 +402,80 @@ try:
         oc = s2_rollback(load(tree))
         check("CONTROL (must FAIL S2): a proxy that prefers the file loads the stale history",
               not prob and oc["loaded"] == [oc["stale"]], (prob, oc))
+
+    # =====================================================================================
+    print("S3 a view file that cannot be written is never counted in")
+    # =====================================================================================
+    def s3_run(mod, stuck):
+        """The view write fails on the request that carries the secret; stuck: the old file cannot go either."""
+        m = Mind(mod, new_dir("s3"))
+        h = hist(6)
+        m.req(h + [u("go")])
+
+        def full(p, *x, **k):
+            if "tags.view.json" in str(p):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return os.open(p, *x, **k)
+
+        def held(p, *x, **k):
+            if str(p).endswith("tags.view.json"):
+                raise PermissionError(errno.EACCES, "in use by another process")
+            return os.unlink(p, *x, **k)
+        mod.os = FakeOs(open=full, **({"unlink": held} if stuck else {}))
+        h = h + [u("go"), a("ok"), u("MY SECRET"), a("secret kept")]
+        m.req(h + [u("mark that private")])
+        mod.os = os
+        rc, out = m.cli("add", "private", "--last", "1")
+        rcg, _g = m.cli("quota")
+        rc_line = pending(m)
+        back = [v["n"] for v in Mind(mod, m.d).t._views.values()]   # a restart at this moment
+        h = h + [u("mark that private"), a("done")]
+        m.req(h + [u("next")])                            # the disk is well again
+        wrong = [m.dec.messages[i]["content"][0]["text"] for i, k in enumerate(m.dec.keys) if k in m.t._private_keys()]
+        rc2, out2 = m.cli("add", "private", "--last", "2")
+        m.req(h + [u("next"), a("k"), u("last")])
+        right = [m.dec.messages[i]["content"][0]["text"] for i, k in enumerate(m.dec.keys) if k in m.t._private_keys()]
+        return {"cli": rc, "said": out.strip()[:300], "quota": rcg, "queued": rc_line, "restart": back, "wrong": wrong,
+                "alarm": [k.get("file") for k in m.alarmed("state not written")], "cli2": rc2, "said2": out2.strip()[:200],
+                "right": right, "gen": (m.disk().get("view_gen"), m.disk("tags.view.json").get("gen"))}
+    for stuck in (False, True):
+        o = s3_run(NOW, stuck)
+        check(f"S3: the view write failed{' and the old file cannot be removed' if stuck else ''}: `add private --last 1` exits "
+              f"{4 if stuck else 2} and queues nothing, `quota` still answers, a restart does not use the old history, an alarm "
+              "names the file", o["cli"] == (4 if stuck else 2) and not o["queued"] and o["quota"] == 0 and not o["restart"]
+              and not o["wrong"] and "tags.view.json" in o["said"] and o["alarm"][:1] == ["tags.view.json"], o)
+        check("S3: ... and the next request writes it: `--last 2` marks the secret and the turn after it, those and no others",
+              o["cli2"] == 0 and o["right"] == ["MY SECRET", "secret kept", "mark that private", "done"]
+              and o["gen"] == ((1, 1) if stuck else (None, 0)), o)
+    old = before("_withdraw_view")
+    if old:
+        oc = s3_run(old, False)
+        check("CONTROL (must FAIL S3): before, the CLI counts in the earlier history and marks a turn that was not meant",
+              oc["cli"] == 0 and oc["wrong"] and "MY SECRET" not in oc["wrong"], oc)
+    if os.name != "nt":
+        mask = os.umask(0o022)
+        try:
+            m = Mind(NOW, new_dir("s3-mode"))
+            tmp = m.d / f"tags.view.json.tmp.{os.getpid()}"
+            tmp.write_text("left by a kill", encoding="utf-8")
+            os.chmod(tmp, 0o644)
+            m.req(hist(6) + [u("go")])
+            modes = [oct((m.d / f).stat().st_mode & 0o777) for f in ("tags.view.json", "tags.json")]
+        finally:
+            os.umask(mask)
+        check("S3: tags.view.json is 0600 under umask 022, even written over a 0644 leftover of a kill", modes == ["0o600"] * 2, modes)
+        tree, prob = tp.plant_tree(root, "plant-mode", {"proxy/ferry_tags.py": [
+            ("            os.chmod(tmp, 0o600)\n            os.replace(tmp, self.view_path)", "            os.replace(tmp, self.view_path)"),
+            ("os.O_TRUNC | getattr(os, \"O_NOFOLLOW\", 0), 0o600)", "os.O_TRUNC | getattr(os, \"O_NOFOLLOW\", 0), 0o666)")]})
+        mask = os.umask(0o022)
+        try:
+            m = Mind(load(tree), new_dir("s3-mode-plant"))
+            m.req(hist(6) + [u("go")])
+            mode = oct((m.d / "tags.view.json").stat().st_mode & 0o777)
+        finally:
+            os.umask(mask)
+        check("CONTROL (must FAIL it): created with default bits and no chmod it is world-readable", not prob and mode == "0o644",
+              (prob, mode))
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")

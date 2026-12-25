@@ -1195,6 +1195,7 @@ class Tags:
         self._view_quota = None                           # the quota as last written to the view file
         self._view_on_disk = False                        # False: write the file at the next _note_view
         self._drop_views = False                          # tags.json still carries the old keys: rewrite it once
+        self._view_disowned = False                       # state["view_gen"] already says the file is stale
         self.store_bad = None                             # None | ("unreadable"|"missing", reason)
         self._sig = None                                  # stat signature of the tags.json we hold
         self._store_alarm_at = 0.0
@@ -1357,7 +1358,7 @@ class Tags:
         # written before the view file existed) are older. `reset` removed the file: write it again.
         if any([st.pop(k, None) is not None for k in ("views", "view", "overlay_view")]):
             self._drop_views = True                       # still on disk there: the next request rewrites it
-        self._view_on_disk = False
+        self._view_on_disk = self._view_disowned = False
         self.state = st                                   # restored by an operator: authoritative
         self._sig = sig
         self._terminal = None
@@ -1464,7 +1465,11 @@ class Tags:
                     with open(self.view_path, encoding="utf-8") as f:
                         vf = json.load(f)
                     if isinstance(vf, dict) and vf.get("schema") == VIEW_SCHEMA:
-                        views, overlays = vf.get("views") or {}, vf.get("overlays") or {}
+                        if int(vf.get("gen") or 0) == int(self.state.get("view_gen") or 0):
+                            views, overlays = vf.get("views") or {}, vf.get("overlays") or {}
+                        else:                             # a file that could be neither rewritten nor removed
+                            self._view_disowned = True
+                            self._log("warning", f"[TAGS] {VIEW_NAME} is stale (disowned by tags.json): not used")
                 except FileNotFoundError:
                     pass
                 except (OSError, ValueError) as e:
@@ -1489,7 +1494,8 @@ class Tags:
             return False
         tmp = f"{self.view_path}.tmp.{os.getpid()}"
         try:
-            head = self._view_json({"schema": VIEW_SCHEMA, "written": _now(), "quota": self._view_quota,
+            head = self._view_json({"schema": VIEW_SCHEMA, "written": _now(),
+                                    "gen": int(self.state.get("view_gen") or 0), "quota": self._view_quota,
                                     "overlays": self._overlays})
             body = ",".join(f"{json_text(o)}:{self._view_txt[o]}" for o in self._views)
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -1497,7 +1503,7 @@ class Tags:
                 f.write(head[:-1] + ',"views":{' + body + "}}\n")
             os.chmod(tmp, 0o600)
             os.replace(tmp, self.view_path)
-            self._view_on_disk = True
+            self._view_on_disk, self._view_disowned = True, False
             return True
         except Exception as e:
             self._view_on_disk = False                    # tried again at the next request
@@ -1506,7 +1512,32 @@ class Tags:
                 os.unlink(tmp)
             except OSError:
                 pass
+            self._withdraw_view()
             return False
+
+    def _withdraw_view(self):
+        """The view file could not be rewritten, so it holds an EARLIER history: `add private --last 1`
+        counted in it marks the wrong turn, and every check passes (those pages are still there). No file is
+        better: the CLI then refuses --ord / --last. When it cannot be removed either (Windows: another
+        process has it open), tags.json disowns it: `view_gen` moves past the file's `gen`, and the CLI and
+        the next proxy start refuse a file of another generation. Caller holds the lock."""
+        try:
+            os.unlink(self.view_path)
+            return
+        except FileNotFoundError:
+            return
+        except OSError as e:
+            self._log("error", f"[TAGS] and the stale {VIEW_NAME} could not be removed: {e}")
+        if not self._view_disowned:
+            self.state["view_gen"] = int(self.state.get("view_gen") or 0) + 1
+            self._view_disowned = self._dirty = self._save_owed = True   # saved by the caller, at this request
+
+    def _restore(self, snapshot):
+        """The state as it was before the ops of this step. `view_gen` is not an op's: it stays."""
+        gen = self.state.get("view_gen")
+        self.state = json.loads(snapshot)
+        if gen:
+            self.state["view_gen"] = gen
 
     def _overlay_of(self, d):
         """What the last overlay of THIS request's owner left: {evicted, wire_est, ...}, or {}.
@@ -3061,10 +3092,10 @@ class Tags:
         try:
             results = self._decide(d, payload, ops)
         except BaseException:
-            self.state = json.loads(snapshot)
+            self._restore(snapshot)
             raise
         if results is None:
-            self.state = json.loads(snapshot)             # nothing applied; `.consuming` stays
+            self._restore(snapshot)                       # nothing applied; `.consuming` stays
             return None
         return self._decided(d, results, consuming)
 
@@ -4685,6 +4716,8 @@ class Tags:
                 while len(self._overlays) > VIEWS_MAX:
                     del self._overlays[next(iter(self._overlays))]
                 self._write_views()                       # before the forward: the next op's re-thunk reads it
+                if self._save_owed:
+                    self.persist(force=True)
 
     def overlay_est(self, d):
         """The overlay's net change of the wire, est (H6): mapped-in + retained - thunked.
@@ -4724,10 +4757,10 @@ class Tags:
                 try:
                     results = self._decide_held(d, payload)
                 except BaseException:                     # all or nothing, as in _consume_fd
-                    self.state = json.loads(snapshot)
+                    self._restore(snapshot)
                     raise
                 if results is None:
-                    self.state = json.loads(snapshot)
+                    self._restore(snapshot)
                     return
                 written = self._append_receipts([r for r in results if r["outcome"] != "queued"])
                 if self._terminal is None:

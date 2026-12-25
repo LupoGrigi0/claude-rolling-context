@@ -262,7 +262,7 @@ def pick_view(st, owner=None):
             cands = [g]
     if not cands:
         return None, (f"no {VIEW_NAME} with a view in it: no full-history request since this store was made, "
-                      "or the proxy was updated and has not served one yet")
+                      "the proxy was updated and has not served one yet, or it could not write the file")
     order = {id(v): i for i, v in enumerate(cands)}
 
     def latest(vs):                                  # main first, then the most recently noted
@@ -394,11 +394,13 @@ def read_store(ddir):
     return st
 
 
-def read_views(ddir):
+def read_views(ddir, strict=True):
     """-> {"views": ..., "quota": ...}: the proxy's per-request file, {} when it does not exist yet.
     A tags.json that still carries `views` / `view` was written last by a proxy from before that
     file (its views are the current ones; a view file beside it is older): the store itself then.
-    Exit 4 (COULD-NOT-LOOK) when the file is there and unreadable, saying what still works."""
+    Exit 4 (COULD-NOT-LOOK) when the file is there and unreadable, or is of another generation than
+    tags.json says (`view_gen`: the proxy could neither rewrite nor remove it, so it holds an earlier
+    history), saying what still works. strict=False (the quota): {} instead."""
     st = read_store(ddir)
     if isinstance(st.get("views"), dict) or isinstance(st.get("view"), dict):
         return st
@@ -407,10 +409,14 @@ def read_views(ddir):
             v = json.load(f)
         if not isinstance(v, dict) or v.get("schema") != VIEW_SCHEMA:
             raise ValueError(f"schema {v.get('schema') if isinstance(v, dict) else '?'!r}, expected {VIEW_SCHEMA!r}")
+        if int(v.get("gen") or 0) != int(st.get("view_gen") or 0):
+            raise ValueError("stale: the proxy could not write this conversation's history (see /health.alarm)")
         return v
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, TypeError) as e:
+        if not strict:
+            return {}
         die(ST_UNREADABLE, f"COULD-NOT-LOOK: {VIEW_NAME} unreadable ({type(e).__name__}: {e}); your next "
                            f"full-history request rewrites it; --grep needs no recorded history")
 
@@ -474,7 +480,7 @@ def status(ddir, op_id):
 
 def quota(ddir):
     st = read_store(ddir)
-    q = read_views(ddir).get("quota") or st.get("quota") or {}
+    q = read_views(ddir, strict=False).get("quota") or st.get("quota") or {}
     pinned = q.get("pinned_est", 0)
     budget = q.get("pin_budget_tokens")
     total = q.get("pinned_total", pinned)
