@@ -55,6 +55,9 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
   W   two processes on one data dir (a restart: the old proxy finishes while the new one decides): neither writes
       over what the other added since; what this one removed stays removed; an unreadable file is not overwritten.
 
+  E   a re-key that raises half way leaves every key as it was; a set given up (S) is on disk before the request
+      goes on.
+
   D   nothing is decided while a write of tags.json is owed: two ka-thunks on a full disk do not archive their pages
       again on every request.
 
@@ -1434,6 +1437,85 @@ try:
     if old:
         oc = [d_run(old, held)["grew"] for held in (False, True)]
         check("CONTROL (must FAIL D): before, both were archived again on every request", all(g == [12, 24, 36, 48, 60] for g in oc), oc)
+
+    # =====================================================================================
+    print("E a re-key that breaks half way, and a set given up by a request that dies")
+    # =====================================================================================
+    def e_rekey(mod):
+        """An older Ferry's keys in a pin, a set and the bindings; two bindings of one page meet, and merging them raises.
+        -> (is every key as it was, then the keys after a request where nothing raises)."""
+        m = Mind(mod, new_dir("half-rekey"))
+        h = hist(2) + [u("K ask"), think("K reply")] + hist(4, start=5) + [u("go")]
+        now_ = mod.Tags.page_keys_of(hash_messages(h))
+        was = mod.Tags.page_keys_of(legacy_hashes(h, hash_messages(h)))
+        m.req(hist(6, start=70) + [u("other")], sess="S2")          # the store exists; this history is not seen yet
+        st = m.t.state
+        st["pins"] = {was[4]: {"keys": was[4:6], "tokens_est": 1}}
+        st["sets"] = {"ks": dict(mod.Tags._new_set(), groups={was[4]: {"keys": was[4:6], "chars": 8, "pointers": None,
+                                                                       "hidden": False, "mapped_in": False}}, members={})}
+        blank = {"pointer": None, "tokens_est": 1, "pin_reason": None}
+        st["bindings"] = {was[4]: dict(blank, tags=["ks"], private=False), was[5]: dict(blank, tags=["ks"], private=False),
+                          now_[5]: dict(blank, tags=["seen"], private=False)}
+        st["unkeyed"] = {"from": 1, "keys": sorted(was[4:6])}
+
+        def names():
+            s_ = m.t.state
+            return json.dumps([s_["pins"], s_["sets"]["ks"]["groups"], sorted(s_["bindings"]), s_.get("unkeyed")], sort_keys=True)
+        start, real = names(), mod.Tags._merged_binding
+
+        def boom(_a, _b):
+            raise RuntimeError("PLANTED")
+        mod.Tags._merged_binding = staticmethod(boom)
+        try:
+            m.req(h)
+        finally:
+            mod.Tags._merged_binding = staticmethod(real)
+        half = names()
+        m.req(h + [a("k"), u("go on")])
+        s_ = m.t.state
+        moved = (list(s_["pins"]) == [now_[4]] and list(s_["sets"]["ks"]["groups"]) == [now_[4]] and "unkeyed" not in s_
+                 and {now_[4], now_[5]} <= set(s_["bindings"]) and set(s_["bindings"][now_[5]]["tags"]) == {"ks", "seen"})
+        return was[4] != now_[4] and was[5] != now_[5], half == start, moved
+    o = e_rekey(NOW)
+    check("E: the re-key raises half way: every key in the pin, the set, the bindings and the waiting list is as it was; the next "
+          "request moves them all", o == (True, True, True), o)
+    tree, prob = tp.plant_tree(root, "plant-by-section", {"proxy/ferry_tags.py": [(
+        "        moved_secs, out = {sec: renamed(st[sec]) for sec in hit}, {}\n",
+        "        for sec in hit:  # PLANTED: section by section\n            st[sec] = renamed(st[sec])\n        moved_secs, out = {}, {}\n")]})
+    oc = e_rekey(load(tree))
+    check("CONTROL (must FAIL E): renamed section by section, the pin and the set have moved and the bindings have not",
+          not prob and oc[:2] == (True, False), (prob, oc))
+
+    def e_back(mod):
+        """A set goes back on the wire (_put_back) and the proxy dies right after, before anything else is saved."""
+        m, x = s_mind(mod)
+        real = mod.Tags._note_overlay
+
+        def killed(self, *_a):
+            raise Killed
+        mod.Tags._note_overlay = killed
+        try:
+            m.req(s_pages("todo B") + x + [u("dies")])
+        except Killed:
+            pass
+        finally:
+            mod.Tags._note_overlay = real
+        st = m.disk()["sets"]["rem"]
+        disk = (st["state"], st.get("returned"), sum(bool(g.get("hidden")) for g in st["groups"].values()))
+        again = Mind(mod, m.d)
+        again.req(s_pages("todo B") + x + [u("dies")])
+        return disk, sum(r.get("op") == "returned" for r in again.receipts())
+    o = e_back(NOW)
+    check("E: a set given up is on disk before the request goes on: killed right there, a restart knows it and says nothing twice",
+          o == (("closed", 10, 0), 1), o)
+    tree, prob = tp.plant_tree(root, "plant-back-unsaved", {"proxy/ferry_tags.py": [(
+        "                if done:\n                    self._dirty = True\n                    self.persist(force=True)\n"
+        "            for name, (n, est) in done.items():\n",
+        "                if done:\n                    self._dirty = True  # PLANTED: not written\n"
+        "            for name, (n, est) in done.items():\n")]})
+    oc = e_back(load(tree))
+    check("CONTROL (must FAIL it): not written, the restart finds the set hidden and gives it up a second time",
+          not prob and oc == (("thunked", None, 10), 2), (prob, oc))
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")
