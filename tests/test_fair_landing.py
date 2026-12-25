@@ -369,11 +369,11 @@ def never_matches():
     o["seen"], o["locked"] = h.get("alarm") or {}, h["curation_locked_out"]
     o["rows"] = sum("kind=curation-not-landing" in (x["note"] or "") for x in m.rows("alarm"))
     o["status"] = json.loads((m.data / "status.json").read_text(encoding="utf-8"))
+    o["strikes"] = log_of("never").count("-- strike ")     # before curation 3 lands: that is a real landing, judged as one
     w = ask(view(3) + [asst("answer"), user("next")])     # the history stops changing: curation 3 fits
     o["landed"] = len(w) < len(m.hist)
     tp.wait_until(lambda: tp.health(m.px.port).get("alarm") is None, timeout=5)
     o["after"] = tp.health(m.px.port).get("alarm")
-    o["strikes"] = log_of("never").count("-- strike ")
     m.stop()
     return o
 
