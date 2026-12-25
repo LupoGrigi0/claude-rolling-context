@@ -82,6 +82,31 @@ curl -s 127.0.0.1:<port>/health | grep -oE '"(curation_mode|trigger_tokens|targe
 ```
 `curation_mode` must be `"ferry"`. Anything else **summarises** (paraphrases).
 
+### Changing models on a long session
+Claude Code strips the old model's thinking blocks from the history when the session's
+model changes, and sends them again when it changes back (measured, 2.1.353). It also
+changes model BY ITSELF if a fallback is configured (`--fallback-model`; off by default):
+on 529 or 404 it resends the same history to the other model, stripped, and tries the
+main model again at the next turn.
+
+First, does the mind's RUNNING Ferry have the fix (2026-12-24)? Pulling the code is not
+enough, the proxy must have been restarted since:
+```sh
+curl -s 127.0.0.1:<port>/health | grep -o '"page_key_version": [0-9]*'
+```
+- **`2`: safe.** The stored prefix is injected on both models. One exception: archive files
+  moved away AND the model changed before the upgraded Ferry served one turn on the old
+  model. If the archive is not in place, send one turn before changing.
+- **Nothing printed: NOT safe on a long session.** No stored prefix with thinking in its
+  span matches after the change, so the raw history goes out, or almost all of it behind an
+  old, short prefix (the row still says `injected`). Past the window every request is
+  refused and the mind is stuck. **Curating first does not help**: a curation shortens what
+  Ferry sends, not what Claude Code holds, and its prefix is the very thing that stops
+  matching. Only a boundary (`/compact`) or a fresh session shortens the raw history.
+  Upgrade and `ferry-restart` first, then change model.
+- **Already stuck?** Change back to the old model: the thinking is sent again and the stored
+  prefix matches.
+
 ### File modes are owner-only on purpose
 Every file Ferry's scripts create -- ~/ferry-data/*, the watchdog log and lock,
 and `settings.json` when Ferry rewrites it -- is 0600 (dirs 0700). That includes
