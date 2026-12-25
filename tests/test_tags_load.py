@@ -475,7 +475,8 @@ def judge(o, base=None):
 REPLACED = "            os.replace(tmp, self.path)\n            self._dirty = False\n"
 COUNTED = REPLACED + ('            with open(self.path + ".writes", "a", encoding="utf-8") as _wf:  # INSTRUMENT: who wrote\n'
                       '                _wf.write(__import__("sys")._getframe(1).f_code.co_name + "\\n")\n')
-VIEW = ('                self.state["view"] = {"owner": d.owner, "n": d.n, "keys": list(d.keys or []), "ts": d.ts}\n'
+VIEW = ('                self.state["view"] = dict(rec)\n'
+        "                self._quota()                             # `ferry_tag.py quota` reads THIS history's number\n"
         "                self._dirty = True\n                self.persist(force=True)\n")
 OVERLAY = '                self.state["overlay_view"] = ov\n                changed = True\n'
 

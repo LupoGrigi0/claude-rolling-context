@@ -160,9 +160,16 @@ check("tags_error names the offending field for each of 8 bad blocks", got == ba
 check("tags_error accepts a valid block, an empty block and no block",
       fc.tags_error("") is None and fc.tags_error("{}") is None
       and fc.tags_error(json.dumps(blk)) is None)
-check("the documented default kill-switch path is absolute and outside any home",
-      os.path.isabs(fc.DEFAULT_KILL_SWITCH)
-      and not fc.DEFAULT_KILL_SWITCH.startswith(os.path.expanduser("~")), fc.DEFAULT_KILL_SWITCH)
+_dd = os.path.join(tempfile.gettempdir(), "ferry-health-dd")
+check("the default kill-switch path is absolute and INSIDE the data dir (per mind, nothing machine-wide)",
+      os.path.isabs(fc.default_kill_switch(_dd))
+      and fc.default_kill_switch(_dd) == os.path.join(_dd, "tags-kill-switch")
+      and not fc.default_kill_switch(_dd).startswith(("/etc", "/var", "C:\\ProgramData")), fc.default_kill_switch(_dd))
+os.environ["FERRY_DATA"] = _dd
+_late = fc.default_kill_switch()
+os.environ.pop("FERRY_DATA")
+check("default_kill_switch() with no argument follows FERRY_DATA at CALL time (set after import)",
+      _late == os.path.join(_dd, "tags-kill-switch"), _late)
 
 
 # --- 2. the proxy: four states, each a real process -------------------------------
@@ -207,7 +214,7 @@ try:
     check("no block: /health 200 with a tags object", up and code == 200 and isinstance(h.get("tags"), dict), h)
     check("no block: tags.state == absent", t.get("state") == "absent", t)
     check("no block: switch_path is the documented default (what this proxy WOULD check)",
-          t.get("switch_path") == fc.DEFAULT_KILL_SWITCH, t)
+          t.get("switch_path") == str(data / "tags-kill-switch"), t)
     check("no block: raw_size_alarm_chars is None (OFF until T41 measures the limit)",
           t.get("raw_size_alarm_chars") is None, t)
     check("no block: no alarm", h.get("alarm") is None, h.get("alarm"))
@@ -236,7 +243,7 @@ try:
     # state is "on" (the module's health merged into the scaffold's view).
     check("enabled:true: /health 200, tags.state == on (the stage-1 module constructed; stage 0 read scaffold)",
           up and code == 200 and t.get("state") == "on", (code, t))
-    check("enabled:true: switch_path is the CONFIGURED kill_switch (Forge C3: per box, reported)",
+    check("enabled:true: switch_path is the CONFIGURED kill_switch (this mind's own, reported)",
           t.get("switch_path") == sw, t)
     check("enabled:true: raw_size_alarm_chars is the configured 1,500,000",
           t.get("raw_size_alarm_chars") == 1500000, t)
@@ -258,7 +265,7 @@ try:
           t.get("state") == "config-error" and "tags" in (t.get("reason") or ""), t)
     check("invalid JSON: tags.enabled is false (tags OFF on error)", t.get("enabled") is False, t)
     check("invalid JSON: switch_path still says which file an operator would touch",
-          t.get("switch_path") == fc.DEFAULT_KILL_SWITCH, t)
+          t.get("switch_path") == str(data / "tags-kill-switch"), t)
     al = h.get("alarm") or {}
     check("invalid JSON: /health.alarm 'tags config invalid: tags'",
           al.get("alarm") == "tags config invalid: tags", al)
@@ -331,9 +338,9 @@ try:
     check("broken validator, NO block: /health 200, tags.state absent (nothing to validate)",
           up and code == 200 and t.get("state") == "absent", (up, code, t))
     # (the proxy's own mirror of the default path, used only on this path, is
-    # measured here against ferry_config's constant: it cannot drift unseen)
-    check("broken validator, NO block: switch_path is the documented default (the proxy's mirror == ferry_config's), reason None",
-          t.get("switch_path") == fc.DEFAULT_KILL_SWITCH and t.get("reason") is None, t)
+    # measured here against the data dir: it cannot drift unseen)
+    check("broken validator, NO block: switch_path is the documented default (the proxy's mirror == <data dir>/tags-kill-switch), reason None",
+          t.get("switch_path") == str(data / "tags-kill-switch") and t.get("reason") is None, t)
     check("broken validator, NO block: NO alarm, no alarm row, status.json not ok:false",
           h.get("alarm") is None and not [r for r in rows(data) if r["event"] == "alarm"]
           and (status(data) or {}).get("ok") is not False, (h.get("alarm"), status(data)))
@@ -345,7 +352,7 @@ try:
           up and code == 200 and t.get("state") == "config-error"
           and (h.get("alarm") or {}).get("alarm") == "tags config invalid: tags", (up, code, t, h.get("alarm")))
     check("broken validator, block PRESENT: the reason names the validator; switch_path still the default",
-          "could not validate" in (t.get("reason") or "") and t.get("switch_path") == fc.DEFAULT_KILL_SWITCH, t)
+          "could not validate" in (t.get("reason") or "") and t.get("switch_path") == str(data / "tags-kill-switch"), t)
 
     # (b) a planted ferry_config.py WITHOUT the tags FIELDS entry: `env` exports no
     # FERRY_TAGS_JSON, so the transport check above would FAIL.

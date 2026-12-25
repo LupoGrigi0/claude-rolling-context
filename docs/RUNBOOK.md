@@ -135,10 +135,12 @@ again. Ferry never edits `preferences.json` itself.
 `/health` carries a `tags` object: `state` is `absent` (no `ferry.tags` block),
 `off` (block present, `enabled: false`), `scaffold` (block present, `enabled:
 true`, no tags module in this build yet) or `config-error`; `switch_path` is
-the kill-switch flag file THIS proxy would check -- per box, one gesture per
-filesystem (Forge C3) -- `ferry.tags.kill_switch` when set, else the documented
-default `/etc/ferry/tags-kill-switch` (`%ProgramData%\ferry\tags-kill-switch`
-on Windows; Bastion/Lupo's freeze-time call may move it); `raw_size_alarm_chars`
+the kill-switch flag file THIS proxy would check -- this mind's own, inside its own
+data dir -- `ferry.tags.kill_switch` when set, else `<data dir>/tags-kill-switch`
+(the data dir is `FERRY_DATA`, else `ferry.data_dir`, else `~/ferry-data`; the same on
+every OS; nothing machine-wide); `switch_dir_exists` says
+whether that file's DIRECTORY exists right now (always, for the default: Ferry creates
+its data dir at start); `raw_size_alarm_chars`
 is the raw-size alarm limit. **Default OFF (null)** until T41 measures Claude Code's local
 limit per version; a steward sets it from that measurement (Forge: an absolute default fired on a
 healthy mind at 2.84M raw chars). When set, the alarm is the state of the LAST MAIN TURN: a main
@@ -146,6 +148,21 @@ request over the limit raises it, a main request under it clears it, side calls 
 mind idle after a big main turn keeps it held, correctly. It is for a human: `/health.alarm`,
 `status.json`, the alarm row. The watchdog must never restart on it (a restart cannot shrink a
 transcript); the right channel is an alert.
+
+**Turning tags off in a hurry (the kill switch).** The switch is a flag file in the
+mind's own data dir, and it stops tags for THAT mind's Ferry only, at the next request,
+no restart, no sudo. To stop several minds, run the command once per mind.
+
+1. `python3 <plugin>/proxy/ferry_tag.py kill-switch on` prints `tags are now STOPPED for
+   this mind`; `kill-switch off` removes the file and prints `tags are now ACTIVE for this
+   mind`; `kill-switch status` (a read) prints the path and STOPPED or ACTIVE. Equivalent by
+   hand: `touch <data dir>/tags-kill-switch` / `rm` it. The CLI reads the same data dir as
+   the proxy (`FERRY_DATA`, else `ferry.data_dir`, else `~/ferry-data`).
+2. Also stopping curation: `python3 <plugin>/proxy/switch.py off --global` (undo: `on
+   --global`), or `/rolling-context:off` inside one session. That is Ferry's own off for
+   the user's proxy: Ferry off = tags off too (overlays lifted, the spool unread, T28).
+3. `ferry.tags.kill_switch` (an absolute path in the `"ferry"."tags"` block, then
+   `ferry-restart`) overrides the default location; the directory must exist.
 
 **`tags config invalid: <field>`** (status.json `ok:false`, `/health.alarm`, an
 `alarm` row; `/health.tags.state = config-error`, `reason` says why). The
@@ -179,10 +196,12 @@ stays UP in every case.
 | `ring-tail-unrecognised` [tags-ring-tail] | Three or more doorbell / chassis rings within `alarm_rearm_seconds` matched the wrapper but NOT a captured harness tail (`doorbell-ring-unrecognised-tail`, `chassis-kind-unrecognised`): each is KEPT on the wire with a `kept` tag row. Usually a Claude Code update changed the tail. | Re-capture a forwarded ring body (`tools/ring-tee.py`) and bump `harness_tail`. |
 | `spool-untrusted` [tags-spool] | `tags.ops.jsonl` is not the proxy's to read: a symlink or not a regular file, owned by a uid other than this proxy's, or with any group / other permission bit set (not 0600). The spool is ignored whole (no op applied, none forgotten). | `chmod 600` it as the mind's user, or remove it. |
 | `pin_starvation` [pin-starvation] | `pinned_est + frame_est >= target - margin` (at a consume step and at every curation plan): with these pins curation cannot land below target. Held until the condition clears; under the kill switch it is relabelled `pin_starvation (suspended: kill switch)` [pin-starvation-suspended] and restored when the switch lifts. `ferry-canary` prints a `TAGS pin-starvation` WARNING line and exits 0 (no line while suspended); the alarm is in `/health.alarm` and `status.json` for a human. | Unpin (`ferry_tag.py ls`, then `unpin`) or raise `target`. |
-| `tags: pin refused: budget` [tags-pin-budget] | A pin op would take `pinned_est + new_est` over the pin cap (`pin_budget_tokens`, default 25% of trigger). The op's receipt is `refused:budget` (`ferry_tag.py status` exit 3); nothing pinned. | Unpin something (`ferry_tag.py ls`; `ferry_tag.py unpin --ord A-B`) or pin less. |
+| `tags: pin refused: budget` [tags-pin-budget] | A pin op would take `pinned_est + new_est` over the pin cap (`pin_budget_tokens`, default 25% of trigger). `pinned_est` counts only the pins whose pages RESOLVE in that request's history (a pin from another conversation cannot be re-inserted there, so it spends nothing); pins persist across sessions, and `/health.tags` shows `pinned_est` (the live session's), `pinned_total` (every pin in the store) and `pins` / `pins_live`; `ferry_tag.py quota` prints both. The op's receipt is `refused:budget` (`ferry_tag.py status` exit 3); nothing pinned. | Unpin something (`ferry_tag.py ls`; `ferry_tag.py unpin --ord A-B`) or pin less. |
 | `set_thrash` [tags-set-thrash] | More than `set_op_max_per_window` (default 6) moving set ops (yeet, ka-thunk, re-thunk) in `set_op_window_seconds` (default 600). The op is `refused:set-thrash`; nothing written. | Wait for the window to pass, then re-issue the op. |
 | `refused:capacity` (a receipt, not an alarm) | A ka-thunk whose set could not come back whole: `est(set) + frame + pinned + synopsis > target - margin`. Refused BEFORE any archive write or hide; the receipt names the four numbers; `ferry_tag.py status <op>` exits 3. | Unpin something, shrink the set, or raise `target`; then re-issue. |
+| `queued ... pending-owner` (a receipt, not an alarm) | An `--ord` / `--last` op is counted in ONE owner's history (tags.json `views`: one recorded view per owner, session\|agent\|model...) and applies only at a request of that owner (or of the same session and agent after its model or tool count changed); another stream's request leaves it queued (`status` exit 1). The CLI picks the owner from `CLAUDE_CODE_SESSION_ID`; when that is unset, or Ferry has no history for that session yet, it falls back to the most recent main owner and says so (stdout `note:` and the receipt's `stamped_from`). | Nothing, if the owner is live: its next request applies it. If the session it names has ended, re-issue the op from the live session (or `--owner <key>` from `tags.json` `views`). |
 | `tags: receipts not written` [tags-receipts] | Appending to `tags.receipts.jsonl` failed (an OSError: disk full, mode, a read-only mount). The decided ops stay queued and are decided again at each request. | Make `tags.receipts.jsonl` (and the data dir) writable by the mind's user; the ops then complete on their own. |
+| `TAGS kill-switch-unarmed` (a `ferry-canary` WARNING, not an alarm; exit 0) | Tags are enabled and `/health.tags.switch_dir_exists` is false: the kill-switch file's directory does not exist. Only a `ferry.tags.kill_switch` override can do this (the default lives in the data dir Ferry creates), so `touch <switch_path>` would fail and the switch would silently do nothing. | Create that directory, or point `ferry.tags.kill_switch` at a writable absolute path (or delete the override: the default is `<data dir>/tags-kill-switch`), then `ferry-restart`. To switch tags off now: `python3 proxy/ferry_tag.py kill-switch on` (this mind only). |
 | `off:kill-switch` (a `/health.tags.state`, not an alarm) | The kill-switch file (`/health.tags.switch_path`) exists: master behaviour at the next request, no overlay, the spool unread (ops stay `queued`, `status` exit 1), the sidecar untouched. Deliberate: `ferry-canary` exits 0 and prints `tags off: kill switch (<path>)`. | Remove the flag file to turn tags back on; every overlay and queued op resumes at the next request. |
 | `model-leak` [model-leak] (core, not tags: it fires with tags off or on) | On a NON-Anthropic upstream (OpenRouter, xAI, OpenAI; anything but api.anthropic.com) a request's `model` starts `claude-` (or `anthropic/claude`): a model alias is unpinned and a real Claude model is going THROUGH the provider at Anthropic prices. `/health.alarm` names the `model` and the `stream` (main / side / agent) of the first; every leaking request writes an `alarm` row with note `model-leak request: model=..; stream=..`. The request is never blocked or changed. The alarm outlives a 200 and clears after 20 consecutive requests whose model is not claude (`MODEL_LEAK_CLEAN_N`); a leak restarts the count. `ferry-canary` prints a `TAGS model-leak` WARNING and exits 0; the proxy is never restarted over it. | Pin every alias in the mind's launch/settings env: `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL` to the provider's model, then restart the mind. If Claude models through this provider are intended, declare `"allow_claude_models": true` in the `"ferry"` block of `~/preferences.json` (env `FERRY_ALLOW_CLAUDE_MODELS=1`) and `ferry-restart`: it silences the alarm and the rows. |
 

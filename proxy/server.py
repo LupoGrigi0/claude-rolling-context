@@ -1120,17 +1120,14 @@ def _clear_alarm():
 # into FERRY_TAGS_JSON, re-validates it with the resolver's own tags_error(), and
 # reports the result as /health "tags" so an operator can see, before any
 # module ships, what this proxy would do and which kill-switch file it would
-# check (per box, Forge C3). An invalid block is an ALARM row + status.json
+# check (this mind's own file, in its data dir). An invalid block is an ALARM row + status.json
 # ok:false + state "config-error" -- and the proxy STAYS UP, tags off. The
 # key-file refusal above is for a secret the proxy cannot operate without; a
 # tags setting is not that, and a mind must never meet a dead port over it.
 _HOOKS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks")
-# Mirror of hooks/ferry_config.DEFAULT_KILL_SWITCH, for the one path on which that
-# module cannot be imported (below); tests/test_tags_health.py asserts the two are
-# equal so the mirror cannot drift.
-_DEFAULT_KILL_SWITCH = (os.path.join(os.environ.get("ProgramData") or r"C:\ProgramData",
-                                     "ferry", "tags-kill-switch")
-                        if os.name == "nt" else "/etc/ferry/tags-kill-switch")
+# Mirror of hooks/ferry_config.default_kill_switch(), for the one path on which that
+# module cannot be imported (below): `<this proxy's data dir>/tags-kill-switch`.
+_DEFAULT_KILL_SWITCH = os.path.join(_ferry_data, "tags-kill-switch")
 
 
 def _tags_scaffold():
@@ -1141,7 +1138,7 @@ def _tags_scaffold():
         import ferry_config
         # Stage 1 (T31): the proxy re-validates the WHOLE block against its own
         # trigger/target (budgets below target, the pin cap at 25% of trigger).
-        return (ferry_config.tags_view(raw, TRIGGER_TOKENS, TARGET_TOKENS),
+        return (ferry_config.tags_view(raw, TRIGGER_TOKENS, TARGET_TOKENS, _ferry_data),
                 ferry_config.tags_error(raw, TRIGGER_TOKENS, TARGET_TOKENS))
     except Exception as e:                    # the validator itself unusable: still no dead port
         why = f"{type(e).__name__}: {e}"
@@ -1160,6 +1157,21 @@ def _tags_scaffold():
 
 
 _tags, _tags_err = _tags_scaffold()
+
+
+def _tags_health():
+    """/health "tags": the scaffold, overlaid by the module's live state when it runs, plus
+    `switch_dir_exists` read NOW (pin-rollout fix 3). The default switch lives in the data
+    dir Ferry creates at start, so it is true; it is false only for a `tags.kill_switch`
+    override that points into a missing directory (a `touch` there would fail and the
+    switch would do nothing). ferry-canary prints a TAGS warning then, while tags are enabled."""
+    t = dict(_tags, **_tagger.health()) if _tagger is not None else dict(_tags)
+    sp = t.get("switch_path")
+    try:
+        t["switch_dir_exists"] = bool(sp) and os.path.isdir(os.path.dirname(sp))
+    except Exception:
+        t["switch_dir_exists"] = False
+    return t
 if _tags_err:
     try:
         _raise_alarm(f"tags config invalid: {_tags_err[0]}", kind="tags-config",
@@ -2288,7 +2300,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             # Ferry tags (design §9/§11 stage 0; card T29 scaffold): state
             # absent | off | scaffold | config-error, the kill-switch path this
             # proxy would check, the raw-size alarm limit. Read at import.
-            "tags": (dict(_tags, **_tagger.health()) if _tagger is not None else _tags),
+            "tags": _tags_health(),
         }
         if os.environ.get("FERRY_TEST_HOOKS") == "1":
             # card T18's instrument (review F6): how many archive writers were ever
@@ -3098,7 +3110,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     # alarm, never a gate -- curation proceeds as before. Never raises.
                     _pinned_arg = None
                     if _tdec is not None and _tdec.live:
-                        _tagger.check_starvation(payload, "curation plan")
+                        _tagger.check_starvation(payload, "curation plan", _tdec)
                         # The plan counts the pins (§3.9; review M1): pinned pages are
                         # on the wire after this curation whichever side of the cut
                         # they fall, so compress() must not plan to evict them.
