@@ -44,7 +44,9 @@ COUNTS = [(re.compile(rx, re.I), re.compile(start, re.I), words, numbers) for rx
     (r"prompt is too long", r"prompt is too long:?\s{0,3}" + _OVER, "prompt is too long", "{} > {} tokens"),
     (_OVER, r"(?:(?:the |your )?input is\s{1,3})?" + _OVER, "over the token limit", "{} > {} tokens"),
     (r"maximum context length", r"(?:(?:this|the) (?:model|endpoint)(?:'s)?\s{1,3})?maximum context length (?:is|of)\s{0,3}" + _N,
-     "maximum context length", "{} tokens"))]
+     "maximum context length", "{} tokens"),
+    (r"input length and [`'\"]?max_tokens[`'\"]? exceed", r"input length and [`'\"]?max_tokens[`'\"]? exceed (?:the )?context limit:?\s{0,3}"
+     r"(\d{1,8})\s{0,3}\+\s{0,3}(\d{1,8})\s{0,3}>\s{0,3}(\d{1,8})(?!\d)", "input plus max_tokens over the limit", "{} + {} > {} tokens"))]
 PHRASES = [(re.compile(rx, re.I), says) for rx, says in (
     (r"(?:unexpected|unsupported|unknown|invalid|not supported)[^\n]{0,200}anthropic-beta"
      r"|anthropic-beta[^\n]{0,120}(?:unexpected|unsupported|unknown|invalid|not supported)"
@@ -62,7 +64,13 @@ PHRASES = [(re.compile(rx, re.I), says) for rx, says in (
     (r"invalid [`'\"]?signature|thinking[^\n]{0,80}(?:cannot be modified|signature)|must start with a thinking block",
      "thinking signature"),
     (r"request_too_large|request (?:entity |body )?(?:is )?too large|payload too large|exceeds the maximum size",
-     "request too large"))]
+     "request too large"),
+    (r"(?:maximum|at most|more than|too many)[^\n]{0,60}\bcache_control\b|\bcache_control\b[^\n]{0,60}(?:maximum|at most|too many)",
+     "too many cache_control blocks"),
+    (r"\bimage\b[^\n]{0,80}(?:\bexceeds?\b|too large|too big)", "image too large"),
+    (r"text content blocks must (?:be non-empty|contain non-whitespace)|\bempty (?:text|content) blocks?\b", "empty text block"),
+    (r"extra inputs are not permitted|(?:unrecognized|unknown) (?:request )?(?:argument|field|parameter|property)", "unknown field"),
+    (r"organization (?:has been |is )?disabled", "organization disabled"))]
 BETA_NAME = re.compile(r"[a-z][a-z0-9-]{2,60}")
 MODEL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9._:/@-]{1,63}")
 _SCAN = 20000                          # characters of a message looked at
@@ -118,7 +126,7 @@ def _comma(n):
     return f"{int(n.replace(',', '')):,}"
 
 
-def says(message, betas=(), model=None, own=True):
+def says(message, betas=(), model=None, own=True, status=None):
     """The known phrases in a provider's message, in our words. `own`: it is the error's message field. -> [str]"""
     message, out = message[:_SCAN], []
     for rx, start, words, numbers in COUNTS:
@@ -127,11 +135,11 @@ def says(message, betas=(), model=None, own=True):
         m = start.match(message.lstrip()) if own else None
         out.append(f"{words} ({numbers.format(*map(_comma, m.groups()))})" if m else words)
     for rx, phrase in PHRASES:
-        if not rx.search(message):
+        if not rx.search(message) or status == 429 and phrase == "model not found":     # (a limit names the model it is for)
             continue
-        own = (_names(BETA_NAME, betas, message) if "beta" in phrase
+        names = (_names(BETA_NAME, betas, message) if "beta" in phrase
                else _names(MODEL_NAME, [model] if isinstance(model, str) else [], message) if "model" in phrase else [])
-        out.append(phrase + (f" ({', '.join(own)})" if own else ""))
+        out.append(phrase + (f" ({', '.join(names)})" if names else ""))
     return out
 
 
@@ -147,7 +155,7 @@ def _describe(status, body, headers, model):
     text = _text(body)
     kind, message, own = _fields(text)
     beta = next((str(v) for k, v in dict(headers or {}).items() if str(k).lower() == "anthropic-beta"), "")
-    known = says(message, [b.strip() for b in beta.split(",") if b.strip()], model, own)
+    known = says(message, [b.strip() for b in beta.split(",") if b.strip()], model, own, status)
     if LOG_BODY and body_sink is not None:
         try:
             body_sink(f"[ERRBODY] FERRY_LOG_ERROR_BODY=1: status {status}: {text[:500]!r}")

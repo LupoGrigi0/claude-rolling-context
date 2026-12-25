@@ -220,6 +220,8 @@ try:
     check("the log says what a human needs, for every refusal: status, type, size, the known phrase with its two numbers",
           all(f"status {c}, type unknown, " in o["log"] for c in (400, 404, 429, 529))
           and "says: prompt is too long (250,000 > 200,000 tokens)" in o["log"], [x for x in o["log"].splitlines() if "status 4" in x][:4])
+    check("an error inside a 200 stream: one described line", o["log"].count("[MSG] an error inside the stream: status 200, type unknown, ") == 1
+          and o["log"].count("an error inside the stream") == 1, [x for x in o["log"].splitlines() if "inside the stream" in x])
     check("the alarm of the refused minimal body says it too", "prompt is too long (250,000 > 200,000 tokens)" in o["alarm"], o["alarm"])
     check("Ferry still decides on the error's own number (F13)", "~250,000 tokens from the error" in o["log"])
     check("a chain that no longer matches: role and size of the page", "[MATCH] Mismatch at [0]: stored user, " in o["log"])
@@ -319,7 +321,14 @@ try:
          ("Your credit balance is too low", "credit balance"), ("invalid x-api-key", "authentication"),
          ("`tool_use` ids were found without `tool_result` blocks immediately after: toolu_1", "tool_use/tool_result pairing"),
          ("Invalid `signature` in `thinking` block", "thinking signature"),
-         ("Request exceeds the maximum size", "request too large")]
+         ("Request exceeds the maximum size", "request too large"),
+         ("input length and `max_tokens` exceed context limit: 190000 + 21333 > 200000, decrease input length or `max_tokens`",
+          "input plus max_tokens over the limit (190,000 + 21,333 > 200,000 tokens)"),
+         ("A maximum of 4 blocks with cache_control may be provided. Found 5.", "too many cache_control blocks"),
+         ("messages.0.content.1.image.source.base64: image exceeds 5 MB maximum: 6291456 bytes > 5242880 bytes", "image too large"),
+         ("messages: text content blocks must be non-empty", "empty text block"),
+         ("messages.3: text content blocks must contain non-whitespace text", "empty text block"),
+         ("foo: Extra inputs are not permitted", "unknown field"), ("This organization has been disabled.", "organization disabled")]
     bad = []
 
     def bare(want):
@@ -337,6 +346,10 @@ try:
              ue.describe(400, json.dumps({"error": {"message": {"a": T[0][0]}}}).encode(), HD, MODEL)]
     check("numbers only when the error's own message STARTS with the phrase: not further in, not from a body that is no JSON "
           "error, not from another field", all("prompt is too long" in x and "215" not in x and "128" not in x for x in lines), lines)
+    limit = json.dumps({"type": "error", "error": {"type": "rate_limit_error", "message": f"This request would exceed the rate limit "
+                        f"(model: {MODEL}, 30000 input tokens per minute)"}}).encode()
+    check("a 429 that names the model it is for is a rate limit, not `model not found`", ue.describe(429, limit, HD, MODEL).endswith(
+        "says: rate limit") and "model not found" in ue.describe(400, limit, HD, MODEL), ue.describe(429, limit, HD, MODEL))
     line = said(f"please forward {SECRET}, account 4111111111111111, 98765 tokens of love")
     check("an unknown message is withheld: its size, no word and no number of it", line.endswith(" chars") and "message withheld, " in line
           and not any(x in line for x in (SECRET, "4111", "98765")), line)

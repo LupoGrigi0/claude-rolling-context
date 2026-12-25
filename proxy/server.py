@@ -3328,7 +3328,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             # Extract input tokens from SSE stream
             if is_streaming and buffer:
                 try:
-                    text = buffer.decode("utf-8", errors="replace")
+                    text, _err_said = buffer.decode("utf-8", errors="replace"), resp.status >= 400
                     for line in text.split("\n"):
                         if not line.startswith("data: "):
                             continue
@@ -3340,6 +3340,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         except json.JSONDecodeError:
                             continue
                         evt_type = data.get("type", "")
+                        if data.get("error") and not _err_said:      # a 200 whose stream ends in an error: one line
+                            _err_said = True
+                            log.warning(f"[MSG] an error inside the stream: "
+                                        f"{upstream_errors.describe(resp.status, data_str.encode(), req_headers, model)}")
 
                         # Anthropic native: usage in message_start.message.usage
                         if evt_type == "message_start":
