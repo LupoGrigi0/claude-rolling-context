@@ -467,13 +467,34 @@ def spool_paths(ddir):
     return [sp + CONSUMING_SUFFIX, sp]
 
 
+def so_far(rows):
+    """An op's receipts as ONE: what was decided, completed by what was written later about it. The newest line alone
+    hides the rest: seconds after `add private` a line about the removed gist followed, and `status` said no word of
+    the dropped prefix, nor of the provider a pinned page is sent to. A later line wins field by field, except in
+    who asked; lines from while it was queued do not count once it is decided."""
+    last = rows[-1]
+    if not str(last.get("outcome", "")).startswith("applied"):
+        return last
+    out = {}
+    for r in rows:
+        if not str(r.get("outcome", "")).startswith("applied"):
+            continue
+        if "recurate" in r and "prefix_kept" not in r:
+            out.pop("prefix_kept", None)                  # belongs to the wording it came with
+        if "gist_removed_at" in r and "discarded" not in r:
+            out.pop("discarded", None)                    # so does this one: a later curation did land
+        out.update({k: v for k, v in r.items()
+                    if k not in out or (v is not None and k not in ("by", "agreed", "via", "provenance", "owner", "target"))})
+    return out
+
+
 def status(ddir, op_id):
     st = read_store(ddir)
     rows = [r for r in read_receipts(ddir) if r.get("op_id") == op_id]
     if not rows:                                   # the sidecar ring (if the file append failed)
         rows = [r for r in st.get("receipts", []) if r.get("op_id") == op_id]
     if rows:
-        r = size_only(rows[-1], private_keys(st))
+        r = size_only(so_far(rows), private_keys(st))
         out = str(r.get("outcome", ""))
         print(json.dumps(r, ensure_ascii=False))
         if out == "applied":

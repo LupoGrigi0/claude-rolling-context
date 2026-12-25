@@ -701,6 +701,32 @@ try:
     check("the receipt from before it was private keeps key and position in the append-only file, and is printed without them",
           ks[N] in json.dumps(rr[0]) and r.returncode == 0 and len(r.stdout.splitlines()) == 5 and ks[N] not in r.stdout
           and f"ords:{N + 1}" not in r.stdout, r.stdout[:600])
+    def told(tree, name):
+        """`status` of an op with three lines: queued, decided, and one that Ferry wrote later. -> what it prints."""
+        t, data, _r, _a = make(name, cls=NOW.Tags, upstream="one.example")
+        do(t, data, H)
+        do(t, data, H, PRIVATE, PIN)
+        mine = [x for x in receipts(data) if x.get("tag") == "private"][-1]
+        lines = [dict(mine, outcome="queued", note="curation in flight"),
+                 dict(mine, note=None, recurate="pending re-curation", prefix_kept="too large"),
+                 dict(op_id=mine["op_id"], ts="2099-01-01T00:00:00Z", op="add", tag="private", outcome="applied", provenance="auto",
+                      by="ferry", recurate="private from T; prefix dropped until the re-curation lands"),
+                 dict(op_id=mine["op_id"], ts="2099-01-01T00:00:01Z", op="add", tag="private", outcome="applied", provenance="auto",
+                      by="ferry", gist_removed_at="next-curation (done T)")]
+        (data / "tags.receipts.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
+        r = subprocess.run([sys.executable, str(Path(tree) / "proxy" / "ferry_tag.py"), "--data", str(data), "status", mine["op_id"]],
+                           capture_output=True, text=True, timeout=60)
+        got = json.loads(r.stdout)
+        return (r.returncode, got.get("recurate"), got.get("gist_removed_at"), got.get("ts"), got.get("by"), got.get("private_n"),
+                got.get("note"), "prefix_kept" in got)
+    o = told(REPO, "ops-told")
+    check("`status` prints the op as it stands: what was decided, completed by later lines, nothing stale: the forced re-curation "
+          "stays in sight after the line about the gist", o == (0, "private from T; prefix dropped until the re-curation lands",
+          "next-curation (done T)", "2099-01-01T00:00:01Z", "declared:mind", 2, None, False), o)
+    tree = before("before-so-far", "def so_far(", "proxy/ferry_tag.py")
+    oc = told(tree, "ops-told-old")
+    check("CONTROL (must FAIL it): before, only the newest line was printed, without a word of the re-curation", oc[:2] == (0, None), oc)
+
     dec = NOW.readonly_private(str(data), H, hash_messages(H), H)
     check("tags off (as in summarize mode, where no pin rides): the mark of a private pin is still honoured, read only",
           dec and dec["idx"] == [N, N + 1], dec)
