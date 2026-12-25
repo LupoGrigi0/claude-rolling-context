@@ -751,8 +751,10 @@ class CompressionStore:
 
     ONE HASH LIST PER KEY VERSION (pagekey VERSIONS), and the field's NAME says which:
     `original_hashes` 1, `match_hashes` 2, `v3_hashes` 3. All are kept, so that every older
-    Ferry finds the list it reads after a rollback. `v3_hashes` also survives Claude Code dropping
-    a block that was only a reminder. `match_hashes` ignores thinking blocks
+    Ferry finds the list it reads after a rollback, and entries that only have the older ones still
+    match. `v3_hashes` also ignores whether a lone text is a list or a string (measured: the newest
+    message is a list, a string on the next request) and blocks that are only a reminder (a
+    precaution: Claude Code dropping one is unobserved, see pagekey). `match_hashes` ignores thinking blocks
     (pagekey.hash_message): it is what survives a change between claude-opus-5-5 and
     claude-opus-5-6, when Claude Code strips the old model's thinking from the history. (To other
     models it rewrites more, and no hash here survives that: docs/RUNBOOK.md.) `original_hashes` keeps the thinking-inclusive
@@ -1052,7 +1054,7 @@ class CompressionStore:
                      f"({stored} stored, {len(msg_hashes)} messages)")
         if converted:
             log.info("[MATCH] stored chain(s) brought up to today's hashes on a match by the ones they had "
-                     "(an older Ferry's, or Claude Code dropped a reminder block)")
+                     "(an older Ferry's, or the messages' form changed since)")
             self.persist()
         for n in refused:
             log.warning(f"[MATCH] refused: a chain of {n} turns fits this history but is too short or too repetitive to identify it, and nothing proves it is "

@@ -114,6 +114,11 @@ curl -s 127.0.0.1:<port>/health | grep -o '"page_key_version": [0-9]*'
   turn matches each stored chain by its old hashes, thinking included, and converts it. Without
   it Ferry can only convert from the archive, which does not hold every page (replies of
   discarded kinds) and cannot prove a chain made only of repeated keepalives.
+- **`3`** also keeps a page's name in two more cases. Measured: Claude Code sends the newest
+  message as a list and the same message as a string on the next request, which renamed the
+  message just typed. Precaution: a block that is only a reminder is ignored, in case Claude
+  Code ever drops one from an old message. That is UNOBSERVED (as of 2026-12-25: 10 sessions,
+  about 640 request pairs, 2.1.353 and 2.1.285). Stores of versions 1 and 2 still match.
 - Then the stored prefix is injected on both models of the pair. Thinking from turns that were curated on
   the other model stays in Claude Code's own transcript only.
 - **Nothing printed: NOT safe on a long session.** No stored prefix with thinking in its
@@ -210,9 +215,9 @@ no restart, no sudo. To stop several minds, run the command once per mind.
 
 **A page shown as `[private, N tokens]` that nobody made private.** Deliberate. While a
 private page key names no page of the request, Ferry cannot tell whether it is a reply whose
-thinking Claude Code has stripped (or a page whose reminder block it dropped) since, so every
-page of a group that has ANY private page in it is treated as private. After a `/compact` the
-old private pages are gone from the history for good, so this stays on for the rest of that tag
+thinking Claude Code has stripped since (or, a precaution, a page that lost a reminder block:
+never observed), so every page of a group that has ANY private page in it is treated as
+private. After a `/compact` the old private pages are gone from the history for good, so this stays on for the rest of that tag
 store, and a later group that shares a page with a private one (the same constant prompt, the
 same `ok` at the same count) is private whole. It only withholds a gist: the page is archived
 and fetchable. To lift it, `ferry_tag.py rm private` on the group that was tagged, while the

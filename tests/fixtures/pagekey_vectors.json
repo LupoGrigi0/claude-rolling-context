@@ -1560,7 +1560,7 @@
   },
   {
    "name": "reminder_block_dropped_str",
-   "why": "the same message once Claude Code dropped the block: a string",
+   "why": "the same message as a string and without the block (Claude Code dropping one is unobserved)",
    "messages": [
     {
      "role": "user",
@@ -1631,7 +1631,7 @@
   },
   {
    "name": "reminder_block_beside_tool_result_dropped",
-   "why": "... dropped: a tool_result stays a list",
+   "why": "... without it: a tool_result stays a list",
    "messages": [
     {
      "role": "user",

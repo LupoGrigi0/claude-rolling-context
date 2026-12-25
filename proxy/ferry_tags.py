@@ -3607,9 +3607,9 @@ class Tags:
 
     def _archive_matches(self, cands, page, cache):
         """-> every 'archive_X.jsonl#Ln' among `cands` whose record is `page`: the same page hash,
-        with inline media as archived (review F5). The hash, not the bytes: the record may hold a
-        reminder block or thinking that Claude Code has dropped from the page since, and its gist
-        line must go all the same. Read-only over the archive."""
+        with inline media as archived (review F5). The hash, not the bytes: the record may hold
+        thinking that Claude Code has stripped from the page since, or have another form (a list, a
+        string; a reminder block, should one ever be dropped), and its gist line must go all the same. Read-only over the archive."""
         def of(m):
             return hash_message({"role": m.get("role", ""), "content": archived_content(m.get("content", ""))})
         want = of(page)
@@ -5439,7 +5439,7 @@ def private_decision(bindings, raw, hashes, current_messages):
 
     A page is private by its key or by a key an older Ferry gave it. And FAIL CLOSED: while some
     private key names no page of this request, it may be a page Claude Code has changed since (its
-    thinking stripped, a reminder block dropped) under a key made from what is gone. `private` is
+    thinking stripped; a reminder block dropped, which is unobserved) under a key made from what is gone. `private` is
     put on whole closed groups, so every group with a private page in it is then private whole.
     An alias (_alias_private) is for older Ferrys: it repeats a key that is here itself."""
     priv = {k for k, b in bindings.items() if isinstance(b, dict) and b.get("private")}

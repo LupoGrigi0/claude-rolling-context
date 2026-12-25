@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
-"""Page key version 3: Claude Code drops a block that was only a reminder, and the page is the same page.
+"""Page key version 3: a page keeps its name when only the FORM of its message changes.
 
-Claude Code puts reminders in text blocks of their own beside a user's words and leaves them out
-of older messages later. Version 2 stripped the words of such a block but left the empty block in
-the hash: the message got another name, no stored chain matched it, and pins, hidden sets and
-private marks lost their page.
+1. MEASURED, the reason for version 3: Claude Code sends the newest message as a list of one text
+   block and the same message as a string on the next request. Version 2 hashed the two
+   differently, so the page of the message just typed was renamed.
+2. A PRECAUTION: a block that is only a reminder is ignored. Claude Code dropping such a block from
+   an old message is UNOBSERVED (as of 2026-12-25: 10 sessions, about 640 request pairs, 2.1.353
+   and 2.1.285). Version 2 left an empty block in the hash; if a block ever went, no stored chain
+   would match and pins, hidden sets and private marks would lose their page.
 
-drop() is what Claude Code sends then: without the block, and a message that is left with one
-text block as a plain string. (The string form is recorded for 2.1.353: a lone text block is a
-list only while the message is the last one.)
+drop() plays case 2 as it would look: without the block, and what is left as a plain string when it
+is one text (the form of case 1). It is an assumption, not a recording.
 
-Measured here on real proxies, from what the stub upstream received: the drop itself; upgrades
+Stores of versions 1 and 2 stay supported, and section 2 says so by name.
+
+Played here on real proxies, from what the stub upstream received: the drop; upgrades
 from version 2 and from version 1 (stores the older trees wrote themselves); rollbacks to both;
 and, in process, whose keys move when several conversations share one store. CONTROLS are the
 same stories on the trees from history: version 2 (the parent of the commit that brought
@@ -75,7 +79,7 @@ def turns(n, tag, k0):
 
 
 def drop(hist):
-    """What Claude Code sends once it leaves the reminder blocks out."""
+    """What Claude Code would send if it left the reminder blocks out (unobserved, see above)."""
     out = []
     for m in hist:
         c = m["content"]
@@ -153,7 +157,7 @@ try:
     H = turns(30, "t", 100) + [user("event")]
 
     # =============================================================================================
-    print("\n1. the reminder blocks go")
+    print("\n1. a precaution: if the reminder blocks went")
     # =============================================================================================
     for name, tree in (("v2", v2), ("new", REPO)):
         m = Rig(f"drop-{name}", tree)
@@ -185,7 +189,8 @@ try:
               ok and "v3_hashes" not in before and ("match_hashes" in before) == (ver == 2), sorted(before))
         m.move_to(REPO)
         h = more(more(H, 1), 2)
-        check("... upgraded, the same history: injected, no raw request", landed(m.ask(h), h, n))
+        check(f"OLDER STORES STAY SUPPORTED: a version {ver} store still matches after the upgrade, no raw request",
+              landed(m.ask(h), h, n))
         e, now = m.entry(), pagekey.hash_messages(h[:n])
         check("... the entry has all three lists, each under its own name",
               e["original_hashes"] == before["original_hashes"] == pagekey.legacy_hashes(h[:n], now)
@@ -361,6 +366,13 @@ try:
         check(f"after an upgrade, {what}: the pin and the private mark are on their own pages",
               pin and idx == [6, 7] and all(k in t.state["bindings"] for k in now[4:8]), (pin, idx))
     o2, pk2 = load(v2, "v2")
+    # The measured case: the newest message, then the same message on the next request.
+    typed = [user("hello"), asst(text("hi")), {"role": "user", "content": [
+        {"type": "text", "text": "a new message", "cache_control": {"type": "ephemeral"}}]}]
+    later = typed[:2] + [user("a new message"), asst(text("answer")), user("go")]
+    check("MEASURED: the newest message, a list, is the same page when it comes back as a string",
+          pagekey.page_keys(typed)[2] == pagekey.page_keys(later)[2])
+    check("CONTROL (version 2): it was renamed", pk2.page_keys(typed)[2] != pk2.page_keys(later)[2])
     _t, _now, pin, _idx = spoken(o2, pk2, "who-v2", (("sB", B), ("sA", A)), 1)
     check("CONTROL (version 2 tree): with the other conversation first the pin is lost", not pin)
     t, now, pin, idx = spoken(ft, pagekey, "who-wait", (("sB", B),), 1)

@@ -32,14 +32,16 @@ where:
       which dropping thinking is enough. To other models it rewrites more (see
       OTHER MODELS below), and the keys of the rewritten pages change.
       A message that held only thinking hashes as an empty list, `[]`;
-    - a text block that is ONLY such a tag (a reminder and nothing else) is
-      dropped when other content is left (2026-12-25): Claude Code drops these
-      blocks from older messages, and an empty block left in the hash renamed the
-      page. When nothing else is left, one empty text block stays;
-    - a message that is not an assistant's and is then a single plain text block
-      is that text, as a string: Claude Code sends the same message as a list
-      while it is the last one (cache_control needs a block) or carries a
-      reminder block, and as a string otherwise (recorded, 2.1.353);
+    - a user or system message that is a single plain text block is that text, as
+      a string (version 3). THIS IS THE MEASURED REASON FOR VERSION 3: Claude Code
+      sends the newest message as a list (cache_control needs a block) and the
+      same message as a string on the next request, which renamed the page of the
+      message just typed;
+    - a text block that is ONLY such a tag (a reminder and nothing else) is left
+      out when other content remains (version 3). A PRECAUTION: Claude Code
+      dropping such a block from an old message is UNOBSERVED (as of 2026-12-25:
+      10 sessions, about 640 request pairs, 2.1.353 and 2.1.285). If it does, the
+      page keeps its name. When nothing else is left, one empty text block stays;
     - `<system-reminder>…</system-reminder>`, `<local-command-caveat>…</…>`,
       `<local-command-stdout>…</…>` and `<available-deferred-tools>…</…>`
       spans (non-greedy, DOTALL, closing tag required) are removed from string
@@ -59,10 +61,11 @@ The hash is truncated to 16 hex characters (64 bits).
 VERSIONS. A change here is a change to every persisted match table and tag
 store, so the older hashes stay computable:
     3  page_keys()         hash_messages()   now
-    2  page_keys_v2()      v2_hashes()       2026-12-24: reminder-only blocks left an
-                                             empty block, a lone text block was a list
+    2  page_keys_v2()      v2_hashes()       2026-12-24: a lone text block was a list,
+                                             reminder-only blocks left an empty block
     1  legacy_page_keys()  legacy_hashes()   before: thinking blocks were hashed too
-For most messages all three are the same value.
+For most messages all three are the same value. Stores written under 1 and 2 stay
+supported: their chains still match, and are converted when they do.
 
 A message with NOTHING but reminders keeps an empty form, as in version 2, and is
 not dropped: every such message has one of BLANK_HASHES. They are still separate
