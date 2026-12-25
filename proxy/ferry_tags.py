@@ -3411,8 +3411,17 @@ class Tags:
             else:
                 bindings[k].update(private=False, tags=[t for t in bindings[k]["tags"] if t != "private"])
                 del bindings[k]["alias_of"]
-        r.update(outcome="applied", groups=len(groups), n=n, applied_ts=d.ts, applied_at_ord=d.n,
-                 note="lines already rewritten stay [private, N tokens]; no gist is restored")
+        note = "lines already rewritten stay [private, N tokens]; no gist is restored"
+        # A reply tagged on another model, under a key made from thinking this history does not carry,
+        # is not reachable from here: say so instead of a bare `applied`. (It may also belong to an
+        # older conversation: the store cannot tell.)
+        here = {*(d.keys or ()), *(d.legacy_keys or ())}
+        left = sum(1 for k, b in bindings.items() if b.get("private") and not b.get("alias_of") and k not in here)
+        if left:
+            r["unmatched_private"] = left
+            note += (f"; NOT ALL MAY BE DONE: {left} private page(s) in the store match no page of this request. "
+                     f"If this group was tagged on another model, run it again on the model it was tagged on")
+        r.update(outcome="applied", groups=len(groups), n=n, applied_ts=d.ts, applied_at_ord=d.n, note=note)
         return r
 
     @staticmethod

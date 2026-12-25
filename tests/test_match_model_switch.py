@@ -626,6 +626,21 @@ try:
     t._op_unprivate(d, {}, [(4, 6), (2, 4)])
     check("`rm private` removes both", not any(b.get("private") for b in t.state["bindings"].values())
           and old_k[5] not in t.state["bindings"], t.state["bindings"])
+    # Tagged under the old Ferry on A; upgraded and switched; `rm private` asked on B, then on A.
+    mine = [user("PRIV ask"), asst(th(61), text("PRIV reply")), user("go")]
+    t.state["bindings"] = {k: {"tags": ["private"], "private": True, "pointer": None}
+                           for k in pagekey.legacy_page_keys(mine)[:2]}
+    said = []
+    for view in (strip(mine), mine):
+        dv = t.classify(view, pagekey.hash_messages(view), "/v1/messages", {}, payload(view))
+        t._rekey(dv)
+        said.append(t._op_unprivate(dv, {}, [(0, 2)]))
+    check("`rm private` on the other model says a private page was not reachable, and where to run it again",
+          said[0]["outcome"] == "applied" and said[0].get("unmatched_private") == 1
+          and "run it again on the model it was tagged on" in said[0]["note"], said[0])
+    check("... on the model it was tagged on it is done, and the receipt is plain",
+          "unmatched_private" not in said[1] and "run it again" not in said[1]["note"]
+          and not any(b.get("private") for b in t.state["bindings"].values()), (said[1], t.state["bindings"]))
     # A history first seen long after the upgrade (`page_keys` is already 2): its keys move too.
     late_msgs = [user("another day"), asst(th(31), text("noted")), user("go")]
     lk, nk = pagekey.legacy_page_keys(late_msgs), pagekey.page_keys(late_msgs)

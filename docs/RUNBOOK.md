@@ -200,6 +200,14 @@ same constant prompt as a private one (a keepalive, a `[reflect]`) is private wh
 withholds a gist: the page is archived and fetchable. To lift it, `ferry_tag.py rm private` on
 the group that was tagged, while the history still carries it.
 
+Three limits of `private` around an upgrade, a rollback and a model change:
+- `rm private` on another model than the one the group was tagged on may not reach its
+  replies. The receipt then says so (`unmatched_private`); run it again on the first model.
+- `rm private` done under a rolled-back (older) Ferry is undone by the next upgrade: the older
+  one does not know the second key. Run it again after upgrading.
+- A page tagged only while on the second model has no old-style key until a turn on the first
+  one. A rollback before that turn does not see the page as private.
+
 **`tags config invalid: <field>`** (status.json `ok:false`, `/health.alarm`, an
 `alarm` row; `/health.tags.state = config-error`, `reason` says why). The
 proxy is UP with tags OFF -- a tags setting is never a dead port. Fix the named
