@@ -722,10 +722,11 @@ def _lineage(hashes, end):
 
 
 def _anchored(chain):
-    """The chain's own content says which turns these are (Crossing, 2026-12-25): three different
-    messages at least, and a first one that does not come again. A run of identical keepalives is
-    not: the same words are in any later conversation of the same mind."""
-    return len(set(chain)) >= 3 and chain.count(chain[0]) == 1
+    """The chain's own content says which turns these are: at least three of its messages come
+    exactly ONCE in it. A run of keepalives has none, however many different ones take turns: the
+    same words are in any later conversation of the same mind. Work between keepalives has plenty,
+    even when the chain happens to start on one."""
+    return sum(1 for n in collections.Counter(chain).values() if n == 1) >= 3
 
 
 def _debug_view(messages):
