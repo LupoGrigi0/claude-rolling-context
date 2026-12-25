@@ -1,5 +1,5 @@
 {
- "_about": "Page-key test vectors for proxy/pagekey.py (ship card U1). Each vector is a raw message list as Claude Code sends it; `hashes` are hash_message() per message (16 hex chars), `keys` are page_keys(): `<hash16>.<n>` with n the 1-based occurrence of that hash in the list. Recorded from server.py at master 2091138 BEFORE the extraction, so these are master's values.",
+ "_about": "Page-key test vectors for proxy/pagekey.py (ship card U1). Each vector is a raw message list as Claude Code sends it; `hashes` are hash_message() per message (16 hex chars), `keys` are page_keys(): `<hash16>.<n>` with n the 1-based occurrence of that hash in the list. Recorded from server.py at master 2091138 BEFORE the extraction, so these are master's values. 2026-12-24: hash_message() ignores thinking blocks (PAGE_KEY_VERSION 2). `legacy_hashes` / `legacy_keys` are the version 1 values (legacy_hashes(), legacy_page_keys()); they differ from `hashes` / `keys` only in the thinking_* vectors, added then. No earlier vector carried a thinking block, so none of their values changed.",
  "generated_from": "proxy/server.py @ 2091138 (_hash_messages / _hash_message / _normalize_content / _strip_volatile_tags)",
  "equal_groups": [
   [
@@ -23,6 +23,16 @@
   [
    "tool_result_str",
    "tool_result_str_clean"
+  ],
+  [
+   "thinking_text",
+   "thinking_text_other_signature",
+   "thinking_text_redacted",
+   "thinking_text_stripped"
+  ],
+  [
+   "thinking_tool_use",
+   "thinking_tool_use_stripped"
   ]
  ],
  "vectors": [
@@ -40,6 +50,12 @@
    ],
    "keys": [
     "e2949146beb5995f.1"
+   ],
+   "legacy_hashes": [
+    "e2949146beb5995f"
+   ],
+   "legacy_keys": [
+    "e2949146beb5995f.1"
    ]
   },
   {
@@ -55,6 +71,12 @@
     "d16025048e46b527"
    ],
    "keys": [
+    "d16025048e46b527.1"
+   ],
+   "legacy_hashes": [
+    "d16025048e46b527"
+   ],
+   "legacy_keys": [
     "d16025048e46b527.1"
    ]
   },
@@ -72,6 +94,12 @@
    ],
    "keys": [
     "0a478cd081990729.1"
+   ],
+   "legacy_hashes": [
+    "0a478cd081990729"
+   ],
+   "legacy_keys": [
+    "0a478cd081990729.1"
    ]
   },
   {
@@ -88,6 +116,12 @@
    ],
    "keys": [
     "99ac36059306ceb9.1"
+   ],
+   "legacy_hashes": [
+    "99ac36059306ceb9"
+   ],
+   "legacy_keys": [
+    "99ac36059306ceb9.1"
    ]
   },
   {
@@ -100,6 +134,12 @@
     "e7ac0786668e0ff0"
    ],
    "keys": [
+    "e7ac0786668e0ff0.1"
+   ],
+   "legacy_hashes": [
+    "e7ac0786668e0ff0"
+   ],
+   "legacy_keys": [
     "e7ac0786668e0ff0.1"
    ]
   },
@@ -117,6 +157,12 @@
    ],
    "keys": [
     "0ba1fee2fab48e12.1"
+   ],
+   "legacy_hashes": [
+    "0ba1fee2fab48e12"
+   ],
+   "legacy_keys": [
+    "0ba1fee2fab48e12.1"
    ]
   },
   {
@@ -132,6 +178,12 @@
     "20bdc7ae7082d21e"
    ],
    "keys": [
+    "20bdc7ae7082d21e.1"
+   ],
+   "legacy_hashes": [
+    "20bdc7ae7082d21e"
+   ],
+   "legacy_keys": [
     "20bdc7ae7082d21e.1"
    ]
   },
@@ -153,6 +205,12 @@
     "b75c9baf2078e3c0"
    ],
    "keys": [
+    "b75c9baf2078e3c0.1"
+   ],
+   "legacy_hashes": [
+    "b75c9baf2078e3c0"
+   ],
+   "legacy_keys": [
     "b75c9baf2078e3c0.1"
    ]
   },
@@ -178,6 +236,12 @@
    ],
    "keys": [
     "b75c9baf2078e3c0.1"
+   ],
+   "legacy_hashes": [
+    "b75c9baf2078e3c0"
+   ],
+   "legacy_keys": [
+    "b75c9baf2078e3c0.1"
    ]
   },
   {
@@ -199,6 +263,12 @@
    ],
    "keys": [
     "b75c9baf2078e3c0.1"
+   ],
+   "legacy_hashes": [
+    "b75c9baf2078e3c0"
+   ],
+   "legacy_keys": [
+    "b75c9baf2078e3c0.1"
    ]
   },
   {
@@ -215,6 +285,12 @@
    ],
    "keys": [
     "e2949146beb5995f.1"
+   ],
+   "legacy_hashes": [
+    "e2949146beb5995f"
+   ],
+   "legacy_keys": [
+    "e2949146beb5995f.1"
    ]
   },
   {
@@ -230,6 +306,12 @@
     "e2949146beb5995f"
    ],
    "keys": [
+    "e2949146beb5995f.1"
+   ],
+   "legacy_hashes": [
+    "e2949146beb5995f"
+   ],
+   "legacy_keys": [
     "e2949146beb5995f.1"
    ]
   },
@@ -252,6 +334,12 @@
    ],
    "keys": [
     "b75c9baf2078e3c0.1"
+   ],
+   "legacy_hashes": [
+    "b75c9baf2078e3c0"
+   ],
+   "legacy_keys": [
+    "b75c9baf2078e3c0.1"
    ]
   },
   {
@@ -267,6 +355,12 @@
     "e2949146beb5995f"
    ],
    "keys": [
+    "e2949146beb5995f.1"
+   ],
+   "legacy_hashes": [
+    "e2949146beb5995f"
+   ],
+   "legacy_keys": [
     "e2949146beb5995f.1"
    ]
   },
@@ -284,6 +378,12 @@
    ],
    "keys": [
     "e2949146beb5995f.1"
+   ],
+   "legacy_hashes": [
+    "e2949146beb5995f"
+   ],
+   "legacy_keys": [
+    "e2949146beb5995f.1"
    ]
   },
   {
@@ -300,6 +400,12 @@
    ],
    "keys": [
     "e2949146beb5995f.1"
+   ],
+   "legacy_hashes": [
+    "e2949146beb5995f"
+   ],
+   "legacy_keys": [
+    "e2949146beb5995f.1"
    ]
   },
   {
@@ -315,6 +421,12 @@
     "1c19077c0e2ba4a8"
    ],
    "keys": [
+    "1c19077c0e2ba4a8.1"
+   ],
+   "legacy_hashes": [
+    "1c19077c0e2ba4a8"
+   ],
+   "legacy_keys": [
     "1c19077c0e2ba4a8.1"
    ]
   },
@@ -349,6 +461,12 @@
    ],
    "keys": [
     "7324c25e1433caa9.1"
+   ],
+   "legacy_hashes": [
+    "7324c25e1433caa9"
+   ],
+   "legacy_keys": [
+    "7324c25e1433caa9.1"
    ]
   },
   {
@@ -379,6 +497,12 @@
    ],
    "keys": [
     "7324c25e1433caa9.1"
+   ],
+   "legacy_hashes": [
+    "7324c25e1433caa9"
+   ],
+   "legacy_keys": [
+    "7324c25e1433caa9.1"
    ]
   },
   {
@@ -401,6 +525,12 @@
    ],
    "keys": [
     "4a1963f89ef07eb6.1"
+   ],
+   "legacy_hashes": [
+    "4a1963f89ef07eb6"
+   ],
+   "legacy_keys": [
+    "4a1963f89ef07eb6.1"
    ]
   },
   {
@@ -422,6 +552,12 @@
     "4a1963f89ef07eb6"
    ],
    "keys": [
+    "4a1963f89ef07eb6.1"
+   ],
+   "legacy_hashes": [
+    "4a1963f89ef07eb6"
+   ],
+   "legacy_keys": [
     "4a1963f89ef07eb6.1"
    ]
   },
@@ -461,6 +597,12 @@
    ],
    "keys": [
     "93626eadbed104f6.1"
+   ],
+   "legacy_hashes": [
+    "93626eadbed104f6"
+   ],
+   "legacy_keys": [
+    "93626eadbed104f6.1"
    ]
   },
   {
@@ -490,6 +632,12 @@
    ],
    "keys": [
     "05289553f2f791fd.1"
+   ],
+   "legacy_hashes": [
+    "05289553f2f791fd"
+   ],
+   "legacy_keys": [
+    "05289553f2f791fd.1"
    ]
   },
   {
@@ -498,13 +646,19 @@
    "messages": [
     {
      "role": "user",
-     "content": "héllo 渡し船 🚢 é ‏שלום end"
+     "content": "h\u00e9llo \u6e21\u3057\u8239 \ud83d\udea2 e\u0301 \u200f\u05e9\u05dc\u05d5\u05dd\u00a0end"
     }
    ],
    "hashes": [
     "e23a1ff282d1925b"
    ],
    "keys": [
+    "e23a1ff282d1925b.1"
+   ],
+   "legacy_hashes": [
+    "e23a1ff282d1925b"
+   ],
+   "legacy_keys": [
     "e23a1ff282d1925b.1"
    ]
   },
@@ -517,7 +671,7 @@
      "content": [
       {
        "type": "text",
-       "text": "渡し船 🚢 — fähre"
+       "text": "\u6e21\u3057\u8239 \ud83d\udea2 \u2014 f\u00e4hre"
       }
      ]
     }
@@ -526,6 +680,12 @@
     "9ddfcac4bb1139e9"
    ],
    "keys": [
+    "9ddfcac4bb1139e9.1"
+   ],
+   "legacy_hashes": [
+    "9ddfcac4bb1139e9"
+   ],
+   "legacy_keys": [
     "9ddfcac4bb1139e9.1"
    ]
   },
@@ -549,6 +709,12 @@
    ],
    "keys": [
     "c40b345c896f5cb2.1"
+   ],
+   "legacy_hashes": [
+    "c40b345c896f5cb2"
+   ],
+   "legacy_keys": [
+    "c40b345c896f5cb2.1"
    ]
   },
   {
@@ -564,6 +730,12 @@
     "c0e7fc2937c6452b"
    ],
    "keys": [
+    "c0e7fc2937c6452b.1"
+   ],
+   "legacy_hashes": [
+    "c0e7fc2937c6452b"
+   ],
+   "legacy_keys": [
     "c0e7fc2937c6452b.1"
    ]
   },
@@ -605,6 +777,20 @@
     "e0a31c8de1123d83.2",
     "5b68de99b389740f.2",
     "e0a31c8de1123d83.3"
+   ],
+   "legacy_hashes": [
+    "e0a31c8de1123d83",
+    "5b68de99b389740f",
+    "e0a31c8de1123d83",
+    "5b68de99b389740f",
+    "e0a31c8de1123d83"
+   ],
+   "legacy_keys": [
+    "e0a31c8de1123d83.1",
+    "5b68de99b389740f.1",
+    "e0a31c8de1123d83.2",
+    "5b68de99b389740f.2",
+    "e0a31c8de1123d83.3"
    ]
   },
   {
@@ -625,6 +811,14 @@
     "589ebc0c91d9b37d"
    ],
    "keys": [
+    "589ebc0c91d9b37d.1",
+    "589ebc0c91d9b37d.2"
+   ],
+   "legacy_hashes": [
+    "589ebc0c91d9b37d",
+    "589ebc0c91d9b37d"
+   ],
+   "legacy_keys": [
     "589ebc0c91d9b37d.1",
     "589ebc0c91d9b37d.2"
    ]
@@ -697,6 +891,322 @@
     "0dd16a1f94f4ac90.1",
     "d01cfbde6f357921.1",
     "cab3a0c5d294b731.1"
+   ],
+   "legacy_hashes": [
+    "5584be06c867ad61",
+    "0dd16a1f94f4ac90",
+    "d01cfbde6f357921",
+    "cab3a0c5d294b731"
+   ],
+   "legacy_keys": [
+    "5584be06c867ad61.1",
+    "0dd16a1f94f4ac90.1",
+    "d01cfbde6f357921.1",
+    "cab3a0c5d294b731.1"
+   ]
+  },
+  {
+   "name": "thinking_text",
+   "why": "a thinking block beside the text (the model that wrote it is current)",
+   "messages": [
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "weighing it",
+       "signature": "c2lnLUE="
+      },
+      {
+       "type": "text",
+       "text": "ok"
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "5abf273288de2982"
+   ],
+   "keys": [
+    "5abf273288de2982.1"
+   ],
+   "legacy_hashes": [
+    "abf92bd2cf5ce9ea"
+   ],
+   "legacy_keys": [
+    "abf92bd2cf5ce9ea.1"
+   ]
+  },
+  {
+   "name": "thinking_text_other_signature",
+   "why": "the same reply, another thinking block",
+   "messages": [
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "weighing it",
+       "signature": "c2lnLUI="
+      },
+      {
+       "type": "text",
+       "text": "ok"
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "5abf273288de2982"
+   ],
+   "keys": [
+    "5abf273288de2982.1"
+   ],
+   "legacy_hashes": [
+    "910421b2f9922081"
+   ],
+   "legacy_keys": [
+    "910421b2f9922081.1"
+   ]
+  },
+  {
+   "name": "thinking_text_redacted",
+   "why": "the same reply behind a redacted_thinking block",
+   "messages": [
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "redacted_thinking",
+       "data": "cmVkYWN0ZWQ="
+      },
+      {
+       "type": "text",
+       "text": "ok"
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "5abf273288de2982"
+   ],
+   "keys": [
+    "5abf273288de2982.1"
+   ],
+   "legacy_hashes": [
+    "a6e84ad81da72642"
+   ],
+   "legacy_keys": [
+    "a6e84ad81da72642.1"
+   ]
+  },
+  {
+   "name": "thinking_text_stripped",
+   "why": "the same reply as Claude Code sends it after a model change: no thinking",
+   "messages": [
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "ok"
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "5abf273288de2982"
+   ],
+   "keys": [
+    "5abf273288de2982.1"
+   ],
+   "legacy_hashes": [
+    "5abf273288de2982"
+   ],
+   "legacy_keys": [
+    "5abf273288de2982.1"
+   ]
+  },
+  {
+   "name": "thinking_tool_use",
+   "why": "thinking, then tool_use",
+   "messages": [
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "weighing it",
+       "signature": "c2lnLUE="
+      },
+      {
+       "type": "tool_use",
+       "id": "toolu_01T",
+       "name": "Bash",
+       "input": {
+        "command": "echo one"
+       }
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "3499ece41cd45721"
+   ],
+   "keys": [
+    "3499ece41cd45721.1"
+   ],
+   "legacy_hashes": [
+    "af747fc068f2bf00"
+   ],
+   "legacy_keys": [
+    "af747fc068f2bf00.1"
+   ]
+  },
+  {
+   "name": "thinking_tool_use_stripped",
+   "why": "the same turn after a model change",
+   "messages": [
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_01T",
+       "name": "Bash",
+       "input": {
+        "command": "echo one"
+       }
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "3499ece41cd45721"
+   ],
+   "keys": [
+    "3499ece41cd45721.1"
+   ],
+   "legacy_hashes": [
+    "3499ece41cd45721"
+   ],
+   "legacy_keys": [
+    "3499ece41cd45721.1"
+   ]
+  },
+  {
+   "name": "thinking_only",
+   "why": "a message that held only thinking: normalises to an empty list",
+   "messages": [
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "weighing it",
+       "signature": "c2lnLUE="
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "5d00824645f16a75"
+   ],
+   "keys": [
+    "5d00824645f16a75.1"
+   ],
+   "legacy_hashes": [
+    "0b3bcb80e78e77b5"
+   ],
+   "legacy_keys": [
+    "0b3bcb80e78e77b5.1"
+   ]
+  },
+  {
+   "name": "thinking_repeats",
+   "why": "ordinals: three `ok` replies, two with thinking; the legacy hashes are three different ones' ordinals",
+   "messages": [
+    {
+     "role": "user",
+     "content": "keepalive check: still there?"
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "weighing it",
+       "signature": "c2lnLUE="
+      },
+      {
+       "type": "text",
+       "text": "ok"
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": "keepalive check: still there?"
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "ok"
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": "keepalive check: still there?"
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "weighing it",
+       "signature": "c2lnLUI="
+      },
+      {
+       "type": "text",
+       "text": "ok"
+      }
+     ]
+    }
+   ],
+   "hashes": [
+    "e0a31c8de1123d83",
+    "5abf273288de2982",
+    "e0a31c8de1123d83",
+    "5abf273288de2982",
+    "e0a31c8de1123d83",
+    "5abf273288de2982"
+   ],
+   "keys": [
+    "e0a31c8de1123d83.1",
+    "5abf273288de2982.1",
+    "e0a31c8de1123d83.2",
+    "5abf273288de2982.2",
+    "e0a31c8de1123d83.3",
+    "5abf273288de2982.3"
+   ],
+   "legacy_hashes": [
+    "e0a31c8de1123d83",
+    "abf92bd2cf5ce9ea",
+    "e0a31c8de1123d83",
+    "5abf273288de2982",
+    "e0a31c8de1123d83",
+    "910421b2f9922081"
+   ],
+   "legacy_keys": [
+    "e0a31c8de1123d83.1",
+    "abf92bd2cf5ce9ea.1",
+    "e0a31c8de1123d83.2",
+    "5abf273288de2982.1",
+    "e0a31c8de1123d83.3",
+    "910421b2f9922081.1"
    ]
   }
  ]

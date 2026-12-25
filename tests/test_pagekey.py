@@ -111,6 +111,8 @@ covered = {
     "local-command-stdout present": lambda v: "<local-command-stdout>" in json.dumps(v["messages"]),
     "non-ascii unicode": lambda v: any(ord(c) > 127 for c in json.dumps(v["messages"], ensure_ascii=False)),
     "empty content": lambda v: any(m.get("content") in ("", []) for m in v["messages"]),
+    "thinking block": lambda v: _blocks(v, "thinking"),
+    "redacted_thinking block": lambda v: _blocks(v, "redacted_thinking"),
     "repeated page (a key with .2)": lambda v: any(k.endswith(".2") for k in v["keys"]),
 }
 
@@ -135,6 +137,15 @@ check(f"server._hash_messages() reproduces all {len(VECTORS)} recorded vectors (
       not bad_srv, bad_srv)
 check("server._hash_message() per message agrees with the vectors", not bad_one, bad_one)
 check("pagekey.page_keys() reproduces every recorded `<hash16>.<n>`", not bad_keys, bad_keys)
+check("the version constant is 2 and is exported", pagekey.PAGE_KEY_VERSION == 2 and "PAGE_KEY_VERSION" in pagekey.__all__)
+bad_leg = [v["name"] for v in VECTORS
+           if pagekey.legacy_hashes(v["messages"], v["hashes"]) != v["legacy_hashes"]
+           or pagekey.legacy_page_keys(v["messages"]) != v["legacy_keys"]
+           or [pagekey.legacy_hash_message(m) for m in v["messages"]] != v["legacy_hashes"]]
+check("legacy_hashes() / legacy_page_keys() reproduce every recorded version 1 value", not bad_leg, bad_leg)
+check("the two versions differ exactly in the vectors that carry a thinking block",
+      {v["name"] for v in VECTORS if v["legacy_hashes"] != v["hashes"]}
+      == {v["name"] for v in VECTORS if any(pagekey.has_thinking(m) for m in v["messages"])} != set())
 check("every recorded hash is 16 lowercase hex chars",
       all(len(h) == 16 and all(c in "0123456789abcdef" for c in h) for v in VECTORS for h in v["hashes"]))
 check("pagekey.hash_messages(x) == server._hash_messages(x) on every vector (the U1 equation)",
@@ -189,6 +200,8 @@ plants = {
     "system-reminder no longer stripped":
         ("system-reminder|local-command-caveat|local-command-stdout|\"\n    r\"available-deferred-tools)>.*?</",
          "planted-reminder|local-command-caveat|local-command-stdout|\"\n    r\"available-deferred-tools)>.*?</"),
+    "thinking blocks hashed again":
+        ("if _is_thinking(block) and not keep_thinking:", "if False:"),
     "role separator changed in hash_message":
         ('raw = f"{role}:{content}"', 'raw = f"{role}|{content}"'),
 }

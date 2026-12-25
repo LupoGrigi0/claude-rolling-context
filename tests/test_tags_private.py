@@ -1269,12 +1269,14 @@ try:
         OLD_PERSIST = (
             "        with self._persist_lock:\n"
             "            with self._lock:\n"
-            "                snapshot = [{\"original_hashes\": e[\"original_hashes\"], \"prefix\": e[\"prefix\"]}\n"
+            "                self._unsaved = False\n"
+            "                snapshot = [self._saved(e)\n"
             "                            for e in self._compressions if e.get(\"prefix\")]\n"
             "            tmp = f\"{self._persist_path}.tmp.{os.getpid()}.{threading.get_ident()}\"\n",
             "        if True:  # PLANTED: the old persist, no _persist_lock\n"
             "            with self._lock:\n"
-            "                snapshot = [{\"original_hashes\": e[\"original_hashes\"], \"prefix\": e[\"prefix\"]}\n"
+            "                self._unsaved = False\n"
+            "                snapshot = [self._saved(e)\n"
             "                            for e in self._compressions if e.get(\"prefix\")]\n"
             "            tmp = f\"{self._persist_path}.tmp.{os.getpid()}.{threading.get_ident()}\"\n")
         WIDEN = (
