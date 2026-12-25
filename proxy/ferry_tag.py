@@ -674,6 +674,7 @@ def reset(ddir, args):
                  "bindings": {}, "sets": {}, "kinds": {}, "proposals": {}, "receipts": [], "applied_ops": [],
                  "open_minimal": {}, "quota": {}, "stale": {}, "next_receipt": 1, "pins": {}}
     fresh["written"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    fresh["reset"] = ts                                   # tells the running proxy to forget its private marks too
     tmp = f"{p}.reset-tmp.{os.getpid()}"
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)

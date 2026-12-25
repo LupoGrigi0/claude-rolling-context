@@ -55,6 +55,9 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
   W   two processes on one data dir (a restart: the old proxy finishes while the new one decides): neither writes
       over what the other added since; what this one removed stays removed; an unreadable file is not overwritten.
 
+  P   the same between two requests, when the whole file is taken over: private marks it lacks are kept, unless the
+      operator's `reset --confirm` wrote it.
+
   U   a mark an older Ferry made without finding the page's archived line finishes its job after the update, once.
 
 In process: the module's four hook calls in the handler's order, on a request parsed from JSON each time, with
@@ -1346,6 +1349,39 @@ try:
     if old and MARKER:
         oc = u_run(old)
         check("CONTROL (must FAIL U): before, nobody looks again: the question's gist stays", oc["gists"] == [2, 1] and not oc["looked"], oc)
+
+    # =====================================================================================
+    print("P a tags.json taken over between two requests does not take private marks away")
+    # =====================================================================================
+    def p_run(mod, how):
+        """A marks a turn private; then the file is replaced before A's next request. -> marks in memory, on disk, alarms."""
+        A, _B, h = w2_two(mod, [{"op": "add", "tag": "ws", "selector": {"grep": "WSET"}}])
+        stale = A.disk()
+        A.req(h + [u("t")], op={"op": "add", "tag": "private", "selector": {"grep": "turn 8"}})
+        rc = None
+        if how == "older Ferry":                          # its memory, a pin of its own in it, over whatever is there
+            stale["pins"] = {"efefefefefefefef.1": {"keys": ["efefefefefefefef.1"], "tokens_est": 1}}
+            (A.d / "tags.json").write_text(json.dumps(stale), encoding="utf-8")
+        else:                                             # the operator declares a fresh start
+            (A.d / "tags.json").write_text("{torn", encoding="utf-8")
+            rc, _out = A.cli("reset", "--confirm")
+        full = h + [u("t"), a("k"), u("t2")]
+        A.req(full, mark=False)
+        got = A.t.curation_private(full, hash_messages(full), full) or {}
+        return {"rc": rc, "memory": private_n(A.t.state), "disk": private_n(A.disk()), "curation": got.get("idx") or [],
+                "said": len(A.alarmed("two writers")), "pins": len(A.t.state.get("pins") or {}), "marker": "reset" in A.disk()}
+    o = p_run(NOW, "older Ferry")
+    check("P: an older Ferry wrote its memory over the file: our private pages stay private, in memory, for curation (16, 17) and "
+          "on disk again before the request is forwarded; its own pin is taken; an alarm says two writers",
+          o == {"rc": None, "memory": 2, "disk": 2, "curation": [16, 17], "said": 1, "pins": 1, "marker": False}, o)
+    o = p_run(NOW, "reset")
+    check("P: `reset --confirm` still forgets them: that is what it says it does", o["rc"] == 0 and o["memory"] == o["disk"] == 0
+          and not o["curation"] and not o["said"], o)
+    old = before("def _keep_private(")
+    if old:
+        oc = p_run(old, "older Ferry")
+        check("CONTROL (must FAIL P): before, the file was adopted whole and the marks were gone, in silence",
+              oc["memory"] == oc["disk"] == 0 and not oc["curation"] and not oc["said"], oc)
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")

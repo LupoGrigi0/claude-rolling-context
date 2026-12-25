@@ -1352,6 +1352,7 @@ class Tags:
             st = json.loads(text)
             self._check_schema(st)
             st["config_hash"] = self.config_hash
+            st.pop("reset", None)                         # `ferry_tag.py reset` wrote it: see _check_store_locked
             self._note_older_keys(st)
             self._sig, self._synced = self._stat_sig(), text
             return st
@@ -1433,11 +1434,35 @@ class Tags:
         if any([st.pop(k, None) is not None for k in ("views", "view", "overlay_view")]):
             self._drop_views = True                       # still on disk there: the next request rewrites it
         self._view_on_disk = self._view_disowned = False
-        self.state = st                                   # restored by an operator: authoritative
+        # Authoritative, a backup an operator restored or another proxy's: except that it does not take a private
+        # mark away. Only `ferry_tag.py reset --confirm`, which says so, does.
+        kept = 0 if st.pop("reset", None) else self._keep_private(st)
+        self.state = st
         self._sig = sig
         self._synced = text
         self._terminal = None
+        if kept:                                          # owed: the next request writes them back
+            self._last_flush, self._dirty, self._save_owed = 0.0, True, True
+            self._two_writers(f"nothing; {kept} private page(s) the file lacked were kept")
         return None
+
+    def _keep_private(self, st):
+        """An adopted tags.json `st` that lacks private marks this process holds gets them (review 4, S2): an older
+        Ferry finishing its last request writes its memory over the file, and the marks made since were gone at
+        our next request. -> pages kept. Not a key the other one moved to today's name (`unkeyed`): the mark
+        moved with it. Caller holds the lock."""
+        mine, there = self.state.get("bindings") or {}, st.setdefault("bindings", {})
+        last = (self.state.get("applied_ops") or [None])[-1]
+        k1, k2 = (set((x.get("unkeyed") or {}).get("keys") or ()) for x in (self.state, st))
+        moved = k1 - k2 if last is None or last in (st.get("applied_ops") or []) else set()
+        lost = {k: b for k, b in mine.items()
+                if b.get("private") and k not in moved and not (there.get(k) or {}).get("private")}
+        for k, b in lost.items():
+            there[k] = self._merged_binding(there[k], b) if k in there else b
+        ops = {b.get("private_op") for b in lost.values()}
+        pend = st.setdefault("private_pending", [])
+        pend.extend(o for o in self.state.get("private_pending") or [] if o in ops and o not in pend)
+        return sum(1 for b in lost.values() if not b.get("alias_of"))
 
     def _store_alarm(self, bad):
         try:
@@ -1571,7 +1596,12 @@ class Tags:
             n["ops"] = len(new)
         said = ", ".join(f"{v} {k}" for k, v in sorted(n.items())) or "nothing new in it"
         self._log("warning", f"[TAGS] tags.json was written by another process since we last did; taken in: {said}")
-        if n and (not self._two_alarm_at or time.monotonic() - self._two_alarm_at >= self.alarm_rearm):
+        if n:
+            self._two_writers(said)
+
+    def _two_writers(self, said):
+        """The alarm for a tags.json another process wrote, at most once per rearm window."""
+        if not self._two_alarm_at or time.monotonic() - self._two_alarm_at >= self.alarm_rearm:
             self._two_alarm_at = time.monotonic()
             self._alarm("tags: two writers", kind="tags-two-writers", taken_in=said,
                         step="two proxies use this data dir. Right after a restart it is the old one finishing; if it "
