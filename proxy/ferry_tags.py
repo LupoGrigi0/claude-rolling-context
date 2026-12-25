@@ -96,9 +96,7 @@ OWNERS_MAX = 8
 RECEIPTS_MAX = 500
 FIRED_MAX = 1000
 LEFT_MAX = 5000                      # page keys per kind: discard row written, counted as a fire, counted, kept
-DEFAULT_KILL_SWITCH = (os.path.join(os.environ.get("ProgramData") or r"C:\ProgramData",
-                                    "ferry", "tags-kill-switch")
-                       if os.name == "nt" else "/etc/ferry/tags-kill-switch")
+KILL_SWITCH_NAME = "tags-kill-switch"      # the default kill switch lives in THIS mind's data dir
 FIXTURE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                            "tests", "fixtures", "tags")
 BUILTIN_KINDS = ("doorbell-ring", "chassis-canary", "chassis-launch", "keepalive-check")
@@ -140,6 +138,7 @@ DEFAULT_SET_OP_MAX = 6
 DEFAULT_SET_OP_WINDOW = 600
 DEFAULT_OVERLAY_TOLERANCE = 20000
 HELD_OPS_MAX = 200
+VIEWS_MAX = 16                           # recorded views, one per owner (LRU; pin-rollout fix 1)
 PENDING_SLUGS_MAX = 500
 PIN_CAP_FRACTION = 0.25                  # the pin cap defaults to 25% of trigger (Lupo c)
 DEFAULT_CAPACITY_MARGIN = 20000
@@ -1026,7 +1025,8 @@ class Tags:
         self.block = dict(block or {})
         self.data_dir = data_dir
         self.path = os.path.join(data_dir, "tags.json")
-        self.kill_switch = os.path.expanduser(self.block.get("kill_switch") or DEFAULT_KILL_SWITCH)
+        self.kill_switch = os.path.expanduser(self.block.get("kill_switch")
+                                           or os.path.join(data_dir, KILL_SWITCH_NAME))
         self.log = log
         self.metrics = metrics
         self._tag_row = tag_row
@@ -1426,8 +1426,10 @@ class Tags:
             n_private = sum(1 for b in (self.state.get("bindings") or {}).values() if b.get("private"))
             owners = len(self.state.get("ledger", {}))
             kinds = {k: v.get("count", 0) for k, v in self.state.get("kinds", {}).items()}
-            pinned = self._pinned_est()
+            pinned = self._pinned_est()                   # the live session's (fix 2)
+            pinned_total = self._pinned_total()           # every pin, across sessions
             n_pins = len(self.state.get("pins") or {})
+            n_live = len(self._pins_live())
             sets = {n: self._set_counts(st_) for n, st_ in (self.state.get("sets") or {}).items()}
             prio = sum(int(g.get("tokens_est") or 0) for g in (self.state.get("priority") or {}).values())
             held = len(self.state.get("held_ops") or [])
@@ -1435,10 +1437,15 @@ class Tags:
         detail = {name: {"wrapped": r.wrapped, "source_prefix": r.source_prefix, "reply_tools": r.reply_tools,
                          "tail_version": r.tail_version, "policy": r.policy}
                   for name, r in self.rules.items()}
-        return {"state": st, "switch_path": self.kill_switch, "sidecar": self.path,
+        try:
+            sw_dir = os.path.isdir(os.path.dirname(self.kill_switch))
+        except Exception:
+            sw_dir = False
+        return {"state": st, "switch_path": self.kill_switch, "switch_dir_exists": sw_dir, "sidecar": self.path,
                 "rules": list(self.rules), "rule_detail": detail, "owners": owners, "kinds": kinds,
                 "pinned_est": pinned, "pin_budget": self.pin_budget, "target": self.target,
-                "set_by": self.pin_set_by, "pins": n_pins, "spool": self.spool_path,
+                "set_by": self.pin_set_by, "pins": n_pins, "pinned_total": pinned_total,
+                "pins_live": n_live, "spool": self.spool_path,
                 "spool_trust": self.spool_trust(), "sets": sets, "priority_est": prio,
                 "priority_budget": self.priority_budget, "held_ops": held, "private": n_private,
                 "discards": self._discards, "recurate": self._recurate_health(),
@@ -2579,26 +2586,69 @@ class Tags:
             self._row("error", f"tags: spool consume failed: {type(e).__name__}", session=d.session)
             out = None
         self._note_view(d)
-        self.check_starvation(payload, "pin time (consume step)")
+        self.check_starvation(payload, "pin time (consume step)", d)
         return out
 
     def _note_view(self, d):
-        """The VIEW (review M4): the page keys of the last live FULL main request, the
-        history `--ord` counts in. The CLI reads it at queue time and stamps an --ord op
-        with the history count and the page keys at its start and end; the consume step
-        refuses to apply the op to a history that no longer carries those pages
-        (failed:history-changed). Persisted when it changes, so the CLI reads the
-        history the mind was just shown, not one up to flush_seconds old. Never raises."""
+        """The VIEW (review M4): the page keys of a live FULL request of a non-agent owner,
+        the history `--ord` / `--last` count in. The CLI reads it at queue time and stamps
+        the op with the history count, the page keys at its start and end AND the owner
+        the view belongs to; the consume step refuses to apply the op to a history that
+        no longer carries those pages (failed:history-changed) and applies it only at a
+        request of THAT owner (pin-rollout fix 1). Persisted when it changes, so the CLI
+        reads the history the mind was just shown, not one up to flush_seconds old.
+
+        ONE VIEW PER OWNER (`views`, keyed by the ledger's owner key session|agent|f3,
+        LRU over VIEWS_MAX, most recently noted last). The store used to keep ONE global
+        view: a CLI in a second session stamped its op from the first session's history
+        ("history has 7 pages, the op was counted in 9", T23(b) shape 2). `view` is kept
+        as the most recent of them, for older CLIs and for /health. Never raises."""
         try:
             with self.lock:
-                v = self.state.get("view") or {}
-                if v.get("n") == d.n and v.get("keys") == d.keys:
+                views = self.state.get("views")
+                if not isinstance(views, dict):
+                    views = self.state["views"] = {}
+                v = views.get(d.owner) or {}
+                g = self.state.get("view") or {}
+                if (v.get("n") == d.n and v.get("keys") == d.keys and g.get("owner") == d.owner
+                        and next(reversed(views), None) == d.owner):
                     return
-                self.state["view"] = {"owner": d.owner, "n": d.n, "keys": list(d.keys or []), "ts": d.ts}
+                rec = {"owner": d.owner, "session": d.session or None, "main": bool(d.main),
+                       "n": d.n, "keys": list(d.keys or []), "ts": d.ts}
+                views.pop(d.owner, None)
+                views[d.owner] = rec                      # most recently noted last
+                while len(views) > VIEWS_MAX:
+                    del views[next(iter(views))]
+                self.state["view"] = dict(rec)
+                self._quota()                             # `ferry_tag.py quota` reads THIS history's number
                 self._dirty = True
                 self.persist(force=True)
         except Exception as e:
             self._log("error", f"[TAGS] view not recorded: {type(e).__name__}: {e}")
+
+    @staticmethod
+    def _stamped_owner(op):
+        """The owner whose recorded view the CLI stamped this op from, or None (an
+        unstamped op, or one stamped by a CLI older than per-owner views)."""
+        ex = op.get("expect") if isinstance(op, dict) else None
+        o = ex.get("owner") if isinstance(ex, dict) else None
+        return o if isinstance(o, str) and o else None
+
+    @staticmethod
+    def _owner_matches(d, op):
+        """May this request decide `op`? Yes when the op is unstamped, or stamped from this
+        very owner. The owner key ends in the F3 shape (model / tool count / streaming), and a
+        live conversation changes it (a tool loaded, an MCP server up, /model): the SAME
+        session and agent under another shape decides it too, if its history still carries the
+        stamped pages, or if it is the main stream (so a /compact there still fails closed as
+        history-changed). Any other session, or a side call of this one with another
+        history, leaves it queued."""
+        so = Tags._stamped_owner(op)
+        if not so or so == d.owner:
+            return True
+        if not d.session or not so.startswith(f"{d.session}|{d.agent or '-'}|"):
+            return False
+        return bool(d.main) or Tags._history_changed(d, op) is None
 
     def _untrusted(self, st):
         """-> why the spool must not be read, or None. Not a regular file (a symlink, a
@@ -2652,8 +2702,9 @@ class Tags:
         Durability order unchanged: persist the sidecar and append the receipts FIRST,
         then remove `.consuming`. A kill before the removal leaves `.consuming`; the next
         consume decides it first (applied_ops / the terminal receipts make each a no-op)."""
+        self._cur_keys = list(d.keys or [])              # what pinned_est counts in (fix 2)
         consuming = self.spool_path + ".consuming"
-        self._stage3_pre(d, payload)                      # auto-tag open sets; ops held for a curation
+        self._stage3_pre(d, payload)                     # auto-tag open sets; ops held for a curation
         with self.lock:
             if os.path.lexists(consuming):                # a previous consume did not finish
                 return self._consume_path(d, payload, consuming)
@@ -2826,7 +2877,8 @@ class Tags:
         bits = [r["outcome"]]
         for k in ("tag", "set", "target", "groups", "n", "tokens_est", "pinned_est", "pin_budget",
                   "restore_headroom_est", "would_not_fit", "pinned_left_resident", "skipped", "note",
-                  "by", "agreed", "via", "why", "private_n", "unpinned", "prefix_changes", "gist_removed_at"):
+                  "by", "agreed", "via", "why", "private_n", "unpinned", "prefix_changes", "gist_removed_at",
+                  "stamped_from"):
             v = r.get(k)
             if v is not None and v != []:
                 bits.append(f"{k}={v}")
@@ -2956,6 +3008,17 @@ class Tags:
         if verb not in OP_VERBS:
             r["outcome"] = f"failed:unknown-op ({verb!r}; this stage knows {', '.join(OP_VERBS)})"
             return r
+        stamped = self._stamped_owner(op)
+        if stamped:
+            how = (op.get("expect") or {}).get("owner_from")
+            r["stamped_from"] = f"{stamped}" + (f" ({how})" if how else "")
+            if not self._owner_matches(d, op):
+                # Pin-rollout fix 1: an op counted in one owner's history is applied only at
+                # a request of THAT owner, never against whichever stream consumes first.
+                # Held in the sidecar (held_ops) and decided at that owner's next request.
+                r.update(outcome="queued", note=f"pending-owner: counted in {stamped}'s history; "
+                                                f"applies at that owner's next full-history request")
+                return r
         self._frame_now = frame_est(payload)
         if verb in SET_MOVE_VERBS and self._busy():
             # A curation thread is alive (§4 H8, §8; card T18): the op waits in the
@@ -3108,12 +3171,14 @@ class Tags:
         est = {(s, e): sum(page_chars(raw[i]) for i in range(s, e)) // 4 for (s, e) in new}
         new_est = sum(est.values())
         pinned_est = self._pinned_est()
+        # pinned_est counts the pins resolving in THIS history (pin-rollout fix 2): a pin from
+        # another conversation cannot ride this request, so it does not spend its budget.
         r.update(groups=len(new), n=sum(e - s for (s, e) in new), tokens_est=new_est,
-                 pinned_est=pinned_est, pin_budget=self.pin_budget)
+                 pinned_est=pinned_est, pinned_total=self._pinned_total(), pin_budget=self.pin_budget)
         if new and (self.pin_budget is None or pinned_est + new_est > self.pin_budget):
             r["outcome"] = "refused:budget"
-            r["why"] = (f"pinned {pinned_est} + new {new_est} > cap {self.pin_budget} est "
-                        f"({self.pin_set_by})")
+            r["why"] = (f"pinned {pinned_est} (resolving in this history) + new {new_est} > cap "
+                        f"{self.pin_budget} est ({self.pin_set_by})")
             self._alarm("tags: pin refused: budget", kind="tags-pin-budget", op_id=r["op_id"],
                         pinned_est=pinned_est, new_est=new_est, pin_budget=self.pin_budget,
                         step="unpin something (ferry_tag.py ls; ferry_tag.py unpin --ord A-B) or pin less")
@@ -3923,14 +3988,16 @@ class Tags:
             self._log("error", f"[TAGS] curation pins failed: {type(e).__name__}: {e}")
             return None
 
-    def check_starvation(self, payload, where):
-        """pinned_est + floor_est >= target - margin raises `pin_starvation` (§6.4, T13):
+    def check_starvation(self, payload, where, d=None):
+        """pinned_est + floor_est >= target - margin raises `pin_starvation` (§6.4, T13);
+        pinned_est is the pins resolving in `d`'s history when given, else the live one's (fix 2):
         at pin time (every consume step) and at every curation plan. floor_est is the
         frame (system + tools, chars/4). Re-raised at most once per alarm_rearm_seconds
         while it holds; cleared when it no longer does. Never raises. -> True if starved."""
         try:
+            keys = d.keys if (d is not None and getattr(d, "live", False) and d.keys) else None
             with self.lock:
-                pinned = self._pinned_est()
+                pinned = self._pinned_est(keys)           # the pins resolving in THIS history (fix 2)
             kind = self._alarm_kind()
             held = kind in (STARVATION_KIND, STARVATION_SUSPENDED)
             if not pinned or not self.target:
@@ -3958,7 +4025,34 @@ class Tags:
             return False
 
     # -- quota ------------------------------------------------------------------------
-    def _pinned_est(self):
+    def _live_keys(self):
+        """The page keys of the request pinned_est is counted for: the live FULL main-owner
+        request being decided (set at the consume step), else the most recently recorded
+        view (after a restart, for /health). [] when nothing is known."""
+        if self._cur_keys is not None:
+            return self._cur_keys
+        v = self.state.get("view") or {}
+        return v.get("keys") if isinstance(v.get("keys"), list) else []
+
+    def _pins_live(self, keys=None):
+        """-> {gid: pin} for the pins whose pages RESOLVE in this history (pin-rollout fix 2):
+        every page key present, contiguous, in order (`_locate`, the test the re-insertion
+        uses). A pin from another conversation is kept (pins persist: a mind's identity pages
+        are pinned once and re-bind by page key when a history resends them) but its pages
+        cannot ride this request: the overlay re-inserts only RAW pages of this very request
+        (§3.6, §6.4; nothing is fetched from the archive for a pin), so it costs this request
+        nothing and is not counted against its budget."""
+        pos = {k: i for i, k in enumerate(self._live_keys() if keys is None else keys)}
+        return {g: p for g, p in (self.state.get("pins") or {}).items() if self._locate(pos, p.get("keys"))}
+
+    def _pinned_est(self, keys=None):
+        """pinned_est for ONE request: the pins resolving in its history (`_pins_live`).
+        The budget (§6.4), the starvation check, the capacity guard and the re-thunk
+        headroom all count this, never the store's total (`_pinned_total`)."""
+        return sum(int(p.get("tokens_est") or 0) for p in self._pins_live(keys).values())
+
+    def _pinned_total(self):
+        """Every pin in the store, across sessions (/health.tags.pinned_total)."""
         return sum(int(p.get("tokens_est") or 0) for p in (self.state.get("pins") or {}).values())
 
     def _pinned_keys(self):
@@ -3966,7 +4060,8 @@ class Tags:
 
     def _quota(self):
         q = self.state.setdefault("quota", {})
-        q.update(pin_budget_tokens=self.pin_budget, pinned_est=self._pinned_est(), set_by=self.pin_set_by)
+        q.update(pin_budget_tokens=self.pin_budget, pinned_est=self._pinned_est(),
+                 pinned_total=self._pinned_total(), set_by=self.pin_set_by)
 
     # =====================================================================================
     # STAGE 3 (design §3.9, §6.1, §6.3, §6.5, §8; card T15-T19, T36, T37, U2, T34b)
@@ -3985,6 +4080,7 @@ class Tags:
     # =====================================================================================
     _frame_now = 0
     _cur_op = None
+    _cur_keys = None          # the page keys of the live request pinned_est counts in (fix 2)
 
     def _busy(self):
         try:
@@ -4265,6 +4361,9 @@ class Tags:
                     self.state["held_ops"] = []
                     applied_ops = self.state.setdefault("applied_ops", [])
                     for op in held:
+                        if not self._owner_matches(d, op):
+                            self.state["held_ops"].append(op)     # another owner's: not decided here
+                            continue
                         r = self._apply_op(d, op, payload)
                         results.append(r)
                         if r["outcome"] == "applied":
@@ -4272,7 +4371,7 @@ class Tags:
                             self._receipt(**{k: v for k, v in r.items() if k not in ("id", "ts")})
                         elif r["outcome"] == "queued":
                             self.state["held_ops"].append(op)
-                    changed = True
+                    changed = changed or bool(results)
                 if not changed:
                     return
                 self._quota()

@@ -25,7 +25,12 @@ Exit 0 ONLY on proof. Anything else is non-zero with one line saying why:
                      RUNBOOK §6" (pin starvation: "TAGS pin-starvation: ...") and the canary goes on; exit is decided by
                      the non-tags checks. The alarm is in /health.alarm and
                      status.json for a human. Under the tags kill switch it prints
-                     "tags off: kill switch (<path>)".
+                     "tags off: kill switch (<path>)". With tags enabled and the
+                     switch's directory missing (/health.tags.switch_dir_exists
+                     false: a `touch` would fail, the switch would do nothing; only
+                     possible for a ferry.tags.kill_switch override, the default
+                     lives in the data dir Ferry creates) it prints "TAGS
+                     kill-switch-unarmed: ..." naming the directory.
     2  COULD-NOT-LOOK  config unreadable, or an answer we cannot interpret
 
 The real request is GET /v1/models through the proxy's forwarding path. It
@@ -181,6 +186,16 @@ def main():
         warn(_tst, f"{_why or 'no reason given'}")
     if _tst == "off:kill-switch":
         print(f"ferry-canary: tags off: kill switch ({_tg.get('switch_path') or 'path not reported'})")
+    # The kill switch must be armable BEFORE it is needed (pin-rollout fix 3). The default is
+    # <data dir>/tags-kill-switch and Ferry creates its data dir, so this only fires for a
+    # `tags.kill_switch` override pointing into a missing directory: `touch` there fails and the
+    # switch does nothing. A WARNING, never a FAIL.
+    if _tg.get("enabled") is True and _tg.get("switch_dir_exists") is False:
+        _sp = str(_tg.get("switch_path") or "")
+        _sd = os.path.dirname(_sp) or "?"
+        warn("kill-switch-unarmed", f"the kill-switch directory {_sd} does not exist: `touch {_sp}` would "
+                                    f"fail and the switch would do nothing. Create that directory, or point "
+                                    f"ferry.tags.kill_switch in preferences.json at a writable path")
     elif isinstance(_al, dict) and str(_al.get("kind") or "").startswith("tags-"):
         warn(str(_al.get("kind")), f"{_al.get('alarm') or _al.get('kind')}"
                               f"{'; ' + str(_al['reason']) if _al.get('reason') else ''}")
