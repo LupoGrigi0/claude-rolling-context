@@ -449,6 +449,9 @@ def size_only(r, keys):
     """A receipt as it may be PRINTED. One written before its page was made private carries the page's key, role
     and position; the file is append-only, so they are left out here."""
     fp = r.get("fp") if isinstance(r.get("fp"), list) else []
+    if isinstance(r.get("pins"), list):                   # `pin-off-wire`
+        r = dict(r, pins=[{**{k: v for k, v in g.items() if k != "key"}, "private": True}
+                          if isinstance(g, dict) and g.get("key") in keys else g for g in r["pins"]])
     if r.get("key") not in keys and not any(isinstance(g, dict) and g.get("key") in keys for g in fp):
         return r
     r = dict(r, fp=[{"private": True, "pages": g.get("pages"), "chars": g.get("chars")} if g.get("key") in keys else g

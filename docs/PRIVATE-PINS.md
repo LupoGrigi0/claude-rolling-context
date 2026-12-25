@@ -67,6 +67,8 @@ A full budget REFUSES a new pin before anything is written (`refused:budget`, ex
 Making an existing pin private costs nothing and is never refused for budget. Starvation raises `pin-starvation` and still drops
 nothing. A pin can be off the wire for a while, as today and for the same reasons: the cut fell inside its group, there is no legal
 place yet, the kill switch is on, or its pages are not in this history. Being private is never such a reason on the mind's own wire.
+When the cut fell inside its group, or some of its pages were reworded, the mind gets one receipt per prefix (`pin-off-wire`),
+for public pins too; a private one is named by its size only.
 
 ## 5. The provider sees it
 
@@ -75,7 +77,7 @@ provider, Anthropic included. The mind is told:
 - in the receipt of the `pin`, or of the `add private` on a pinned page: `sent_to: "<host>: verbatim, on every full request, as any
   pin. private covers what Ferry writes, not what the provider sees"`;
 - when a private pin first rides to ANOTHER host than the one it was told: a receipt and the alarm `tags: private pins go to
-  another provider`. The pin still rides. Holding pages back from a provider is the routing card (`private_upstreams`), not this one.
+  another provider` (`a private pin now rides to <host>` where none was recorded). The pin still rides. Holding pages back from a provider is the routing card (`private_upstreams`), not this one.
 
 ## 6. Model change, rollback, forks, subagents
 

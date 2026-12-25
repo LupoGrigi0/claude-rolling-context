@@ -353,6 +353,57 @@ try:
           and any("budget" in a_[0] for a_ in alarms.raised) and key_text not in json.dumps([r, alarms.raised, rows.rows], default=str),
           (r, alarms.raised))
 
+    def off_wire(mod, name, how, private=False):
+        """A pin that a curated prefix takes off the wire, wholly or in part, three requests; then another prefix.
+        -> (the receipts, what of the group is on the wire)."""
+        g4 = [fx.user("GROUPSEL ask"), dict(role="assistant", content=[fx.tool_use("toolu_g4", "Read", file_path="/x")]),
+              {"role": "user", "content": [fx.tool_result("toolu_g4", "GROUPSEL result")]}, fx.assistant("GROUPSEL done")]
+        h = fx.slab(2) + g4 + fx.slab(3, start=10) + [fx.user("go")]
+        t, data, _r, _a = make(name, cls=mod.Tags)
+        do(t, data, h)
+        do(t, data, h, dict(sel("GROUPSEL"), op="pin"), *([dict(sel("GROUPSEL"), op="add", tag="private")] if private else []))
+        cut = N + 4
+        if how == "straddle":                             # (a cut a repaired boundary can make: its tail stays)
+            cut = N + 2
+        elif how == "first page":
+            h = h[:N] + [fx.user("GROUPSEL ask, reworded")] + h[N + 1:]
+        elif how == "one page left":                      # only `next` proves it: a two-page group, its question reworded
+            h = fx.slab(2) + PRIV + fx.slab(3, start=10) + [fx.user("go")]
+            do(t, data, h)
+            do(t, data, h, dict(PIN))
+            h, cut = h[:N] + [fx.user("reworded")] + h[N + 1:], N + 2
+        was = len(receipts(data))
+        for k in range(3):
+            _d, w = do(t, data, h + [x for i in range(k) for x in (fx.assistant(f"r{i}"), fx.user(f"n{i}"))], cut=cut)
+        other = [fx.user("=== ANOTHER PREFIX ==="), fx.assistant("ok")]
+        pl = fx.payload(h)
+        d = t.classify(h, hash_messages(h), "/v1/messages?beta=true", {"x-claude-code-session-id": "sess-rules"}, pl)
+        t.resolve(d, other + h[cut:], lambda x: x)
+        rr = [x for x in receipts(data)[was:] if x["op"] == "pin-off-wire"]
+        r_ = subprocess.run([sys.executable, str(REPO / "proxy" / "ferry_tag.py"), "--data", str(data), "receipts", "50"],
+                            capture_output=True, text=True, timeout=60)
+        return rr, page_keys(h), r_.stdout
+    for how, off in (("straddle", "partly"), ("first page", "wholly"), ("one page left", "wholly")):
+        rr, kk, _out = off_wire(NOW, f"off-{how.replace(' ', '-')}", how)
+        check(f"a pin off the wire ({how}): one receipt per prefix (two), with its size, `{off}` and why", len(rr) == 2
+              and all(x["pins"][0]["off"] == off and x["pins"][0]["est"] > 0 and x["pins"][0].get("key") for x in rr), rr)
+    rr, kk, out = off_wire(NOW, "off-private", "straddle", private=True)
+    check("... a private one by its size only: no key in the receipt or in what the CLI prints of it", len(rr) == 2
+          and rr[0]["pins"][0].get("private") is True and "key" not in rr[0]["pins"][0]
+          and not any(k.split(".")[0] in json.dumps(rr) for k in kk[N:N + 4]), rr)
+    t, data, _r, _a = make("off-elsewhere", cls=NOW.Tags)
+    SHORT = [fx.user("a question only this one asks"), fx.assistant("ok")]
+    ha = fx.slab(2) + SHORT + fx.slab(3, start=10) + [fx.user("go")]
+    do(t, data, ha)
+    do(t, data, ha, dict(sel("only this one asks"), op="pin"))
+    hb = fx.slab(2, start=30) + [fx.user("something else"), fx.assistant("ok")] + fx.slab(3, start=40) + [fx.user("go")]
+    do(t, data, hb, cut=N + 2, session="sess-other")
+    check("another conversation that only shares an `ok` with a pinned group gets no such receipt",
+          not [x for x in receipts(data) if x["op"] == "pin-off-wire"], receipts(data)[-1:])
+    tree = before("before-off-wire", "def _note_off_wire(")
+    rr, _kk, _out = off_wire(load(tree), "off-old", "straddle")
+    check("CONTROL (must FAIL it): before, a pin off the wire was a log line and nothing else", not rr, rr)
+
     def held(mod, name):
         busy = [False]
         t, data, _r, _a = make(name, cls=mod.Tags, curation_busy=lambda: busy[0])

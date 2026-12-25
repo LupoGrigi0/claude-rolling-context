@@ -266,6 +266,11 @@ the wire; a late `private` finds its page all the same. OBSERVED: the newest mes
 the same message a string on the next request (same page key since version 3); a model change strips
 thinking, and any change but opus-5-5 <-> opus-5-6 rewrites more (the table in §3).
 
+**A pinned page is not in my context.** `ferry_tag.py receipts` has a `pin-off-wire` receipt, one per curated prefix, for
+each pin that is wholly or partly off the wire. `straddles the cut`: a curation cut inside its group; it rides again after the
+next one. `reworded`: Claude Code rewrote some of its pages (a change of model, §3), so they are not the pinned ones: pin the
+group again. A private pin is named there by its size only.
+
 **A turn in another conversation is hidden and nobody hid it.** A page is known by what it says, not
 by its conversation. If another session holds a turn with the same words AND the same reply as a turn
 in a ka-thunked set (`go on` / `done`), it is hidden there too. If its reminder differs it is

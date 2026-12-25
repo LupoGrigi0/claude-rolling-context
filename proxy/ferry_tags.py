@@ -937,6 +937,8 @@ MINIMAL_LABEL = "produced-on:minimal:"     # the label a reply produced on minim
 DEFAULT_MINIMAL_MAX_TOKENS = 60000
 DEFAULT_MINIMAL_MAX_STEPS = 8
 DEFAULT_MINIMAL_LABEL_MAX = 200           # produced-on:minimal labels kept per owner (review S3)
+OFF_WIRE_NOTE = ("these pins are not (or not wholly) in your context now. The pages are in the archive. A group the cut fell "
+                 "into rides again after the next curation; one whose pages were reworded must be pinned again")
 RETURNED_NOTE = "their text is not the archived text any more (another reminder or command output in them)"
 WS_OVERSIZE_ALARM_AFTER = 3               # consecutive ws_oversize fall-backs before the alarm (§8)
 
@@ -2292,21 +2294,26 @@ class Tags:
                 continue
             labels[gid] = "pin" if gid in pins else next(lbl for (g, _k, lbl) in extras if g == gid)
             keys = p.get("keys") or []
-            s = pos.get(gid)
-            if s is None or [pos.get(k) for k in keys] != list(range(s, s + len(keys))):
+            s, found = pos.get(gid), [pos.get(k) for k in keys]
+            if s is None or found != list(range(s, s + len(keys))):
+                s = self._reworded_at(d, p, found, closed) if gid in pins else None
+                if s is not None and s < evicted:
+                    skipped.append((gid, "some of its pages are no longer the ones that were pinned (reworded)",
+                                    "wholly" if s + len(keys) <= evicted else "partly"))
                 continue                          # not in this request's history (another stream)
             e = s + len(keys)
             if e > evicted:
                 if s < evicted:
-                    skipped.append((gid, "straddles the cut: its head is behind the prefix, its tail resident"))
+                    skipped.append((gid, "straddles the cut: its head is behind the prefix, its tail resident", "partly"))
                 continue                          # resident: on the wire because Claude Code sent it
             if closed.get(s) != e or not is_closed(raw, s, e):
-                skipped.append((gid, "no longer a closed group in this history"))
+                skipped.append((gid, "no longer a closed group in this history", "wholly"))
                 continue
             chosen.append((s, e, gid))
-        for gid, why in skipped:
+        for gid, why, _off in skipped:
             who = "a private pin" if gid in private_keys else f"pin {gid}"
             self._log("info", f"[TAGS] {who} not re-inserted: {why}")
+        self._note_off_wire(d, base, [x for x in skipped if x[0] in pins])
         if not chosen:
             return None
         chosen.sort()
@@ -2349,16 +2356,63 @@ class Tags:
         started with the parent's whole history carries the parent's pages, and would get its pins.)"""
         return private_keys if d.agent else frozenset()
 
+    @staticmethod
+    def _reworded_at(d, p, found, closed):
+        """Where a pin's group stands in this history when only SOME of its pages are the ones that were pinned
+        (`found`: their places, None where missing), or None: it is not here. Claude Code rewrites old pages for some
+        models. Two pages in their places are proof; ONE may be anybody's (`ok`), so then the page after the
+        group must be the one that stood there when it was pinned (`next`, a hash; pins from before have none)."""
+        have = [(i, at) for i, at in enumerate(found) if at is not None]
+        if not have or len(have) == len(found):
+            return None
+        s = have[0][1] - have[0][0]
+        e = s + len(found)
+        if s < 0 or any(at - i != s for i, at in have) or closed.get(s) != e:
+            return None
+        follows = e < len(d.keys) and p.get("next") == d.keys[e].partition(".")[0]
+        return s if len(have) > 1 or follows else None
+
+    @staticmethod
+    def _prefix_of(base):
+        """-> (an id of the prefix this wire begins with, its text)."""
+        try:
+            c0 = base[0].get("content") if base and isinstance(base[0], dict) else None
+            return (hashlib.sha256(utf8(json.dumps(c0, ensure_ascii=False, sort_keys=True))).hexdigest()[:16],
+                    c0 if isinstance(c0, str) else "")
+        except Exception:
+            return None, ""
+
+    def _note_off_wire(self, d, base, skipped):
+        """Pins that are not, or not wholly, on this mind's wire [(gid, why, "wholly" | "partly")]: one receipt per
+        curated prefix, so that a mind which pinned a page learns when it cannot see it. Size only for a private one.
+        Nothing on a subagent's wire is this mind's to know."""
+        if d.agent or not skipped:
+            return
+        prefix_id, _text = self._prefix_of(base)
+        with self.lock:
+            pins, private_keys, out = self.state.get("pins") or {}, self._private_here(d), []
+            for gid, why, off in skipped:
+                p = pins.get(gid)
+                if p is None or p.get("off_seen") == prefix_id:
+                    continue
+                p["off_seen"] = prefix_id
+                who = {"private": True} if not private_keys.isdisjoint(p.get("keys") or []) else {"key": gid}
+                out.append({**who, "pages": len(p.get("keys") or []), "est": int(p.get("tokens_est") or 0), "off": off, "why": why})
+            if not out:
+                return
+            self._dirty = True
+            self._min_receipt(op="pin-off-wire", owner=d.owner, outcome="applied", applied_ts=d.ts, provenance="auto",
+                              by="ferry", groups=len(out), pins=out[:FP_MAX], note=OFF_WIRE_NOTE)
+            self.tag(d.session, op="pin-off-wire", owner=d.owner, applied_ts=d.ts, provenance="auto",
+                     outcome=f"applied pins={len(out)} est={sum(x['est'] for x in out)} "
+                             f"partly={sum(x['off'] == 'partly' for x in out)}")
+            self.persist(force=True)
+
     def _note_reinserted(self, d, base, chosen, at, raw):
         """Once per pin per curated prefix: one `tag` row (landed after-ack) and, the
         first time, the pointer where curation archived the group (bindings[key].pointer
         resolves via bin/ferry-fetch to the same content)."""
-        try:
-            c0 = base[0].get("content") if base and isinstance(base[0], dict) else None
-            prefix_id = hashlib.sha256(utf8(json.dumps(c0, ensure_ascii=False, sort_keys=True))).hexdigest()[:16]
-            summary = c0 if isinstance(c0, str) else ""
-        except Exception:
-            prefix_id, summary = None, ""
+        prefix_id, summary = self._prefix_of(base)
         with self.lock:
             pins = self.state.get("pins") or {}
             bindings = self.state.setdefault("bindings", {})
@@ -4279,6 +4333,7 @@ class Tags:
             pins[gid] = {"keys": list(d.keys[s:e]), "chars": sum(page_chars(raw[i]) for i in range(s, e)),
                          "tokens_est": est[(s, e)], "pointer": None, "op_id": r["op_id"], "pinned_ts": d.ts,
                          "by": r["by"], "agreed": r["agreed"], "via": r["via"], "pin_reason": None,
+                         "next": d.keys[e].partition(".")[0] if e < len(d.keys) else None,   # _reworded_at
                          "tool_use_ids": [b.get("id") for i in range(s, e) for b in _blocks(raw[i])
                                           if b.get("type") == "tool_use"]}
             for i in range(s, e):
@@ -6356,7 +6411,8 @@ class Tags:
                 pins[gid] = {"keys": list(d.keys[s:e]), "chars": sum(page_chars(raw[i]) for i in range(s, e)),
                              "tokens_est": sum(page_chars(raw[i]) for i in range(s, e)) // 4, "pointer": None,
                              "op_id": r["op_id"], "pinned_ts": d.ts, "by": r["by"], "agreed": r["agreed"],
-                             "via": r["via"], "pin_reason": "synopsis", "tool_use_ids": []}
+                             "via": r["via"], "pin_reason": "synopsis", "tool_use_ids": [],
+                             "next": d.keys[e].partition(".")[0] if e < len(d.keys) else None}
                 for i in range(s, e):
                     b = self._binding(d.keys[i])
                     for t in ("pinned", tag):
