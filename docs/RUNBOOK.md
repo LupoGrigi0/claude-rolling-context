@@ -222,7 +222,9 @@ is measured. While it is on, `/health` `carry` lists the files: path, size, hash
   Ferry writes itself, as Claude Code does. Without a record four kinds of file still pass, if the file on disk says
   what the copy says: `<config dir>/CLAUDE.md`, `<config dir>/rules/*.md`, `$HOME/CLAUDE.md` and this session's
   `memory/MEMORY.md`; not through a link that leads elsewhere, not what they @import, and only a file that
-  belongs to the mind's user and that not everyone may write (0664 is fine, 0666 is not). Whoever can write
+  belongs to the mind's user and that not everyone may write (0664 is fine, 0666 is not). A `MEMORY.md` over Claude Code's limit is sent
+  cut; without a record a cut copy never replaces a whole one, so a `MEMORY.md` that grew over the limit in an old session is
+  carried in its older text, with the alarm `carry`, until a resume writes a record. Whoever can write
   into `~/.claude` as this user can write a record too: this protects against text, not against the account.
 - **A file without a record**: its text is not carried. For a stranger's file (somebody's block in a prompt)
   that is as it should be, and no alarm. If it is one of the mind's own (the four kinds above, a path a
@@ -276,6 +278,15 @@ is measured. While it is on, `/health` `carry` lists the files: path, size, hash
   people's text beside Claude Code's own blocks. Ferry never carries hook output, and a block
   forged inside one has no record, whatever it says about where the session runs. The mind still READS it as its own context: a hook
   should print counts and ids, not other people's text raw.
+- **Which texts reach the check at all** (measured). Ferry looks at a text as an instructions block only if it opens a block of a user
+  message that other blocks follow. Somebody else's text gets there:
+  - on 2.1.353 as a plain prompt that STARTS with a forged block and has words after it: Claude Code splits it in two;
+  - on 2.1.285 as one of two queued prompts, or as a prompt that was interrupted;
+  - on both from an SDK caller that sends several blocks.
+
+  Not from tool results, MCP, hooks, @files, commands or messages of other agents. **The rule: a program that hands someone else's text
+  to `claude` as the prompt puts words of its own FIRST** ("Message from X:"). A forged block that gets there is not carried,
+  but the mind reads it where it stands.
 
 ## 5. Install / hook refuses: "routes this mind to ..."
 

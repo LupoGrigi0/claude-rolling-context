@@ -15,8 +15,10 @@ request makes a copy trusted. A copy is PROVEN only if
 A removal: the record names it, or (2), the path is absent and the disk had proven a copy of it before
 (else the NAME of a file that never was could be a sentence).
 
-A MEMORY.md may be cut: the disk proves its first lines then. No other file may, and a cut copy does not
-stand for a longer one proven by the disk that begins with the same lines: its notice proves nothing.
+A MEMORY.md may be cut: the disk proves its first lines then, and its notice proves nothing. So no other
+file may be cut, and a cut copy never stands for a whole one that the disk proved, nor for a longer cut one
+that begins with the same lines. The price, only in a session without a record: a MEMORY.md that really grew
+over the limit since is carried in its older, whole text, with an alarm, until a resume writes a record.
 
 Any other copy is UNPROVEN: its text is not sent. A fixed line names the file if there is one and
 its path is the mind's own: one of (2), or one this session's records know. "Read the file" about any
@@ -154,6 +156,7 @@ class Gate:
         self.verified = {}                             # path -> [sha], last confirmed last
         self.seen = {}                                 # (path, sha) -> (file signature, renders, could a longer cut)
         self.hashes, self.said = {}, set()             # (sha of a block, start, end) -> normal(); told in the log
+        self.joined = {}                               # (sha of a block, cut) -> the cut a proven file ended with: _ends()
         self.strangers, self.odd = {}, {"opening": set(), "heading": set(), "mark": set()}     # (path, the session's folders) -> until when; other_words()
         self.writing, self.dirty = threading.Lock(), False         # held over the write; `lock` never is
         self.lost, self.newer, self.failed = None, False, ""
@@ -243,6 +246,12 @@ class Gate:
             self.hashes[key] = lead_records.normal(lead_context.body(text[start:end]))
         return self.hashes[key]
 
+    def _ends(self, block_sha, k, n):
+        """The cuts a file that begins with cut `k` may end with. A file may quote a heading, and a later version of it may be no
+        more than its first part: a block that was once read as the whole file is read so again."""
+        ends, was = range(k, min(k + 8, n)), self.joined.get((block_sha, k))
+        return ends if was is None else (was, *ends)
+
     def judge(self, messages, session_id=""):
         """-> the Sections of a request, in order, with their rank; and the reasons for an alarm."""
         found = lead_context.read(messages)
@@ -271,7 +280,7 @@ class Gate:
                 rank, to, known, disk = None, k, index.get(path) if k < MAX_PATHS else None, False
                 exact = False
                 # A 285 file may quote a heading: if this cut is not its file, is it with the next?
-                for j in range(k, min(k + 8, len(cuts))) if known else ():
+                for j in self._ends(block_sha, k, len(cuts)) if known else ():
                     hit = None if gone else next((h for h in self._normal(block_sha, text, start, cuts[j][3]) if h in known), "")
                     when = known.get(hit)
                     if when:
@@ -282,12 +291,16 @@ class Gate:
                     if path not in own:
                         own[path] = self._kind(path, session) if len(own) < 256 else ""
                     disk = True
-                    for j in range(k, min(k + 8, len(cuts))) if own[path] else ():
+                    # a cut, or some joined, proven once stays so whatever the disk says now: looked for before any comparison
+                    book = self.verified.get(path, ()) if own[path] else ()
+                    for j in self._ends(block_sha, k, len(cuts)) if book else ():
+                        if lead_context.sha(text[start:cuts[j][3]]) in book:
+                            rank, to = 1, j
+                            break
+                    for j in range(k, min(k + 8, len(cuts))) if own[path] and rank is None else ():
                         part = text[start:cuts[j][3]]
                         sha, longer = lead_context.sha(part), True
-                        if sha in self.verified.get(path, ()):
-                            rank, to = 1, j
-                        elif not known and (n, k) in may_read and not (gone and path not in self.verified):
+                        if not known and (n, k) in may_read and not (gone and path not in self.verified):
                             if reads <= 0:
                                 rank = UNREAD
                                 break
@@ -299,6 +312,10 @@ class Gate:
                             break
                 if rank is None:
                     rank = UNREAD if i > answered or not ready else UNPROVEN
+                if to > k:
+                    if len(self.joined) > 20000:
+                        self.joined.clear()
+                    self.joined[(block_sha, k)] = to
                 end = cuts[to][3]
                 rows.append(Section(i, block, path, gone, start, end, lead_context.sha(text[start:end]), rank,
                                     own.get(path, "") if disk else session.kind(path), disk, exact,
@@ -369,16 +386,16 @@ class Gate:
             ranks = {p: {sha: i + 1 for i, sha in enumerate(v)} for p, v in self.verified.items()}
         if (self.dirty or self.failed) and not self.newer:
             threading.Thread(target=self._save, daemon=True).start()         # no request waits for the disk
-        longer = {}
+        others = {}                                    # path -> [(is it cut, its proven lines)]
         for s in mine:
             if not s.gone and lead_context.may_be_cut(s.path):
-                longer.setdefault(s.path, []).append(_proven_lines(s))
+                others.setdefault(s.path, []).append((lead_context.cut_short(s), _proven_lines(s)))
 
         def beaten(s):
             if s.gone or not lead_context.cut_short(s):
                 return False
             have = _proven_lines(s)
-            return any(len(x) > len(have) and x[:len(have)] == have for x in longer[s.path])
+            return any(not cut or len(x) > len(have) and x[:len(have)] == have for cut, x in others[s.path])
         return [s if s.rank != 1 else s._replace(rank=0 if beaten(s) else ranks[s.path][s.sha]) for s in rows]
 
     def _save(self):

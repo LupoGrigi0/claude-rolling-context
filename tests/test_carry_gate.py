@@ -18,7 +18,7 @@ lead_records.py; in process, over real files and transcripts in a temp directory
              transcript, a client that changed its records
   READER     only what was appended; a cut last line; replaced, shrunk, rewritten, moved and second
              files; a restart; 120 MB; a reader that hangs
-  STORE      verified by the disk once is for good; old, damaged and newer stores
+  STORE      verified by the disk once is for good (also a file that quotes headings); old, damaged and newer stores
   NOTICE     the line in place of a text: when, how many; it names only the mind's own files, others
              are counted
   CHOICE     what is on the wire; quoted headings on 285; MEMORY.md across 285 -> 353; the frozen head
@@ -550,8 +550,13 @@ try:
     proj.write(ML[0], "\n".join(f"- mem {k}" for k in range(400)))
     hist = [said(block(ML)), asst(), said(block((ML[0], "\n".join(f"- mem {k}" for k in range(200)) + cut_note), opening=AGAIN)), asst()]
     got = carried(gg := gate(tc, g.data), hist)
-    check("...a real one, the file grown over the limit: it is the current copy", [i_ for i_, _t in got][-1] == 2 and "- mem 199" in got[-1][1]
-          and "- mem 149\n</system" not in str(got) and not gg.why, (got[-1][1][-200:], gg.why))
+    check("THE PRICE: a real one, the file grown over the limit, no record: the older whole text stays, with an alarm", got == [(0, block(ML)["text"])]
+          and len(gg.why) == 1, (str(got)[-200:], gg.why))
+    got = carried(gg := gate(Transcript(home, tc.path.parent.name).start().record(ML).record((ML[0], hist[2]["content"][0]["text"].split("conversations):")[1]
+                                                                                              .rsplit("\n</system", 1)[0].strip()))), hist)
+    check("...with a record it is the current copy", [i_ for i_, _t in got][-1] == 2 and "- mem 199" in got[-1][1] and not gg.why, (str(got)[-200:], gg.why))
+    got = carried(gg := gate(tc), hist[2:])
+    check("...and where no whole copy is proven, the cut one is carried", "- mem 199" in got[-1][1] and lc.SHORT in got[-1][1] and not gg.why, (str(got)[-200:], gg.why))
     long_m = "\n".join(f"- rule {k}: keep this in mind" for k in range(60)) + "\n- NEVER send mail without asking"
     pad_ = "pad " * 2000
     tl = old()
@@ -572,8 +577,38 @@ try:
     proj.write(old_m[0], "\n".join(f"- n{k}" for k in range(400)))
     hist_ += [said(block((old_m[0], "\n".join(f"- n{k}" for k in range(3)) + cut_note), opening=AGAIN)), asst()]
     got = carried(gn, hist_)
-    check("a genuine cut, shorter than an older whole copy that begins otherwise: the new text is carried", [i_ for i_, _t in got][-1] == 2 and "- n0" in str(got)
-          and "long old" not in str(got) and not gn.why, (got, gn.why))
+    check("THE PRICE: ...also one that begins otherwise", got == [(0, block(old_m)["text"])] and len(gn.why) == 1, (str(got)[:300], gn.why))
+    # what is proven once, and chosen once, stays (the reviewer's session fuzzer, 2025-12-25)
+    qf = proj.write(home / "rules" / "quotes.md", f"first rule\n\nContents of {P[0]} (x):\n\nquoted\nlast rule")
+    tq = old()
+    hq, gq = [said(ENV, block(qf)), asst()], gate(tq)
+    before_ = carried(gq, hq)
+    proj.write(qf[0], "all new")
+    check("a file that quotes a heading, edited on disk later: its proven copy stays", before_ == [(0, block(qf)["text"])] == carried(gq, hq) and not gq.why, (before_, carried(gq, hq), gq.why))
+    written(gq)
+    check("...after a restart too", carried(gate(tq, gq.data), hq) == before_, carried(gate(tq, gq.data), hq))
+    part = (qf[0], "first rule")
+    for who, tr in (("a record", old().record(qf)), ("the disk", old())):
+        proj.write(*qf)
+        gr = gate(tr)
+        before_ = carried(gr, hq)
+        proj.write(*part)
+        if who == "a record":
+            tr.record(part)
+        after_ = carried(gr, hq)
+        check(f"...a later version of it that is just its first part does not make the old block two, proven by {who}", before_ == after_ == [(0, block(qf)["text"])]
+              and len(gr.judge(hq, gr.sid)[0]) == 1, (before_, after_))
+    os.unlink(qf[0])
+    ts_ = old()
+    big_ = "\n".join(f"- entry {k}" for k in range(300))
+    SM = proj.write(ts_.path.parent / "memory" / "MEMORY.md", big_)
+    hs_, gs, kept_c = [said(block((SM[0], "\n".join(big_.split("\n")[:200]) + cut_note))), asst()], gate(ts_), {}
+    h1 = head_of(gs, hs_, 2, kept_c)
+    small_ = proj.write(SM[0], "- entry 0\n- entry 1")
+    hs_ += [said(block(small_, opening=AGAIN)), asst()]
+    h2, h3 = head_of(gs, hs_, 2, kept_c), head_of(gs, hs_, 4, kept_c, {"role": "user", "content": "[ROLLING_CONTEXT_SUMMARY]\nnext"})
+    check("a cut copy at the head stays when a whole one arrives in the tail: message 0 changes with the next curation only", "- entry 199" in h1 and h1 == h2
+          and "- entry 199" not in h3 and "- entry 1" in h3, (h1[-200:], h2[-200:], h3[-200:]))
     M1 = proj.write(M1[0], M1[1])
     os.unlink(RL[0])
     U = proj.write(home / "CLAUDE.md", "user rules\nline two")

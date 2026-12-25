@@ -85,7 +85,8 @@ _CUT = re.compile(r"\n\n(?P<again>This replaces any earlier copy of the file\.\n
 _NAMES_A_FILE = re.compile(r"(?:^|\n)Contents of " + _ABS)
 
 # One file's part of one block: block["text"][start:end]. `sha` identifies that text. `rank`: of
-# two proven copies the current one has the higher (1, 2, ...); or one of these. `tell` (looked at only
+# two proven copies the current one has the higher (1, 2, ...); 0: proven, but a cut where a whole one is, so it is not
+# chosen any more (one that was chosen before stays: message 0 changes only with a curation); or one of these. `tell` (looked at only
 # for a stale path): "name" it in a NOTICE, "count" it among the OTHERS, or "": the copy that is sent
 # is the file, or there is no file. `kind`: a key of LABELS. `disk`: proven by the disk, not by a record.
 # `nth`: which of its message's instructions blocks it is in.
@@ -289,7 +290,7 @@ def build(sections, keep, held=()):
     older message (`held`), it goes first, alone."""
     groups, out, full = {}, [], False
     for s in sections:
-        if s.rank > 0 and who(s) in keep:
+        if s.rank >= 0 and who(s) in keep:
             groups.setdefault((s.index, s.nth), []).append(s)
     for group in groups.values():
         index, b, line = group[0].index, group[0].block, opening(group[0].block)
@@ -328,7 +329,7 @@ def place(wire, head, messages, end, sections, choices=None):
     copies = [s for s in sections if s.index < end or s.index not in where]
     key = (sha(str(head.get("content"))), tuple(map(who, copies)))
     keep, told = (choices or {}).get(key, (None, None))
-    if keep is None or not keep <= {who(s) for s in copies if s.rank > 0}:
+    if keep is None or not keep <= {who(s) for s in copies if s.rank >= 0}:
         # (or chosen when more was proven than now: by another session with the same history, a fork's first request)
         known = keep is not None
         keep, (named, others) = select(copies), notices(sections, copies)
