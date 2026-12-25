@@ -1134,6 +1134,72 @@ try:
         oc = w_run(old)
         check("CONTROL (must FAIL W): before, B's write takes A's private mark off the disk, and A's next request adopts that",
               oc["private"] == 0 and oc["A"] == 0 and not oc["said"], oc)
+
+    # =====================================================================================
+    print("V two failures at once: the note that the view file is stale is never lost")
+    # =====================================================================================
+    def view_stuck(fail_from=1, store_too=False):
+        """The view file can be neither rewritten (from the n-th try on) nor removed; store_too: nor tags.json written."""
+        tries = []
+
+        def op_(p, *x, **k):
+            if "tags.view.json" in str(p):
+                tries.append(1)
+                if len(tries) >= fail_from:
+                    raise OSError(errno.ENOSPC, "No space left on device")
+            return os.open(p, *x, **k)
+
+        def rm_(p, *x, **k):
+            if str(p).endswith("tags.view.json"):
+                raise PermissionError(errno.EACCES, "in use by another process")
+            return os.unlink(p, *x, **k)
+
+        def mv_(x, y):
+            if store_too and str(y).endswith("tags.json"):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return os.replace(x, y)
+        return FakeOs(open=op_, unlink=rm_, replace=mv_)
+
+    def v_rollback(mod):
+        """A stale view file from before a rollback; back on this proxy, the first request's op cannot be saved and is
+        rolled back; on the second only the view file still fails. May the CLI count in the stale file?"""
+        d = new_dir("v-gen")
+        h = hist(6)
+        Mind(mod, d).req(h + [u("go")])
+        h = h + [u("go"), a("k")] + hist(3, start=20)
+        Mind(PRE, d).req(h + [u("later")])
+        m = Mind(mod, d)
+        mod.os = view_stuck(store_too=True)
+        oid = m.req(h + [u("later")], op={"op": "add", "tag": "private", "selector": {"grep": "turn 20"}}, mark=False)
+        mod.os = view_stuck()
+        m.req(h + [u("later"), a("k"), u("more")])
+        mod.os = os
+        rc, out = m.cli("add", "private", "--last", "1")
+        return m.outcome(oid), m.disk().get("view_gen"), rc
+
+    def v_overlay(mod):
+        """The view file fails at the request's SECOND write of it (the overlay's): is tags.json told before the forward?"""
+        m, h = lore_mind(mod, new_dir("v-overlay"))
+        mod.os = view_stuck(fail_from=2)
+        m.req(h + [u("back")], cut=16, mark=False)
+        mod.os = os
+        return m.disk().get("view_gen")
+    if PRE:
+        o = v_rollback(NOW)
+        check("V: an op rolled back does not take the note with it: tags.json disowns the stale file and the CLI refuses (exit 4)",
+              o == ("applied", 1, 4), o)
+        tree, prob = tp.plant_tree(root, "plant-gen-lost", {"proxy/ferry_tags.py": [(
+            '        if gen:\n            self.state["view_gen"] = gen\n', "")]})
+        oc = v_rollback(load(tree))
+        check("CONTROL (must FAIL it): rolled back with the op, the CLI counts in the stale file", not prob and oc[2] == 0, (prob, oc))
+    check("V: the overlay's own write of the view file fails: tags.json says so before the request is forwarded",
+          v_overlay(NOW) == 1, v_overlay(NOW))
+    tree, prob = tp.plant_tree(root, "plant-overlay-owed", {"proxy/ferry_tags.py": [(
+        "                self._write_views()                       # before the forward: the next op's re-thunk reads it\n"
+        "                if self._save_owed:\n                    self.persist(force=True)\n",
+        "                self._write_views()  # PLANTED: what it owes is left for later\n")]})
+    oc = v_overlay(load(tree))
+    check("CONTROL (must FAIL it): left for later, tags.json does not know", not prob and oc is None, (prob, oc))
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")
