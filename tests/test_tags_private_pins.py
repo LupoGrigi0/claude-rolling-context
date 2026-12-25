@@ -12,7 +12,7 @@
          Control (planted): without the rule the subagent gets it.
   OPS    in process: rm private keeps the pin, unpin keeps the mark; a full budget refuses and drops nothing; an op
          held in tags.json holds no typed words; a private pinned kind page is never a `discard`; another
-         provider is said once; refusals and old receipts are printed without key or position; tags off, the mark
+         provider is said once; a start removes the temp files a killed proxy left; refusals and old receipts are printed without key or position; tags off, the mark
          still holds. Controls from history (the tree before) or planted.
 
 Synthetic text only. Private temp root. Hark, 2026-12-25.
@@ -202,7 +202,8 @@ def story(name, tree=REPO, pin_first=False, old=None):
         h = more(h, "5")
         o["rides"].append(find_run(r.send(h), PRIV) is not None)
     o["last"] = r.look()
-    r.px.stop()
+    r.move_to(tree)                                       # stop() kills, perhaps in the middle of a write of tags.json: the
+    r.px.stop()                                           # next start removes what that left, and writes nothing itself
     keys = [k.split(".")[0] for k in page_keys(HIST)[4:6]]
     o.update(run=r, files=places(r, BEACON), said=[a_ for a_, out in r.said if BEACON in out],
              key_files=sorted({Path(p).name for k in keys for p in places(r, k)}),
@@ -404,6 +405,35 @@ try:
           first == 0 and find_run(w, PRIV) is not None and len(said) == 1 and said[0][1].get("provider") == "two.example"
           and len(rr) == 1 and "two.example" in rr[0]["sent_to"]
           and page_keys(H)[N].split(".")[0] not in json.dumps([said, rr], default=str), (alarms.raised, rr))
+
+    def sweep(mod, name, store=True):
+        """Temp files of a dead process, of a live one and of our own pid, beside a store or not. -> what a start leaves."""
+        t, data, _r, _a = make(name, cls=mod.Tags)
+        do(t, data, H)
+        dead = subprocess.Popen([sys.executable, "-c", ""])
+        dead.wait()
+        live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        try:
+            who = {"dead": dead.pid, "live": live.pid, "own": os.getpid()}
+            for f in ("tags.json", "tags.view.json"):
+                for pid in who.values():
+                    (data / f"{f}.tmp.{pid}").write_text(BEACON, encoding="utf-8")
+            (data / "tags.json.tmp.notes").write_text("someone's", encoding="utf-8")
+            if not store:
+                (data / "tags.json").unlink()
+            make(name, cls=mod.Tags)
+            left = {w: sum((data / f"{f}.tmp.{pid}").exists() for f in ("tags.json", "tags.view.json")) for w, pid in who.items()}
+            return left, (data / "tags.json.tmp.notes").exists()
+        finally:
+            live.kill()
+            live.wait()
+    o = sweep(NOW, "ops-sweep")
+    check("a start removes the temp files of a dead process and of its own pid, for both files; a live process's, and a file that "
+          "names no pid, stay", o == ({"dead": 0, "live": 2, "own": 0}, True), o)
+    o = sweep(NOW, "ops-sweep-missing", store=False)
+    check("with tags.json gone they all stay: they are the evidence that a store existed", o[0] == {"dead": 2, "live": 2, "own": 2}, o)
+    oc = sweep(BEFORE, "ops-sweep-old")
+    check("CONTROL (must FAIL it): before, a dead proxy's copies of the store stayed for good", oc[0]["dead"] == 2, oc)
 
     ks = page_keys(H)
     t, data, rows, alarms = make("ops-refusals", cls=NOW.Tags)

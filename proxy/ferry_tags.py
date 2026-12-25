@@ -1272,6 +1272,31 @@ class Tags:
         self._synced = None                               # tags.json's text when we last read or wrote it
         self.state = self._load()
         self._load_views()
+        self._sweep_tmp()
+
+    def _sweep_tmp(self):
+        """At start: the temp files a proxy killed in the middle of a write left behind (a plain stop is a kill
+        too: SIGTERM is not caught). Each is a copy of the store: page keys, private ones included. Only
+        `tags.json.tmp.<pid>` and `tags.view.json.tmp.<pid>` of a pid that is not alive: another live proxy's is
+        its write in progress. Our own pid's is an earlier process's: this one has written nothing yet. ONLY
+        beside a store that was read: without one such a file is the evidence that a store existed
+        (store_evidence), and it stays. Never raises."""
+        if self._sig is None or self.off or self.store_bad:
+            return
+        n = 0
+        try:
+            for f in os.listdir(self.data_dir):
+                m = re.fullmatch(r"(?:tags\.json|tags\.view\.json)\.tmp\.([0-9]+)", f)
+                if m and (int(m.group(1)) == os.getpid() or not pid_alive(int(m.group(1)))):
+                    try:
+                        os.unlink(os.path.join(self.data_dir, f))
+                        n += 1
+                    except OSError as e:
+                        self._log("warning", f"[TAGS] stale {f} could not be removed: {e}")
+        except OSError as e:
+            self._log("warning", f"[TAGS] stale temp files not looked for: {e}")
+        if n:
+            self._log("info", f"[TAGS] {n} temp file(s) of a proxy that died while writing removed")
 
     @property
     def _discards(self):
@@ -6494,6 +6519,31 @@ def _archive_has_private(adir):
         except OSError:
             continue
     return None
+
+
+def pid_alive(pid):
+    """Is a process with this pid running? On any doubt: yes."""
+    if os.name == "nt":                                   # os.kill(pid, 0) SENDS Ctrl-C there
+        try:
+            import ctypes
+            k = ctypes.WinDLL("kernel32", use_last_error=True)
+            k.OpenProcess.restype = ctypes.c_void_p
+            h = k.OpenProcess(0x1000, False, pid)         # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                return ctypes.get_last_error() != 87      # ERROR_INVALID_PARAMETER: no such process
+            code = ctypes.c_ulong()
+            ok = k.GetExitCodeProcess(ctypes.c_void_p(h), ctypes.byref(code))
+            k.CloseHandle(ctypes.c_void_p(h))
+            return not ok or code.value == 259            # STILL_ACTIVE
+        except Exception:
+            return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (OSError, OverflowError):
+        pass
+    return True
 
 
 def store_evidence(data_dir):
