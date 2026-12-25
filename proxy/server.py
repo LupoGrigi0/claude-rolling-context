@@ -3117,6 +3117,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         _pinned_arg = _tagger.curation_pins(_tdec, current_messages,
                                                             payload.get("messages"),
                                                             compressor._count_chars)
+                    elif _tagger is not None:
+                        # A null decision (the kill switch) stops overlays, not what is already
+                        # archived: without the pointers this sweep would write every ka-thunked
+                        # page a second time (T18). Read only; no pin, no overlay, no plan input.
+                        _pinned_arg = _tagger.curation_known(messages, msg_hashes, current_messages)
                     # The privacy decision (ferry-tags §6.6): fails closed inside. Not
                     # gated on a live decision: the kill switch never makes a gist appear.
                     _private_arg = _curation_private(messages, msg_hashes, current_messages)

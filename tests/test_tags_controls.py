@@ -28,8 +28,10 @@ fail them (review F6; card T18, T19; design §3.9).
       measured, beside the SAME conversation with the set not hidden, so the miss is charged to
       what causes it (index lines the plan does not count, hidden set or not).
 
-  D1  (T18 dedupe) a curation sweeping a ka-thunked set writes no duplicate line. FINDING (printed,
-      not counted): one that runs while the kill switch is on archives every page of the set again.
+  D1  (T18 dedupe) a curation sweeping a ka-thunked set writes no duplicate line and its index lines
+      carry the pointers the set already had, with the kill switch off AND with it on (then the
+      decision is null, and curation used to be handed no pointers at all).
+      control: the tree before that, from history: under the switch every page is archived twice.
 
   L1  (T26 "thrash lockouts 0") FINDING (printed, not counted): a request that arrives while a second
       curation runs still carries the first one's prefix, and is judged as the second one's landing:
@@ -331,8 +333,8 @@ try:
     # =====================================================================================
     D1 = [table_group(1500 + i, beacon=f"D1SET{i:02d}X", chars=200) for i in range(20)]
 
-    def d1_run(name, switch):
-        m = Mind(root, name, BLOCK, rec, PROCS, trigger=TRIG, target=TARG)
+    def d1_run(name, switch, tree=REPO):
+        m = Mind(root, name, BLOCK, rec, PROCS, tree=tree, trigger=TRIG, target=TARG)
         FLAG["over"] = False
         m.hist = work(3, "d0")
         for g in D1:
@@ -356,8 +358,11 @@ try:
         ks.unlink(missing_ok=True)
         m.hist += [asst("r"), user("landed")]
         w = m.send()
+        ptrs = [p for g in m.side()["sets"]["d1set"]["groups"].values() for p in (g.get("pointers") or [])]
+        index = set(summary_of(w).splitlines())
         o = {"st": (m.status(o_add)[0], m.status(o_kt)[0]), "cur": cur, "once": set(once),
-             "after": [m.archive_hits(f"D1SET{i:02d}X") for i in range(20)], "wire": "D1SET" in str(w[2:])}
+             "after": [m.archive_hits(f"D1SET{i:02d}X") for i in range(20)], "wire": "D1SET" in str(w[2:]),
+             "ptrs": len(ptrs), "indexed": sum(1 for p in ptrs if any(ln.endswith(f"→ {p}") for ln in index))}
         m.stop()
         return o
 
@@ -366,9 +371,16 @@ try:
           "prefix", all(o["st"] == (0, 0) and o["once"] == {1} and o["cur"] and not o["wire"] for o in (on, off)), (on, off))
     check("T18 dedupe, switch off: the sweep writes ZERO duplicate archive lines (each set page still once)",
           set(off["after"]) == {1}, off["after"])
-    check.finding("T18 dedupe, a curation that runs while the kill switch is on: zero duplicate archive lines",
-                  set(on["after"]) == {1}, f"each of the 20 set pages is now in the archive {sorted(set(on['after']))} times: "
-                  "under the switch the decision is null, so curation is handed no pointers and archives them again")
+    check("T18 dedupe, a curation that runs while the kill switch is ON: zero duplicate archive lines (each set page still "
+          "once)", set(on["after"]) == {1}, on["after"])
+    check(f"T18 dedupe: in both the prefix's index names the set's {on['ptrs']} pages at the pointers they already had",
+          all(o["ptrs"] == 80 and o["indexed"] == 80 for o in (on, off)), [(o["ptrs"], o["indexed"]) for o in (on, off)])
+    dtree, dsha, _i = tp.history_tree(root, "before-known", "curation_known", "proxy/ferry_tags.py")
+    check("CONTROL setup: the tree before curation was handed them under a null decision, from history", dtree is not None, dsha)
+    if dtree is not None:
+        od = d1_run("d1-before", True, dtree)
+        check(f"CONTROL (must FAIL T18 dedupe under the switch): on {dsha[:10]} the same sweep archives every page of the set "
+              f"again ({sorted(set(od['after']))} lines each)", od["st"] == (0, 0) and od["cur"] and set(od["after"]) == {2}, od)
 
     # =====================================================================================
     print("L1 a request that arrives while a curation runs is not that curation's landing (T26 `thrash lockouts 0`)")

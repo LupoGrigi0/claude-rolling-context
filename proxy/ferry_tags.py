@@ -4108,6 +4108,25 @@ class Tags:
             self._log("error", f"[TAGS] curation pins failed: {type(e).__name__}: {e}")
             return None
 
+    def curation_known(self, raw, hashes, current_messages):
+        """-> {"pointer_of": {id(page): pointer}} for the pages of `current_messages` some set or
+        pin already archived, or None. For a curation planned while the decision is NULL (the
+        kill switch): the archive is append-only, so the pointers stay true whether tags act or
+        not, and handing them over is what keeps the sweep from archiving a ka-thunked set twice
+        (T18). Nothing else of the overlay is said, the pending set lines wait for a live curation,
+        and nothing is written (the sidecar stays untouched under the switch). Never raises."""
+        try:
+            with self.lock:
+                known = self._known_pointers()
+            if not known:
+                return None
+            keys = self.keys_for(raw, hashes, current_messages)
+            pmap = {id(m): known[k] for m, k in zip(current_messages, keys) if k in known}
+            return {"pointer_of": pmap} if pmap else None
+        except Exception as e:
+            self._log("error", f"[TAGS] known pointers not handed to curation: {type(e).__name__}: {e}")
+            return None
+
     def check_starvation(self, payload, where, d=None):
         """pinned_est + floor_est >= target - margin raises `pin_starvation` (§6.4, T13);
         pinned_est is the pins resolving in `d`'s history when given, else the live one's (fix 2):
