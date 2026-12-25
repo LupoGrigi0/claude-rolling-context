@@ -85,11 +85,13 @@ import time
 from collections import OrderedDict
 
 try:
+    import lead_context
     from pagekey import (PAGE_KEY_VERSION, THINKING_TYPES, has_thinking, hash_message, hash_messages,
                          legacy_hashes, strip_volatile_tags, v2_hashes)
 except ImportError:                                   # imported from outside proxy/
     import sys
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import lead_context
     from pagekey import (PAGE_KEY_VERSION, THINKING_TYPES, has_thinking, hash_message, hash_messages,
                          legacy_hashes, strip_volatile_tags, v2_hashes)
 
@@ -257,10 +259,12 @@ def _flock(fd, on):
 
 
 def frame_est(payload):
-    """system + tools, chars/4: the frame no curation can evict (floor_est, §6.4)."""
+    """system + tools + the latest copy of each CLAUDE.md file in the messages (evicted, then
+    carried on every request: lead_context.py), chars/4: the frame no curation can evict
+    (floor_est, §6.4)."""
     if not isinstance(payload, dict):
         return 0
-    chars = 0
+    chars = lead_context.newest_chars(payload.get("messages"))
     system = payload.get("system")
     if isinstance(system, str):
         chars += len(system)

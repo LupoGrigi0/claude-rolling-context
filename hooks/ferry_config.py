@@ -85,6 +85,9 @@ FIELDS = {
     # true = this mind deliberately sends claude-* models through a non-Anthropic
     # upstream: silences the model-leak guard (alarm and rows). Carried as "1" / "".
     "allow_claude_models": "FERRY_ALLOW_CLAUDE_MODELS",
+    # false = do not carry CLAUDE.md and the other instruction files past a curation
+    # (proxy/lead_context.py): the switch-off that needs no rollback. Carried as "0" / "".
+    "carry_instructions": "FERRY_CARRY_INSTRUCTIONS",
 }
 # ferry.tags fields that must be a positive whole number when present (design
 # v1 §9). Stage 0 read the first two (the raw-size alarm's limit and its re-arm
@@ -675,6 +678,9 @@ def resolve():
             continue
         if key == "allow_claude_models":
             vals[key] = "1" if pv is True else ""
+            continue
+        if key == "carry_instructions":
+            vals[key] = "0" if pv is False else ""
             continue
         vals[key] = str(pv) if pv not in (None, "") else DEFAULTS.get(key, "")
     return vals

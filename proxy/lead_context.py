@@ -1,0 +1,230 @@
+"""CLAUDE.md on the wire after curation (Crossing's spec; Hark, 2026-12-24/25).
+
+Claude Code does NOT put CLAUDE.md in the system prompt. It sends it as <system-reminder>
+blocks at the head of USER messages: every file in messages[0]; then, when files changed, a
+block with only those at the head of a later turn, messages[0] keeping the OLD text. Ferry
+evicts these messages like any turn. So on each request the current copy of each file is taken
+from the turns that left the wire, checked against the disk (lead_gate.py), and placed,
+verbatim, at the head of the injected prefix. Wire only: no text is stored.
+
+MEASURED (Claude Code 2.1.285, 2.1.353; a stub upstream, synthetic files). A block is
+    <system-reminder> \\n one opening line
+    \\n\\nContents of <absolute path> (<label>):\\n\\n<text>          per file
+    \\n\\nInstructions no longer present: <absolute path>           per file that went away
+    \\n</system-reminder>
+2.1.353 sends MEMORY.md in a block of its own ("Auto-memory is shown below."), each line behind
+"> ", and marks a heading quoted inside a file ("[text of this file, not a heading from Claude
+Code] Contents of ..."). 2.1.285 does neither, so there a file can contain what looks like the
+next file's heading: lead_gate.py joins such a cut again when the disk says it was one file.
+
+A BLOCK COUNTS (reminders, _blocks) only if the message is a LIST, the block is one whole
+reminder with a known opening, nothing but reminders stands before it, and it is NOT THE LAST
+block: the last one is the prompt, whoever wrote it. The rest is a human's, a hook's, a tool's.
+
+CHOICE (select), per path, among the copies that are not on the wire: the one the disk confirmed
+last. If the newest copy in the request is not that one, its text is not sent (stale: an alarm);
+and if the confirmed one is not the file any more either, one fixed line says so (NOTICE). The
+choice is made once per curated prefix, so message 0 changes only when a curation does.
+"""
+import hashlib
+import logging
+import re
+from collections import namedtuple
+
+log = logging.getLogger("rolling-context")
+
+OPEN, CLOSE = "<system-reminder>", "</system-reminder>"
+# The words common to every variant of an opening line. Seen on the wire (285, 353):
+#   "Codebase and user instructions are shown below. Be sure to adhere to these instructions. ..."
+#   "Instruction files were re-read when this session started; these differ from their earlier
+#    copies — each replaces its earlier copy, ..." and, removals only, "... session started."
+# Seen on the wire (353): "Auto-memory is shown below."
+# Read from 353's strings only, other reasons after "were re-read": "after settings were synced
+#   onto this machine", "after a working directory was added" / "removed", "after the
+#   organization's managed settings changed", "after memory was paused / resumed for this
+#   session", "after auto-memory was turned off / back on for this session", and ten more.
+INSTRUCTIONS = "Codebase and user instructions are shown below"
+OPENINGS = (INSTRUCTIONS, "Instruction files were re-read", "Auto-memory is shown below")
+
+UNVERIFIED = "[Ferry: this copy was not verified against the file on disk]"
+NOTICE = "[Ferry: a newer copy of {} did not match the file on disk; read the file]"
+_ABS = r"(?:/|[A-Za-z]:[\\/]|\\\\)"
+_CUT = re.compile(r"\n\n(?:" + re.escape(UNVERIFIED) + r"\n)?(?:This replaces any earlier copy of the file\.\n)?"
+                  r"(?:Contents of (?P<file>" + _ABS + r"[^\n]*) \([^\n]*\):(?=\r?\n)"
+                  r"|Instructions no longer present: (?P<gone>" + _ABS + r"[^\n]*))")
+_NAMES_A_FILE = re.compile(r"(?:^|\n)Contents of " + _ABS)
+
+# One file's part of one block: block["text"][start:end]. `sha` identifies that text. `rank`:
+# the order in which the disk confirmed the copies of this path (1, 2, ...), or one of these.
+# `current`: the copy confirmed last is still the file (looked at only for a stale path).
+Section = namedtuple("Section", "index block path gone start end sha rank current", defaults=(False,))
+ACCEPTED, UNMATCHED, UNREAD = 0, -1, -2   # taken over at the first start; not the file; not looked at yet
+
+_cuts = {}          # sha of a block's text -> its cuts. Offsets and paths only, no text.
+
+
+def sha(text):
+    return hashlib.blake2b(text.encode("utf-8", "surrogatepass"), digest_size=16).hexdigest()
+
+
+def shown(path):
+    """A path as Ferry prints it on the wire, in /health and in an alarm: somebody may have chosen
+    the name. One line of printable characters, at most 160."""
+    path = "".join(c if c.isprintable() else "?" for c in path)
+    return path if len(path) <= 160 else path[:159] + "…"
+
+
+def reminders(message):
+    """[(block, stripped text)]: the reminders Claude Code put at the head of one message."""
+    content = message.get("content") if isinstance(message, dict) and message.get("role") == "user" else None
+    out = []
+    for b in content[:-1] if isinstance(content, list) else []:
+        text = b.get("text") if isinstance(b, dict) and b.get("type") == "text" else None
+        text = text.strip() if isinstance(text, str) else ""
+        if not (text.startswith(OPEN) and text.endswith(CLOSE)):
+            break
+        out.append((b, text))
+    return out
+
+
+def _blocks(message):
+    """The instruction blocks of one message, by identity."""
+    out = []
+    for b, text in reminders(message):
+        if text[len(OPEN):].lstrip().startswith(OPENINGS):
+            out.append(b)
+        elif _NAMES_A_FILE.search(text) and sha(text) not in _cuts:
+            _cuts[sha(text)] = ()           # said once; no content in the log, it may be a human's
+            log.warning(f"[CARRY] a reminder ({len(text):,} chars) holds \"Contents of <path>\" under an opening "
+                        f"Ferry does not know: not carried. If Claude Code reworded it, see lead_context.OPENINGS")
+    return out
+
+
+def body(section_text):
+    """A section without its heading line."""
+    return section_text[_CUT.match(section_text).end():]
+
+
+def cuts(text):
+    """[(path, is a removal, start, end)] of one block's text."""
+    key = sha(text)
+    if key not in _cuts:
+        if len(_cuts) > 4096:
+            _cuts.clear()
+        inner = text[:text.rfind(CLOSE)].rstrip("\n")
+        found = list(_CUT.finditer(inner))
+        ends = [m.start() for m in found[1:]] + [len(inner)]
+        _cuts[key] = tuple((m["file"] or m["gone"].strip(), not m["file"], m.start(), e) for m, e in zip(found, ends))
+        if not found:
+            log.warning(f"[CARRY] an instructions block ({len(text):,} chars) names no file Ferry can read out of it")
+    return _cuts[key]
+
+
+def read(messages):
+    """[(index, block, its cuts)] for every instructions block of a request, in order."""
+    return [(i, b, cuts(b["text"])) for i, m in enumerate(messages or []) for b in _blocks(m)]
+
+
+def newest_chars(messages):
+    """The size of one copy of every file named in `messages` (an estimate: nothing is checked)."""
+    return sum({p: e - s for _i, _b, cs in read(messages) for p, _gone, s, e in cs}.values())
+
+
+def _by_path(sections):
+    out = {}
+    for s in sections:
+        out.setdefault(s.path, []).append(s)
+    return out
+
+
+def select(copies):
+    """{(index, start): rank} of the sections to carry: per path the copy confirmed last."""
+    best = [max(group, key=lambda s: (s.rank, s.index)) for group in _by_path(copies).values()]
+    return {(s.index, s.start): s.rank for s in best if s.rank >= ACCEPTED}
+
+
+def stale(sections):
+    """The paths whose newest copy in the request is not the one the disk confirmed last."""
+    return [path for path, group in _by_path(sections).items() if group[-1].rank != UNREAD
+            and (group[-1].rank == UNMATCHED or group[-1].rank < max(s.rank for s in group))]
+
+
+def notices(sections, copies):
+    """The paths a new head names in a NOTICE: stale, one of the copies to choose from, and the
+    copy confirmed last is not the file."""
+    there, current = {s.path for s in copies}, {s.path for s in sections if s.current}
+    return [p for p in stale(sections) if p in there and p not in current]
+
+
+def build(sections, keep, end):
+    """[(index, block)]: the kept sections. A block kept whole goes by identity, else its opening,
+    the kept spans and its closing tag, verbatim. The last instructions opening among
+    messages[:end] always goes: re-reads say its preamble "still applies"."""
+    groups, opening = {}, None
+    for s in sections:
+        groups.setdefault(id(s.block), []).append(s)
+        if s.index < end and s.block["text"].lstrip()[len(OPEN):].lstrip().startswith(INSTRUCTIONS):
+            opening = id(s.block)
+    out = []
+    for key, group in groups.items():
+        mine = [(s, keep[(s.index, s.start)]) for s in group if (s.index, s.start) in keep]
+        if not mine and not (keep and key == opening):
+            continue
+        b, t = group[0].block, group[0].block["text"]
+        whole = sum(s.end - s.start for s, _r in mine) == cuts(t)[-1][3] - cuts(t)[0][2]
+        if not (whole and all(rank > ACCEPTED for _s, rank in mine)):
+            spans = "".join(t[s.start:s.end] if rank > ACCEPTED else f"\n\n{UNVERIFIED}\n" + t[s.start + 2:s.end]
+                            for s, rank in mine)
+            b = dict(b, text=t[:cuts(t)[0][2]] + spans + "\n" + CLOSE)
+        out.append((group[0].index, b))
+    return out
+
+
+def _plain_user(message):
+    c = message.get("content")
+    return message.get("role") == "user" and not any(
+        isinstance(b, dict) and b.get("type") == "tool_result" for b in (c if isinstance(c, list) else []))
+
+
+def place(wire, head, messages, end, sections, choices=None):
+    """-> (wire, chars added). `head` is the injected prefix's own first message (it replaced
+    messages[:end]): only a wire that starts with that very object is touched. What changes is
+    COPIED (stored prefixes are shared between request threads); no message is added.
+    `choices`: a dict that keeps the choice for this prefix and these copies.
+
+    The copies come from messages[:end] and from later messages an overlay keeps off the wire.
+    One in the kept tail does not remove the older one at the head (the prompt cache would miss
+    from message 0; Claude Code's text says which replaces which): the next curation does.
+    A copy goes to the head, unless an OLDER message with instructions is on the wire (a pinned
+    group re-inserted after the ack): then to the first plain user message behind it, so that
+    the newer text is read later. What a message on the wire holds is not carried again."""
+    if head is None or not wire or wire[0] is not head or not sections:
+        return wire, 0
+    at = {id(m): i for i, m in enumerate(messages)}
+    where = {at[id(m)]: p for p, m in enumerate(wire) if id(m) in at}
+    copies = [s for s in sections if s.index < end or s.index not in where]
+    key = (sha(str(head.get("content"))), tuple((s.index, s.start, s.sha) for s in copies))
+    if choices is not None and key in choices:
+        keep, told = choices[key]
+    else:
+        keep, told = select(copies), [shown(p) for p in notices(sections, copies)]
+        if told:
+            log.warning(f"[CARRY] notice in place of a copy that is not the file: {', '.join(told)}")
+        if choices is not None and all(s.rank != UNREAD for s in copies):
+            while len(choices) >= 256:
+                choices.pop(next(iter(choices)), None)
+            choices[key] = keep, told
+    holds = {s.index for s in sections} & set(where)
+    out, added = list(wire), {}
+    for i, b in build(sections, keep, end):
+        if i in holds:
+            continue
+        behind = max((where[h] for h in holds if h < i), default=None)
+        p = 0 if behind is None else next((p for p in range(behind + 1, len(wire)) if _plain_user(wire[p])), 0)
+        added.setdefault(p, []).append(b)
+    if told:
+        added.setdefault(0, []).append({"type": "text", "text": "\n".join(NOTICE.format(p) for p in told)})
+    for p, blocks in added.items():
+        c = wire[p].get("content")
+        out[p] = dict(wire[p], content=[*blocks, *(c if isinstance(c, list) else [{"type": "text", "text": c}])])
+    return out, sum(len(b["text"]) for bs in added.values() for b in bs)
