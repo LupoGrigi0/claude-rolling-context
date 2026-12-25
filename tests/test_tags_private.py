@@ -530,7 +530,7 @@ try:
               and any(PUBLIC in ln for ln in gist_lines(rfo2["summary"])), (prob, gist_lines(rfo2["summary"])[:3]))
 
         # =========================================================================================
-        print("T20 FAIL CLOSED (b): tags.json unreadable at runtime (invalid JSON; chmod 000)")
+        print("T20 FAIL CLOSED (b): tags.json unreadable at runtime (invalid JSON; a wrong schema; chmod 000)")
         # =========================================================================================
         def bad_run(name, tree, how):
             px = start(name, tree)
@@ -542,9 +542,11 @@ try:
             good = f.read_bytes()
             if how == "json":
                 f.write_text("{this is not json", encoding="utf-8")
+            elif how == "schema":                                       # valid JSON, another schema
+                f.write_text(json.dumps(dict(json.loads(good), schema="ferry-tags/99", bindings={})), encoding="utf-8")
             else:
                 os.chmod(f, 0)
-            bad_sha = sha(f) if how == "json" else None
+            bad_sha = sha(f) if how != "chmod" else None
             n0 = len(rec.got)
             curated = curate(px, HIST, S)                               # request A, over trigger
             body_a = rec.got[n0]["messages"] if len(rec.got) > n0 else None
@@ -554,8 +556,8 @@ try:
             hb = tp.health(px.port)
             tp.send(px.port, payload(nxt(nxt(HIST, "1"), "2")), session=S)   # request C
             hc = tp.health(px.port)
-            same = (sha(f) == bad_sha) if how == "json" else (os.stat(f).st_mode & 0o777 == 0)
-            if how == "json":
+            same = (sha(f) == bad_sha) if how != "chmod" else (os.stat(f).st_mode & 0o777 == 0)
+            if how != "chmod":
                 f.write_bytes(good)
             else:
                 os.chmod(f, 0o600)
@@ -570,7 +572,7 @@ try:
         # Windows os.chmod(0) sets read-only, which a read ignores; root reads mode 000 anyway.
         # Either way the sub-case would measure nothing, so it is SKIPPED, said so; run_all
         # grants the skip on Windows only (ENV_BOUND_PARTIAL_WINDOWS), so root on Linux FAILS.
-        HOWS = ["json"]
+        HOWS = ["json", "schema"]
         if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
             print(f"  SKIP(env): the chmod 000 sub-case of T20 FAIL CLOSED (b) (os.name {os.name}, "
                   f"euid {os.geteuid() if hasattr(os, 'geteuid') else 'n/a'}): a mode-000 file is readable here")
@@ -603,6 +605,62 @@ try:
               "the untagged page is gisted",
               not prob and rbp["curated"] and (rbp["ha"].get("alarm") or {}).get("alarm") != "tag-store-unreadable"
               and any(PUBLIC in ln for ln in gist_lines(rbp["summary"])), (prob, rbp["ha"].get("alarm")))
+
+        tree_ns, prob = tp.plant_tree(root, "plant-noschema", {"proxy/ferry_tags.py": [(
+            "        try:\n            self._check_schema(st)\n        except ValueError as e:\n",
+            "        try:\n            pass  # PLANTED: the schema is not checked at runtime\n        except ValueError as e:\n")]})
+        rbs = bad_run("schema-plant", tree_ns, "schema")
+        check("CONTROL (must FAIL the claim): with the runtime schema check planted out the ferry-tags/99 store is "
+              "ADOPTED (its private binding gone): no alarm, the private and the untagged page are gisted",
+              not prob and rbs["curated"] and (rbs["ha"].get("alarm") or {}).get("alarm") != "tag-store-unreadable"
+              and any(PUBLIC in ln for ln in gist_lines(rbs["summary"])), (prob, rbs["ha"].get("alarm"),
+                                                                          gist_lines(rbs["summary"])[:3]))
+
+        def schema_start_run(name, tree):
+            """A store of another schema found at START (a downgrade): set aside, tags OFF; then a curation."""
+            data = root / name / "ferry-data"
+            data.mkdir(parents=True)
+            (data / "tags.json").write_text(json.dumps({"schema": "ferry-tags/99", "ledger": {}}), encoding="utf-8")
+            px = start(name, tree, data=data)
+            S = f"sess-{name}"
+            tp.send(px.port, payload(HIST), session=S)
+            h = tp.health(px.port)
+            curated = curate(px, HIST, S)
+            tp.send(px.port, payload(nxt(HIST, "1")), session=S)
+            w = rec.last["messages"]
+            out = {"state": (h.get("tags") or {}).get("state"), "curated": curated, "summary": summary_of(w), "wire": w,
+                   "aside": [p.name for p in data.iterdir() if p.name.startswith("tags.json.corrupt.")],
+                   "alarms": [r["note"] for r in tp.rows_of(px.data) if r["event"] == "alarm"]}
+            px.stop()
+            return out
+
+        rs = schema_start_run("schema-start", REPO)
+        s = rs["summary"]
+        check("[schema at start] the ferry-tags/99 store is set aside and tags are off:sidecar-corrupt, with an alarm; a "
+              "curation still ran", rs["state"] == "off:sidecar-corrupt" and rs["aside"] and rs["alarms"] and rs["curated"],
+              (rs["state"], rs["aside"], rs["alarms"][:2], rs["curated"]))
+        check("[schema at start] FAIL CLOSED for gists: every new index line is `[private, N tokens]`, zero gists (the "
+              "untagged page included); neither text on the wire", private_lines(s) and not gist_lines(s)
+              and PUBLIC not in json.dumps(rs["wire"]) and BEACON not in json.dumps(rs["wire"]), gist_lines(s)[:3])
+        BAD = '            bad = self.store_bad or (("unreadable", self.off) if self.off else None)\n'
+        NO_BAD = "            bad = self.store_bad                          # PLANTED: `off` is not looked at\n"
+        DEC = "    def _curation_private(self, raw, hashes, current_messages):\n        with self.lock:\n"
+        REC = "    def _reconcile(self, batch, page_keys, batch_tokens, decided, land, ack_ids=None):\n        with self.lock:\n"
+        CHK = ("        if self.off:\n            return (\"unreadable\", f\"{self.off}: set aside at start",
+               "        if self.off:  # PLANTED: a store set aside at start is not `bad`\n            return None\n"
+               "            return (\"unreadable\", f\"{self.off}: set aside at start")
+        tree_s1, prob = tp.plant_tree(root, "plant-schema-one", {"proxy/ferry_tags.py": [CHK]})
+        rs1 = schema_start_run("schema-start-one", tree_s1)
+        check("SECOND LINE: with only the store check planted out (a set-aside store is not `bad`) the privacy decision "
+              "still reads `off` and fails closed: zero gists", not prob and rs1["curated"]
+              and private_lines(rs1["summary"]) and not gist_lines(rs1["summary"]), (prob, gist_lines(rs1["summary"])[:3]))
+        tree_so, prob = tp.plant_tree(root, "plant-schema-open", {"proxy/ferry_tags.py": [
+            CHK, (DEC + BAD, DEC + NO_BAD), (REC + BAD, REC + NO_BAD)]})
+        rsp = schema_start_run("schema-start-plant", tree_so)
+        check("CONTROL (must FAIL the claim): with a set-aside store counted as bad nowhere (the store check, the privacy "
+              "decision, the end-of-curation reconcile) the curation gists the untagged page",
+              not prob and rsp["curated"] and any(PUBLIC in ln for ln in gist_lines(rsp["summary"])),
+              (prob, rsp["curated"], gist_lines(rsp["summary"])[:3]))
 
         # =========================================================================================
         print("T20 FAIL CLOSED (c): tags.json missing while it demonstrably existed")
