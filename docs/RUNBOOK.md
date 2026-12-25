@@ -176,15 +176,24 @@ wire only. `/health` `carry` lists them: path, size, hash, `verified`; never tex
 - **What passes.** The block must have Claude Code's form, its path must be one Claude Code
   loads by itself (or a file such a copy @imports), and its text must match the file on disk
   when Ferry first sees it. Checked once: a later edit takes nothing away.
-- **Alarm `carry`: a newest copy does not match its file.** Somebody's text in Claude Code's
-  form, or an edit in the moment between Claude Code reading the file and Ferry seeing the
-  request. The last verified copy is still sent; the other one too, marked `[Ferry: this copy was
-  not verified against the file on disk]`. Read the file named in the alarm. If it is right, a
-  resume after any edit to it sends a fresh copy and clears the alarm.
-- **`carry.refused` above 0:** a path never verified was not carried; `grep "\[CARRY\] refused"`
-  the debug log for the path. If it is a genuine file, tell the maintainers: that is a gap.
-- **Alarm `carry-store` / `carry.store_lost`:** `carry-verified.json` in the data dir is gone or
-  damaged. Files are checked again; copies edited since they were read may be refused.
+- **Alarm `carry`: "<path>: its newest copy does not match the file".** Somebody's text in Claude
+  Code's form, an old text sent again, or an edit in the moment between Claude Code reading the
+  file and Ferry seeing the request. The last verified copy is still sent. The other text is not;
+  one line stands in for it: `[Ferry: a newer copy of <path> did not match the file on disk; read
+  the file]`. Read that file. Any edit to it followed by a resume sends a fresh copy and clears
+  the alarm; the line goes at the next curation.
+- **Alarm `carry`: "a block in Claude Code's form was refused".** It names a file Claude Code does
+  not load by itself, or the request does not say where the session runs. Not carried.
+  `grep "\[CARRY\] refused"` the debug log for the path. Somebody's text, then find where it came
+  from; a genuine file, then tell the maintainers: that is a gap.
+- **`note: taken over at the first start` in `/health` `carry`:** the first main request after the
+  upgrade held a copy that no longer matches its file. It is sent, marked `[Ferry: this copy was
+  not verified against the file on disk]`, until a verified one replaces it. No alarm.
+- **Alarm `carry-store` / `carry.store_lost`:** `carry-verified.json` in the data dir is gone,
+  damaged, or from a newer Ferry (then it is left as it is). Files are checked against the disk
+  again; one edited since it was read gets the line above instead of its text.
+- **Alarm `carry`: "more than half of ferry.target":** the instruction files are too large for this
+  target. Nothing is cut. Shorten them or raise `target`.
 - **Switch it off** without a rollback: `"carry_instructions": false` in the `ferry` block of
   `~/preferences.json`, then `ferry-restart`.
 - **Hooks.** A hook's output (a SessionStart hook that prints HACS messages, say) is other

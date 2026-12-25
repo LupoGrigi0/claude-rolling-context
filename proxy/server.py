@@ -2191,45 +2191,48 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
 # CARRIED INSTRUCTION FILES (lead_context.py, lead_gate.py). Ferry mode only; switched off by
 # ferry.carry_instructions false (env FERRY_CARRY_INSTRUCTIONS=0).
 _carry_gate = None
-_carry_state = {"enabled": False, "paths": [], "refused": 0, "store_lost": None, "over_cap": False}
-# Copies beyond the newest of each file (unverified ones, kept beside a verified one) stop here;
-# the newest of each file is carried whatever its size, and the alarm says so.
-CARRY_CAP_CHARS = TARGET_TOKENS * 4 // 2
+_carry_state = {"enabled": False, "paths": [], "refused": 0, "store_lost": None, "chars": 0}
+_carry_choices = {}       # what stands at the head for one curated prefix (lead_context.place)
+CARRY_ALARM_CHARS = TARGET_TOKENS * 4 // 2     # carried text above half of `target`: an alarm, never a cut
 if _ferry_curation and (os.environ.get("FERRY_CARRY_INSTRUCTIONS") or "1") != "0":
     try:
         _carry_gate = lead_gate.Gate(_ferry_data, endpoints.config_dir())
-        _carry_state.update(enabled=True, first_start=_carry_gate.first_start, store_lost=_carry_gate.lost)
+        _carry_state.update(enabled=True, store_lost=_carry_gate.lost)
         if _carry_gate.lost:
-            _raise_alarm("carry: the store of verified instruction files is gone", kind="carry-store",
+            _raise_alarm("carry: the store of verified instruction files is not usable", kind="carry-store",
                          reason=_carry_gate.lost, step="files are checked against the disk again (RUNBOOK section 4b)")
     except Exception as _e:
         log.error(f"[CARRY] off, the gate did not start: {type(_e).__name__}: {_e}")
         _raise_alarm("carry: instruction files are not carried", kind="carry-store", reason=type(_e).__name__)
 
 
-def _carry_read(messages, system):
-    """-> the instruction-file sections of this request that may be carried ([]: none, or off)."""
+def _carry_read(messages, system, main):
+    """-> (the instruction-file sections of this request, the reasons for an alarm)."""
     if _carry_gate is None:
         return [], []
     try:
-        return _carry_gate.judge(messages, system)
+        return _carry_gate.judge(messages, system, main)
     except Exception as e:
         log.error(f"[CARRY] reading the instruction files failed: {type(e).__name__}: {e}", exc_info=True)
-        return [], [f"reading them failed: {type(e).__name__}"]
+        return [], [(None, f"reading them failed: {type(e).__name__}")]
 
 
-def _carry_report(sections, why, over, main):
-    """/health "carry" and the alarm, from a MAIN request. Never text: paths, sizes, hashes."""
-    if _carry_gate is None or not main:
+def _carry_report(sections, why, end, placed):
+    """/health "carry" and the alarm, from a MAIN request whose first `end` messages left the wire.
+    Never text: paths that Claude Code loads, sizes, hashes."""
+    if _carry_gate is None:
         return
-    newest = {s.path: s for s in sections}
-    _carry_state.update(refused=len(_carry_gate.refused), over_cap=over, paths=[
-        {"path": s.path, "chars": s.end - s.start, "sha": s.sha, "verified": s.verified, "removed": s.gone}
-        for s in newest.values()])
-    why = why + (["the carried copies exceed the cap: only the newest of each file is sure to be sent"] if over else [])
+    said = {lead_context.ACCEPTED: "taken over at the first start", lead_context.UNMATCHED: "does not match the file",
+            lead_context.UNREAD: "not checked yet"}
+    _carry_state.update(refused=len(_carry_gate.refused), chars=placed, paths=[
+        {"path": s.path, "chars": s.end - s.start, "sha": s.sha, "verified": s.rank > 0, "removed": s.gone,
+         **({"note": said[s.rank]} if s.rank in said else {})} for s in {s.path: s for s in sections}.values()])
+    why = sorted({r for i, r in why if i is None or i >= end})
+    if placed > CARRY_ALARM_CHARS:
+        why.append("the instruction files take more than half of ferry.target")
     kind = (_alarm or {}).get("kind")
     if why and (_alarm is None or kind == "carry") and (_alarm or {}).get("files") != why:
-        _raise_alarm("carry: an instruction file could not be verified", kind="carry", files=why,
+        _raise_alarm("carry: an instruction file needs a look", kind="carry", files=why,
                      step="look at /health carry (RUNBOOK section 4b)")
     elif not why and kind == "carry":
         _clear_alarm()
@@ -2237,10 +2240,10 @@ def _carry_report(sections, why, over, main):
 
 def _lead_wire(wire, messages, lead_at, sections):
     """lead_context.place for a body that starts with an injected prefix. `lead_at` = (the
-    prefix's first message, how many raw messages it replaced), or None. -> (wire, chars, over)."""
+    prefix's first message, how many raw messages it replaced), or None. -> (wire, chars added)."""
     if lead_at is None:
-        return wire, 0, False
-    return lead_context.place(wire, lead_at[0], messages, lead_at[1], sections, CARRY_CAP_CHARS)
+        return wire, 0
+    return lead_context.place(wire, lead_at[0], messages, lead_at[1], sections, _carry_choices)
 
 
 def _carry_lead(payload, messages, lead_at, sections):
@@ -2248,14 +2251,14 @@ def _carry_lead(payload, messages, lead_at, sections):
     about to ship (a copy, never the stored prefix). Called at every site that builds a body,
     BEFORE the non-Anthropic strip so that covers the carried blocks too. WIRE ONLY:
     current_messages (the curation key, where the stored index is read back from a STRING
-    messages[0]) never holds them. -> (chars added, cap exceeded)."""
-    wire, n, over = _lead_wire(payload.get("messages"), messages, lead_at, sections)
+    messages[0]) never holds them. -> chars added."""
+    wire, n = _lead_wire(payload.get("messages"), messages, lead_at, sections)
     if n:
         payload["messages"] = wire
         log.info(f"[CARRY] {n:,} chars of instruction files ahead of the prefix")
     elif lead_at is not None and _carry_gate is not None:
         log.info("[CARRY] nothing carried: no instructions block in the turns that left the wire")
-    return n, over
+    return n
 
 
 def _lead_frame(messages, to_curate, placed, sections):
@@ -2263,7 +2266,7 @@ def _lead_frame(messages, to_curate, placed, sections):
     chars per index of to_curate that stay on the wire whichever side of the cut they fall, and
     `extra`, chars on the wire now but not in to_curate."""
     at, inside = {id(m): i for i, m in enumerate(to_curate)}, {}
-    for i, b in lead_context.select(sections, len(messages), cap=CARRY_CAP_CHARS)[0]:
+    for i, b in lead_context.build(sections, lead_context.select(sections), len(messages)):
         k = at.get(id(messages[i]))
         if k is not None:
             inside[k] = inside.get(k, 0) + len(b["text"])
@@ -2799,7 +2802,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
         injected = False
         # CLAUDE.md lives at the head of user messages, which curation evicts (lead_context.py).
         # Read from THIS request, so a subagent carries its own.
-        _sections, _carry_why = _carry_read(messages, payload.get("system")) if not disabled else ([], [])
+        _carry_main = _is_main_request(self.path, self.headers.get("x-claude-code-agent-id") or "",
+                                       len(payload.get("tools") or []), is_streaming, session_id)
+        _sections, _carry_why = (_carry_read(messages, payload.get("system"), _carry_main) if not disabled
+                                 else ([], []))
         _lead_at = None        # (the injected prefix's first message, messages it replaced)
 
         # PRIVATE-RECURATE (Forge's stricter window, Hark's guard): the matched prefix's ack carries
@@ -2901,10 +2907,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # After the overlay: its insertion indexes and identity checks see the uncarried list.
         # A minimal body does not start with the prefix, so nothing is placed on it.
         _plan_wire = payload.get("messages")
-        _lead_placed, _over = _carry_lead(payload, messages, None if _is_min else _lead_at, _sections)
-        if not disabled:
-            _carry_report(_sections, _carry_why, _over,
-                          _is_turn_path(self.path) and not self.headers.get("x-claude-code-agent-id"))
+        _lead_placed = _carry_lead(payload, messages, None if _is_min else _lead_at, _sections)
+        if _carry_main and not disabled:
+            _carry_report(_sections, _carry_why, _lead_at[1] if _lead_at else 0, _lead_placed)
         if wire_chars is not None:
             wire_chars += _lead_placed
 
@@ -2958,7 +2963,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 injected = _injected_raw
                 payload["messages"] = _plan_wire = current_messages
                 wire_chars = None
-                _lead_placed, _ = _carry_lead(payload, messages, _lead_at, _sections)
+                _lead_placed = _carry_lead(payload, messages, _lead_at, _sections)
                 if not endpoints.is_anthropic(UPSTREAM_URL):
                     # Review S1: the strip ran on the MINIMAL body; the raw pages it never saw
                     # still carry Claude Code's cache_control. Run it on what ships now.
@@ -3104,7 +3109,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 payload["messages"] = _plan_wire = retry
                 current_messages = retry
                 # (the raw fallback may itself start with the prefix: _lead_at still names it)
-                _lead_placed, _ = _carry_lead(payload, messages, _lead_at, _sections)
+                _lead_placed = _carry_lead(payload, messages, _lead_at, _sections)
                 wire_chars = compressor._count_chars(retry) + _lead_placed   # the retry is what ships now
                 if not _raw_fallback:
                     injected = True        # a curated prefix (the raw fallback is not one)

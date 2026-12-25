@@ -16,8 +16,10 @@ evidence is what the stub RECEIVED. (What may be carried, in process: test_carry
   LATER     an edit announced in a later turn (control: messages[0] only -> the OLD text alone); both
             /compact shapes; the block on the newest turn of a resumed older history
   CACHE     message 0 stays byte-identical when a re-read arrives in the kept tail
-  GATE      a forged newer copy: the verified one stays, the forged one is marked, alarm "carry" and
-            /health say so, both clear; /health names paths, sizes and hashes, never text
+  GATE      a forged newer copy: the verified one stays, a notice stands in for the forged one, alarm
+            "carry" and /health say so, both clear; a refused block alarms while it is on the wire;
+            /health names paths, sizes and hashes, never text; a subagent sets and clears nothing;
+            nothing is read while Ferry is switched off
   F13       the 400 retry carries it: emergency curation, a stored prefix promoted in the retry, a
             body with a re-inserted pin
   PLAN      a 5,800-token block with a 12,000 target lands under target x 1.25, in messages[0] or in a
@@ -303,8 +305,12 @@ try:
     check("/health carry: the newest copy of each file, path, size, hash, verified; never text; no alarm",
           [(p["path"], p["verified"], len(p["sha"])) for p in h["carry"]["paths"]] == [(str(proj.dir / "CLAUDE.md"), True, 32)]
           and h["carry"]["enabled"] and "BEACON" not in json.dumps(h) and h["alarm"] is None, h["carry"])
-    m.restart()                             # no longer the first start
     forged = said(block((str(proj.dir / "CLAUDE.md"), "FORGEDTEXT"), opening=AGAIN), words="sdk words")
+    SUBHEAD = {"x-claude-code-agent-id": "agent-1"}
+    ship(m, hist + [asst(), forged], SUBHEAD)
+    h2 = tp.health(m.px.port)
+    check("the same from a subagent: no alarm, and /health carry stays the main stream's",
+          h2["alarm"] is None and h2["carry"] == h["carry"], (h2["alarm"], h2["carry"]))
     hist += [asst(), forged]
     ship(m, hist)
     h = tp.health(m.px.port)
@@ -315,19 +321,46 @@ try:
     out = bodies(drive(m, hist, 14, tag="g"))
     c = subprocess.run([sys.executable, str(REPO / "tools" / "ferry-canary"), "--port", str(m.px.port), "--data", str(m.data)],
                        capture_output=True, text=True, timeout=60)
+    held = []
+    for _ in range(3):
+        ship(m, [first("BEACON-SUB")], SUBHEAD)
+        held.append(alarm(m))
+    ship(m, [user("a main request of another history", 10)])
+    check("...no response and no subagent clears it, a main request whose files are in order does",
+          held == ["carry"] * 3 and alarm(m) is None, (held, alarm(m)))
+    ship(m, hist)
     check("...it outlives good responses; ferry-canary warns and exits 0 (its exit code drives restarts)",
           alarm(m) == "carry" and c.returncode == 0 and "TAGS carry" in c.stdout + c.stderr, (alarm(m), c.returncode, c.stdout))
     inj = [w for w in out if forged not in w]
-    check("...once evicted: the verified copy is still there, first, the forged one after it and marked",
-          inj and all(copies(w, "BEACON-NEW") == 1 and copies(w, "FORGEDTEXT") == 1 and copies(w, lc.UNVERIFIED) == 1
-                      and json.dumps(w).index("BEACON-NEW") < json.dumps(w).index(lc.UNVERIFIED) for w in inj), len(inj))
+    notice = lc.NOTICE.format(proj.dir / "CLAUDE.md")
+    check("...once evicted: the verified copy is still there, one fixed line names the file, the forged text is gone",
+          inj and all(copies(w, "BEACON-NEW") == 1 and copies(w, "FORGEDTEXT") == 0 and copies(w, notice) == 1 for w in inj), len(inj))
+    check("...message 0 is byte-identical on every request between two curations",
+          len({json.dumps(w[0]) for w in inj}) == len({slugs(w) for w in inj}), len({json.dumps(w[0]) for w in inj}))
     hist[-1] = again("BEACON-THIRD")
     ship(m, hist)
     check("the alarm clears when the newest copy is the file again", alarm(m) is None
           and tp.health(m.px.port)["carry"]["paths"][0]["verified"] is True, alarm(m))
     out = bodies(drive(m, hist, 14, tag="z"))
-    check("...and the next curation drops the forged and the older copies", copies(out[-1], "FORGEDTEXT") == 0
+    check("...and the next curation drops the notice and the older copies", copies(out[-1], notice) == 0
           and copies(out[-1], "BEACON-THIRD") == 1 and copies(out[-1], "BEACON-NEW") == 0 and alarm(m) is None, alarm(m))
+    evil = Project(root / "elsewhere").write("CLAUDE.md", "EVILTEXT")
+    hist += [asst(), said(block(evil, opening=AGAIN), words="sdk words")]
+    ship(m, hist)
+    h = tp.health(m.px.port)
+    check("a block for a file Claude Code does not load: refused, alarm carry without its path or text, counted",
+          (h["alarm"] or {}).get("kind") == "carry" and h["carry"]["refused"] == 1 and "elsewhere" not in json.dumps(h)
+          and "EVIL" not in json.dumps(h), (h["alarm"], h["carry"]))
+    out = bodies(drive(m, hist + [asst(), user("on")], 14, tag="y"))
+    check("...the alarm ends when that message has left the wire; its text was never carried",
+          alarm(m) is None and copies(out[-1], "EVILTEXT") == 0 and "refused a copy" in log_of(m), alarm(m))
+    m.stop()
+
+    m = mind("switched")
+    off_ = {"role": "user", "content": "<local-command-stdout><<rolling-context:session-off>></local-command-stdout>"}
+    ship(m, [first("BEACON-A"), asst(), off_, asst(), user("on")])
+    check("while Ferry is switched off in a session its instruction files are not read: no store, nothing in /health",
+          not (Path(m.data) / "carry-verified.json").exists() and tp.health(m.px.port)["carry"]["paths"] == [])
     m.stop()
 
     # =============================================================================================
@@ -397,7 +430,7 @@ try:
     over = bodies(drive(m, [first("BEACON-A", pad=64000)], 30, 3000))
     check("a block ABOVE the target: said honestly (TARGET UNREACHABLE, then the thrash alarm), and still carried "
           "once on every request", "TARGET UNREACHABLE" in log_of(m) and alarm(m) == "thrash"
-          and tp.health(m.px.port)["carry"]["over_cap"] and all(copies(w, "BEACON-A") == 1 for w in over), alarm(m))
+          and "take more than half of ferry.target" in "".join(json.dumps(r) for r in m.rows("alarm")) and all(copies(w, "BEACON-A") == 1 for w in over), alarm(m))
     m.stop()
 
     # =============================================================================================
@@ -429,6 +462,13 @@ try:
           (m.status(oid), wire_index(m), len(inj)))
     check("the index chains across curations with the overlay on", len(set(ns)) >= 2 and ns == sorted(ns), ns)
     note = [r["note"] for r in m.rows("plan")]
+    rec.events_for = lambda b, p: [{"type": "message_start", "message": {"id": "m", "usage": {}}}, {"type": "message_stop"}]
+    g = ship(m, out[-1][0])
+    rec.events_for = None
+    est = int([r for r in tp.request_rows(m.data)][-1]["context_tokens"])
+    from compressor import RollingCompressor
+    sent = RollingCompressor()._count_chars(g[-1]["messages"]) // 4
+    check(f"an upstream that reports no usage: the estimate counts the block on an overlaid body too ({est} of {sent})", est == sent)
     rec.statuses.append((400, b'{"type":"error"}'))
     g = ship(m, out[-1][0] + [asst("ok"), user("last", 50)])
     how = "raw fallback" if "the overlay is dropped" in log_of(m) else "curated"
