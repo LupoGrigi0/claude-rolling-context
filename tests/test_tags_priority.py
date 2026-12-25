@@ -5,7 +5,7 @@
   T15  three `priority` groups in the evicted slice, a priority_budget_tokens that fits
        two: after the curation the NEWEST two ride the wire after the ack (verbatim,
        chronological), the oldest is absent with a slug whose pointer resolves to it;
-       the plan row's planned_landing is <= target and within 10% of the measured
+       the plan row's planned_landing, less the index it names, is <= target and within 10% of the measured
        landing (the stub reports chars/4 of what it received: the retained pages are in
        the plan's unevictable count).
        control: the budget planted out retains all three -> the claim fails
@@ -125,7 +125,8 @@ try:
                 planned = int(plans[-1].split("planned_landing=")[1].split(";")[0])
             except (IndexError, ValueError):
                 planned = None
-        out = {"st": st, "cur": cur, "w": w, "landing": landing, "planned": planned, "m": m,
+        index = int((plans[-1].split("index_est=") + ["0"])[1].split(";")[0]) if plans else 0
+        out = {"st": st, "cur": cur, "w": w, "landing": landing, "planned": planned, "index": index, "m": m,
                "w_ks": w_ks, "ks_state": ks_state, "ks_same": ks_same, "w_back": w_back, "hist": list(m.hist),
                "slug0": [ln for ln in summary_of(w).splitlines() if "PRIO-0" in ln]}
         out["fetch0"] = m.fetch(out["slug0"][0].rsplit("→ ", 1)[1].strip()) if out["slug0"] else None
@@ -147,10 +148,13 @@ try:
           t15_claim(o), (find_run(o["w"], PRIO[1] + PRIO[2]), find_run(o["w"], PRIO[0])))
     check("T15: the oldest (PRIO-0) is an ordinary pointer: its slug is in the prefix and resolves via ferry-fetch "
           "to its user page", o["slug0"] and o["fetch0"] == [PRIO[0][0]], (o["slug0"][:1], o["fetch0"]))
-    check(f"T15: the plan row's planned_landing ({o['planned']}) is <= target ({TARG}) and within 10% of the measured "
-          f"landing ({o['landing']}): the retained pages are counted",
-          o["planned"] is not None and o["planned"] <= TARG and abs(o["planned"] - o["landing"]) <= 0.10 * o["landing"],
-          (o["planned"], o["landing"]))
+    # 2026-12-25: planned_landing also counts the index curation writes (index_est, T19), which the cut does
+    # not make room for: what the plan KEEPS is still held to the target.
+    check(f"T15: the plan row's planned_landing ({o['planned']}, index_est {o['index']} of it) keeps <= target ({TARG}) and is "
+          f"within 10% of the measured landing ({o['landing']}): the retained pages are counted",
+          o["planned"] is not None and o["index"] > 0 and o["planned"] - o["index"] <= TARG
+          and abs(o["planned"] - o["landing"]) <= 0.10 * o["landing"],
+          (o["planned"], o["index"], o["landing"]))
     def t30_claim(o):
         """No priority group is re-inserted: the wire is the stored prefix + the raw tail exactly."""
         w_, h_ = o["w_ks"], o["hist"]

@@ -8,9 +8,8 @@ fail them (review F6; card T18, T19; design §3.9).
       control: the hidden pages put back into the plan's arithmetic (compressor's
       msg_chars_wire and _find_keep_index's skip planted to count them) -> the landing
       misses planned_landing by more than 10%. (The ruler alone is a proportion and moves
-      the plan by well under 1%; the keep walk is where it bites. Not covered here: a
-      hidden set SWEPT into the prefix adds one slug per member to the index, which the
-      plan does not count: measured 16k est over plan for 602 swept pages.)
+      the plan by well under 1%; the keep walk is where it bites. A hidden set SWEPT into
+      the prefix adds one slug per member to the index: P2.)
   A1  ARCHIVE_LOCK single-holder (T18): a real proxy where a ka-thunk's archive write
       MEETS a live curation's (both runs plant H8's busy check out so the two can meet,
       and FERRY_TEST_SLOW_ARCHIVE holds the lock 2 s); /health's test_archive_lock
@@ -24,9 +23,11 @@ fail them (review F6; card T18, T19; design §3.9).
       after) -> the entries are written unowned and a second writer gets inside. The tags
       layer's own archive writer (a kind's example) is checked the same way in process.
 
-  P2  (a FINDING, printed, not counted) T19 with the hidden set SWEPT into the prefix: planned vs
-      measured, beside the SAME conversation with the set not hidden, so the miss is charged to
-      what causes it (index lines the plan does not count, hidden set or not).
+  P2  T19 with the hidden set SWEPT into the prefix: planned within 10% of measured, and the same for
+      the SAME conversation with the set not hidden, and for a SECOND curation there (its landing also
+      carries the lines of the prefix it replaces). The miss was never the hidden set's: the plan
+      counted no index line at all.
+      control: the tree before it did, from history: all three are over plan by the index.
 
   D1  (T18 dedupe) a curation sweeping a ka-thunked set writes no duplicate line and its index lines
       carry the pointers the set already had, with the kill switch off AND with it on (then the
@@ -153,12 +154,18 @@ try:
           not prob and oc["cur"] and not p1_claim(oc), (prob, oc["planned"], oc["landing"]))
 
     # =====================================================================================
-    print("P2 the plan's ruler when the hidden set is SWEPT into the prefix (T19; a finding, not counted)")
+    print("P2 the plan when the hidden set is SWEPT into the prefix, and when it is not (T19)")
     # =====================================================================================
     P2_HID = [table_group(1100 + i, beacon=f"P2HID{i:03d}X", chars=200) for i in range(150)]
 
-    def p2_run(name, hide=True):
-        m = Mind(root, name, BLOCK, rec, PROCS, trigger=TRIG, target=TARG)
+    def p2_plan(m):
+        """The last plan row -> (planned_landing, index_est or 0)."""
+        n = m.rows("plan")[-1]["note"] if m.rows("plan") else ""
+        got = dict(x.split("=", 1) for x in n.split("; ") if "=" in x)
+        return int(got.get("planned_landing") or 0) or None, int(got.get("index_est") or 0)
+
+    def p2_run(name, hide=True, tree=REPO, twice=False):
+        m = Mind(root, name, BLOCK, rec, PROCS, tree=tree, trigger=TRIG, target=TARG)
         FLAG["over"] = False
         m.hist = work(3, "q0")
         for g in P2_HID:
@@ -169,37 +176,56 @@ try:
         m.send()
         o_kt = m.queue("ka-thunk", "hid2")[0] if hide else o_add
         m.send()
-        m.hist += [asst("ok")] + work(600, "q2") + [user("over the trigger")]
-        m.send()                                          # honest > trigger (~185k est + ...): or FLAG
-        if not tp.wait_until(lambda: m.curations() >= 1, timeout=5):
-            FLAG["over"] = True
-            m.send()
-        cur = tp.wait_until(lambda: m.curations() >= 1, timeout=90)
-        FLAG["over"] = False
+        # Over the trigger by HONEST growth, both times: a reported count above what the body holds (FLAG)
+        # would skew the ruler the plan is judged by. 700 groups are ~200k est without the hidden set.
+        m.hist += [asst("ok")] + work(700, "q2") + [user("over the trigger")]
+        m.send()
+        def ready(k):                                     # the k-th prefix is made: the next request lands it
+            log = (root / name / "debug.log").read_text(encoding="utf-8", errors="replace")
+            return log.count("[BG] Compression ready") >= k and len(m.rows("plan")) >= k
+        cur = tp.wait_until(lambda: ready(1), timeout=90)
         m.hist += [asst("r"), user("landed")]
         w = m.send()
-        plans = [r["note"] for r in m.rows("plan")]
-        planned = int(plans[-1].split("planned_landing=")[1].split(";")[0]) if plans else None
+        planned, index_est = p2_plan(m)
         s = summary_of(w)
         slugs = [ln for ln in s.splitlines() if "P2HID" in ln or "table read 11" in ln or "table read 12" in ln
                  or "the party learns" in ln or "reading the table" in ln or "[tool_use: Read]" in ln]
-        o = {"st": (m.status(o_add)[0], m.status(o_kt)[0], cur), "planned": planned, "landing": honest(w),
-             "slugs": len(slugs), "slug_est": sum(len(x) + 1 for x in slugs) // 4, "index_lines": s.count("→ archive_")}
+        o = {"st": (m.status(o_add)[0], m.status(o_kt)[0], bool(cur)), "planned": planned, "landing": honest(w),
+             "index_est": index_est, "slugs": len(slugs), "index_lines": s.count("→ archive_")}
+        if twice:                                         # a second curation, over the first one's prefix
+            m.hist += [asst("ok")] + work(480, "q3") + [user("over it again")]
+            o["grown"] = honest(m.send())
+            o["cur2"] = tp.wait_until(lambda: ready(2), timeout=90)
+            m.hist += [asst("r"), user("landed again")]
+            w2 = m.send()
+            o["second"] = {"planned": p2_plan(m)[0], "landing": honest(w2), "lines": summary_of(w2).count("→ archive_")}
         m.stop()
         return o
 
     o = p2_run("p2")
     check("P2 setup: the 600-page set was added and ka-thunked; one curation swept it into the prefix",
           o["st"] == (0, 0, True) and o["slugs"] >= 400, o)
-    c2 = p2_run("p2-not-hidden", hide=False)              # the same conversation, the set never ka-thunked
+    c2 = p2_run("p2-not-hidden", hide=False, twice=True)  # the same conversation, the set never ka-thunked
     check("P2 setup: the same conversation with the set NOT hidden: one curation, the same pages behind the prefix",
           c2["st"] == (0, 0, True) and c2["slugs"] == o["slugs"], (c2["st"], c2["slugs"], o["slugs"]))
     over = {k: (v["landing"] or 0) - (v["planned"] or 0) for k, v in (("hidden", o), ("not hidden", c2))}
     print(f"  over plan: set hidden {over['hidden']:+} est ({o['index_lines']} index lines), not hidden "
           f"{over['not hidden']:+} est ({c2['index_lines']} index lines)")
-    check.finding(f"T19 with a hidden set SWEPT into the prefix: planned_landing ({o['planned']}) within 10% of the measured "
-                  f"landing ({o['landing']})", p1_claim(o),
-                  f"{over['hidden']:+} est over plan; the same conversation with the set not hidden: {over['not hidden']:+}")
+    check(f"T19 with a hidden set SWEPT into the prefix: planned_landing ({o['planned']}, index_est {o['index_est']} of it) within "
+          f"10% of the measured landing ({o['landing']})", p1_claim(o) and o["index_est"] > 0, o)
+    check(f"T19 with the set NOT hidden: planned_landing ({c2['planned']}) within 10% of the measured landing ({c2['landing']})",
+          p1_claim(c2), c2)
+    s2 = c2.get("second") or {}
+    check(f"T19, the SECOND curation of that conversation ({s2.get('lines')} index lines, some carried forward): planned_landing "
+          f"({s2.get('planned')}) within 10% of the measured landing ({s2.get('landing')})", c2.get("cur2") and p1_claim(s2), s2)
+    ptree, psha, _i = tp.history_tree(root, "before-index", "planned_index", "proxy/compressor.py")
+    check("CONTROL setup: the tree before the plan counted the index, from history", ptree is not None, psha)
+    if ptree is not None:
+        ob = p2_run("p2-before", hide=False, tree=ptree, twice=True)
+        sb = ob.get("second") or {}
+        check(f"CONTROL (must FAIL T19): on {psha[:10]}, no set hidden at all, both landings are more than 10% over plan "
+              f"({ob['planned']} -> {ob['landing']}, then {sb.get('planned')} -> {sb.get('landing')})",
+              ob["st"] == (0, 0, True) and ob.get("cur2") and not p1_claim(ob) and not p1_claim(sb), ob)
 
     # =====================================================================================
     print("A1 ARCHIVE_LOCK: a ka-thunk's archive write meets a live curation's; one holder at a time (T18)")

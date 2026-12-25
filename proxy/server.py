@@ -1875,7 +1875,8 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
             _pin_note = (f"; pinned_est={getattr(compressor, 'planned_pinned', 0)}"
                          if pinned else "")
             _metrics.row("plan", context_tokens=real_token_count,
-                         note=f"planned_landing={_plan}; target={TARGET_TOKENS}{_pin_note}")
+                         note=f"planned_landing={_plan}; target={TARGET_TOKENS}; "
+                              f"index_est={getattr(compressor, 'planned_index', 0)}{_pin_note}")
         # compressed = [summary, ack] + recent_verbatim
         # Prefix = ONLY [summary, ack] — verbatim messages come from the
         # original request during injection, so including them in the prefix

@@ -944,6 +944,7 @@ class RollingCompressor:
         # landed the pin's size above plan (80k/60k, pin 19,165 -> 79,376 on a
         # 75,000 ceiling). None / empty -> exactly the old arithmetic.
         self.planned_pinned = 0
+        self.planned_index = 0             # the new prefix's own size, est (T19; added to planned_landing below)
         self.released_map_in = []
         _pin_idx = set((pinned or {}).get("idx") or ())
         _pin_extra = int((pinned or {}).get("extra_chars") or 0)
@@ -1198,6 +1199,22 @@ class RollingCompressor:
             else:
                 ack_message = {"role": "assistant",
                                "content": CURATION_FRAMING_ACK}
+            # THE PLAN COUNTS WHAT CURATION ITSELF WRITES (card T19, 2026-12-25). planned_landing was
+            # the scaffolding plus the tail it meant to keep: nothing for the prefix this very call
+            # just built -- one index line per evicted turn, the lines carried forward from the
+            # prefix it replaces, the carry -- so a cycle that evicted 1,400 short turns landed some
+            # 30k tokens "over plan" with nothing wrong, set hidden or not. The prefix is known here,
+            # so it is measured, not predicted: chars/4 (an index line is ~115 characters and was
+            # measured at ~29 tokens, see INDEX_DETAIL_LINES in curation.py; the request's own ratio
+            # runs higher, from its JSON and code). ONLY THE REPORTED NUMBER changes: the cut above
+            # was made before this and still aims the kept tail at the target, so a landing is
+            # target + index by design. Whether the cut should leave room for it is a decision for
+            # the core's owner (Crossing), not made here.
+            if real_token_count and real_token_count > 0:
+                self.planned_index = self._count_chars([summary_message, ack_message]) // 4
+                self.planned_landing += self.planned_index
+                log.info(f"[PLAN] + the new prefix (index and carry) ~{self.planned_index:,}: planned "
+                         f"landing ~{self.planned_landing:,}")
             compressed = [summary_message, ack_message] + recent_messages
             self.compression_count += 1
             log.info(
