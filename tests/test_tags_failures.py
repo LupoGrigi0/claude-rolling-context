@@ -984,12 +984,63 @@ try:
             raise OSError(errno.ENOSPC, "No space left on device")
         return real(p, q)
     NOW.os = FakeOs(replace=no_store)
+    seen = []
+    for k in range(4):                                    # one new version, tags.json unwritable for four requests
+        x = x + [u(f"full {k}"), a("k")]
+        m.req(s_pages("todo B") + x[:-1])
+        seen.append((s_state(m)["on"], s_state(m)["lines"], len(m.t.state["pending_slugs"])))
+    crashed = Mind(NOW, m.d)                              # ... a kill here: the new pointers were in memory only
+    NOW.os = os
+    crashed.req(s_pages("todo B") + x + [u("after the kill")])
+    check("S: tags.json cannot be written: the new version is archived ONCE, not once per request; the set stays hidden, its "
+          "pointers wait in memory", seen == [(0, 40, seen[0][2])] * 4 and m.alarmed("state not written"), seen)
+    check("S: ... killed before a write succeeded: hidden again at once, from the archive as it is (no third copy)",
+          (s_state(crashed)["on"], s_state(crashed)["lines"]) == (0, 40), s_state(crashed))
+    m, x = s_mind(NOW)
+    NOW.os = FakeOs(replace=no_store)
     m.req(s_pages("todo B") + x + [u("full")])
     NOW.os = os
-    on = s_state(m)["on"]
     m.req(s_pages("todo B") + x + [u("full"), a("k"), u("well")])
-    check("S: the new pointers could not be saved: the groups ride the wire on that request, and are hidden on the next",
-          (on, s_state(m)["on"]) == (20, 0), (on, s_state(m)))
+    ptrs = [g["pointers"] for g in m.disk()["sets"]["rem"]["groups"].values()]
+    check("S: ... the disk is well again: the next request saves the new pointers",
+          ptrs == [g["pointers"] for g in m.t.state["sets"]["rem"]["groups"].values()]
+          and "todo B" in json.dumps(held_blocks(m, ptrs[0][0])), ptrs[:1])
+    m, x = s_mind(NOW)                                    # two sets; the archive write fails for the second one only
+    real_arch = NOW.Tags._archive_groups
+
+    def two_pages(r):
+        out = s_pages(r)
+        out[22]["content"][0]["text"] += f"<system-reminder>{r}</system-reminder>"
+        return out
+    m.req(two_pages("todo A") + x + [u("c")], op={"op": "add", "tag": "two", "selector": {"grep": "turn 11"}})
+    x = x + [u("c"), a("k")]
+    m.req(two_pages("todo A") + x + [u("d")], op={"op": "ka-thunk", "set": "two"})
+    x = x + [u("d"), a("k")]
+    was = s_state(m)["lines"]
+
+    def second_fails(self, d_, todo):
+        if todo and "turn 11" in json.dumps(d_.messages[todo[0][0]]):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_arch(self, d_, todo)
+    NOW.Tags._archive_groups, seen = second_fails, []
+    for k in range(3):
+        x = x + [u(f"half {k}"), a("k")]
+        m.req(two_pages("todo B") + x[:-1])
+        seen.append((s_state(m)["on"], sum("turn 11" in json.dumps(p) for p in m.wire), s_state(m)["lines"] - was))
+    NOW.Tags._archive_groups = real_arch
+    check("S: the archive write fails for one of two sets: the other's new version stays (archived once), only that one rides the wire",
+          seen == [(0, 1, 20)] * 3, seen)
+    twice = before("Taking them back appended")
+    if twice:
+        m, x = s_mind(twice)
+        twice.os, seen = FakeOs(replace=no_store), []
+        for r in ("todo B", "todo C", "todo B", "todo C"):    # (the same batch twice in a row is found again by the archiver)
+            x = x + [u(f"full {len(x)}"), a("k")]
+            m.req(s_pages(r) + x[:-1])
+            seen.append((s_state(m)["on"], s_state(m)["lines"]))
+        twice.os = os
+        check("CONTROL (must FAIL S): before, with tags.json unwritable, pages archived a moment ago are archived again, and the set "
+              "is on the wire", seen[-1] == (20, 100) and [on for on, _n in seen] == [20] * 4, seen)
     old = before("def _rearchive(")
     if old:
         oc = s_run(old)

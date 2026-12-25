@@ -5068,33 +5068,50 @@ class Tags:
         archived, the pointer moves to it, the old pointer is kept (`versions`: a version seen before costs
         no write), and there is a receipt per set. REARCHIVE_MAX new versions per group: something that
         changes on every request must not grow the archive on every request; it stays on the wire, with an
-        alarm. Archive-first: durable before the wire drops anything. -> {(set, gid)} now archived. Never raises."""
-        raw, done, before, receipts, worn = d.messages, set(), [], [], {}
+        alarm.
+
+        Archive-first means the ARCHIVE: it is fsynced before a pointer names it. When tags.json cannot be
+        written the new pointers stay in memory, and the write is owed at the next request (persist).
+        Taking them back appended the same pages again on every request while the disk was full (round 3,
+        S2). A crash before a write succeeds only forgets the pointers: the next start archives again. A set
+        whose archive write fails is put back alone. -> {(set, gid)} now archived. Never raises."""
+        raw, done, receipts, worn = d.messages, set(), [], {}
         try:
             with self.lock:
                 sets, fresh = self.state.get("sets") or {}, {}
                 for name in dict.fromkeys(c[0] for c in changed):
-                    write, ready = [], []
-                    for (_n, gid, s, e, ptrs) in (c for c in changed if c[0] == name):
-                        g = ((sets.get(name) or {}).get("groups") or {}).get(gid)
-                        if not g or not g.get("hidden") or g.get("mapped_in") or g.get("pointers") != ptrs:
-                            continue                      # decided otherwise meanwhile
-                        past = [v for v in reversed(g.get("versions") or [])
-                                if len(v) == e - s and all(self._names_page(list(zip(raw[s:e], v))))]
-                        if not past and (s, e) not in fresh and int(g.get("changes") or 0) >= REARCHIVE_MAX:
-                            worn[name] = worn.get(name, 0) + 1
-                            continue
-                        before.append((g, {k: g.get(k) for k in ("pointers", "versions", "changes")}))
-                        g["versions"] = [v for v in (g.get("versions") or []) if v not in past] + [ptrs]
-                        ready.append(gid)
-                        if past:
-                            g["pointers"] = past[0]
-                        elif (s, e) in fresh:             # the same pages are in another hidden set
-                            g["pointers"] = list(fresh[(s, e)])
-                        else:
-                            g["changes"] = int(g.get("changes") or 0) + 1
-                            write.append((s, e, g))
-                    wrote = self._archive_groups(d, write)
+                    write, ready, before = [], [], []
+                    try:
+                        for (_n, gid, s, e, ptrs) in (c for c in changed if c[0] == name):
+                            g = ((sets.get(name) or {}).get("groups") or {}).get(gid)
+                            if not g or not g.get("hidden") or g.get("mapped_in") or g.get("pointers") != ptrs:
+                                continue                  # decided otherwise meanwhile
+                            past = [v for v in reversed(g.get("versions") or [])
+                                    if len(v) == e - s and all(self._names_page(list(zip(raw[s:e], v))))]
+                            if not past and (s, e) not in fresh and int(g.get("changes") or 0) >= REARCHIVE_MAX:
+                                worn[name] = worn.get(name, 0) + 1
+                                continue
+                            before.append((g, {k: g.get(k) for k in ("pointers", "versions", "changes")}))
+                            g["versions"] = [v for v in (g.get("versions") or []) if v not in past] + [ptrs]
+                            ready.append(gid)
+                            if past:
+                                g["pointers"] = past[0]
+                            elif (s, e) in fresh:         # the same pages are in another hidden set
+                                g["pointers"] = list(fresh[(s, e)])
+                            else:
+                                g["changes"] = int(g.get("changes") or 0) + 1
+                                write.append((s, e, g))
+                        wrote = self._archive_groups(d, write)
+                    except Exception as e:
+                        for g, was in before:             # this set's groups ride the wire this time
+                            for k, v in was.items():
+                                if v is None:
+                                    g.pop(k, None)
+                                else:
+                                    g[k] = v
+                        self._log("error", f"[TAGS] changed pages of hidden set {name} not archived again: "
+                                           f"{type(e).__name__}: {e}")
+                        continue
                     for (s, e, g) in write:
                         fresh[(s, e)] = g["pointers"]
                         for m, p in zip(raw[s:e], g["pointers"]):
@@ -5113,20 +5130,11 @@ class Tags:
                                                   "the set stays hidden, the earlier version keeps its pointer"))
                 if done:
                     self._dirty = True
-                    if not self.persist(force=True):
-                        raise OSError("tags.json not written")
+                    self.persist(force=True)              # failed: alarmed and owed; the pointers stay (see above)
                 for r in receipts:
                     self._min_receipt(**r)
         except Exception as e:
-            with self.lock:                               # nothing moved: the groups ride the wire this time
-                for g, was in before:
-                    for k, v in was.items():
-                        if v is None:
-                            g.pop(k, None)
-                        else:
-                            g[k] = v
-            self._log("error", f"[TAGS] changed pages of a hidden set not archived again: {type(e).__name__}: {e}")
-            return set()
+            self._log("error", f"[TAGS] re-archive of changed hidden pages failed: {type(e).__name__}: {e}")
         for r in receipts:
             self.tag(d.session, op="re-archive", owner=d.owner, applied_ts=d.ts, provenance="auto",
                      outcome=f"applied set={r['set']} groups={r['groups']} archived={r['archived']} pointer={r['pointers']}")
