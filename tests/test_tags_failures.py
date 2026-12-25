@@ -20,6 +20,10 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
       disowned (a generation number in tags.json); the CLI refuses --ord / --last instead of marking the wrong
       turn private, and the next request that can write puts it right. 0600 whatever the umask.
 
+  M1  a page key ignores <system-reminder> and command-output blocks, so two pages with one key can say different
+      things. A pointer stands for such a page, and such a page leaves the wire, only when the archived record
+      holds exactly its text; else it stays, or is archived for itself.
+
 In process: the module's four hook calls in the handler's order, on a request parsed from JSON each time, with
 the files read back from disk. Private temp root. Hark, 2026-12-25.
 """
@@ -476,6 +480,71 @@ try:
             os.umask(mask)
         check("CONTROL (must FAIL it): created with default bits and no chmod it is world-readable", not prob and mode == "0o644",
               (prob, mode))
+
+    # =====================================================================================
+    print("M1 one page key, two texts: a pointer never stands for a text it does not hold")
+    # =====================================================================================
+    def note(x):
+        return u(f"<system-reminder>{x}</system-reminder>")
+
+    def mixed(x):
+        return u(f"please read the plan <system-reminder>{x}</system-reminder>")
+
+    def m1_mind(mod, page):
+        """A set holding [page("orders ONE"), its reply], ka-thunked. -> (mind, its history, the pointers)."""
+        m = Mind(mod, new_dir("m1"))
+        h = [page("orders ONE"), a("read it")] + hist(8)
+        m.req(h + [u("go")])
+        m.req(h + [u("go"), a("k"), u("g2")], op={"op": "add", "tag": "s1", "selector": {"grep": "orders ONE"}})
+        m.req(h + [u("go"), a("k"), u("g2"), a("k"), u("g3")], op={"op": "ka-thunk", "set": "s1"})
+        g = list(m.t.state["sets"]["s1"]["groups"].values())[0]
+        return m, h, g["pointers"]
+
+    def held_text(m, ptr):
+        f, n = ptr.split("#L")
+        return json.loads((m.d / "archive" / f).read_text(encoding="utf-8").split("\n")[int(n) - 1])["content"][0]["text"]
+
+    def m1_run(mod, page, text):
+        """The set's keys turn up in another conversation, saying `text`."""
+        m, h, ptrs = m1_mind(mod, page)
+        h2 = hist(5, start=20) + [page(text), a("read it")] + [u("go")]
+        m.req(h2, sess="other")
+        o = {"on_wire": any(text in json.dumps(x) for x in m.wire), "ptr_text": held_text(m, ptrs[0])}
+        ms = m.dec.messages
+        arg = m.t.curation_pins(m.dec, ms, m.wire, lambda x: 0) or {}
+        o["live"] = [held_text(m, p) for x, p in ((x, (arg.get("pointer_of") or {}).get(id(x))) for x in ms) if p]
+        known = m.t.curation_known(ms, hash_messages(ms), ms) or {}
+        o["switch"] = [held_text(m, p) for x, p in ((x, (known.get("pointer_of") or {}).get(id(x))) for x in ms) if p]
+        m.req(h2 + [a("k"), u("more")], sess="other", op={"op": "ka-thunk", "set": "s1"})
+        g = list(m.t.state["sets"]["s1"]["groups"].values())[0]
+        o.update(after=held_text(m, g["pointers"][0]), gone=not any(text in json.dumps(x) for x in m.wire),
+                 lines=sum(1 for f in (m.d / "archive").glob("archive_*.jsonl")
+                           for ln in f.read_text(encoding="utf-8").splitlines() if ln.strip()))
+        return o
+    for page, what in ((note, "a page that is only a reminder"), (mixed, "words and a reminder")):
+        full_one, full_two = (page(x)["content"][0]["text"] for x in ("orders ONE", "orders TWO"))
+        o = m1_run(NOW, page, "orders TWO")
+        check(f"M1 {what}: the same key with another text stays on the wire, and curation (live, and under the kill switch) gets "
+              "no pointer for it: only its reply's, which is the same text", o["on_wire"] and o["ptr_text"] == full_one
+              and o["live"] == o["switch"] == ["read it"], o)
+        check(f"M1 {what}: ka-thunk again archives THAT text, points at it, and then it leaves the wire",
+              o["after"] == full_two and o["gone"] and o["lines"] == 4, o)
+        s = m1_run(NOW, page, "orders ONE")
+        check(f"M1 {what}: the same key with the SAME text is still withheld and still reuses its pointer (no second line)",
+              not s["on_wire"] and s["live"] == s["switch"] == [full_one, "read it"] and s["lines"] == 2, s)
+    m, h, ptrs = m1_mind(NOW, note)
+    for f in (m.d / "archive").glob("archive_*.jsonl"):
+        f.rename(f.with_suffix(".moved"))
+    m2 = Mind(NOW, m.d)
+    m2.req(h + [u("go"), a("k"), u("g2"), a("k"), u("g3"), a("k"), u("g4")])
+    check("M1: with the archive file unreadable the page is not taken for archived: it stays on the wire",
+          any("orders ONE" in json.dumps(x) for x in m2.wire))
+    old = before("def volatile_page(")
+    if old:
+        oc = m1_run(old, note, "orders TWO")
+        check("CONTROL (must FAIL M1): before, the other text leaves the wire and is indexed at `orders ONE`, and is nowhere in "
+              "the archive", not oc["on_wire"] and "orders ONE" in oc["live"][0] and "orders ONE" in oc["switch"][0]
+              and "orders ONE" in oc["after"], oc)
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")

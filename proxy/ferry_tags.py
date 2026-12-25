@@ -519,6 +519,24 @@ VOLATILE_OPEN_RE = re.compile(r"<(system-reminder|local-command-caveat|local-com
                               r"available-deferred-tools)\b")
 
 
+def volatile_page(msg):
+    """Does this page carry one of the blocks a page key ignores (pagekey.normalize_content's own places: string
+    content, any block's `text`, any block's nested `content`)? Then its key does not say what it says: a page
+    that is nothing but a <system-reminder> has the key of every other such page with its ordinal."""
+    def has(c):
+        if isinstance(c, str):
+            return VOLATILE_OPEN_RE.search(c) is not None
+        if not isinstance(c, list):
+            return False
+        for b in c:
+            if isinstance(b, dict):
+                t = b.get("text")
+                if (isinstance(t, str) and VOLATILE_OPEN_RE.search(t)) or has(b.get("content")):
+                    return True
+        return False
+    return has(msg.get("content", ""))
+
+
 def _raw_blocks(msg):
     """-> (texts, others): the RAW text of every text block (nothing stripped, order kept)
     and the type of every block that is not a text block with a string text."""
@@ -1147,6 +1165,7 @@ class Tags:
         self._starve_detail = {}
         self._receipts_alarm_at = 0.0
         self._persist_alarm_at = 0.0
+        self._rec_sha = {}                                # archive pointer -> sha of what that line holds
         self._save_owed = False                           # a write of tags.json failed: owed at the next request
         self._untrusted_at = 0.0
         # Stage 3 (§6.1, §6.3, §6.5, §8).
@@ -2122,6 +2141,48 @@ class Tags:
         # 2b review F5: both sides normalised as curation archives them (inline media ->
         # ferry_blob ref, cache_control dropped), so a page carrying an image matches.
         return match_key(rec.get("role"), rec.get("content"))
+
+    def _names_page(self, pairs):
+        """[(page, pointer)] -> [bool]: may the pointer stand for the page (its text left out of the wire, out of
+        the archive, or indexed there)? Yes when the page's key says all it says. A page with a volatile
+        block (volatile_page) is the same as the archived one only if the RECORD says so, whole (match_key,
+        as archived); a record that cannot be read is a no. No is always safe: the page stays on the wire,
+        or gets a line of its own, a duplicate at worst."""
+        need = [i for i, (m, _p) in enumerate(pairs) if volatile_page(m)]
+        out = [True] * len(pairs)
+        if need:
+            self._load_records({pairs[i][1] for i in need})
+            for i in need:
+                m, p = pairs[i]
+                out[i] = self._rec_sha.get(p) == hashlib.sha256(utf8(
+                    match_key(m.get("role"), m.get("content", "")))).hexdigest()
+        return out
+
+    def _load_records(self, ptrs):
+        """The sha of every archive line in `ptrs` not read yet (the archive is append-only: a line never
+        changes). One pass per file, only the named lines parsed. Never raises; unreadable: absent."""
+        files = {}
+        for p in ptrs:
+            m = re.fullmatch(r"(archive_[0-9]{8}\.jsonl)#L([0-9]+)", str(p))
+            if m and p not in self._rec_sha:
+                files.setdefault(m.group(1), {})[int(m.group(2))] = p
+        if len(self._rec_sha) > 20000:
+            self._rec_sha = {}
+        for fname, want in files.items():
+            top = max(want)
+            try:
+                with open(os.path.join(self.archive_dir, fname), "rb") as f:
+                    for n, ln in enumerate(f, 1):
+                        if n in want:
+                            try:
+                                self._rec_sha[want[n]] = hashlib.sha256(utf8(self._canon(
+                                    json.loads(ln.decode("utf-8"))))).hexdigest()
+                            except (ValueError, AttributeError):
+                                pass
+                        if n >= top:
+                            break
+            except OSError as e:
+                self._log("error", f"[TAGS] {fname} unreadable, its pages are not taken for archived: {e}")
 
     def _pointer_index(self, summary):
         """ONE index per prefix (review F3): the archive lines the prefix's slugs name,
@@ -4333,9 +4394,10 @@ class Tags:
             mapped_in = [(lbl, count_chars([raw[i] for i in range(*loc)])) for (_s, lbl, loc) in mapped
                          if id(raw[loc[0]]) in extra_ids]
             pmap, kind_pages = {}, {}
-            for i, k in enumerate(d.keys):
-                if k in ptr_of_key:
-                    pmap[id(raw[i])] = ptr_of_key[k]
+            held = [(raw[i], ptr_of_key[k]) for i, k in enumerate(d.keys) if k in ptr_of_key]
+            for (m, ptr), same in zip(held, self._names_page(held)):
+                if same:
+                    pmap[id(m)] = ptr
             for m in d.matches or []:
                 for i in range(m["start"], m["end"]):
                     pmap[id(raw[i])] = ("discard", m["kind"], m["key"], m["chars"])
@@ -4363,7 +4425,8 @@ class Tags:
             if not known:
                 return None
             keys = self.keys_for(raw, hashes, current_messages)
-            pmap = {id(m): known[k] for m, k in zip(current_messages, keys) if k in known}
+            held = [(m, known[k]) for m, k in zip(current_messages, keys) if k in known]
+            pmap = {id(m): ptr for (m, ptr), same in zip(held, self._names_page(held)) if same}
             return {"pointer_of": pmap} if pmap else None
         except Exception as e:
             self._log("error", f"[TAGS] known pointers not handed to curation: {type(e).__name__}: {e}")
@@ -4548,7 +4611,7 @@ class Tags:
         segs = self._segs(d)
         closed = {s: e for (s, e) in segs}
         trailing = segs[-1][0] if segs else len(raw)
-        drop, est, left_pinned, missing, names = set(), 0, 0, 0, set()
+        drop, est, left_pinned, missing, other, names = set(), 0, 0, 0, 0, set()
         for (name, gid, g) in hid:
             loc = self._locate(pos, g.get("keys"))
             if loc is None:
@@ -4565,11 +4628,17 @@ class Tags:
             if len(ptrs) != len(g["keys"]) or not all(ptrs):
                 missing += 1                              # ARCHIVE-FIRST: no pointer, never hidden
                 continue
+            if not all(self._names_page(list(zip(raw[s:e], ptrs)))):
+                other += 1                                # the same key, another text: this one is not archived
+                continue
             drop.update(id(raw[i]) for i in range(s, e))
             est += int(g.get("chars") or 0) // 4
             names.add(name)
         if missing:
             self._log("error", f"[TAGS] {missing} thunked group(s) have no archive pointer: kept on the wire")
+        if other:
+            self._log("info", f"[TAGS] {other} group(s) with a thunked set's page keys carry another <system-reminder> or "
+                              f"command output than the archived pages: kept on the wire (ka-thunk again archives them)")
         if not drop:
             return None
         wire = [m for m in base if id(m) not in drop]
@@ -5105,27 +5174,33 @@ class Tags:
         ov = self._overlay_of(d)
         known = self._known_pointers()
         todo, unplaced, again, reused = [], 0, 0, 0
+        was = {}
         for gid, g in groups.items():
-            if g.get("pointers") and len(g["pointers"]) == len(g["keys"]) and all(g["pointers"]):
-                continue
-            have = [known.get(k) for k in g.get("keys") or []]
-            if have and all(have):
-                g["pointers"] = have                      # another set (or a pin) archived these pages
-                reused += 1
-                continue
             loc = self._locate(pos, g.get("keys"))
+            mine = g.get("pointers") or []
+            whole = len(mine) == len(g["keys"]) and all(mine)
+            have = mine if whole else [known.get(k) for k in g.get("keys") or []]
+            # Already archived, by this set or another (or a pin): and the SAME text, where this history has
+            # the pages to compare (where it has not, they are compared before anything is withheld).
+            if have and all(have) and (loc is None or all(self._names_page(
+                    list(zip(d.messages[loc[0]:loc[1]], have))))):
+                if not whole:
+                    g["pointers"] = have
+                    reused += 1
+                continue
             if loc is None:
                 unplaced += 1                             # not in this history: cannot be archived now
                 continue
             if loc[0] < int(ov.get("evicted") or 0):
                 again += 1                                # curation archived it; its slug was not found
+            was[gid] = g.get("pointers")
             todo.append((loc[0], loc[1], g))
         try:
             batch = self._archive_groups(d, todo)
         except Exception as e:
             r["outcome"] = f"failed:archive ({type(e).__name__}: {e}); nothing hidden"
-            for (_s, _e, g) in todo:
-                g["pointers"] = None
+            for gid, before in was.items():
+                groups[gid]["pointers"] = before
             self.state["set_op_ts"] = (self.state.get("set_op_ts") or [])[:-1]
             return r
         if batch:
