@@ -435,6 +435,24 @@ try:
     oc = sweep(BEFORE, "ops-sweep-old")
     check("CONTROL (must FAIL it): before, a dead proxy's copies of the store stayed for good", oc[0]["dead"] == 2, oc)
 
+    def unrecorded(mod, name):
+        """A private pin whose store names no provider (an upgrade), then two requests. -> the alarms about it."""
+        t, data, rows, alarms = make(name, cls=mod.Tags, upstream="one.example")
+        do(t, data, H)
+        do(t, data, H, PRIVATE, PIN)
+        for p in t.state["pins"].values():
+            p.pop("sent_to")
+        for _ in range(2):
+            do(t, data, H, cut=N + 2)
+        return [a_[0] for a_ in alarms.raised]
+    o = unrecorded(NOW, "ops-unrecorded")
+    check("no provider recorded for the pin: `a private pin now rides to <host>`, once, not `another provider`",
+          o == ["tags: a private pin now rides to one.example"], o)
+    tree = before("before-unrecorded", "a private pin now rides to")
+    oc = unrecorded(load(tree), "ops-unrecorded-old")
+    check("CONTROL (must FAIL it): before, it said another provider although the host never changed",
+          oc == ["tags: private pins go to another provider"], oc)
+
     ks = page_keys(H)
     t, data, rows, alarms = make("ops-refusals", cls=NOW.Tags)
     do(t, data, H)

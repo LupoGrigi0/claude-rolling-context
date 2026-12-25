@@ -2362,13 +2362,16 @@ class Tags:
         with self.lock:
             pins = self.state.get("pins") or {}
             bindings = self.state.setdefault("bindings", {})
-            changed, private_keys, elsewhere = False, self._private_here(d), 0
+            changed, private_keys, elsewhere, untold = False, self._private_here(d), 0, 0
             for (s, e, gid) in chosen:
                 p = pins.get(gid)
                 private = p is not None and not private_keys.isdisjoint(p.get("keys") or [])
                 if private and p.get("sent_to") != self.upstream:
-                    p["sent_to"] = self.upstream          # another provider than the mind was told of
-                    changed, elsewhere = True, elsewhere + 1
+                    if p.get("sent_to"):                  # another provider than the mind was told of
+                        elsewhere += 1
+                    else:                                 # none was recorded (a synopsis, an older store): not "another"
+                        untold += 1
+                    p["sent_to"], changed = self.upstream, True
                 if p is None or p.get("prefix_seen") == prefix_id:
                     continue
                 p["prefix_seen"] = prefix_id
@@ -2387,12 +2390,13 @@ class Tags:
                          outcome=f"applied pinned group={'private' if private else gid} pages={e - s} "
                                  f"est={p.get('tokens_est')} landed=after-ack "
                                  + ("" if private else f"wire_index={at} ") + f"pointer={p.get('pointer')}")
-            if elsewhere:
+            if elsewhere or untold:
                 self._min_receipt(op="private-pin-provider", owner=d.owner, outcome="applied", applied_ts=d.ts,
-                                  provenance="auto", by="ferry", groups=elsewhere, sent_to=self._sent_to())
-                self._alarm("tags: private pins go to another provider", kind="tags-private-provider",
-                            groups=elsewhere, provider=self.upstream or "unknown",
-                            step="they ride as before; `ferry_tag.py unpin` what this provider must not see")
+                                  provenance="auto", by="ferry", groups=elsewhere + untold, sent_to=self._sent_to())
+                self._alarm("tags: private pins go to another provider" if elsewhere else
+                            f"tags: a private pin now rides to {self.upstream}", kind="tags-private-provider",
+                            groups=elsewhere + untold, provider=self.upstream or "unknown",
+                            step="`ferry_tag.py unpin` what this provider must not see")
             if changed:
                 self._dirty = True
                 self.persist(force=True)
