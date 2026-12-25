@@ -151,7 +151,8 @@ healthy mind at 2.84M raw chars). When set, the alarm is the state of the LAST M
 request over the limit raises it, a main request under it clears it, side calls never touch it; a
 mind idle after a big main turn keeps it held, correctly. It is for a human: `/health.alarm`,
 `status.json`, the alarm row, and one HACS message from `tools/ferry-watchdog` per window (an
-hour, or `alarm_rearm_seconds` when longer; stamp `<data dir>/raw-size-alerted`). The watchdog
+hour, or `alarm_rearm_seconds` when longer; stamp `<data dir>/raw-size-alerted`; a message that reached nobody is tried again after about ten
+minutes, and a stamp in the future is ignored). The watchdog
 never restarts on it: a restart cannot shrink a transcript.
 
 **Turning tags off in a hurry (the kill switch).** The switch is a flag file in the

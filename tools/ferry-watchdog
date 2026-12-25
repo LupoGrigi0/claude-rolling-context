@@ -47,6 +47,32 @@ else
     rm -f "$DATA/detached-alerted"
 fi
 
+# ALERTS A STAMP LIMITS (disk low, raw-size). The stamp is the time of the last alert.
+# stamp_due FILE WINDOW -> is one due? No stamp, one that is not a time, or one in the FUTURE (the
+# clock was set back since: it would silence the alert until the clock catches up) counts as 0: due.
+stamp_due() {
+    local last now
+    last=$(cat "$1" 2>/dev/null); now=$(date +%s)
+    case "$last" in ''|*[!0-9]*|????????????*) last=0 ;; esac
+    last=$((10#$last)); [ "$last" -gt "$now" ] && last=0
+    [ $(( now - last )) -ge "$2" ]
+}
+# alert_humans SUBJECT TEXT WHAT -> 0 when at least one message went out.
+alert_humans() {
+    local to sent=1
+    for to in $("$HACS" whoami 2>/dev/null) ${FERRY_ALERT_TO:-}; do
+        if printf '%s\n' "$2" | "$HACS" send "$to" "$1" - >/dev/null 2>&1; then sent=0
+        else echo "ferry-watchdog: $3 alert to $to FAILED" >&2; fi
+    done
+    return $sent
+}
+# stamp_retry FILE WINDOW WHAT: nobody was told, so the window must not run in full: due again in about
+# ten minutes (the second run from now, at cron's five).
+stamp_retry() {
+    ( umask 077; echo $(( $(date +%s) - $2 + 570 )) > "$1" ) 2>/dev/null
+    echo "ferry-watchdog: the $3 alert reached NOBODY; trying again in about 10 minutes" >&2
+}
+
 # DISK (Forge, 2026-12-17: Den's root disk reached 1.1 MB free silently, and a
 # Ferry hang that hour could not be ruled out without df history). Every run
 # logs the free space of FERRY_DATA's filesystem, so a post-mortem HAS a
@@ -62,18 +88,14 @@ if [ -n "$disk" ]; then
         # in $DATA could not be written and the alert would repeat every 5 min
         # (Forge). Cleared on reboot, which is fine.
         stamp="${FERRY_DISK_STAMP:-${XDG_RUNTIME_DIR:-/dev/shm}/ferry-disk-alerted.$(id -u).${ROLLING_CONTEXT_PORT:-0}}"
-        last=$(cat "$stamp" 2>/dev/null || echo 0); now=$(date +%s)
-        if [ $(( now - last )) -ge 3600 ]; then
-            ( umask 077; echo "$now" > "$stamp" ) 2>/dev/null
+        if stamp_due "$stamp" 3600; then
+            ( umask 077; date +%s > "$stamp" ) 2>/dev/null
             logok="the watchdog log is still being written"
             ( : > "$DATA/.disk-probe" ) 2>/dev/null && rm -f "$DATA/.disk-probe" \
                 || logok="NOTE: $DATA is NOT writable, so the watchdog log (and Ferry's own writes) are failing"
             dmsg="[ferry-watchdog] DISK LOW on the filesystem holding $DATA: ${free_kb} KB free, ${used_pct}% used; $logok. Ferry cannot curate or archive on a full disk. A human must free space; the watchdog will not restart anything over this."
             echo "$dmsg"
-            for to in $("$HACS" whoami 2>/dev/null) ${FERRY_ALERT_TO:-}; do
-                printf '%s\n' "$dmsg" | "$HACS" send "$to" "[ferry-watchdog] DISK LOW: ${used_pct}% used" - >/dev/null 2>&1 \
-                    || echo "ferry-watchdog: disk alert to $to FAILED" >&2
-            done
+            alert_humans "[ferry-watchdog] DISK LOW: ${used_pct}% used" "$dmsg" disk || stamp_retry "$stamp" 3600 disk
         fi
     else
         rm -f "${FERRY_DISK_STAMP:-${XDG_RUNTIME_DIR:-/dev/shm}/ferry-disk-alerted.$(id -u).${ROLLING_CONTEXT_PORT:-0}}"
@@ -104,16 +126,11 @@ PY
 if [ -n "$raw" ]; then
     set -- $raw
     rstamp="$DATA/raw-size-alerted"
-    last=$(cat "$rstamp" 2>/dev/null || echo 0); case "$last" in ''|*[!0-9]*) last=0 ;; esac
-    now=$(date +%s)
-    if [ $(( now - last )) -ge "$3" ]; then
-        if ( echo "$now" > "$rstamp" ) 2>/dev/null; then
+    if stamp_due "$rstamp" "$3"; then
+        if ( date +%s > "$rstamp" ) 2>/dev/null; then
             rmsg="[ferry-watchdog] raw-size: Claude Code's own history for this mind is $1 characters, over the limit of $2 (ferry.tags.raw_size_alarm_chars). Ferry keeps the requests small, but Claude Code still holds all of it and has a limit of its own. A human (or the mind, at a pause) should end the session at a boundary: /compact, or tools/ferry-boundary (docs/RUNBOOK-boundary-fix.md). The watchdog will not restart anything over this: a restart cannot shrink it. Next alert in $(( $3 / 60 )) min at the earliest."
             echo "$rmsg"
-            for to in $("$HACS" whoami 2>/dev/null) ${FERRY_ALERT_TO:-}; do
-                printf '%s\n' "$rmsg" | "$HACS" send "$to" "[ferry-watchdog] raw-size: $1 characters, limit $2" - >/dev/null 2>&1 \
-                    || echo "ferry-watchdog: raw-size alert to $to FAILED" >&2
-            done
+            alert_humans "[ferry-watchdog] raw-size: $1 characters, limit $2" "$rmsg" raw-size || stamp_retry "$rstamp" "$3" raw-size
         else
             echo "ferry-watchdog: raw-size alarm ($1 characters, limit $2) but $rstamp cannot be written: no alert sent" >&2
         fi

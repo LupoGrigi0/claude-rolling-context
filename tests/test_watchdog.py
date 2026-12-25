@@ -264,6 +264,53 @@ try:
     check("T43: once the window has passed and the alarm still holds: one more alert, not two; still no restart",
           k3 == "raw-size" and (c3, c4) == (0, 0) and n3 == 1 and holder() == raw_pid and "restarting" not in o3 + o4,
           (k3, c3, c4, n3, holder(), raw_pid))
+    # --- S4 (review of 2571b52): a stamp must never silence an alert nobody got.
+    down = root / "hacs-down"
+    tries = root / "tries.txt"
+    down.write_text(f'#!/bin/sh\n[ "$1" = whoami ] && echo Test-0000 && exit 0\necho "TO=$2 SUBJ=$3" >> {tries}\n'
+                    'cat >/dev/null\nexit 1\n')
+    down.chmod(0o755)
+    low = root / "low-df.sh"
+    low.write_text("#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted'\n"
+                   "echo 'fake 100000000 99000000 500000 99% /'\n")
+    low.chmod(0o755)
+
+    def s4(tree, st_file, subj):
+        """The alert `subj` with its stamp a day ahead; then with every send failing, now and ten minutes on."""
+        def run(hacs="hacs"):
+            for f in (alerts, tries):
+                f.unlink(missing_ok=True)
+            subprocess.run(["bash", str(tree / "tools" / "ferry-watchdog")], env=dict(env, FERRY_HACS=str(root / hacs)),
+                           capture_output=True, text=True, timeout=180)
+            return tuple(f.read_text().count(subj) if f.exists() else 0 for f in (alerts, tries))
+
+        def stamp_at(off):
+            st_file.write_text(f"{int(time.time()) + off}\n", encoding="utf-8")
+        o_ = {"alarm": raw_alarm()}
+        stamp_at(86400)
+        o_["future"], o_["then"] = run()[0], run()[0]
+        stamp_at(-7200)
+        o_["failed"], o_["at_once"] = run("hacs-down")[1], run("hacs-down")[1]
+        st_file.write_text(f"{int(st_file.read_text()) - 600}\n", encoding="utf-8")      # ten minutes later
+        o_["later"], o_["done"] = run()[0], run()[0]
+        return o_
+
+    WANT = {"alarm": "raw-size", "future": 1, "then": 0, "failed": 1, "at_once": 0, "later": 1, "done": 0}
+    env.update(FERRY_DISK_TEST_DF=str(low), FERRY_DISK_STAMP=str(stamp))
+    old4, sha4, _i = history_tree(root, "before-s4", "stamp_due", "tools/ferry-watchdog", dirs=TREE_DIRS + ("tools", "docs"))
+    check("S4 control setup: the tree before it, from history", old4 is not None, sha4)
+    for what, st_file, subj in (("raw-size", rstamp, "SUBJ=[ferry-watchdog] raw-size"),
+                                ("disk", stamp, "SUBJ=[ferry-watchdog] DISK LOW")):
+        o_ = s4(REPO, st_file, subj)
+        check(f"S4 {what}: a stamp in the future does not silence the alert (one, then quiet); when every send fails it is "
+              "tried again ten minutes later, not at the next run and not after the whole window", o_ == WANT, o_)
+        if old4 is not None:
+            oc_ = s4(old4, st_file, subj)
+            check(f"CONTROL (must FAIL S4 {what}): before, the future stamp silences it, and so does the failed send",
+                  oc_["future"] == 0 and oc_["failed"] == 1 and oc_["later"] == 0, oc_)
+    check("S4: nothing was restarted over any of it", holder() == raw_pid, (holder(), raw_pid))
+    env.pop("FERRY_DISK_TEST_DF")
+    stamp.unlink(missing_ok=True)
     alerts.unlink(missing_ok=True)
     htree, hsha, _i = history_tree(root, "before-t43", "raw-size-alerted", "tools/ferry-watchdog",
                                    dirs=TREE_DIRS + ("tools", "docs"))
