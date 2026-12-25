@@ -4350,6 +4350,8 @@ class Tags:
                         state = "mapped-in" if (g.get("mapped_in") and on) else "archived"
                         if summary and not g.get("pointers") and g.get("prefix_seen") != prefix_id:
                             g["prefix_seen"] = prefix_id
+                            # After a model change the live pages carry no thinking: a pointer may then
+                            # name a look-alike's record, equal but for the thinking (_find_pointers).
                             ptrs = self._find_pointers(summary, raw[s:e])
                             if ptrs:
                                 g["pointers"] = ptrs

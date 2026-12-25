@@ -176,6 +176,15 @@ mind idle after a big main turn keeps it held, correctly. It is for a human: `/h
 `status.json`, the alarm row. The watchdog must never restart on it (a restart cannot shrink a
 transcript); the right channel is an alert.
 
+**A page shown as `[private, N tokens]` that nobody made private.** Deliberate. While a
+private page key names no page of the request, Ferry cannot tell whether it is a reply whose
+thinking Claude Code has stripped since, so every page of a group whose FIRST page is private
+is treated as private. After a `/compact` the old private pages are gone from the history for
+good, so this stays on for the rest of that tag store, and a later group that opens with the
+same constant prompt as a private one (a keepalive, a `[reflect]`) is private whole. It only
+withholds a gist: the page is archived and fetchable. To lift it, `ferry_tag.py rm private` on
+the group that was tagged, while the history still carries it.
+
 **`tags config invalid: <field>`** (status.json `ok:false`, `/health.alarm`, an
 `alarm` row; `/health.tags.state = config-error`, `reason` says why). The
 proxy is UP with tags OFF -- a tags setting is never a dead port. Fix the named
