@@ -5078,6 +5078,12 @@ class Tags:
         raw, done, receipts, worn = d.messages, set(), [], {}
         try:
             with self.lock:
+                sets = self.state.get("sets") or {}
+                past = {p for (name, gid, _s, _e, _p) in changed
+                        for v in (((sets.get(name) or {}).get("groups") or {}).get(gid) or {}).get("versions") or [] for p in v}
+            if past:                                      # every earlier version at once, and not under the lock: a big
+                self._load_records(past)                  # archive was read once per group while all others waited
+            with self.lock:
                 sets, fresh = self.state.get("sets") or {}, {}
                 for name in dict.fromkeys(c[0] for c in changed):
                     write, ready, before = [], [], []

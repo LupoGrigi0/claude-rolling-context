@@ -53,6 +53,8 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
   W   two processes on one data dir (a restart: the old proxy finishes while the new one decides): neither writes
       over what the other added since; what this one removed stays removed; an unreadable file is not overwritten.
 
+  Z   what a request compares is read from the archive at once and never under the lock, earlier versions included.
+
 In process: the module's four hook calls in the handler's order, on a request parsed from JSON each time, with
 the files read back from disk. Private temp root. Hark, 2026-12-25.
 """
@@ -1251,6 +1253,39 @@ try:
         "                self._write_views()  # PLANTED: what it owes is left for later\n")]})
     oc = v_overlay(load(tree))
     check("CONTROL (must FAIL it): left for later, tags.json does not know", not prob and oc is None, (prob, oc))
+
+    # =====================================================================================
+    print("Z earlier versions are read at once")
+    # =====================================================================================
+    def z_run(mod, groups=12):
+        """Archived as A, then as B; after a restart the pages are back at A. -> each read of the archive: was the lock held?"""
+        d, reads, cell = new_dir("versions"), [], {}
+
+        def spy(p, mode="r", *x, **k):
+            if mode == "rb" and "archive_" in str(p):
+                reads.append(cell["m"].t.lock.locked())
+            return open(p, mode, *x, **k)
+        m = cell["m"] = Mind(mod, d)
+        h = lambda r: s_pages(r, n=groups)                # noqa: E731
+        m.req(h("todo A") + [u("go")])
+        m.req(h("todo A") + [u("go"), a("k"), u("n1")], op={"op": "add", "tag": "rem", "selector": {"grep": "REMSET"}})
+        x = [u("go"), a("k"), u("n1"), a("k")]
+        m.req(h("todo A") + x + [u("n2")], op={"op": "ka-thunk", "set": "rem"})
+        m.req(h("todo B") + x + [u("n2"), a("k"), u("n3")])
+        m = cell["m"] = Mind(mod, d)
+        mod.open = spy
+        try:
+            m.req(h("todo A") + x + [u("n2"), a("k"), u("n4")])
+        finally:
+            del mod.open
+        return {"reads": len(reads), "locked": sum(reads), "on": s_state(m)["on"], "lines": s_state(m)["lines"]}
+    o = z_run(NOW)
+    check("Z: 12 groups back at an earlier version after a restart: one read for the pointers they have, one for all their "
+          "earlier ones, none under the lock; hidden, nothing archived", o == {"reads": 2, "locked": 0, "on": 0, "lines": 48}, o)
+    old = before("archive was read once per group while all others waited")
+    if old:
+        oc = z_run(old)
+        check("CONTROL (must FAIL Z): before, one read per group, under the lock", oc["reads"] == 13 and oc["locked"] == 12, oc)
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")
