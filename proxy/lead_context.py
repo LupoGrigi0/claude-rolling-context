@@ -1,222 +1,163 @@
 """CLAUDE.md on the wire after curation (Crossing's spec; Hark, 2026-12-24/25).
 
 Claude Code does NOT put CLAUDE.md in the system prompt. It sends it as <system-reminder>
-text blocks at the head of USER messages: all files once, in messages[0]; then, when files
-changed, a block with only the changed ones at the head of a later turn. messages[0] keeps the
-OLD text. Ferry evicts these messages like any turn. So on every request the LATEST copy of
-each instruction file is read from the evicted part of the CURRENT raw history and placed,
-verbatim, at the head of the injected prefix. Wire only: nothing is stored.
+blocks at the head of USER messages: every file in messages[0]; then, when files changed, a
+block with only those at the head of a later turn, messages[0] keeping the OLD text. Ferry
+evicts these messages like any turn. So on each request the latest copy of each file is taken
+from the turns that left the wire, checked against the disk (lead_gate.py), and placed,
+verbatim, at the head of the injected prefix. Wire only: no text is stored.
 
-MEASURED (Claude Code 2.1.285 and 2.1.353 against a stub, synthetic files):
-  * Every reminder is a text block of its own, ahead of the user's own block; a message queued
-    mid-turn and a tool_result are never ahead of an instructions block.
-  * A block is: <system-reminder> \\n one opening line, then per file
-        \\n\\nContents of <absolute path> (<label>):\\n\\n<text, blank ends trimmed>
-    then, for files that went away, \\n\\nInstructions no longer present: <absolute path>
-    then \\n</system-reminder>. An empty file is not listed. Nothing in a file is escaped.
-  * A re-read lists only files that DIFFER from their last copy; an unchanged resume adds none.
-  * After /compact everything is sent afresh: in messages[0] with the summary, or (when an
-    assistant reply is kept) at the head of the first new user turn.
+MEASURED (Claude Code 2.1.285, 2.1.353; a stub upstream, synthetic files). A block is
+    <system-reminder> \\n one opening line
+    \\n\\nContents of <absolute path> (<label>):\\n\\n<text>          per file
+    \\n\\nInstructions no longer present: <absolute path>           per file that went away
+    \\n</system-reminder>
+2.1.353 sends MEMORY.md in a block of its own ("Auto-memory is shown below."), each line behind
+"> ", and marks a heading quoted inside a file ("[text of this file, not a heading from Claude
+Code] Contents of ..."). 2.1.285 does neither, so there a file can contain what looks like the
+next file's heading: lead_gate.py joins such a cut again when the disk says it was one file.
 
-THE RULE. In each user message walk the blocks from the first and stop at the first that is not
-a <system-reminder> text block. Of that run take only blocks that open with INSTRUCTIONS or
-REREAD: other reminders can hold a human's words (a hook's output, a queued message). Cut
-each into file sections and keep, per path, the latest; a file whose latest copy is still on
-the wire is not carried. The first block's opening line stays even with no file left: re-reads
-say "the instructions preamble above still applies".
+A BLOCK COUNTS (_blocks) only if the message is a LIST, the block is one whole reminder with a
+known opening, nothing but reminders stands before it, and it is NOT THE LAST block: the last
+one is the prompt, whoever wrote it. Everything else is a human's, a hook's or a tool's text.
 
-DOUBT KEEPS. A file may quote a delimiter line. Only a block's FIRST delimiter is certain (its
-place is fixed). A later one replaces an older copy only if at least half of that older copy's
-lines are in it; else both stay, newest last. A block with a delimiter this module does not know
-(an unlisted label), or the same path twice, is not cut: it stays whole, and is logged.
-
-HOW IT FAILS
-  * Claude Code rewords an opening: that block is not carried. Logged when such a reminder still
-    names a CLAUDE.md (_near_miss); server.py also logs when nothing at all is carried.
-  * A human pastes a complete instructions reminder, tags included, as the first thing in a
-    message: it is indistinguishable and is carried.
-  * One text block "<reminder>…</> words <reminder>…</>" opening with INSTRUCTIONS or REREAD
-    (never seen) reads as one reminder: the words between would be carried. A STRING message is
-    always cut at the first closing tag, so there a file quoting that tag is cut short.
-  * A file wholly rewritten together with an earlier-listed one keeps its old copy too, ahead of
-    the new, until it is re-read first in a block. Never the reverse.
-
-No side effects but the log; never mutates a message.
+CHOICE (select), per path, among copies that are not on the wire: the newest VERIFIED one, and
+every unverified one that is newer, marked. An unverified copy never removes another.
 """
-import functools
+import hashlib
 import logging
 import re
-
-__all__ = ["OPEN", "CLOSE", "INSTRUCTIONS", "REREAD", "select", "chars", "place"]
+from collections import namedtuple
 
 log = logging.getLogger("rolling-context")
 
-OPEN = "<system-reminder>"
-CLOSE = "</system-reminder>"
-# The openings, matched by the words common to every variant.
-# 2.1.285, 2.1.353: "Codebase and user instructions are shown below. Be sure to adhere to these
-#   instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow
-#   them exactly as written."
+OPEN, CLOSE = "<system-reminder>", "</system-reminder>"
+# The words common to every variant of an opening line. Seen on the wire (285, 353):
+#   "Codebase and user instructions are shown below. Be sure to adhere to these instructions. ..."
+#   "Instruction files were re-read when this session started; these differ from their earlier
+#    copies — each replaces its earlier copy, ..." and, removals only, "... session started."
+# Seen on the wire (353): "Auto-memory is shown below."
+# Read from 353's strings only, other reasons after "were re-read": "after settings were synced
+#   onto this machine", "after a working directory was added" / "removed", "after the
+#   organization's managed settings changed", "after memory was paused / resumed for this
+#   session", "after auto-memory was turned off / back on for this session", and ten more.
 INSTRUCTIONS = "Codebase and user instructions are shown below"
-# 2.1.285, 2.1.353, seen on the wire: "Instruction files were re-read when this session started;
-#   these differ from their earlier copies — each replaces its earlier copy, and the instructions
-#   preamble above still applies:" and, only removals, "Instruction files were re-read when this
-#   session started."
-# 2.1.353, reasons read from the package's strings, NOT seen on the wire: "after settings were
-#   synced onto this machine", "after a working directory was added" / "was removed", "after the
-#   organization's managed settings changed", "after the organization's policy arrived", "after
-#   memory was paused / resumed for this session", "after auto-memory was turned off / back on for
-#   this session", "after the memory folder went out of use", "after notes came back to the memory
-#   folder", "after a plugin had the context re-read", "after the choice on instruction files from
-#   outside the project changed", "after a check of this machine's managed folder", "after this
-#   chat's claude.ai Project changed", "after an earlier read of the attached claude.ai Project
-#   failed", "after this chat was moved out of its claude.ai Project, which no longer applies".
-REREAD = "Instruction files were re-read"
-# The labels in 2.1.353's strings. Any other label on an absolute path is a doubt, not a cut.
-LABELS = ("project instructions, checked into the codebase",
-          "user's private project instructions, not checked in",
-          "user's private global instructions for all projects",
-          "user's auto-memory, persists across conversations",
-          "organization-managed policy instructions")
+OPENINGS = (INSTRUCTIONS, "Instruction files were re-read", "Auto-memory is shown below")
 
+UNVERIFIED = "[Ferry: this copy was not verified against the file on disk]"
 _ABS = r"(?:/|[A-Za-z]:[\\/]|\\\\)"
-_FILE = re.compile(r"\n\nContents of (" + _ABS + r"[^\n]*) \((?:" + "|".join(map(re.escape, LABELS)) + r")\):(?=\n)")
-_FILE_LIKE = re.compile(r"\n\nContents of " + _ABS + r"[^\n]*:(?=\n)")
-_GONE = re.compile(r"\n\nInstructions no longer present: (" + _ABS + r"[^\n]*)")
-_GONE_RUN = re.compile(r"(?:\n\nInstructions no longer present: " + _ABS + r"[^\n]*)+\Z")
+_CUT = re.compile(r"\n\n(?:" + re.escape(UNVERIFIED) + r"\n)?(?:This replaces any earlier copy of the file\.\n)?"
+                  r"(?:Contents of (?P<file>" + _ABS + r"[^\n]*) \([^\n]*\):(?=\r?\n)"
+                  r"|Instructions no longer present: (?P<gone>" + _ABS + r"[^\n]*))")
+_NAMES_A_FILE = re.compile(r"(?:^|\n)Contents of " + _ABS)
+
+# One file's part of one block: block["text"][start:end]. `sha` identifies that text.
+Section = namedtuple("Section", "index block path gone start end sha verified")
+
+_cuts = {}          # sha of a block's text -> its cuts. Offsets and paths only, no text.
 
 
-def _opening(text):
-    """INSTRUCTIONS, REREAD, or None (`text` starts with OPEN)."""
-    t = text[len(OPEN):len(OPEN) + 200].lstrip()
-    return INSTRUCTIONS if t.startswith(INSTRUCTIONS) else REREAD if t.startswith(REREAD) else None
+def sha(text):
+    return hashlib.blake2b(text.encode("utf-8", "surrogatepass"), digest_size=16).hexdigest()
 
 
-@functools.lru_cache(maxsize=64)
-def _near_miss(text):
-    """Log (once per text) a leading reminder that looks like an instructions block but opens in
-    words this module does not know. No content in the log: it may be a human's."""
-    if "\nContents of " in text and "CLAUDE.md" in text:
-        log.warning(f"[FERRY] a leading reminder ({len(text):,} chars) names a CLAUDE.md under "
-                    f"\"Contents of\" but opens in no known way: NOT carried. If Claude Code reworded "
-                    f"its instructions block, add the opening to proxy/lead_context.py")
-
-
-def _leading(message):
-    """The instruction blocks in one message's leading reminder run: its own block dicts by
-    identity (a new one only for a span cut out of text that also holds other words)."""
-    if not isinstance(message, dict) or message.get("role") != "user":
-        return []
-    content = message.get("content")
-    is_str = isinstance(content, str)
+def _blocks(message):
+    """The instruction blocks of one message, by identity."""
+    content = message.get("content") if isinstance(message, dict) and message.get("role") == "user" else None
     out = []
-    for b in [{"type": "text", "text": content}] if is_str else content if isinstance(content, list) else []:
+    for b in content[:-1] if isinstance(content, list) else []:
         text = b.get("text") if isinstance(b, dict) and b.get("type") == "text" else None
-        text = text.lstrip() if isinstance(text, str) else ""
-        if not text.startswith(OPEN):
-            break                                 # the first real user content
-        whole = not is_str and text.rstrip().endswith(CLOSE)
-        if whole and _opening(text):
+        text = text.strip() if isinstance(text, str) else ""
+        if not (text.startswith(OPEN) and text.endswith(CLOSE)):
+            break
+        if text[len(OPEN):].lstrip().startswith(OPENINGS):
             out.append(b)
-            continue
-        while text.startswith(OPEN) and CLOSE in text:
-            end = text.index(CLOSE) + len(CLOSE)
-            if _opening(text):
-                out.append({"type": "text", "text": text[:end]})
-            else:
-                _near_miss(text[:end])
-            text = text[end:].lstrip()
-        if text.strip() and not whole:
-            break                                 # this block goes on into the user's words
+        elif _NAMES_A_FILE.search(text) and sha(text) not in _cuts:
+            _cuts[sha(text)] = ()           # said once; no content in the log, it may be a human's
+            log.warning(f"[CARRY] a reminder ({len(text):,} chars) holds \"Contents of <path>\" under an opening "
+                        f"Ferry does not know: not carried. If Claude Code reworded it, see lead_context.OPENINGS")
     return out
 
 
-@functools.lru_cache(maxsize=64)
-def _cut(text):
-    """One block -> (end of the opening, ((path, certain, start, end), ...), start of the close),
-    or None when it cannot be cut with certainty (logged once)."""
-    close = text.rstrip().rfind(CLOSE)
-    close -= text[:close].endswith("\n")
-    body = text[:close]
-    gone_at = m.start() if (m := _GONE_RUN.search(body)) else close
-    marks = [(f.start(), f.group(1)) for f in _FILE.finditer(body, 0, gone_at)]
-    like = len(_FILE_LIKE.findall(body[:gone_at]))
-    marks += [(g.start(), g.group(1)) for g in _GONE.finditer(body, gone_at)]
-    head = body[:marks[0][0]].strip() if marks else ""
-    if (not marks or like != sum(1 for s, _p in marks if s < gone_at)
-            or "\n" in head[len(OPEN):].strip() or len({p for _s, p in marks}) != len(marks)):
-        log.warning(f"[FERRY] an instructions block ({len(text):,} chars, {len(marks)} known file line(s), "
-                    f"{like} look-alike(s)) cannot be cut into files with certainty: carried whole")
-        return None
-    ends = [s for s, _p in marks[1:]] + [close]
-    first_gone = marks[0][0] >= gone_at           # a block of removals only: every line's place is fixed
-    return marks[0][0], tuple((p, k == 0 or first_gone, s, e)
-                              for k, ((s, p), e) in enumerate(zip(marks, ends))), close
+def body(section_text):
+    """A section without its heading line."""
+    return section_text[_CUT.match(section_text).end():]
 
 
-def _lines(section):
-    """A file section's own lines (without its delimiter line; a removal line is its own text)."""
-    rows = [r.strip() for r in section.strip().split("\n") if r.strip()]
-    return rows[1:] if section.startswith("\n\nContents of ") else rows
+def cuts(text):
+    """[(path, is a removal, start, end)] of one block's text."""
+    key = sha(text)
+    if key not in _cuts:
+        if len(_cuts) > 4096:
+            _cuts.clear()
+        inner = text[:text.rfind(CLOSE)].rstrip("\n")
+        found = list(_CUT.finditer(inner))
+        ends = [m.start() for m in found[1:]] + [len(inner)]
+        _cuts[key] = tuple((m["file"] or m["gone"].strip(), not m["file"], m.start(), e) for m, e in zip(found, ends))
+        if not found:
+            log.warning(f"[CARRY] an instructions block ({len(text):,} chars) names no file Ferry can read out of it")
+    return _cuts[key]
 
 
-def _holds(new, old):
-    olds = _lines(old)
-    news = {r.strip() for r in new.split("\n")}
-    return 2 * sum(r in news for r in olds) >= len(olds)
+def read(messages):
+    """[(index, block, its cuts)] for every instructions block of a request, in order."""
+    return [(i, b, cuts(b["text"])) for i, m in enumerate(messages or []) for b in _blocks(m)]
 
 
-def select(messages, end, wire_ids=None):
-    """What must be carried for a wire whose prefix replaces messages[:end] -> [(index, block)],
-    in original order: the latest copy of every instruction file, unless a message after `end`
-    that is on the wire (id() in wire_ids) holds a later one. An untouched block is returned by
-    identity, a partly superseded one as a new block of its verbatim spans."""
-    parts, opens = [], []            # parts: [index, block, path or None, certain, start, end]
-    for i, m in enumerate(messages or []):
-        if i >= end and (wire_ids is None or id(m) not in wire_ids):
+def newest_chars(messages):
+    """The size of one copy of every file named in `messages` (an estimate: nothing is checked)."""
+    return sum({p: e - s for _i, _b, cs in read(messages) for p, _gone, s, e in cs}.values())
+
+
+def select(sections, end, on_wire=(), cap=None):
+    """-> ([(index, block)], cap exceeded). What must be carried for a wire whose prefix replaced
+    messages[:end]: from those, and from later messages whose index is not in `on_wire`. A copy
+    that arrives in the kept tail does NOT remove the older one here (the prompt cache would
+    miss from message 0; Claude Code's text says which replaces which): the next curation does."""
+    by_path = {}
+    for s in sections:
+        if s.index < end or s.index not in on_wire:
+            by_path.setdefault(s.path, []).append(s)
+    newest, more = [], []
+    for copies in by_path.values():
+        last = max((k for k, s in enumerate(copies) if s.verified), default=-1)
+        rest = {s.sha: s for s in copies[last + 1:]}            # the same text twice: the later one
+        chosen = ([copies[last]] if last >= 0 else []) + sorted(rest.values(), key=lambda s: s.index)
+        newest.append(chosen[0] if last >= 0 else chosen[-1])   # what must never give way
+        more += [s for s in chosen if s is not newest[-1]]
+    size, over, keep = sum(s.end - s.start for s in newest), False, list(newest)
+    over = cap is not None and size > cap
+    for s in sorted(more, key=lambda s: -s.index):
+        if cap is not None and size + s.end - s.start > cap:
+            over = True
             continue
-        for b in _leading(m):
-            cut = _cut(b["text"])
-            if _opening(b["text"].lstrip()) == INSTRUCTIONS:
-                opens.append((i, id(b)))
-            if cut is None:
-                parts.append((i, b, None, False, 0, len(b["text"])))
-            else:
-                parts.extend((i, b, p, sure, s, e) for p, sure, s, e in cut[1])
-    if not parts:
-        return []
+        size += s.end - s.start
+        keep.append(s)
+    return _build(sections, keep, end), over
 
-    def replaced(k):
-        i, b, path, _sure, s, e = parts[k]
-        old = b["text"][s:e]
-        for _i, nb, npath, sure, ns, ne in parts[k + 1:]:
-            new = nb["text"][ns:ne]
-            if path is None:                      # a whole block: only by the same text again
-                if npath is None and new.strip() == old.strip():
-                    return True
-            elif path == npath:
-                if sure or _holds(new, old):
-                    return True
-            elif npath is None and path in _FILE.findall(new) and _holds(new, old):
-                return True
-        return False
 
-    keep = [p for k, p in enumerate(parts) if p[0] < end and not replaced(k)]
+def _build(sections, keep, end):
+    """The kept sections as blocks: a block whose every section is kept (and verified) by
+    identity, else its opening, the kept spans and its closing tag, verbatim."""
+    kept = {(id(s.block), s.start) for s in keep}
+    groups, opening = {}, None
+    for s in sections:
+        groups.setdefault(id(s.block), []).append(s)
+        if s.index < end and s.block["text"].lstrip()[len(OPEN):].lstrip().startswith(INSTRUCTIONS):
+            opening = id(s.block)          # the last one: re-reads say its preamble "still applies"
     out = []
-    for i, b in {id(p[1]): p[:2] for p in parts if p[0] < end}.values():
-        mine = [p for p in keep if p[1] is b]
-        cut = _cut(b["text"])
-        if cut is None or len(mine) == len(cut[1]):
-            if mine:
-                out.append((i, b))
-        elif mine or (opens and opens[-1] == (i, id(b))):
-            t = b["text"]
-            out.append((i, dict(b, text=t[:cut[0]] + "".join(t[s:e] for *_x, s, e in mine) + t[cut[2]:])))
+    for key, all_ in groups.items():
+        mine = [s for s in all_ if (key, s.start) in kept]
+        if not mine and not (keep and key == opening):
+            continue
+        b, t = all_[0].block, all_[0].block["text"]
+        whole = sum(s.end - s.start for s in mine) == cuts(t)[-1][3] - cuts(t)[0][2]
+        if whole and all(s.verified for s in mine):
+            out.append((all_[0].index, b))
+            continue
+        spans = "".join(t[s.start:s.end] if s.verified else f"\n\n{UNVERIFIED}\n" + t[s.start + 2:s.end] for s in mine)
+        out.append((all_[0].index, dict(b, text=t[:cuts(t)[0][2]] + spans + "\n" + CLOSE)))
     return out
-
-
-def chars(found):
-    return sum(len(b["text"]) for _i, b in found)
 
 
 def _plain_user(message):
@@ -225,42 +166,28 @@ def _plain_user(message):
         isinstance(b, dict) and b.get("type") == "tool_result" for b in (c if isinstance(c, list) else []))
 
 
-def _with(message, blocks):
-    content = message.get("content")
-    rest = content if isinstance(content, list) else [{"type": "text", "text": content}]
-    return dict(message, content=[*blocks, *rest])
+def place(wire, head, messages, end, sections, cap=None):
+    """-> (wire, chars added, cap exceeded). `head` is the injected prefix's own first message
+    (it replaced messages[:end]): only a wire that starts with that very object is touched. What
+    changes is COPIED (stored prefixes are shared between request threads); no message is added.
 
-
-def place(wire, head, messages, end):
-    """-> (wire, chars added). `head` is the injected prefix's own first message (it replaced
-    messages[:end]): only a wire that starts with that very object is touched, and what changes is
-    COPIED, never mutated (stored prefixes are shared between request threads). No message is
-    added, so no index moves.
-
-    An evicted message can itself be back on the wire (a pinned group, re-inserted after the ack).
-    What it holds is not carried a second time; and what is NEWER than it must be read after it,
-    so that goes to the head of the first plain user message behind the re-inserted ones."""
-    if head is None or not wire or wire[0] is not head:
-        return wire, 0
-    found = select(messages, end, {id(m) for m in wire})
-    if not found:
-        return wire, 0
-    at = {id(m): i for i, m in enumerate(messages[:end])}
-    back = [(p, at[id(m)]) for p, m in enumerate(wire) if id(m) in at]
-    holds = [i for _p, i in back if _leading(messages[i])]
-    first = min(holds, default=end)
-    out = list(wire)
-    ahead, later = [b for i, b in found if i < first], []
+    A copy goes to the head, unless an OLDER message with instructions is on the wire (a pinned
+    group re-inserted after the ack): then to the first plain user message behind it, so that the
+    newer text is read later. What a message on the wire holds is not carried again."""
+    if head is None or not wire or wire[0] is not head or not sections:
+        return wire, 0, False
+    at = {id(m): i for i, m in enumerate(messages)}
+    where = {at[id(m)]: p for p, m in enumerate(wire) if id(m) in at}
+    found, over = select(sections, end, where, cap)
+    holds = {s.index for s in sections} & set(where)
+    out, added = list(wire), {}
     for i, b in found:
-        if i > first and (later or i not in holds):   # a held one again only to follow a newer-placed one
-            later.append(b)
-    added = sum(len(b["text"]) for b in ahead + later)
-    if later:
-        p = next((p for p in range(back[-1][0] + 1, len(out)) if _plain_user(out[p])), None)
-        if p is None:
-            ahead += later                        # nowhere behind them: ahead, never lost
-        else:
-            out[p] = _with(out[p], later)
-    if ahead:
-        out[0] = _with(head, ahead)
-    return out, added
+        if i in holds:
+            continue
+        behind = max((where[h] for h in holds if h < i), default=None)
+        p = 0 if behind is None else next((p for p in range(behind + 1, len(wire)) if _plain_user(wire[p])), 0)
+        added.setdefault(p, []).append(b)
+    for p, blocks in added.items():
+        c = wire[p].get("content")
+        out[p] = dict(wire[p], content=[*blocks, *(c if isinstance(c, list) else [{"type": "text", "text": c}])])
+    return out, sum(len(b["text"]) for bs in added.values() for b in bs), over

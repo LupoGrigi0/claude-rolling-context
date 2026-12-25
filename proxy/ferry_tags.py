@@ -251,8 +251,7 @@ def frame_est(payload):
     (floor_est, §6.4)."""
     if not isinstance(payload, dict):
         return 0
-    msgs = payload.get("messages") or []
-    chars = lead_context.chars(lead_context.select(msgs, len(msgs)))
+    chars = lead_context.newest_chars(payload.get("messages"))
     system = payload.get("system")
     if isinstance(system, str):
         chars += len(system)

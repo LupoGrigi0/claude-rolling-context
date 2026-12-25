@@ -1,0 +1,63 @@
+"""Claude Code's instruction-file blocks as data, for the carry suites (shapes measured from
+2.1.285 and 2.1.353, synthetic text), over REAL files in a temp project directory."""
+from pathlib import Path
+
+FULL = ("Codebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: "
+        "These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.")
+AGAIN = ("Instruction files were re-read when this session started; these differ from their earlier copies — "
+         "each replaces its earlier copy, and the instructions preamble above still applies:")
+REMOVED = "Instruction files were re-read when this session started."
+LABELS = {"CLAUDE.md": "project instructions, checked into the codebase",
+          "CLAUDE.local.md": "user's private project instructions, not checked in",
+          "MEMORY.md": "user's auto-memory, persists across conversations"}
+
+
+def rem(text, end=""):
+    return {"type": "text", "text": f"<system-reminder>\n{text}\n</system-reminder>{end}"}
+
+
+def heading(path):
+    return f"Contents of {path} ({LABELS.get(Path(path).name, LABELS['CLAUDE.md'])}):"
+
+
+def block(*files, opening=FULL, gone=()):
+    """files: (path, text as rendered)."""
+    return rem(opening + "".join(f"\n\n{heading(p)}\n\n{t}" for p, t in files)
+               + "".join(f"\n\nInstructions no longer present: {p}" for p in gone))
+
+
+def memory(path, text, again=False):
+    """2.1.353's own block for MEMORY.md."""
+    return rem("Auto-memory is shown below.\n\n" + ("This replaces any earlier copy of the file.\n" if again else "")
+               + heading(path) + "\n\nEach line's leading \"> \" was added here: leave it out of edits to the file.\n\n"
+               + "\n".join("> " + ln for ln in text.split("\n")), end="\n" if again else "")
+
+
+def said(*blocks, words="words"):
+    return {"role": "user", "content": [*blocks, {"type": "text", "text": words}]}
+
+
+def asst(text="ok"):
+    return {"role": "assistant", "content": [{"type": "text", "text": text}]}
+
+
+class Project:
+    """A directory with instruction files. write() -> (path, text) as Claude Code would show it."""
+
+    def __init__(self, folder):
+        self.dir = Path(folder)
+        self.dir.mkdir(parents=True, exist_ok=True)
+
+    def write(self, name, text):
+        p = Path(name) if Path(name).is_absolute() else self.dir / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text + "\n", encoding="utf-8")
+        return str(p), text
+
+    def remove(self, name):
+        (self.dir / name).unlink()
+        return str(self.dir / name)
+
+    def env(self):
+        return rem("# Environment\nYou have been invoked in the following environment: \n"
+                   f" - Primary working directory: {self.dir}\n - Platform: linux")
