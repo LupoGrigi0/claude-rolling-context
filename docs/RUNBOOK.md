@@ -231,6 +231,23 @@ Three limits of `private` around an upgrade, a rollback and a model change:
 - A page tagged only while on the second model has no old-style key until a turn on the first
   one. A rollback before that turn does not see the page as private.
 
+Marks made by an older Ferry are completed after an update: a private page whose line in the index
+was not found then (a reminder had changed) is looked for once more at the first request that
+carries it, and its gist goes at the next curation.
+
+**Pins and sets after a rollback.** A rolled-back (older) Ferry from before 2026-12-24 looks pages up
+under its own keys. Pins, priority groups and sets were moved to today's, so on it a pinned group
+whose pages carry thinking does not ride after a curation, and a hidden set with such pages is on
+the wire again. Nothing is lost and nothing needs doing: they work again after going forward. Only
+`private` is kept under both keys. Do not pin or thunk them again on the old one just for this.
+
+**A turn in another conversation is hidden and nobody hid it.** A page is known by what it says, not
+by its conversation. If another session holds a turn with the same words AND the same reply as a turn
+in a ka-thunked set (`go on` / `done`), it is hidden there too; if only its reminder differs, that
+version is archived first (receipt `re-archive`). Nothing is lost: `ferry_tag.py set show <set>`
+gives the pointers. To see it again, take that turn out of the set (`rm <set> --grep "..."`) or
+re-thunk the set; either brings it back in both conversations.
+
 **`tags config invalid: <field>`** (status.json `ok:false`, `/health.alarm`, an
 `alarm` row; `/health.tags.state = config-error`, `reason` says why). The
 proxy is UP with tags OFF -- a tags setting is never a dead port. Fix the named
