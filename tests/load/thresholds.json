@@ -1,0 +1,50 @@
+{
+ "_read_me": "Pre-registered thresholds for tests/test_tags_load.py (ship card v1, rows T26 and T42; test plan section 8). Committed BEFORE any run of that suite with the tags layer on. A reviewer may change a number before a run; a number changed after the run it judges is a finding against the plan. Every number here is the card's own; how each is measured is written beside it, because the card gives the number and not always the ruler.",
+ "registered": "2026-12-25",
+ "registered_by": "Hark",
+ "card_rows": ["T26", "T42"],
+ "known_before_registration": "Forge's manual run on Den (documents/ferry-tags/tools/thrash-rig.py, not this suite): baseline p99 36.2 ms (median of 3), tags on p99 43 ms. No run of this suite existed when this file was committed.",
+
+ "slab": {
+  "requests": 2000,
+  "trigger": 800000,
+  "target": 600000,
+  "frame_chars": 110000,
+  "ring_pct": 20,
+  "owners": 4,
+  "sets": 2,
+  "set_cycle_requests": 200,
+  "pins": 20,
+  "priority": 5,
+  "minimal_every_requests": 50,
+  "spool_ops_concurrent": 50,
+  "kill_switch_on_at": 1000,
+  "kill_switch_off_at": 1200
+ },
+
+ "thresholds": {
+  "p99_over_baseline_ms": {"max": 10, "ruler": "client-side time of one request (send to last byte) through the proxy to an instant local stub, all request shapes together, nearest-rank p99; branch p99 minus the baseline file's p99, same slab, same box. T42's X."},
+  "row_counter_gaps": {"max": 0, "ruler": "missing or repeated values of metrics.csv's row counter over the whole file"},
+  "over_trigger_requests_without_a_row": {"max": 0, "ruler": "main request rows with context_tokens over the trigger that have no curation, gate or tag row before the next main request row (curation rows are written by a background thread: a curation counts for every request from the one that started it to the one its prefix landed on)"},
+  "archive_growth_over_raw_pct": {"max": 2, "ruler": "content chars of every archive record over content chars of the DISTINCT records among them, minus 1 (a page archived twice is growth over raw)"},
+  "tags_json_bytes": {"max": 4194304, "ruler": "largest size of tags.json seen after any request (4 MB, the same 4*1024*1024 T21's check in test_tags_core.py uses)"},
+  "rss_growth_mb": {"max": 50, "ruler": "proxy VmRSS after the last request minus VmRSS after the first request that carried the full starting history; the baseline's own growth on the same slab is printed beside it"},
+  "thrash_lockouts": {"max": 0, "ruler": "alarm rows of kind thrash"},
+  "tag_rows_per_state_change": {"exact": 1, "ruler": "per op_id: `tag` rows == receipt lines; one state change for an op decided at once, two for one queued through a curation"},
+  "receipts_per_state_change": {"exact": 1, "ruler": "per op_id: distinct outcomes in tags.receipts.jsonl == its receipt lines"},
+  "sidecar_flush_min_seconds_per_owner": {"min": 30, "ruler": "replacements of tags.json (its inode changes on each atomic write), polled after every request, over elapsed seconds and owners: at most one per 30 s per owner"},
+  "index_max_chars": {"max": null, "ruler": "peak size of the injected prefix's index section", "calibration": "NOT SET, and the card gives no number: DESIGN section 8 and test plan sections 8-9 seed it from ONE declared calibration run of the longevity rig (peak x 1.5, written here before the next run). Until then the suite prints the peak and this line reads NO VERDICT, never GREEN."}
+ },
+
+ "baseline": {
+  "file": "tests/out/t26_baseline.json",
+  "needs_a_run": "p50 and p99 are measured by `tests/test_tags_load.py --baseline` on the box that will run --full, same slab, before it. The file is not committed (tests/out/ is ignored: it is one box's number). Missing, failed, from another box or from another slab: T26 is NO VERDICT."
+ },
+
+ "short": {
+  "_read_me": "The no-flag run: the same shapes, small, under 20 seconds. It judges the counting thresholds above on its own small slab, prints latency without a verdict, and never claims T26.",
+  "requests": 160,
+  "trigger": 40000,
+  "target": 30000
+ }
+}
