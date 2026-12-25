@@ -150,6 +150,7 @@ DEFAULT_SET_OP_WINDOW = 600
 DEFAULT_OVERLAY_TOLERANCE = 20000
 HELD_OPS_MAX = 200
 VIEWS_MAX = 16                           # recorded views, one per owner (LRU; pin-rollout fix 1)
+FULL_PER_OP = 3                           # heartbeats that go FULL for one waiting op (_full_for_op)
 HOLDS_MAX = 3                             # requests a re-thunk waits for a record of its conversation (_re_thunk)
 PRIVATE_MATCH = 1                         # how a private page was looked for in the archive (binding["match"]): by page hash
 PENDING_SLUGS_MAX = 500
@@ -1216,6 +1217,7 @@ class Tags:
         self._persist_alarm_at = self._two_alarm_at = 0.0
         self._rec_sha = {}                                # archive pointer -> sha of what that line holds ("": unreadable)
         self._rec_seen, self._rec_said = {}, set()        # file -> (size, mtime) when last read; files complained about
+        self._full_for = {}                               # waiting op -> heartbeats sent FULL for it (_full_for_op)
         self._save_owed = False                           # a write of tags.json failed: owed at the next request
         self._untrusted_at = 0.0
         # Stage 3 (§6.1, §6.3, §6.5, §8).
@@ -2714,7 +2716,7 @@ class Tags:
             om = self.state.setdefault("open_minimal", {})
             op_ = om.get(d.owner)
             pos = self._pos(d)
-            changed, waits = False, self._op_waits(d)
+            changed = False
             if op_ is not None:
                 ev = pos.get(op_.get("event_key"))
                 if ev is not None:
@@ -2730,7 +2732,8 @@ class Tags:
                 self._dirty = True
                 self.persist(force=True)
             if op_ is not None:
-                if waits and not op_.get("broke_out") and self.minimal_rules.get(op_.get("rule")) is not None:
+                if (not op_.get("broke_out") and self.minimal_rules.get(op_.get("rule")) is not None
+                        and self._full_for_op(d, op_.get("rule"))):
                     self._break_out(d, op_, "a waiting op")
                     return None
                 return self._minimal_continue(d, op_, gs, ge, current_messages, validate)
@@ -2742,9 +2745,6 @@ class Tags:
             if why:
                 self._min_row(d, rule.name, f"not minimal: the event page carries more than the fixed body "
                                             f"({why}); FULL")
-                return None
-            if waits:
-                self._min_row(d, rule.name, "not minimal: an op is waiting; FULL")
                 return None
             if not self._closes_before(raw, segs):
                 # Review M2: an unanswered user page just before the event (a human's message
@@ -2758,24 +2758,49 @@ class Tags:
             if keys[gs] in self._private_here(d):
                 self._min_row(d, rule.name, "not minimal: the event is private; FULL")
                 return None
+            if self._full_for_op(d, rule.name):
+                self._min_row(d, rule.name, "not minimal: an op is waiting; FULL")
+                return None
             return self._minimal_body(d, rule, gs, ge, current_messages, validate, cont=False, op_=None)
 
     def _op_waits(self, d):
-        """Is an op still waiting after this request's consume step, one this owner can decide? Then the request goes
-        FULL: a held op may need what only an ordinary request leaves (a record of what is behind the prefix, for
-        a re-thunk), and a mind that sends nothing but heartbeats would never make one. NOT for what FULL cannot
-        help, or every heartbeat would be full for nothing: a spool that must not be read (alarmed), a write
-        of tags.json that is owed (alarmed), another owner's op. Caller holds the lock."""
+        """The ops still waiting after this request's consume step that this owner can decide -> [an id for each: a held
+        op's own, the file and size of a spool]. NOT what FULL cannot help: a spool that must not be read (alarmed), a
+        write of tags.json that is owed (alarmed), another owner's op. Caller holds the lock."""
         if self._save_owed:
-            return False
-        if any(self._owner_matches(d, h) for h in self.state.get("held_ops") or []):
-            return True
+            return []
+        out = [f"op {h.get('op_id')}" for h in self.state.get("held_ops") or [] if self._owner_matches(d, h)]
         for p in (self.spool_path, self.spool_path + ".consuming"):
             try:
-                if self._untrusted(os.lstat(p)) is None:
-                    return True
+                st = os.lstat(p)
+                if self._untrusted(st) is None:
+                    out.append(f"spool {st.st_ino}:{st.st_size}")
             except OSError:
                 continue
+        return out
+
+    def _full_for_op(self, d, rule):
+        """Must this request, which would be minimal, go FULL because an op waits? A held op may need what only an
+        ordinary request leaves (a record of what is behind the prefix, for a re-thunk), and a mind that sends
+        nothing but heartbeats would never make one. FULL_PER_OP times per op, then minimal again: what still waits
+        then waits for something else (a spool that cannot be opened, receipts that cannot be written, a curation
+        that never ends), and every heartbeat would be full for as long as that lasts. Said once per op. The
+        counts are in memory: a restart gives each op its tries again. Caller holds the lock."""
+        waits = self._op_waits(d)
+        if any(self._full_for.get(k, 0) < FULL_PER_OP for k in waits):
+            for k in waits:
+                self._full_for[k] = self._full_for.pop(k, 0) + 1
+            while len(self._full_for) > 500:
+                del self._full_for[next(iter(self._full_for))]
+            return True
+        new = [k for k in waits if self._full_for[k] < 1000]
+        if new:
+            self._full_for.update(dict.fromkeys(new, 1000))    # said
+            self._min_row(d, rule, f"minimal again although an op waits ({FULL_PER_OP} FULL requests did not help)")
+            self._alarm("tags: an op is still waiting", kind="tags-op-waiting", waiting=", ".join(new)[:300],
+                        reason=f"{FULL_PER_OP} heartbeats went FULL for it and it was not decided",
+                        step="`ferry_tag.py status <op_id>`; see the other tags alarms, the modes of tags.ops.jsonl and "
+                             "tags.receipts.jsonl (0600, this mind's own), and whether a curation is stuck")
         return False
 
     @staticmethod

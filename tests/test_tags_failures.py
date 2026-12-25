@@ -62,7 +62,8 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
       keeps the field for ever, does not drop the private marks made since.
 
   X   while an op waits, a request that would be minimal goes FULL: a mind that sends only heartbeats does not hold a
-      re-thunk for ever. Not for an op of another session, nor while a write is owed.
+      re-thunk for ever. Not for an op of another session, nor while a write is owed; and three times per op, then
+      minimal again, with one alarm: a fault that lasts must not make every heartbeat full.
 
   D   nothing is decided while a write of tags.json is owed: two ka-thunks on a full disk do not archive their pages
       again on every request.
@@ -1736,6 +1737,35 @@ try:
     NOW.os = os
     check("X: an op of another session, or one that waits for a write of tags.json, does not make a heartbeat FULL",
           (others, len(m.wire) > 10) == (False, False), (others, len(m.wire)))
+
+    def x_stuck(mod, how, beats=6):
+        """An op that no request can decide (a curation that never ends; receipts that cannot be written), heartbeats only,
+        and after them a second op. -> (which of the first heartbeats were FULL, alarms), then with the second op."""
+        m, h = x_mind(mod, f"stuck-{how}")
+        if how == "curation":
+            m.busy = True
+        else:
+            m.t._append_receipts = lambda _rs: False
+        out = []
+        for n in range(2):
+            m.queue({"op": "re-thunk" if how == "curation" else "pin", **({"set": "lore", "budget": "50k"} if how == "curation"
+                     else {"selector": {"grep": f"turn {n}"}})})
+            full = []
+            for _ in range(beats):
+                m.req(h + [BEAT], cut=16)
+                full.append(len(m.wire) > 10)
+                h = h + [BEAT, a("fresh")]
+            out.append((full, len(m.alarmed("an op is still waiting"))))
+        return out
+    THREE = [True] * 3 + [False] * 3
+    for how in ("curation", "receipts"):
+        o = x_stuck(NOW, how)
+        check(f"X: an op that no request can decide ({how}): three FULL heartbeats, then minimal again and one alarm; a second op "
+              "gets its own three", o == [(THREE, 1), (THREE, 2)], o)
+        old = before("FULL_PER_OP")
+        if old:
+            oc = x_stuck(old, how)
+            check("CONTROL (must FAIL it): before, every heartbeat was FULL, and nobody was told", oc[0] == ([True] * 6, 0), oc)
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")
