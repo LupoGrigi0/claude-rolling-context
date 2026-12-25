@@ -113,6 +113,10 @@ A tags problem (pin starvation, a tags state or alarm) is never one of these exi
 - **After a rollback** the mind runs fine on an OLD commit, on a detached HEAD,
   and looks healthy. The watchdog alerts once; recover with
   `git -C <clone> checkout master && <clone>/bin/ferry-restart`.
+- **After a rollback to a commit from before `tags.view.json`** (2026-12-25), send ONE plain request
+  before any `ferry_tag.py re-thunk`: that code finds no record of what is behind the prefix, answers
+  `in-place`, and the groups do not come back (issue the re-thunk again if it happened). This code
+  waits for that request by itself (`queued`).
 
 ## 4. Thrash lockout ("curation disabled")
 

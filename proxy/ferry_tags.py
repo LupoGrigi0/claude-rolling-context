@@ -4872,8 +4872,8 @@ class Tags:
                     self._receipt(**{k: v for k, v in r.items() if k not in ("id", "ts")})
                 elif r["outcome"] == "queued":
                     self.state["held_ops"].append(op)
-            changed = changed or bool(results)
-        if not changed:
+            changed = changed or any(r["outcome"] != "queued" for r in results)
+        if not changed:                                   # an op still waiting is no change: no write for it
             return []
         self._quota()
         self._dirty = True
@@ -5259,9 +5259,16 @@ class Tags:
         if asked is not None and want is None:
             r["outcome"] = f"failed:malformed-budget ({asked!r})"
             return r
+        ov = self._overlay_of(d)
+        if not ov or d.reset or d.rewrite:
+            # What is behind the prefix is known from this owner's LAST request. A fork, a new session id,
+            # an update, a history that was just /compacted: there is no such record, and "nothing is
+            # behind" answered `in-place` for groups that then never came back. This request leaves the
+            # record (_note_overlay); the next one decides.
+            r.update(outcome="queued", note="no request of this conversation recorded yet: decided at its next one")
+            return r
         if self._thrash_refused(d, r):
             return r
-        ov = self._overlay_of(d)
         evicted = int(ov.get("evicted") or 0)
         frame = frame_est(payload)
         pinned_est = self._pinned_est()

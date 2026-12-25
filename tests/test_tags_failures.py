@@ -24,6 +24,9 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
       things. A pointer stands for such a page, and such a page leaves the wire, only when the archived record
       holds exactly its text; else it stays, or is archived for itself.
 
+  M3  a re-thunk with no record of what is behind this conversation's prefix (a fork, a new session id, a
+      history just /compacted) waits for one request instead of answering `in-place` and bringing nothing back.
+
 In process: the module's four hook calls in the handler's order, on a request parsed from JSON each time, with
 the files read back from disk. Private temp root. Hark, 2026-12-25.
 """
@@ -545,6 +548,64 @@ try:
         check("CONTROL (must FAIL M1): before, the other text leaves the wire and is indexed at `orders ONE`, and is nowhere in "
               "the archive", not oc["on_wire"] and "orders ONE" in oc["live"][0] and "orders ONE" in oc["switch"][0]
               and "orders ONE" in oc["after"], oc)
+
+    # =====================================================================================
+    print("M3 a re-thunk with no record of this conversation waits one request")
+    # =====================================================================================
+    RT = {"op": "re-thunk", "set": "lore", "budget": "50k"}
+
+    def lore_on(wire):
+        return sum("SETX" in json.dumps(x) for x in wire)
+
+    def m3_run(mod, how):
+        m, h = lore_mind(mod, new_dir(f"m3-{how}"))
+        sess, before_, cut = "S", lore_on(m.wire), 16
+        if how == "fork":
+            sess = "S-fork"
+        elif how == "lost":                               # the view file is gone (an update that was killed)
+            (m.d / "tags.view.json").unlink()
+            m = Mind(mod, m.d)
+        elif how == "compact":                            # a new, short history that still carries the set, no prefix
+            h, cut = [u("SUMMARY of it all"), a("ok")] + hist(6, lambda i: "SETX" if i >= 2 else ""), 0
+        h = h + [u("back")]
+        oid = m.req(h, cut=cut, sess=sess, op=RT)
+        first = {"outcome": m.outcome(oid), "on": lore_on(m.wire)}
+        h = h + [a("k"), u("again")]
+        m.req(h, cut=cut, sess=sess)
+        r = (m.receipts(oid) or [{}])[-1]
+        return {"before": before_, "first": first, "outcome": r.get("outcome"), "in_place": r.get("in_place"),
+                "mapped_in": r.get("mapped_in"), "on": lore_on(m.wire), "held": m.disk().get("held_ops"),
+                "moves": len(m.t.state.get("set_op_ts") or [])}
+    for how in ("fork", "lost", "compact"):
+        o = m3_run(NOW, how)
+        want = (4, 0) if how == "compact" else (0, 4)
+        check(f"M3 {how}: queued on the first request, applied on the next, all 4 groups on the wire again "
+              f"(in_place, mapped_in = {want}); counted once by the thrash gate", o["before"] == 0
+              and o["first"] == {"outcome": "queued", "on": 0} and o["outcome"] == "applied"
+              and (o["in_place"], o["mapped_in"]) == want and o["on"] == 8 and not o["held"] and o["moves"] == 2, o)
+    m, h = lore_mind(NOW, new_dir("m3-plain"))
+    oid = m.req(h + [u("back")], cut=16, op=RT)
+    check("M3: with a record it is decided at once, as before", m.outcome(oid) == "applied" and lore_on(m.wire) == 8,
+          (m.outcome(oid), lore_on(m.wire)))
+    old = before("no request of this conversation recorded yet")
+    if old:
+        oc = m3_run(old, "fork")
+        check("CONTROL (must FAIL M3): before, a fork's re-thunk reads `applied`, 4 in place, and nothing comes back",
+              oc["first"] == {"outcome": "applied", "on": 0} and oc["in_place"] == 4 and oc["on"] == 0, oc)
+    # "the latest MAIN record of the session": the owner key ends in the model, and a live conversation changes it
+    m, h = lore_mind(NOW, new_dir("m3-model"))
+    m.req(hist(5, start=50) + [u("a side request")], tools=[])     # not main, same session: noted last
+    oid = m.req(h + [u("back")], cut=16, op=RT, model="m2")
+    check("M3: main under another model takes the latest main record of its session, not the side request's and not "
+          "nothing", m.outcome(oid) == "applied" and m.receipts(oid)[-1].get("mapped_in") == 4 and lore_on(m.wire) == 8,
+          m.receipts(oid))
+    tree, prob = tp.plant_tree(root, "plant-own-only", {"proxy/ferry_tags.py": [(
+        "        if d.session and (mine is None or d.main):", "        if False:  # PLANTED: its own record only")]})
+    m, h = lore_mind(load(tree), new_dir("m3-model-plant"))
+    m.req(hist(5, start=50) + [u("a side request")], tools=[])
+    oid = m.req(h + [u("back")], cut=16, op=RT, model="m2")
+    check("CONTROL (must FAIL it): with only its own record it has none and waits", not prob and m.outcome(oid) == "queued",
+          (prob, m.receipts(oid)))
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")
