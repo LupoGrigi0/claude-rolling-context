@@ -3023,6 +3023,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                  context_tokens=total_input or None,
                                  model=model, window=_window,
                                  note=", ".join(marks), **_tkw)
+                    if _tagger is not None and _stream == "main":
+                        # T16: this row's cache_read completes the receipt of a set op it follows
+                        _tagger.note_main_row(_tdec, session_id, locals().get("cache_read"))
                 else:
                     # Recorded (the traffic is real) but NOT as a turn: no
                     # context_tokens, no delta, tagged with the path so the

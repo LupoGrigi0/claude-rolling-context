@@ -22,8 +22,10 @@ by honest growth (a pin rides after the ack), a budgeted map-in re-thunk, turns.
   P  FINDING (printed, not counted): ts_iso has one-second resolution, so two requests inside one
      second share it and applied_ts names both. The run above is paced: every request in its own second.
   C  T16's cache clause: the wire before and after the ka-thunk agree up to the first hidden
-     member's position, where the re-bill starts; the request row's cache_read= falls to it.
-     FINDING (printed, not counted): receipts carry no cache_read_before / cache_read_after.
+     member's position, where the re-bill starts; the request row's cache_read= falls to it. Every
+     set op's receipt carries both numbers, cache_read_before / cache_read_after, on a follow-up line
+     written when the usage is known; null, and no such line, when the upstream reports none.
+     control: the tree before, from history, has neither field.
   CONTROLS (must fail A): the same rows with the yeet row's applied_ts dropped leave exactly one
      unexplained move; a real proxy whose request rows carry their own time instead of the
      decision's ts leaves every tag-driven move unexplained.
@@ -279,10 +281,49 @@ try:
     check(f"T16: the request row measures it: cache_read falls from the whole body ({before:,} of {ctx0:,}) to the frame + "
           f"the {first} pages before it (~{kept:,})", before >= 0.95 * ctx0 and abs(after - kept) <= 0.10 * kept,
           (before, after, kept))
-    kr = ops["ka-thunk"]["r"]
-    check.finding(f"T16 the ka-thunk's receipt carries the MEASURED cache_read_before ({before}) and cache_read_after ({after})",
-                  kr.get("cache_read_before") == before and kr.get("cache_read_after") == after,
-                  {k: kr.get(k, "<absent>") for k in ("cache_read_before", "cache_read_after")})
+    BA = ("cache_read_before", "cache_read_after")
+    bad = {}
+    for k in ("ka-thunk", "yeet", "in-place", "map-in"):
+        oid = ops[k]["r"].get("op_id")
+        ts = field(applied_row(rows, oid).get("note"), "applied_ts")
+        j = next((i for i, r in enumerate(req) if r["ts_iso"] == ts), 0)
+        want = tuple(num(field(req[i]["note"], "cache_read")) for i in (j - 1, j))
+        rc, now = o["m"].status(oid)                      # read again: the numbers come after the reply
+        lines = o["m"].receipts(oid)
+        if (rc, tuple(now.get(x, "<absent>") for x in BA), [x.get("follow_up") for x in lines]) != (0, want, [None, "cache-read"]) \
+                or None in want or [lines[0].get(x, "<absent>") for x in BA] != [None, None] \
+                or any(now.get(x) != v for x, v in lines[0].items() if x not in BA + ("ts",)):
+            bad[k] = (rc, want, [{x: ln.get(x, "<absent>") for x in BA + ("follow_up",)} for ln in lines])
+    check(f"T16: each set op's receipt carries the MEASURED cache_read_before / cache_read_after, the cache_read= of the main "
+          f"rows before and at its request (the ka-thunk's: {before} / {after}): null when it is written, both on one "
+          "follow-up line that repeats the rest, which is what `status` prints", not bad, bad)
+
+    def c_run(name, upstream, tree=REPO):
+        """A ka-thunk and two more requests. -> its receipt lines."""
+        mc = Mind(root, name, BLOCK, upstream, PROCS, tree=tree, trigger=TRIG, target=TARG)
+        LAST["body"] = ""
+        mc.hist = work(4, "c0", 600) + SETG[0] + SETG[1] + work(2, "c1", 600) + [user("go")]
+        mc.send()
+        mc.queue("add", "lore", "--grep", "ATTRSET")
+        mc.send()
+        kt = mc.queue("ka-thunk", "lore")[0]
+        for i in range(2):
+            n0 = len(mc.rows("request"))
+            mc.send()
+            tp.wait_until(lambda: len(mc.rows("request")) > n0)
+            mc.hist += [asst("ok"), user(f"go {i}")]
+        tp.wait_until(lambda: len(mc.receipts(kt)) > 1, timeout=2)
+        mc.stop()
+        return mc.receipts(kt)
+    ln = c_run("cache-silent", tp.Recorder(tokens_for_body=honest))
+    check("T16: an upstream that reports no cache_read: the receipt keeps both fields null, one line, nothing guessed",
+          len(ln) == 1 and ln[0].get("outcome") == "applied" and [ln[0].get(x, "<absent>") for x in BA] == [None, None], ln)
+    htree, hsha, _i = tp.history_tree(root, "before-cache", "note_main_row", "proxy/ferry_tags.py")
+    check("control setup: the tree before the fields, from history", htree is not None, hsha)
+    if htree is not None:
+        ln = c_run("cache-before", rec, htree)
+        check(f"CONTROL (must FAIL it): on {hsha[:10]}, with an upstream that does report it, the receipt has neither field",
+              len(ln) == 1 and ln[0].get("outcome") == "applied" and not any(x in ln[0] for x in BA), ln)
 
     print("CONTROLS (each must FAIL A)")
     ty = applied_row(rows, ops["yeet"]["r"].get("op_id"))

@@ -267,7 +267,7 @@ def op_accounting(rows, receipts):
     """Per op id: exactly one receipt line and one `tag` row per state change. -> the ops that break it."""
     bad, by, tags = [], {}, {}
     for r in receipts:
-        if r.get("op_id"):
+        if r.get("op_id") and not r.get("follow_up"):              # a follow-up measures; no state changed
             by.setdefault(r["op_id"], []).append(str(r.get("outcome")).split(" ")[0])
     for r in rows:
         m = re.search(r"op_id=([^;]+)", r["note"] or "") if r["event"] == "tag" else None

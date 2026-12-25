@@ -1138,6 +1138,10 @@ class Tags:
         self._curation_busy = curation_busy or (lambda: False)
         self._producer = None                             # curation's archiver (one lock, §3.9)
         self._set_thrash_at = 0.0
+        # T16's cache clause: the last main request row's cache_read per session, and the applied set ops
+        # waiting for the first main row after them (process memory: a restart leaves their receipts null).
+        self._cache_seen = OrderedDict()
+        self._cache_wait = []
         # Stage 2b (§6.6). `prefix_text()` -> every stored prefix's text (server.py's
         # CompressionStore, read-only); `scrub_prefixes(ptrs)` -> (lines, entries): the
         # curation-side write that replaces each gisted slug line pointing at a private
@@ -2981,6 +2985,8 @@ class Tags:
             if r["outcome"] == "applied":
                 applied_ops.append(oid)
                 self.state["last_op_at"] = r.get("applied_ts")
+                if r["op"] in THRASH_VERBS:
+                    r.update(cache_read_before=None, cache_read_after=None)   # not known yet: note_main_row
                 self._receipt(**{k: v for k, v in r.items() if k not in ("id", "ts")})
                 r["id"] = self.state["receipts"][-1]["id"]
                 changed = True
@@ -3003,6 +3009,8 @@ class Tags:
                 continue                                  # not decided for the record: re-decided next time
             if r["outcome"] not in ("applied", "queued"):
                 self._terminal.add(r["op_id"])
+            if written:
+                self._await_cache(d, r)
             self.tag(d.session, op=r["op"], op_id=r["op_id"], owner=d.owner,
                      applied_ts=r.get("applied_ts"), applied_at_ord=r.get("applied_at_ord"),
                      withheld_est=r.get("withheld_est"), mapped_in_est=r.get("mapped_in_est"),
@@ -3078,6 +3086,46 @@ class Tags:
                                  "tags.receipts.jsonl is writable")
                 self._receipts_alarm_at = time.monotonic()
             return False
+
+    # -- what a set op did to the prompt cache (card T16; Lupo e: measured, not assumed) -----------
+    def _await_cache(self, d, r):
+        """An applied op that moved pages on or off the wire waits for its main row. Lock held."""
+        if r.get("outcome") == "applied" and r.get("op") in THRASH_VERBS:
+            self._cache_wait.append((d.session, dict(r)))
+            del self._cache_wait[:-HELD_OPS_MAX]
+
+    def note_main_row(self, d, session, cache_read):
+        """Called once per MAIN request row (server.py, a 200, after its usage is known) with the
+        cache_read_input_tokens the upstream reported, or None when it did not. The first such row at
+        or after an op's request completes its receipt: a FOLLOW-UP LINE in tags.receipts.jsonl, the
+        receipt again with `follow_up: cache-read`, `cache_read_before` (the main row just before
+        this one) and `cache_read_after` (this one), so `status` prints one whole receipt and a
+        reader that counts state changes skips the line. Never guessed: a side of it nobody reported
+        (or lost with a restart) is null, and when neither is known no line is written. Never raises."""
+        try:
+            with self.lock:
+                before = self._cache_seen.pop(session, None)
+                self._cache_seen[session] = cache_read
+                while len(self._cache_seen) > 64:
+                    self._cache_seen.popitem(last=False)
+                if d is None or not d.live or not d.ts or not self._cache_wait:
+                    return
+                due = [r for s, r in self._cache_wait if s == session and (r.get("applied_ts") or "") <= d.ts]
+                if not due:
+                    return
+                self._cache_wait = [(s, r) for s, r in self._cache_wait if not any(r is x for x in due)]
+                if before is None and cache_read is None:
+                    return
+                out = [dict(r, ts=_now(), follow_up="cache-read", cache_read_before=before,
+                            cache_read_after=cache_read) for r in due]
+                self._append_receipts(out)
+                by = {r["op_id"]: r for r in out}
+                for x in self.state.get("receipts") or []:       # the ring `status` falls back to
+                    if x.get("op_id") in by:
+                        x.update(cache_read_before=before, cache_read_after=cache_read)
+                        self._dirty = True
+        except Exception as e:
+            self._log("error", f"[TAGS] cache_read not recorded on a receipt: {type(e).__name__}: {e}")
 
     # -- ops ------------------------------------------------------------------------
     @staticmethod
@@ -4577,6 +4625,8 @@ class Tags:
                         if r["outcome"] == "applied":
                             applied_ops.append(op["op_id"])
                             self.state["last_op_at"] = r.get("applied_ts")
+                            if r["op"] in THRASH_VERBS:
+                                r.update(cache_read_before=None, cache_read_after=None)
                             self._receipt(**{k: v for k, v in r.items() if k not in ("id", "ts")})
                         elif r["outcome"] == "queued":
                             self.state["held_ops"].append(op)
@@ -4596,6 +4646,8 @@ class Tags:
                         continue
                     if r["outcome"] != "applied" and written:
                         self._terminal.add(r["op_id"])
+                    if written:
+                        self._await_cache(d, r)
                     self.tag(d.session, op=r["op"], op_id=r["op_id"], owner=d.owner,
                              applied_ts=r.get("applied_ts"), applied_at_ord=r.get("applied_at_ord"),
                              withheld_est=r.get("withheld_est"), mapped_in_est=r.get("mapped_in_est"),
