@@ -146,6 +146,11 @@ def carried_first(msgs, block):
     return isinstance(c, list) and c[0] == block and c[1]["text"].startswith("[ROLLING_CONTEXT_SUMMARY]")
 
 
+def outside_index(msgs, needle):
+    """Copies of `needle` anywhere but in the index text (an evicted turn's gist may quote it there)."""
+    return copies([msgs[0]["content"][:-1]] if isinstance(msgs[0]["content"], list) else [], needle) + copies(msgs[1:], needle)
+
+
 def in_state(m, needle):
     p = Path(m.data) / "proxy-state.json"
     return p.read_text(encoding="utf-8").count(needle) if p.exists() else -1
@@ -349,7 +354,7 @@ try:
           inj and all(carried_first(w, F["content"][2]) for w in inj))
     check("nothing else of messages[0] came back: no user words outside the gist line, no hook output, no date",
           all(copies(w, "HOOKWORDS") == 0 and copies(w, "Today's date") == 0
-              and copies([w[0]["content"][0]], "FIRSTWORDS") == 0 and copies(w[1:], "FIRSTWORDS") == 0 for w in inj))
+              and outside_index(w, "FIRSTWORDS") == 0 for w in inj))
     sinj = [b["messages"] for _h, b in sub if prefixed(b["messages"])]
     check("the subagent's stream carries its OWN block, one copy on every request, never the main one's",
           sinj and all(copies(b["messages"], "BEACON-SUB") == 1 and copies(b["messages"], "BEACON-A") == 0
@@ -369,6 +374,9 @@ try:
     # =============================================================================================
     old, sha = tp.history_tree_before(root, "old-tree", "import lead_context", "proxy/server.py")
     check(f"control setup: the parent of the commit that brought lead_context in ({str(sha)[:10]})", old is not None, sha)
+    # The identity claims are about the wire, not about how a gist reads: the old tree takes THIS
+    # tree's curation.py (the index's text), so a change to gists cannot fail or hide them.
+    shutil.copy(REPO / "proxy" / "curation.py", old / "proxy" / "curation.py")
     new, _p = tp.plant_tree(root, "new-tree")
     SWAP = root / "swap"                    # both trees run from ONE path: the prefix names its own bin/ferry-fetch
 
@@ -410,7 +418,7 @@ try:
     x = on(new, "cmp-one", [one0])
     inj = [b["messages"] for b in x if prefixed(b["messages"])]
     check("reminders and summary together in messages[0]: the block is carried, the summary is not",
-          inj and all(carried_first(w, one0["content"][2]) and copies(w, "BEACON-A") == 1 and copies(w, "SUMMARYWORDS") == 0
+          inj and all(carried_first(w, one0["content"][2]) and copies(w, "BEACON-A") == 1 and outside_index(w, "SUMMARYWORDS") == 0
                       for w in inj))
     P0 = "/srv/p/CLAUDE.md"
     LBL[P0] = LBL[P]
@@ -592,7 +600,7 @@ try:
     for i in range(20):
         hist += [asst(f"ok e{i}"), user(f"e{i}")]
         out.append(ship(m, hist)[-1]["messages"])
-    inj = [w for w in out if prefixed(w) and copies(w, "LATERWORDS") == 0]
+    inj = [w for w in out if prefixed(w) and outside_index(w, "LATERWORDS") == 0]
     where = [[k for k, mm in enumerate(w) if needle in json.dumps(mm)] for w in inj for needle in ("BEACON-OLD", "BEACON-NEW")]
     check("the FIRST group pinned and CLAUDE.md edited since: the pinned page keeps its old text, the new one is read "
           "after it, one copy",
