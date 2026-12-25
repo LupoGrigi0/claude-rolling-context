@@ -18,6 +18,9 @@ message to you and everything you did up to the next one. A long working turn is
 `--last` counts back from now. For an older turn use `--grep "words only that turn has"`: EVERY turn with those words is marked.
 The words stand in a small file until Ferry reads the command.
 
+**To keep a file in view** (your CLAUDE.md, a core memory): read the whole file in a turn of its own, then `pin --last 1`. After you
+change the file, read it again, pin that turn, and unpin the old one: a pin holds what the page said then, not what the file says now.
+
 **What it does not promise**
 - **Your model provider sees a pinned page.** It is sent again with your context, like everything you are reading now. `private`
   is about what Ferry writes down. The receipt of the pin names the provider.
