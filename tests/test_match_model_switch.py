@@ -259,6 +259,9 @@ try:
 
     m, h, n = by_old("up-and-switch")
     m.move_to(REPO)
+    check("a started proxy has saved the conversion once it serves, before any request",
+          tp.wait_until(lambda: m.state()[0].get("match_hashes") == pagekey.hash_messages(h[:n]), timeout=5),
+          str(m.state()[0].get("match_hashes"))[:200])
     w, inj = m.ask(strip(more(h, 2)), B)
     check("upgrade AND switch at once: injected (the chain was re-hashed at load from the archived originals)",
           inj and tail_exact(w, strip(more(h, 2)), n), m.log_text()[-600:])
@@ -362,6 +365,21 @@ try:
     s, _e = stored(ab)
     redone = ab[:-1] + [asst(th(777), *[b for b in ab[-1]["content"] if b["type"] == "text"])]
     check("... in a chain of distinct turns too", found(s, redone + [user("next")]) == -1 and found(s, ab) == len(ab))
+    # What makes a chain's own words enough (_anchored): THREE messages, each there exactly ONCE. No lineage
+    # here, thinking on one side only, another conversation before it: only the anchor decides.
+    hb, ok_ = user("keepalive?"), lambda k: asst(th(k), text("ok"))
+    two_kinds = [hb, ok_(1), user("any mail?"), asst(th(2), text("none"))]
+    elsewhere = [user("new session"), asst(text("hello"))]
+    for chain, want, what in (
+            (two_kinds + [hb, ok_(3), user("any mail?"), asst(th(4), text("none"))], False,
+             "four different messages, none of them once: refused"),
+            ([hb, ok_(1), hb, ok_(2), user("task x"), asst(th(3), text("done x"))], False,
+             "two that occur once: refused"),
+            ([hb, ok_(1), hb, ok_(2), user("task x"), asst(th(3), text("done x")), user("task y"), ok_(4)], True,
+             "three that occur once, and it starts on a repeated one: matched")):
+        s, _e = stored(chain)
+        now = strip(elsewhere + chain) + [user("go")]
+        check(f"anchor: {what}", found(s, now) == (len(now) - 1 if want else -1), found(s, now))
     # A chain the old code stored on model B, right after a switch: A's thinking was already gone. Then the
     # upgrade, and the session is back on A, which sends its thinking again.
     a_part = turns(3, "a")
