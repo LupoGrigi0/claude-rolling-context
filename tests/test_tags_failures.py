@@ -61,6 +61,9 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
   Q   the marker `reset --confirm` leaves in the store is honoured once: a copy of the file, or an older Ferry that
       keeps the field for ever, does not drop the private marks made since.
 
+  X   while an op waits, a request that would be minimal goes FULL: a mind that sends only heartbeats does not hold a
+      re-thunk for ever. Not for an op of another session, nor while a write is owed.
+
   D   nothing is decided while a write of tags.json is owed: two ka-thunks on a full disk do not archive their pages
       again on every request.
 
@@ -87,6 +90,7 @@ sys.path.insert(0, str(REPO / "tests"))
 sys.path.insert(0, str(REPO / "proxy"))
 import _tags_proxy as tp  # noqa: E402
 import _tags_fixtures as fx  # noqa: E402
+import _tags_min as mn  # noqa: E402
 from _tags_s3 import Checker  # noqa: E402
 import metrics as mx  # noqa: E402
 from pagekey import hash_messages, legacy_hashes  # noqa: E402
@@ -1646,6 +1650,72 @@ try:
         m.req(h + [u("go"), a("k"), u("n1")])
         check(f"CONTROL (must FAIL Q): a marker left in the state at {where} is written back to the file", not prob
               and q_state(m)["marker"] and "reset" in m.disk(), (prob, q_state(m)))
+
+    # =====================================================================================
+    print("X an op that waits, and a mind that sends only heartbeats")
+    # =====================================================================================
+    BEAT = u(mn.KA)
+
+    def x_mind(mod, name):
+        """A working set for the heartbeat rule, and a set ka-thunked behind the prefix. -> (mind, history)."""
+        m, h = Mind(mod, new_dir(name), block={"rules": [mn.HB]}), hist(12, lambda i: "SETX" if 2 <= i < 6 else "")
+        m.req(h + [u("s0")])
+        h = h + [u("s0"), a("k")]
+        for i, op in enumerate(({"op": "add", "tag": "for:heartbeat", "selector": {"grep": "turn 9"}}, LORE, {"op": "ka-thunk", "set": "lore"})):
+            m.req(h + [u(f"s{i + 1}")], op=op)
+            h = h + [u(f"s{i + 1}"), a("k")]
+        m.req(h + [u("swept")], cut=16)
+        return m, h + [u("swept"), a("k")]
+
+    def x_run(mod):
+        """A new session id (no record of what is behind the prefix), a re-thunk, then heartbeats only."""
+        m, h = x_mind(mod, "beats")
+        out, oid = [], m.queue(RT)
+        for _ in range(3):
+            m.req(h + [BEAT], cut=16, sess="S-new")
+            out.append((len(m.wire) > 10, m.outcome(oid)))
+            h = h + [BEAT, a("fresh")]
+        return out
+    o = x_run(NOW)
+    check("X: the first heartbeat finds the re-thunk held and goes FULL, which leaves the record; the second decides it and is "
+          "minimal again", o == [(True, "queued"), (False, "applied"), (False, "applied")], o)
+    old = before("def _op_waits(")
+    if old:
+        oc = x_run(old)
+        check("CONTROL (must FAIL X): before, every heartbeat was minimal and the op was still held after three",
+              oc == [(False, "queued")] * 3, oc)
+
+    def x_loop(mod):
+        """An op held for a curation in the middle of a heartbeat's tool loop."""
+        m, h = x_mind(mod, "loop")
+        m.req(h + [BEAT], cut=16)
+        first = len(m.wire) > 10
+        h = h + [BEAT, {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_x1", "name": "Bash", "input": {"command": mn.KCMD}}]},
+                 {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_x1", "content": "age_s=14"}]}]
+        m.busy = True
+        m.req(h, cut=16, op={"op": "ka-thunk", "set": "for:heartbeat"})
+        m.busy = False
+        return first, len(m.wire) > 10, [r["outcome"] for r in m.receipts() if r.get("op") == "minimal"][-1]
+    o = x_loop(NOW)
+    check("X: in the middle of a heartbeat's loop: it breaks out, with the usual receipt", o == (
+        False, True, "minimal: broke out on a waiting op"), o)
+    m, h = x_mind(NOW, "others")
+    m.t.state["held_ops"] = [{"op": "re-thunk", "set": "lore", "op_id": "op-other", "expect": {"n": 1, "key": "x", "owner": "S-gone|-|m"}}]
+    m.req(h + [BEAT], cut=16)
+    others = len(m.wire) > 10
+    m, h = x_mind(NOW, "owed")
+    m.queue(RT)
+
+    def x_full(x, y):
+        if str(y).endswith("tags.json"):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return os.replace(x, y)
+    NOW.os = FakeOs(replace=x_full)
+    m.t._save_owed = True
+    m.req(h + [BEAT], cut=16)
+    NOW.os = os
+    check("X: an op of another session, or one that waits for a write of tags.json, does not make a heartbeat FULL",
+          (others, len(m.wire) > 10) == (False, False), (others, len(m.wire)))
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")

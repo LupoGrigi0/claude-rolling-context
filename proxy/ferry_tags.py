@@ -2678,7 +2678,7 @@ class Tags:
             om = self.state.setdefault("open_minimal", {})
             op_ = om.get(d.owner)
             pos = self._pos(d)
-            changed = False
+            changed, waits = False, self._op_waits(d)
             if op_ is not None:
                 ev = pos.get(op_.get("event_key"))
                 if ev is not None:
@@ -2694,6 +2694,9 @@ class Tags:
                 self._dirty = True
                 self.persist(force=True)
             if op_ is not None:
+                if waits and not op_.get("broke_out") and self.minimal_rules.get(op_.get("rule")) is not None:
+                    self._break_out(d, op_, "a waiting op")
+                    return None
                 return self._minimal_continue(d, op_, gs, ge, current_messages, validate)
             if ge - gs != 1 or gs not in set(d.new_idx):
                 return None
@@ -2703,6 +2706,9 @@ class Tags:
             if why:
                 self._min_row(d, rule.name, f"not minimal: the event page carries more than the fixed body "
                                             f"({why}); FULL")
+                return None
+            if waits:
+                self._min_row(d, rule.name, "not minimal: an op is waiting; FULL")
                 return None
             if not self._closes_before(raw, segs):
                 # Review M2: an unanswered user page just before the event (a human's message
@@ -2717,6 +2723,24 @@ class Tags:
                 self._min_row(d, rule.name, "not minimal: the event is private; FULL")
                 return None
             return self._minimal_body(d, rule, gs, ge, current_messages, validate, cont=False, op_=None)
+
+    def _op_waits(self, d):
+        """Is an op still waiting after this request's consume step, one this owner can decide? Then the request goes
+        FULL: a held op may need what only an ordinary request leaves (a record of what is behind the prefix, for
+        a re-thunk), and a mind that sends nothing but heartbeats would never make one. NOT for what FULL cannot
+        help, or every heartbeat would be full for nothing: a spool that must not be read (alarmed), a write
+        of tags.json that is owed (alarmed), another owner's op. Caller holds the lock."""
+        if self._save_owed:
+            return False
+        if any(self._owner_matches(d, h) for h in self.state.get("held_ops") or []):
+            return True
+        for p in (self.spool_path, self.spool_path + ".consuming"):
+            try:
+                if self._untrusted(os.lstat(p)) is None:
+                    return True
+            except OSError:
+                continue
+        return False
 
     @staticmethod
     def _closes_before(raw, segs):
