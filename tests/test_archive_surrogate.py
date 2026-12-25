@@ -45,6 +45,35 @@ check("...the record reads back with the IDENTICAL string (lossless)",
       any(r.get("content") == bad for r in recs), [r.get("content") for r in recs][:2])
 check("ordinary text is still written unescaped (byte-identical to before)",
       curation._json_text({"c": "héllo"}) == json.dumps({"c": "héllo"}, ensure_ascii=False))
+
+# --- the compression store's own persist (tags review, 2026-12-25) ---
+import importlib.util
+os.environ.update(HOME=d, FERRY_DATA=os.path.join(d, "fd"), ROLLING_CONTEXT_CURATION="ferry",
+                  ROLLING_CONTEXT_PORT="15795", ROLLING_CONTEXT_LOG=os.path.join(d, "log"))
+spec = importlib.util.spec_from_file_location("ferry_srv_surr", REPO / "proxy" / "server.py")
+srv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(srv)
+st = srv.store
+st._compressions.append({"original_hashes": ["h1"], "prefix": [{"role": "user", "content": bad}]})
+try:
+    st.persist(); perr = None
+except Exception as e:  # noqa: BLE001
+    perr = e
+saved = json.load(open(st._persist_path, encoding="utf-8")) if os.path.exists(st._persist_path) else []
+check("the store persists a prefix holding a lone surrogate, and it reloads identical",
+      perr is None and any(e.get("prefix", [{}])[0].get("content") == bad for e in saved), (perr, saved[:1]))
+
+# --- a mind that cannot curate must say so ---
+def boom(*a, **k):
+    raise RuntimeError("simulated curation fault")
+srv.compressor.compress = boom
+for _ in range(2):
+    try:
+        srv._do_background_compression({"original_hashes": ["x"]}, [{"role": "user", "content": "x"}] * 8, {})
+    except Exception:  # noqa: BLE001
+        pass
+a = srv._alarm or {}
+check("two failed curations in a row raise a 'curation-failing' alarm", a.get("kind") == "curation-failing", a)
 import shutil
 shutil.rmtree(d, ignore_errors=True)   # /tmp is tmpfs here: never leave test dirs
 print(f"\n{passed} passed, {failed} failed")

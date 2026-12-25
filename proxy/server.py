@@ -900,7 +900,10 @@ class CompressionStore:
             tmp = f"{self._persist_path}.tmp.{os.getpid()}.{threading.get_ident()}"
             try:
                 with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(snapshot, f, ensure_ascii=False)
+                    # Lossless even with a lone surrogate (else every later persist,
+                    # and so every curation's state, fails): same rule as the archive.
+                    from curation import _json_text
+                    f.write(_json_text(snapshot))
                 os.replace(tmp, self._persist_path)
             except OSError as err:
                 log.warning(f"[FERRY] persist failed: {err}")
@@ -1227,6 +1230,7 @@ DEBUG_ENDPOINTS = os.environ.get("FERRY_DEBUG_ENDPOINTS") == "1"
 # The alarm needs nothing but this mind's disk: ~/ferry-data/status.json,
 # /health "alarm", and an "alarm" metrics row -- not HACS, which may be dead.
 _alarm = None
+_curation_failures = 0   # consecutive failed curations (an alarm at 2)
 # Alarm kinds a 200 turn does NOT clear: their cause outlives one good response
 # and each has its own clearing rule (thrash: the lockout ends, _thrash_maybe_clear;
 # raw-size: a request under the limit, _check_raw_size).
@@ -1238,7 +1242,7 @@ _alarm = None
 # by the promotion gate; a 200 is no evidence curation works again, a promotion clears it.
 # "private-recurate-impossible" (private-recurate): no legal cut of the raw history carries no
 # private tool_use; a 200 changes nothing, a clean curation landing clears it.
-_PERSISTENT_ALARMS = ("thrash", "raw-size", "pin-starvation", "pin-starvation-suspended",
+_PERSISTENT_ALARMS = ("curation-failing", "thrash", "raw-size", "pin-starvation", "pin-starvation-suspended",
                       "private-discard-starvation", "private-recurate-impossible",
                       "model-leak")
 _last_session = None   # the main session last seen (not subagents)
@@ -2048,7 +2052,7 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
     before and the entry lands exactly as before.
     `raw_hashes`: the hashes of the client's whole history, whose tail is the tail of `messages`
     (which may start with an injected prefix): what the chain's lineage is taken from."""
-    global _compression_failed_at
+    global _compression_failed_at, _curation_failures
     if os.environ.get("FERRY_TEST_HOOKS") == "1":
         # review F7's instrument: is this thread already the entry's thread (so H8's
         # curation_busy sees it alive from its first instruction)?
@@ -2153,6 +2157,9 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
                                        ack_ids=_ack_tool_ids(prefix), raw=messages)
         else:
             _land(private.get("ptrs") if private else None)
+        if _curation_failures and (_alarm or {}).get("kind") == "curation-failing":
+            _clear_alarm()
+        _curation_failures = 0
         log.info(
             f"[BG] Compression ready: "
             f"{compressor._count_chars(prefix):,} chars "
@@ -2169,6 +2176,14 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
             _metrics.row("error", context_tokens=real_token_count or None,
                          note=f"compression failed, cooling down "
                               f"{FAILURE_COOLDOWN}s: {e}")
+        # A mind that cannot curate must SAY so (tags review, 2026-12-25: a store
+        # fault gave 'cooling down' forever and no alarm). Persistent until a
+        # curation succeeds; raised again after each failure.
+        _curation_failures += 1
+        if _curation_failures >= 2:
+            _raise_alarm(f"curation failing repeatedly ({_curation_failures}x): "
+                         f"{type(e).__name__}: {str(e)[:160]}",
+                         kind="curation-failing", failures=_curation_failures)
         entry["pending"] = None
         if entry.get("recurate") and _tagger is not None:
             _tagger.recurate_failed(False, f"the forced re-curation failed: {type(e).__name__}")
