@@ -215,6 +215,21 @@ def _now():
 UNREADABLE = object()
 
 
+
+def _json_text(obj, **kw):
+    """json.dumps that can always be written as UTF-8. A lone surrogate (U+D800 alone,
+    e.g. in a sender name) survives ensure_ascii=False as a str that UTF-8
+    cannot encode, and one such page made every curation that included it fail
+    (Hark/tags fixer, 2026-12-25). Then escape it instead: still valid JSON,
+    and json.loads gives back the identical string. Lossless; ordinary text is
+    unchanged byte for byte."""
+    text = json.dumps(obj, ensure_ascii=False, **kw)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        text = json.dumps(obj, ensure_ascii=True, **kw)
+    return text
+
 class FerryCurationProducer:
     """Turns-in -> curated-payload-text-out. Deterministic."""
 
@@ -284,8 +299,8 @@ class FerryCurationProducer:
         """
         h = hashlib.sha256()
         for r in records:
-            h.update(json.dumps({"role": r["role"], "content": r["content"]},
-                                ensure_ascii=False, sort_keys=True).encode("utf-8"))
+            h.update(_json_text({"role": r["role"], "content": r["content"]},
+                                sort_keys=True).encode("utf-8"))
             h.update(b"\x1e")
         return h.hexdigest()
 
@@ -459,7 +474,7 @@ class FerryCurationProducer:
                     # true, or "unknown" (a fail-closed cycle: privacy was not known;
                     # every reader treats "unknown" as private, review F11).
                     rec["private"] = private[k]
-                line = json.dumps(rec, ensure_ascii=False) + "\n"
+                line = _json_text(rec) + "\n"
                 batch_chars += len(line)
                 f.write(line)
             f.flush()
