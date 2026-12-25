@@ -471,7 +471,16 @@ def _blocks(msg):
 
 
 def _has(msg, btype):
-    return any(b.get("type") == btype for b in _blocks(msg))
+    """any(b["type"] == btype for b in _blocks(msg)), without building the list: this is asked of every
+    page of the history several times per request."""
+    c = msg.get("content", "")
+    if isinstance(c, str):
+        return btype == "text"
+    if isinstance(c, list):
+        for b in c:
+            if isinstance(b, dict) and b.get("type") == btype:
+                return True
+    return False
 
 
 def _text_only(msg):
@@ -582,9 +591,9 @@ def pairs_adjacent(messages):
     EARLIER, which a re-insertion between an ack's carried tool_use and its result
     would pass; this is the check that catches it (card T14's control)."""
     for i, m in enumerate(messages):
-        res = {b.get("tool_use_id") for b in _blocks(m) if b.get("type") == "tool_result"}
-        if not res:
+        if not _has(m, "tool_result"):
             continue
+        res = {b.get("tool_use_id") for b in _blocks(m) if b.get("type") == "tool_result"}
         if i == 0:
             return False
         uses = {b.get("id") for b in _blocks(messages[i - 1]) if b.get("type") == "tool_use"}
@@ -631,6 +640,19 @@ def page_chars(msg):
         return len(json.dumps(msg.get("content", ""), ensure_ascii=False))
     except Exception:
         return 0
+
+
+def pages_chars(msgs):
+    """sum(page_chars(m) for m in msgs), the same number, in ONE dump of the list minus its brackets
+    and its ", " separators: a dump per page was most of what `resolve` cost on a long history
+    (every page of the wire, every request). Any page that does not serialise: page by page."""
+    msgs = list(msgs)
+    if not msgs:
+        return 0
+    try:
+        return len(json.dumps([m.get("content", "") for m in msgs], ensure_ascii=False)) - 2 * len(msgs)
+    except Exception:
+        return sum(page_chars(m) for m in msgs)
 
 
 # ---------------------------------------------------------------------------
@@ -984,7 +1006,7 @@ class Decision:
                  "head", "reset", "rewrite", "last_full_n", "new_idx", "matches", "counted",
                  "kept", "would_match", "messages", "keys", "removed", "ts", "path",
                  "withheld_est", "mapped_in_est", "retained_est", "evicted", "thunked_est",
-                 "main", "minimal", "breakout", "raw_bytes")
+                 "main", "minimal", "breakout", "raw_bytes", "segs", "pos")
 
     def __init__(self, hashes, reason="null"):
         self.hashes = hashes
@@ -1013,6 +1035,7 @@ class Decision:
         self.minimal = None      # stage 4: {rule, ...} when THIS request ships a minimal body
         self.breakout = None     # stage 4: what this request broke out of minimal on, if it did
         self.raw_bytes = None    # private-recurate: the client's request body size (the guard)
+        self.segs = self.pos = None   # segment(messages) and {page key: index}: computed once per request
 
 
 # ---------------------------------------------------------------------------
@@ -1345,7 +1368,7 @@ class Tags:
         tmp = f"{self.path}.tmp.{os.getpid()}"
         try:
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self.state, f, ensure_ascii=False, separators=(",", ":"))
+                f.write(json.dumps(self.state, ensure_ascii=False, separators=(",", ":")))   # dump() is the slow path
             os.chmod(tmp, 0o600)
             os.replace(tmp, self.path)
             self._dirty = False
@@ -1709,7 +1732,7 @@ class Tags:
     def _match_rules(self, d, messages):
         """Kind matches over CLOSED HISTORY groups; the trailing group is the event
         and is never matched for removal. Counts unrecognised / unsourced / found."""
-        groups = segment(messages)
+        groups = self._segs(d)
         if not groups:
             return
         history = groups[:-1]
@@ -1861,8 +1884,8 @@ class Tags:
         evicted = n_raw - shared                  # raw[:evicted] is behind the prefix (not on the wire)
         if evicted <= 0 or shared == 0:
             return None                           # no prefix: pinned groups are resident in place
-        pos = {k: i for i, k in enumerate(d.keys)}
-        closed = {s: e for (s, e) in segment(raw)}
+        pos = self._pos(d)
+        closed = {s: e for (s, e) in self._segs(d)}
         chosen, skipped = [], []
         labels = {}
         for gid, p in list(pins.items()) + [(g, {"keys": ks}) for (g, ks, _lbl) in extras]:
@@ -2177,7 +2200,7 @@ class Tags:
         rest of that group stays FULL. Body = the working set's closed groups in order +
         the event group. Nothing composed, nothing rewritten (Forge part 1)."""
         raw, keys = d.messages or [], d.keys or []
-        segs = segment(raw)
+        segs = self._segs(d)
         if not segs or not keys:
             return None
         gs, ge = segs[-1]
@@ -2323,7 +2346,7 @@ class Tags:
         raw, keys = d.messages, d.keys
         sets = self.state.get("sets") or {}
         pos = self._pos(d)
-        closed = {s: e for (s, e) in segment(raw)}
+        closed = {s: e for (s, e) in self._segs(d)}
         private = self._private_keys()
         found, n_priv = {}, 0
         for ctx in rule.context:
@@ -4259,7 +4282,17 @@ class Tags:
 
     @staticmethod
     def _pos(d):
-        return {k: i for i, k in enumerate(d.keys or [])}
+        """{page key: index} of this request's raw history: one per request, read only."""
+        if d.pos is None:
+            d.pos = {k: i for i, k in enumerate(d.keys or [])}
+        return d.pos
+
+    @staticmethod
+    def _segs(d):
+        """segment(d.messages): one per request (the raw history never changes under it), read only."""
+        if d.segs is None:
+            d.segs = segment(d.messages or [])
+        return d.segs
 
     @staticmethod
     def _locate(pos, keys):
@@ -4302,7 +4335,7 @@ class Tags:
         raw = d.messages
         evicted = self._evicted(d, current_messages)
         pos = self._pos(d)
-        segs = segment(raw)
+        segs = self._segs(d)
         closed = {s: e for (s, e) in segs}
         trailing = segs[-1][0] if segs else len(raw)
         drop, est, left_pinned, missing, names = set(), 0, 0, 0, set()
@@ -4463,7 +4496,7 @@ class Tags:
                 self.persist(force=True)
             if d.agent:
                 return                                    # no op is ever decided at an agent's request
-            ov = {"evicted": d.evicted, "wire_est": sum(page_chars(m) for m in final) // 4,
+            ov = {"evicted": d.evicted, "wire_est": pages_chars(final) // 4,
                   "main": bool(d.main), "ts": d.ts}
             old = self._overlays.get(d.owner) or {}
             if ((old.get("evicted"), old.get("wire_est")) != (ov["evicted"], ov["wire_est"])
@@ -4559,7 +4592,7 @@ class Tags:
             return False
         raw = d.messages
         pos = self._pos(d)
-        segs = segment(raw)[:-1]
+        segs = self._segs(d)[:-1]
         kinds = self._kind_starts(d)
         changed = False
         for name, st in opened:
