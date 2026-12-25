@@ -356,8 +356,14 @@ try:
     s, e = stored(a_part, legacy_only=True)
     s._persist_path = p
     s._rehash_from_archive(budget=-1)
+    s.persist()
     part = json.loads(Path(p).read_text(encoding="utf-8"))[0]
+    on_disk = Path(p).read_bytes()
     s2 = srv.CompressionStore(persist_path=p)
+    # Loading happens in every process that imports server.py. What a running proxy wrote meanwhile stays.
+    check("loading (and converting) a state file writes nothing", Path(p).read_bytes() == on_disk
+          and s2.compressions[0]["match_hashes"] == pagekey.hash_messages(a_part))
+    s2.save_conversion()
     done = json.loads(Path(p).read_text(encoding="utf-8"))[0]
     gone = strip(a_part) + [user("go")]
     check("an archive scan that ran out of time is not marked done, still matches, and the next start finishes it",

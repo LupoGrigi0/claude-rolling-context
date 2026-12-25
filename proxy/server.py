@@ -771,6 +771,7 @@ class CompressionStore:
         # thread/pending/_debug are transient. Off unless a path is given, so
         # default (non-Ferry) mode is byte-identical to upstream.
         self._persist_path = persist_path
+        self._unsaved = False    # chains converted at load, not on disk yet (save_conversion)
         if persist_path:
             self._load()
 
@@ -852,7 +853,16 @@ class CompressionStore:
         log.info(f"[FERRY] {len(todo)} stored chain(s) from an older Ferry: {len(swap)} message hash(es) "
                  f"re-computed without thinking from {len(files)} archive file(s) in "
                  f"{time.monotonic() - t0:.1f}s{'' if whole else ' (NOT COMPLETE: scanned again at the next start)'}")
-        self.persist()
+        # NOT persisted here: this runs in the constructor, i.e. in ANY process that imports
+        # server.py (a test, a tool, a second proxy that will fail to bind). Its copy may be older
+        # than what the running proxy has written since.
+        self._unsaved = True
+
+    def save_conversion(self):
+        """Persist what _rehash_from_archive converted. main() calls it once the port is bound:
+        only then is this process the one proxy of its data dir."""
+        if self._unsaved:
+            self.persist()
 
     def persist(self):
         """Atomically write resolved entries. Call after any prefix change."""
@@ -866,6 +876,7 @@ class CompressionStore:
         # The tmp name is per call (pid + thread id) as a belt.
         with self._persist_lock:
             with self._lock:
+                self._unsaved = False
                 snapshot = [self._saved(e)
                             for e in self._compressions if e.get("prefix")]
             tmp = f"{self._persist_path}.tmp.{os.getpid()}.{threading.get_ident()}"
@@ -3431,6 +3442,7 @@ def main():
         log.warning(f"  Ferry metrics: OFF — {_metrics_off_reason()}")
 
     server = ThreadedHTTPServer(("127.0.0.1", LISTEN_PORT), ProxyHandler)
+    store.save_conversion()      # the port is ours: no other proxy writes this data dir
     try:
         server.serve_forever()
     except KeyboardInterrupt:
