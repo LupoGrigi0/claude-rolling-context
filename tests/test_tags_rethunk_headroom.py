@@ -93,8 +93,7 @@ try:
         wire_est = honest(rec.last["messages"])
         i += 1
     m.send()
-    side = m.side()
-    view = side.get("overlay_view") or {}
+    view = tp.overlay_of(m.data)
     check("setup: the set was ka-thunked (status 0), one curation swept it behind the prefix, and the wire is NEAR "
           f"TARGET (est {wire_est:,} vs target {TARG:,}; trigger {TRIG:,})",
           kt[0] == 0 and curated and TARG - 4000 <= wire_est < TRIG and int(view.get("evicted") or 0) > 0,

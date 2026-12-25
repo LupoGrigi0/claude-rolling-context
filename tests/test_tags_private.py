@@ -2405,9 +2405,10 @@ try:
         check("the beacon is in no file under FERRY_DATA but the private archive records, and in no file under "
               "the proxy's own dir (debug.log, proxy.log, home)",
               rg["curated"] and not rg["leaks"] and not rg["outside"], (rg["leaks"][:2], rg["outside"]))
-        check("the private pages' key hashes are only in tags.json and proxy-state.json (the binding and the "
-              "match table's original_hashes: hashes, never text)",
-              len(rg["keys"]) == 2 and set(rg["where_keys"]) <= {"tags.json", "proxy-state.json"}, rg["where_keys"])
+        check("the private pages' key hashes are only in tags.json, tags.view.json and proxy-state.json (the binding, "
+              "the recorded history and the match table's original_hashes: hashes, never text)",
+              len(rg["keys"]) == 2
+              and set(rg["where_keys"]) <= {"tags.json", "tags.view.json", "proxy-state.json"}, rg["where_keys"])
         tree_ig2, prob = tp.plant_tree(root, "plant-ongrep", {"proxy/curation.py": [(
             "        if private:\n            _all, _idx", "        if False:  # PLANTED: decision ignored\n            _all, _idx")],
             **NO_RECONCILE})

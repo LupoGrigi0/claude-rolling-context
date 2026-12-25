@@ -564,7 +564,7 @@ try:
                   o9["hb2"][:2] == json.loads(json.dumps(GUIDE)), f"FULL, {len(o9['hb2'])} messages")
     WS = "                if s >= gs:\n                    continue\n                if closed.get(s) != e"
     wtree, problems = tp.plant_tree(root, "plant-ws-swept", {"proxy/ferry_tags.py": [(WS, WS.replace(
-        "if s >= gs:", "if s >= gs or s < int((self.state.get('overlay_view') or {}).get('evicted') or 0):  # PLANTED"))]})
+        "if s >= gs:", "if s >= gs or s < int(self._overlay_of(d).get('evicted') or 0):  # PLANTED"))]})
     check("control setup: the working-set site occurs exactly once in ferry_tags.py", not problems, problems)
     if not problems:
         oc9 = swept_run("m-swept-plant", wtree)

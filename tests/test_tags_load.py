@@ -23,11 +23,13 @@ nonce. The baseline run sends the SAME requests and spawns the same op processes
 LATENCY is the client's time from send to last byte. Bodies are serialised before the clock starts and
 everything this suite inspects is inspected after it stops.
 
-FLUSH (T26's last clause) is a FINDING here, printed and never counted: tags.json is replaced at once by
-every main request whose history changed (`_note_view`) and, as soon as one set or priority group exists, by
-every request of every owner whose wire size changed (`_note_overlay`), not once per 30 s. The F section
-counts it inside an instrumented copy on a quiet conversation (no rule fired), and again with only those two
-persists batched, so the cause is shown and not guessed.
+FLUSH (T26's last clause). A DECISION (an op, a receipt, a discard, a fire, a member's state) is on disk before
+the request it happened on is forwarded or answered, whatever the clock says; what only moves the seen-ledger
+waits for the 30 s, and the views live in tags.view.json. So the clause is judged on the writes no decision
+explains: in the F section on a quiet conversation (counted inside an instrumented copy, by caller; its control
+is the tree before the view file, from history, which wrote tags.json on every request that grew the history),
+and on the slab by request. The words as the card has them, every write counted, stay a printed FINDING on the
+slab: a ring every fifth turn is a decision every fifth turn.
 
 CONTROLS (short run): `--full` with no baseline file exits 3 and prints NO VERDICT; a proxy with a planted
 200 ms sleep in the handler fails the p99 rule against its own unplanted baseline; each counting judge is
@@ -146,6 +148,7 @@ class Driver:
         self.up, self.data, self.root = up, self.px.data, Path(root)
         self.lat, self.bad, self.writes, self.max_side = [], [], {}, 0
         self.csv, self.side = self.data / "metrics.csv", self.data / "tags.json"
+        self.quiet, self.new = [], b""                             # writes on a request whose rows show no decision
         self.sig, self.t0, self.off = self._sig(), time.monotonic(), 0
 
     def _sig(self):
@@ -165,6 +168,7 @@ class Driver:
             new = f.read()
         whole = new[:new.rfind(b"\n") + 1]
         self.off += len(whole)
+        self.new += whole
         return b",request," in whole or b",error," in whole
 
     def rss_mb(self):
@@ -199,6 +203,9 @@ class Driver:
         if s != self.sig:
             self.writes[owner] = self.writes.get(owner, 0) + 1
             self.sig = s
+            if not re.search(rb",(tag|curation|archive_write|plan|alarm),", self.new):
+                self.quiet.append(len(self.lat))
+        self.new = b""
         return ms
 
     def cli(self, *args):
@@ -465,8 +472,15 @@ def judge(o, base=None):
         check(f"T26 pointer index peaked at {peak:,} chars (<= {TH['index_max_chars']['max']:,})",
               0 < peak <= TH["index_max_chars"]["max"], peak)
     per = TH["sidecar_flush_min_seconds_per_owner"]["min"]
+    # Writes no row explains: one per 30 s for the ledger, and the decisions that leave no row of their own: a
+    # kind's first fire (3 kinds can fire here), and per curation its landing (every swept member's state) and the
+    # reconcile that ends it.
+    n_cur = sum(1 for r in rows if r["event"] == "curation")
+    allow = 1 + int(o["elapsed"] // per) + 3 + 2 * n_cur
+    check(f"T26 sidecar: {len(d.quiet)} of {o['n']} requests rewrote tags.json with no decision in their rows (<= {allow}: one "
+          f"per {per} s, 3 first fires, 2 per curation of {n_cur})", len(d.quiet) <= allow, d.quiet[:20])
     w = d.writes.get("main", 0)
-    return check.finding(f"T26 sidecar flushes <= 1 per {per} s per owner: main owner {w} writes in {o['elapsed']:.0f} s "
+    return check.finding(f"T26 sidecar flushes <= 1 per {per} s per owner, DECISIONS COUNTED TOO: main owner {w} writes in {o['elapsed']:.0f} s "
                          f"(allowed {1 + int(o['elapsed'] // per)})", w <= 1 + o["elapsed"] // per,
                          f"writes seen after a request, by owner: {d.writes}; one every {o['elapsed'] / max(w, 1):.2f} s")
 
@@ -475,9 +489,6 @@ def judge(o, base=None):
 REPLACED = "            os.replace(tmp, self.path)\n            self._dirty = False\n"
 COUNTED = REPLACED + ('            with open(self.path + ".writes", "a", encoding="utf-8") as _wf:  # INSTRUMENT: who wrote\n'
                       '                _wf.write(__import__("sys")._getframe(1).f_code.co_name + "\\n")\n')
-VIEW = ('                self.state["view"] = {"owner": d.owner, "n": d.n, "keys": list(d.keys or []), "ts": d.ts}\n'
-        "                self._dirty = True\n                self.persist(force=True)\n")
-OVERLAY = '                self.state["overlay_view"] = ov\n                changed = True\n'
 
 
 def quiet(root, name, tree, n=8):
@@ -533,25 +544,29 @@ def quiet(root, name, tree, n=8):
 def flush_section(root):
     print("F the flush rate on a quiet conversation (each replacement of tags.json counted inside the proxy, with its caller)")
     itree, p1 = tp.plant_tree(root, "count-writes", {"proxy/ferry_tags.py": [(REPLACED, COUNTED)]})
-    btree, p2 = tp.plant_tree(root, "plant-batched", {"proxy/ferry_tags.py": [
-        (REPLACED, COUNTED), (VIEW, VIEW.replace("self.persist(force=True)", "self.persist()  # PLANTED: batched")),
-        (OVERLAY, OVERLAY.replace("changed = True", "self._dirty = True  # PLANTED: batched"))]})
-    q, c = quiet(root, "quiet", itree), quiet(root, "quiet-batched", btree)
+    btree, sha, _i = tp.history_tree(root, "before-view-file", "VIEW_NAME", "proxy/ferry_tags.py")
+    f = (btree or itree) / "proxy" / "ferry_tags.py"
+    src = f.read_text(encoding="utf-8")
+    p2 = src.count(REPLACED)                                       # the same instrument in the tree from history
+    f.write_text(src.replace(REPLACED, COUNTED), encoding="utf-8")
+    q, c = quiet(root, "quiet", itree), quiet(root, "quiet-before", btree or itree)
     keys = [k for k in q if isinstance(q[k], dict)]
     for k in keys:
-        print(f"  {k}: {q[k]['writes']} writes in {q['n']} requests, {q[k]['secs']} s {q[k]['by'] or ''}; the two view "
-              f"persists batched: {c[k]['writes']}")
-    check("flush setup: every request of both runs answered 200; each site occurs exactly once; the set was queued",
-          not p1 and not p2 and not q["bad"] and not c["bad"] and q["op"] and c["op"], (p1, p2, q["bad"], c["bad"]))
+        print(f"  {k}: {q[k]['writes']} writes in {q['n']} requests, {q[k]['secs']} s {q[k]['by'] or ''}; before the view "
+              f"file ({sha[:10]}): {c[k]['writes']} {c[k]['by'] or ''}")
+    check("flush setup: a before-tree from history; every request of both runs answered 200; the instrument's site occurs "
+          "exactly once in each; the set was queued",
+          btree is not None and not p1 and p2 == 1 and not q["bad"] and not c["bad"] and q["op"] and c["op"],
+          (sha, p1, p2, q["bad"], c["bad"]))
 
     def over(x, ks_):
         return [k for k in ks_ if x[k]["writes"] > 1 + x[k]["secs"] // 30]
-    check("the LEDGER is batched as the card says: identical resends and an agent's requests, which move only the ledger, "
-          "write tags.json at most once per 30 s", not over(q, ("resend", "agent")), q)
-    check.finding("T26 `sidecar flushes <= 1 per 30 s per owner`, on every stretch of a quiet conversation", not over(q, keys),
-                  "; ".join(f"{k}: {q[k]['writes']} in {q[k]['secs']} s" for k in over(q, keys)))
-    check("CAUSE: with only those two persists batched (`_note_view`'s and the `overlay_view` part of `_note_overlay`) the "
-          "same conversation meets the clause on every stretch", not over(c, keys), {k: c[k] for k in keys})
+    check("T26 `sidecar flushes <= 1 per 30 s per owner`, on every stretch of a quiet conversation: main growing, resends, "
+          "an agent, and both again with a set in the sidecar", not over(q, keys),
+          "; ".join(f"{k}: {q[k]['writes']} in {q[k]['secs']} s {q[k]['by']}" for k in over(q, keys)))
+    check("CONTROL (must FAIL it): the tree from history rewrites tags.json on every request that grows the history, and with "
+          "a set there twice for main and once for an agent",
+          {"main", "main, one set", "agent, one set"} <= set(over(c, keys)), {k: c[k] for k in keys})
 
 
 # ---- the three modes ------------------------------------------------------------------------------------

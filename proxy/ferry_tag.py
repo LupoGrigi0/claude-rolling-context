@@ -64,8 +64,8 @@ Provenance is DECLARED, never verified: `--proposed-by lupo --via hacs:<id>` is 
 the mind says happened, recorded as `declared:` in the receipt.
 
 --ord counts pages of the history Ferry last recorded FOR THE SESSION THIS COMMAND
-RUNS IN (tags.json `views`, one per owner: session|agent|model..., the last
-full-history request of each): the op is stamped with that history's page count, the
+RUNS IN (tags.view.json `views`, one per owner: session|agent|model..., the last
+full-history request of each; tags.json `views` when the proxy is older than that file): the op is stamped with that history's page count, the
 page keys at the range's ends and the owner, and the proxy fails it
 (failed:history-changed) rather than apply it to a history that no longer carries
 those pages there (a /compact rewrite, say), and applies it only at a request of
@@ -75,7 +75,7 @@ CLAUDE_CODE_SESSION_ID (Claude Code sets it in the Bash tool's environment); whe
 is unset, or Ferry has recorded no history for that session yet, the CLI falls back
 to the most recent MAIN owner's view and SAYS SO, on stdout and in the receipt
 (`stamped_from`). `--owner OWNER` names the owner explicitly (an exact key from
-tags.json `views`). Every applied receipt lists the groups it landed on
+tags.view.json `views`). Every applied receipt lists the groups it landed on
 (`fp`: page key, role, pages, chars). --grep is resolved by content and needs no stamp.
 
 Stage 2a shipped pin / unpin / add / rm; stage 2b `add private` / `rm private` (a pin
@@ -98,6 +98,8 @@ SPOOL_NAME = "tags.ops.jsonl"
 CONSUMING_SUFFIX = ".consuming"         # the proxy renames the spool to this while deciding it
 RECEIPTS_NAME = "tags.receipts.jsonl"
 SIDECAR_NAME = "tags.json"
+VIEW_NAME = "tags.view.json"            # proxy/ferry_tags.VIEW_NAME: the views --ord / --last count in, the quota
+VIEW_SCHEMA = "ferry-tags-view/1"
 OP_VERBS = ("pin", "unpin", "add", "rm", "yeet", "set-open", "set-close", "ka-thunk", "re-thunk")
 READS = ("status", "receipts", "quota", "ls", "health", "sets", "set show", "kill-switch")
 SELECTORS = {"--ord": "ord", "--last": "last", "--grep": "grep", "--line": "line", "--set": "set",
@@ -246,7 +248,7 @@ NOTES = []                              # lines printed after the `queued` line 
 
 def pick_view(st, owner=None):
     """-> (view, how): the recorded view (pin-rollout fix 1) an --ord / --last op is
-    counted in. tags.json keeps one view per owner (`views`, most recently noted last);
+    counted in. `st` = read_views(): one view per owner (`views`, most recently noted last);
     a store written before that has only the global `view`. In order:
       --owner OWNER            that owner's view, exactly (exit 2 if none);
       CLAUDE_CODE_SESSION_ID   the most recent view of THIS session (main first);
@@ -259,7 +261,8 @@ def pick_view(st, owner=None):
         if isinstance(g.get("keys"), list) and g["keys"]:
             cands = [g]
     if not cands:
-        return None, "no full-history request since this store was made"
+        return None, (f"no {VIEW_NAME} with a view in it: no full-history request since this store was made, "
+                      "or the proxy was updated and has not served one yet")
     order = {id(v): i for i, v in enumerate(cands)}
 
     def latest(vs):                                  # main first, then the most recently noted
@@ -295,7 +298,7 @@ def stamp_ord(ddir, op, owner=None):
     if ("last" not in sel and "ord" not in sel) or "expect" in op:
         return op
     what = "--last counts turns" if "last" in sel else "--ord counts pages"
-    v, how = pick_view(read_store(ddir), owner)
+    v, how = pick_view(read_views(ddir), owner)
     if v is None:
         die(EXIT_MALFORMED, f"{what} of a history Ferry has not recorded yet ({how}); "
                             f"use --grep, or retry after one")
@@ -387,6 +390,27 @@ def read_store(ddir):
     return st
 
 
+def read_views(ddir):
+    """-> {"views": ..., "quota": ...}: the proxy's per-request file, {} when it does not exist yet.
+    A tags.json that still carries `views` / `view` was written last by a proxy from before that
+    file (its views are the current ones; a view file beside it is older): the store itself then.
+    Exit 4 (COULD-NOT-LOOK) when the file is there and unreadable, saying what still works."""
+    st = read_store(ddir)
+    if isinstance(st.get("views"), dict) or isinstance(st.get("view"), dict):
+        return st
+    try:
+        with open(os.path.join(ddir, VIEW_NAME), encoding="utf-8") as f:
+            v = json.load(f)
+        if not isinstance(v, dict) or v.get("schema") != VIEW_SCHEMA:
+            raise ValueError(f"schema {v.get('schema') if isinstance(v, dict) else '?'!r}, expected {VIEW_SCHEMA!r}")
+        return v
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        die(ST_UNREADABLE, f"COULD-NOT-LOOK: {VIEW_NAME} unreadable ({type(e).__name__}: {e}); your next "
+                           f"full-history request rewrites it; --grep needs no recorded history")
+
+
 def read_receipts(ddir):
     p = os.path.join(ddir, RECEIPTS_NAME)
     if not os.path.exists(p):
@@ -446,7 +470,7 @@ def status(ddir, op_id):
 
 def quota(ddir):
     st = read_store(ddir)
-    q = st.get("quota") or {}
+    q = read_views(ddir).get("quota") or st.get("quota") or {}
     pinned = q.get("pinned_est", 0)
     budget = q.get("pin_budget_tokens")
     total = q.get("pinned_total", pinned)
@@ -619,6 +643,10 @@ def reset(ddir, args):
     if why is None:
         die(EXIT_MALFORMED, "the tag store is readable: nothing to reset (rm private / unpin change bindings)")
     ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    try:
+        os.unlink(os.path.join(ddir, VIEW_NAME))          # rebuilt by the proxy at its next full request
+    except OSError:
+        pass
     aside = None
     if os.path.lexists(p):
         aside = f"{p}.reset.{ts}"
@@ -687,7 +715,7 @@ def main(argv):
         if "--owner" in args:
             i = args.index("--owner")
             if i + 1 >= len(args) or not args[i + 1]:
-                die(EXIT_MALFORMED, "--owner needs an owner key (tags.json `views`)")
+                die(EXIT_MALFORMED, "--owner needs an owner key (tags.view.json `views`)")
             owner = args[i + 1]
             del args[i:i + 2]
         op = parse_op(verb, args)

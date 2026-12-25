@@ -383,7 +383,7 @@ try:
     KS = str(work / "fleet" / "tags-kill-switch")             # never exists: not the off path measured
     OFF_BLOCK = {"enabled": False, "kill_switch": KS}
     ON_BLOCK = {"enabled": True, "kill_switch": KS}
-    TAGS_FILES = ("tags.json", "tags.ops.jsonl", "tags.receipts.jsonl")
+    TAGS_FILES = ("tags.json", "tags.view.json", "tags.ops.jsonl", "tags.receipts.jsonl")
     def tags_files(d):
         """Every tags-layer file by its REAL name (ferry_tags.SPOOL_NAME / RECEIPTS_NAME / the sidecar)."""
         return sorted(str(q.relative_to(d)) for q in d.rglob("*")

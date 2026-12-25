@@ -106,7 +106,7 @@ def v1_run(name, tree):
     tp.send(px.port, payload(HB), session=SB)             # then B
     s_after_b = cli(tree, px.data, "status", oid) if oid else (None, "")
     pins = store(px.data).get("pins") or {}
-    views = store(px.data).get("views") or {}
+    views = tp.views_of(px.data)
     px.stop()
     return {"rc": rc, "oid": oid, "out": out, "line": line, "s_a": s_after_a, "pins_a": pins_after_a,
             "s_b": s_after_b, "pins": pins, "views": views, "px": px}
@@ -129,7 +129,7 @@ try:
     r = v1_run("v1", REPO)
     ex = r["line"].get("expect") or {}
     check("V1: the pin command exits 0 (queued)", r["rc"] == 0 and r["oid"], r["out"])
-    check("V1: the views are per owner: tags.json `views` holds A's AND B's owner",
+    check("V1: the views are per owner: `views` (tags.view.json) holds A's AND B's owner",
           any(k.startswith(SA + "|") for k in r["views"]) and any(k.startswith(SB + "|") for k in r["views"]),
           list(r["views"]))
     check(f"V1: the op is stamped from B's view (expect.owner is B's, n == {len(HB)}), never A's ({len(HA)})",
@@ -163,7 +163,7 @@ try:
           rc_s == 0 and "no history for this session" in out_s, out_s)
 
     print("V3 --owner")
-    owner_b = next(k for k in (store(px.data).get("views") or {}) if k.startswith(SB + "|"))
+    owner_b = next(k for k in tp.views_of(px.data) if k.startswith(SB + "|"))
     rc3, oid3, out3 = queue(REPO, px.data, "pin", "--ord", "1-2", "--owner", owner_b, session="sess-other")
     ex3 = (spool_lines(px.data) or [{}])[-1].get("expect") or {}
     check("V3: --owner stamps from that owner exactly, no fallback note",

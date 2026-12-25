@@ -310,6 +310,24 @@ def wait_until(pred, timeout=15):
     return pred()
 
 
+def views_of(data):
+    """The recorded views, wherever this tree keeps them: tags.view.json (2026-12-25 on), else tags.json."""
+    for name in ("tags.view.json", "tags.json"):
+        p = Path(data) / name
+        v = (json.loads(p.read_text(encoding="utf-8")).get("views") if p.exists() else None)
+        if v:
+            return v
+    return {}
+
+
+def overlay_of(data, session=None):
+    """The last recorded overlay of a main owner (of `session` when given): {evicted, wire_est, ...}."""
+    p = Path(data) / "tags.view.json"
+    ov = json.loads(p.read_text(encoding="utf-8")).get("overlays") or {} if p.exists() else {}
+    mine = [v for o, v in ov.items() if v.get("main") and (session is None or o.startswith(session + "|"))]
+    return mine[-1] if mine else {}
+
+
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 

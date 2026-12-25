@@ -19,9 +19,11 @@ What lives here and nowhere else:
     archived verbatim as an ordinary record (the kind's `example` pointer), every
     later one is dropped (bytes_discarded; archived too only under
     discard_keep_bytes), each with a `tag` row saying WHAT and WHY;
-  * the sidecar: ONE file $FERRY_DATA/tags.json, schema ferry-tags/1, atomic
-    replace of tags.json.tmp.<pid>, mode 0600, one in-process threading.Lock,
-    never proxy-state.json, never message content (hashes and counts only);
+  * the sidecar: $FERRY_DATA/tags.json, schema ferry-tags/1, atomic replace of
+    tags.json.tmp.<pid>, mode 0600, one in-process threading.Lock, never
+    proxy-state.json, never message content (hashes and counts only). Every decision
+    is written at once; the seen-ledger alone waits up to `flush_seconds`. What
+    changes on every request (the views) is in tags.view.json (VIEW_NAME);
   * the rules: built-ins doorbell-ring and chassis-canary (wrapped: preface +
     cross-session wrapper + body + close tag, then a VERSIONED harness tail,
     all DERIVED from tests/fixtures/tags/ring_api_form.json, a captured
@@ -119,6 +121,13 @@ RING_TAIL_ALARM = "ring-tail-unrecognised"               # the RUNBOOK string (T
 # ---- stage 2a: the spool, receipts, pins (design §3.7, §5, §6.4, §10) ----------------------
 SPOOL_NAME = "tags.ops.jsonl"            # written by proxy/ferry_tag.py, consumed here under the lock
 RECEIPTS_NAME = "tags.receipts.jsonl"    # one line per op state change, appended here only
+# THE VIEW FILE (card T26, 2026-12-25): what changes on EVERY request and is not a decision: the
+# page keys of the last full history per owner (the CLI's --ord / --last count in them), what the
+# last overlay left behind the prefix per owner, and the quota line. It used to live in tags.json,
+# which was therefore rewritten whole on every request that grew the history. Same rules as
+# tags.json: written by the proxy only, atomic replace, 0600, page keys and counts, no content.
+VIEW_NAME = "tags.view.json"
+VIEW_SCHEMA = "ferry-tags-view/1"
 APPLIED_OPS_MAX = 2000
 FP_MAX = 64                              # per-group fingerprints in one receipt (the rest counted)
 # Reversible, lossless ops only (§3.7). 2a: pin / unpin / add / rm. Stage 3: yeet, the
@@ -1131,10 +1140,18 @@ class Tags:
         # harness): the matched prefix is approximated by every stored ack, nothing is removed.
         self._recurate_prune = recurate_prune
         self._recurate_flight = False
+        self.view_path = os.path.join(data_dir, VIEW_NAME)
+        self._views = {}                                  # owner -> its last full history (most recent last)
+        self._view_txt = {}                               # owner -> that record's JSON (one owner changes per write)
+        self._overlays = {}                               # owner -> {evicted, wire_est, main, ts} (most recent last)
+        self._view_quota = None                           # the quota as last written to the view file
+        self._view_on_disk = False                        # False: write the file at the next _note_view
+        self._drop_views = False                          # tags.json still carries the old keys: rewrite it once
         self.store_bad = None                             # None | ("unreadable"|"missing", reason)
         self._sig = None                                  # stat signature of the tags.json we hold
         self._store_alarm_at = 0.0
         self.state = self._load()
+        self._load_views()
 
     @property
     def _discards(self):
@@ -1288,6 +1305,11 @@ class Tags:
         except ValueError as e:
             return ("unreadable", str(e))
         st["config_hash"] = self.config_hash
+        # The views held in memory are of histories this proxy just saw; a restored store's own (one
+        # written before the view file existed) are older. `reset` removed the file: write it again.
+        if any([st.pop(k, None) is not None for k in ("views", "view", "overlay_view")]):
+            self._drop_views = True                       # still on disk there: the next request rewrites it
+        self._view_on_disk = False
         self.state = st                                   # restored by an operator: authoritative
         self._sig = sig
         self._terminal = None
@@ -1309,7 +1331,8 @@ class Tags:
 
     def persist(self, force=False):
         """Atomic replace of tags.json (tmp.<pid>, 0600). Caller holds the lock.
-        Ledger-only updates are batched for `flush_seconds`; any state change or
+        Ledger-only updates are batched for `flush_seconds` (a crash loses at most those
+        seen marks: a page then reads as new, never as seen); any state change or
         `force` writes now. Never while the store is bad (§6.6): the file on disk is the
         evidence an operator restores from, and it is never overwritten from memory."""
         if self.store_bad:
@@ -1343,6 +1366,90 @@ class Tags:
     def flush(self):
         with self.lock:
             return self.persist(force=True)
+
+    # -- the view file (tags.view.json) -------------------------------------------
+    def _load_views(self):
+        """At start: the recorded views and overlays. A tags.json that still carries `views` /
+        `view` was written last by a proxy from before the view file: THOSE are the current ones
+        (a view file beside it is from before a rollback) and move here; tags.json loses them at
+        the first request, after the view file is on disk. An unreadable view file is an empty
+        one: it is rebuilt by the next full request and nothing durable lives in it. Never raises."""
+        try:
+            old = {k: self.state.pop(k, None) for k in ("views", "view", "overlay_view")}
+            views, overlays = {}, {}
+            if isinstance(old["views"], dict) or isinstance(old["view"], dict):
+                views = old["views"] if isinstance(old["views"], dict) else {}
+                g = old["view"] if isinstance(old["view"], dict) else {}
+                if not views and g.get("owner"):
+                    views = {g["owner"]: g}
+                if isinstance(old["overlay_view"], dict) and g.get("owner"):
+                    # The old record was global (whoever wrote last); the last main view is the best owner for it.
+                    overlays = {g["owner"]: dict(old["overlay_view"], main=True)}
+                self._drop_views = True
+            else:
+                try:
+                    with open(self.view_path, encoding="utf-8") as f:
+                        vf = json.load(f)
+                    if isinstance(vf, dict) and vf.get("schema") == VIEW_SCHEMA:
+                        views, overlays = vf.get("views") or {}, vf.get("overlays") or {}
+                except FileNotFoundError:
+                    pass
+                except (OSError, ValueError) as e:
+                    self._log("warning", f"[TAGS] {VIEW_NAME} unreadable, rebuilt at the next request: "
+                                         f"{type(e).__name__}: {e}")
+            self._views = {o: v for o, v in views.items() if isinstance(v, dict) and isinstance(v.get("keys"), list)}
+            self._overlays = {o: v for o, v in overlays.items() if isinstance(v, dict)}
+            self._view_txt = {o: self._view_json(v) for o, v in self._views.items()}
+        except Exception as e:
+            self._views, self._view_txt, self._overlays = {}, {}, {}
+            self._log("error", f"[TAGS] recorded views not loaded: {type(e).__name__}: {e}")
+
+    @staticmethod
+    def _view_json(v):
+        return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+
+    def _write_views(self):
+        """Atomic replace of tags.view.json (tmp.<pid>, 0600), now: called before the request it
+        describes is forwarded, so the mind that reads the reply finds its own history recorded.
+        Only the changed owner's record is serialised again. Caller holds the lock. -> written."""
+        if self.store_bad:                                # like tags.json: nothing is written then
+            return False
+        tmp = f"{self.view_path}.tmp.{os.getpid()}"
+        try:
+            head = self._view_json({"schema": VIEW_SCHEMA, "written": _now(), "quota": self._view_quota,
+                                    "overlays": self._overlays})
+            body = ",".join(f"{json.dumps(o, ensure_ascii=False)}:{self._view_txt[o]}" for o in self._views)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(head[:-1] + ',"views":{' + body + "}}\n")
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, self.view_path)
+            self._view_on_disk = True
+            return True
+        except OSError as e:
+            self._view_on_disk = False                    # tried again at the next request
+            self._log("error", f"[TAGS] {VIEW_NAME} not written: {e}")
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            return False
+
+    def _overlay_of(self, d):
+        """What the last overlay of THIS request's owner left: {evicted, wire_est, ...}, or {}.
+        One record per owner (2026-12-25): there used to be one for the whole proxy, so a
+        subagent's request between two of main's made main's re-thunk read `evicted: 0`, take
+        the groups behind the prefix for resident ones and never map them back in. The owner
+        key ends in model / tool count / streaming, and a live conversation changes it: a main
+        request takes the latest MAIN record of its session and agent (they are one history),
+        any other its own, else that same latest one. Caller holds the lock."""
+        mine = self._overlays.get(d.owner)
+        if d.session and (mine is None or d.main):
+            who = f"{d.session}|{d.agent or '-'}|"
+            for o, v in reversed(self._overlays.items()):       # most recently noted first
+                if o.startswith(who) and v.get("main"):
+                    return v
+        return mine or {}
 
     @staticmethod
     def batch_digest(records):
@@ -2000,6 +2107,7 @@ class Tags:
             return None
         d.removed = removed
         resident = {k: ms[-1] for k, ms in by_kind.items()}
+        noted = False
         with self.lock:
             kinds = self.state.setdefault("kinds", {})
             for m in removed:
@@ -2017,7 +2125,7 @@ class Tags:
                 else:
                     k["bytes_discarded"] = k.get("bytes_discarded", 0) + m["chars"]
                 k["resident_key"] = resident[m["kind"]]["key"]
-                self._dirty = True
+                self._dirty = noted = True
                 rule = self.rules[m["kind"]]
                 self._receipt(op="discard", kind=m["kind"], key=m["key"], chars=m["chars"], owner=d.owner,
                               why=rule.why, outcome="applied", applied_ts=d.ts)
@@ -2028,6 +2136,11 @@ class Tags:
                                      if m.get("from") is not None else "")
                                   + f"why={rule.why} example={k.get('example')}"),
                          provenance=f"rule:{m['kind']}")
+            if noted:
+                # Durable before the forward: the discard's receipt, and the example's pointer (lost in a
+                # crash, the next instance would be archived as a second example). Until 2026-12-25 only
+                # the NEXT request's view write happened to save them.
+                self.persist(force=True)
         self._log("info", f"[TAGS] overlay: removed {len(removed)} group(s), "
                           f"{len(current_messages)} -> {len(wire)} messages (wire-only)")
         return wire
@@ -2595,34 +2708,41 @@ class Tags:
         the op with the history count, the page keys at its start and end AND the owner
         the view belongs to; the consume step refuses to apply the op to a history that
         no longer carries those pages (failed:history-changed) and applies it only at a
-        request of THAT owner (pin-rollout fix 1). Persisted when it changes, so the CLI
-        reads the history the mind was just shown, not one up to flush_seconds old.
+        request of THAT owner (pin-rollout fix 1). Written at once when it changes, before the
+        request is forwarded, so the CLI reads the history the mind was just shown.
 
-        ONE VIEW PER OWNER (`views`, keyed by the ledger's owner key session|agent|f3,
-        LRU over VIEWS_MAX, most recently noted last). The store used to keep ONE global
-        view: a CLI in a second session stamped its op from the first session's history
-        ("history has 7 pages, the op was counted in 9", T23(b) shape 2). `view` is kept
-        as the most recent of them, for older CLIs and for /health. Never raises."""
+        ONE VIEW PER OWNER (keyed by the ledger's owner key session|agent|f3, LRU over
+        VIEWS_MAX, most recently noted last): with one global view a CLI in a second session
+        stamped its op from the first session's history ("history has 7 pages, the op was
+        counted in 9", T23(b) shape 2). It goes to its own small file, tags.view.json
+        (VIEW_NAME), with the quota line `ferry_tag.py quota` prints: tags.json is not
+        rewritten for it (T26). Never raises."""
         try:
             with self.lock:
-                views = self.state.get("views")
-                if not isinstance(views, dict):
-                    views = self.state["views"] = {}
-                v = views.get(d.owner) or {}
-                g = self.state.get("view") or {}
-                if (v.get("n") == d.n and v.get("keys") == d.keys and g.get("owner") == d.owner
-                        and next(reversed(views), None) == d.owner):
-                    return
-                rec = {"owner": d.owner, "session": d.session or None, "main": bool(d.main),
-                       "n": d.n, "keys": list(d.keys or []), "ts": d.ts}
-                views.pop(d.owner, None)
-                views[d.owner] = rec                      # most recently noted last
-                while len(views) > VIEWS_MAX:
-                    del views[next(iter(views))]
-                self.state["view"] = dict(rec)
+                v = self._views.get(d.owner) or {}
                 self._quota()                             # `ferry_tag.py quota` reads THIS history's number
-                self._dirty = True
-                self.persist(force=True)
+                quota = dict(self.state.get("quota") or {})
+                same = (v.get("n") == d.n and v.get("keys") == d.keys
+                        and next(reversed(self._views), None) == d.owner)
+                if not same:
+                    rec = {"owner": d.owner, "session": d.session or None, "main": bool(d.main),
+                           "n": d.n, "keys": list(d.keys or []), "ts": d.ts}
+                    self._views.pop(d.owner, None)
+                    self._views[d.owner] = rec            # most recently noted last
+                    self._view_txt[d.owner] = self._view_json(rec)
+                    while len(self._views) > VIEWS_MAX:
+                        o = next(iter(self._views))
+                        del self._views[o]
+                        self._view_txt.pop(o, None)
+                if not same or quota != self._view_quota or not self._view_on_disk:
+                    self._view_quota = quota
+                    self._dirty = True
+                    ok = self._write_views()
+                    # tags.json is written here only when there is none yet (a mind's first request)
+                    # or when it still carries the old keys, and those only once the file holds them.
+                    if self._sig is None or (self._drop_views and ok):
+                        if self.persist(force=True):
+                            self._drop_views = False
         except Exception as e:
             self._log("error", f"[TAGS] view not recorded: {type(e).__name__}: {e}")
 
@@ -4031,8 +4151,8 @@ class Tags:
         view (after a restart, for /health). [] when nothing is known."""
         if self._cur_keys is not None:
             return self._cur_keys
-        v = self.state.get("view") or {}
-        return v.get("keys") if isinstance(v.get("keys"), list) else []
+        o = next(reversed(self._views), None)
+        return self._views[o]["keys"] if o is not None else []
 
     def _pins_live(self, keys=None):
         """-> {gid: pin} for the pins whose pages RESOLVE in this history (pin-rollout fix 2):
@@ -4266,8 +4386,8 @@ class Tags:
 
     def _note_overlay(self, d, current_messages, final):
         """Per-member state (§3.4/§6.5: resident | withheld | archived | mapped-in) as THIS
-        request's overlay left it, the overlay view the next consume reads (raw pages
-        behind the prefix, the wire's est), and, once per prefix, the archive pointers of
+        request's overlay left it, the overlay view this OWNER's next consume reads (raw pages
+        behind the prefix, the wire's est: `_overlay_of`, tags.view.json), and, once per prefix, the archive pointers of
         set / priority groups curation archived (read from the prefix's slugs; no content
         is stored)."""
         with self.lock:
@@ -4310,14 +4430,21 @@ class Tags:
                         if mem.get(k) != state:
                             mem[k] = state
                             changed = True
-            ov = {"evicted": d.evicted, "wire_est": sum(page_chars(m) for m in final) // 4, "ts": d.ts}
-            old = self.state.get("overlay_view") or {}
-            if (old.get("evicted"), old.get("wire_est")) != (ov["evicted"], ov["wire_est"]):
-                self.state["overlay_view"] = ov
-                changed = True
-            if changed:
+            if changed:                                   # a member's state or a pointer: durable now
                 self._dirty = True
                 self.persist(force=True)
+            if d.agent:
+                return                                    # no op is ever decided at an agent's request
+            ov = {"evicted": d.evicted, "wire_est": sum(page_chars(m) for m in final) // 4,
+                  "main": bool(d.main), "ts": d.ts}
+            old = self._overlays.get(d.owner) or {}
+            if ((old.get("evicted"), old.get("wire_est")) != (ov["evicted"], ov["wire_est"])
+                    or next(reversed(self._overlays), None) != d.owner):
+                self._overlays.pop(d.owner, None)
+                self._overlays[d.owner] = ov              # most recently noted last
+                while len(self._overlays) > VIEWS_MAX:
+                    del self._overlays[next(iter(self._overlays))]
+                self._write_views()                       # before the forward: the next op's re-thunk reads it
 
     def overlay_est(self, d):
         """The overlay's net change of the wire, est (H6): mapped-in + retained - thunked.
@@ -4687,7 +4814,7 @@ class Tags:
             self.state["set_op_ts"] = (self.state.get("set_op_ts") or [])[:-1]
             return r
         pos = self._pos(d)
-        ov = self.state.get("overlay_view") or {}
+        ov = self._overlay_of(d)
         known = self._known_pointers()
         todo, unplaced, again, reused = [], 0, 0, 0
         for gid, g in groups.items():
@@ -4771,7 +4898,7 @@ class Tags:
             return r
         if self._thrash_refused(d, r):
             return r
-        ov = self.state.get("overlay_view") or {}
+        ov = self._overlay_of(d)
         evicted = int(ov.get("evicted") or 0)
         frame = frame_est(payload)
         pinned_est = self._pinned_est()
@@ -5144,6 +5271,7 @@ def store_evidence(data_dir):
       tags.json.tmp.<pid>            a persist the proxy began (review F8);
       `- [private, ` in proxy-state.json   a private index line a curation wrote (review F8);
       a `"private": true` (or "unknown") archive record   the same, in the archive (review F8).
+    NOT tags.view.json: it is written before a mind's first tags.json and holds no decision.
     NOT the spool (a deviation from §6.6's text, stated): the CLI creates tags.ops.jsonl,
     so a fresh mind that queues an op before its first full-history request has a spool
     and no store; counting it locked every such mind out of tags. Read-only; never raises."""
