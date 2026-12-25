@@ -151,6 +151,7 @@ DEFAULT_OVERLAY_TOLERANCE = 20000
 HELD_OPS_MAX = 200
 VIEWS_MAX = 16                           # recorded views, one per owner (LRU; pin-rollout fix 1)
 HOLDS_MAX = 3                             # requests a re-thunk waits for a record of its conversation (_re_thunk)
+PRIVATE_MATCH = 1                         # how a private page was looked for in the archive (binding["match"]): said_key
 PENDING_SLUGS_MAX = 500
 PIN_CAP_FRACTION = 0.25                  # the pin cap defaults to 25% of trigger (Lupo c)
 DEFAULT_CAPACITY_MARGIN = 20000
@@ -3160,6 +3161,7 @@ class Tags:
             self._log("error", f"[TAGS] spool consume failed: {type(e).__name__}: {e}")
             self._row("error", f"tags: spool consume failed: {type(e).__name__}", session=d.session)
             out = None
+        self._finish_private(d)
         self._note_view(d)
         self.check_starvation(payload, "pin time (consume step)", d)
         return out
@@ -4090,6 +4092,7 @@ class Tags:
                     op_tids.update(tids)
                 ptrs = self._archive_matches(cands, raw[i], cache)
                 b["pointers"] = sorted(set(b.get("pointers") or []) | set(ptrs))
+                b["match"] = PRIVATE_MATCH
                 gisted.extend(ptrs)
             self._alias_private(d, range(s, e))
         r.update(outcome="applied", groups=len(groups), n=sum(e - s for (s, e) in groups), private_n=n_new,
@@ -4178,6 +4181,58 @@ class Tags:
             if m and not m.group("last"):
                 out.append((m.group("file"), int(m.group("first"))))
         return out
+
+    def _finish_private(self, d):
+        """A `private` op looks its pages up in the archive once, to have their gists taken out of the stored
+        prefixes. An older Ferry compared whole pages: one reminder gone since the curation, and the line was
+        not found, the receipt said "none", and the gist stays for good (round 3, S6). So each private page is
+        looked for ONCE more by what it says, at the first request that carries it: per page, not per store,
+        since other sessions' pages are not in this history. What is found is rewritten at the stated point,
+        the next curation, which writes the op's receipt. The archive is read outside the lock. Never raises."""
+        try:
+            with self.lock:
+                marked = self.state.get("bindings") or {}
+                if not any(b.get("private") and b.get("match") != PRIVATE_MATCH and not b.get("alias_of") for b in marked.values()):
+                    return
+                hit = private_indices(marked, d.messages, d.keys, d.legacy_keys or d.keys, self._segs(d))
+                todo = []                                 # (index, op): a marked page's op speaks for its group
+                for (s, e) in self._segs(d):
+                    own = [marked[d.keys[i]] for i in range(s, e) if (marked.get(d.keys[i]) or {}).get("private")]
+                    if any(b.get("match") != PRIVATE_MATCH for b in own):
+                        op = next((b["private_op"] for b in own if b.get("private_op")), None)
+                        todo += [(i, op) for i in range(s, e) if i in hit]
+            if not todo:
+                return
+            cands, cache = self._gist_slugs(self._prefix_text()), {}
+            found = [(i, op, self._archive_matches(cands, d.messages[i], cache)) for i, op in todo]
+            n = 0
+            with self.lock:
+                bindings = self.state.setdefault("bindings", {})
+                pend = self.state.setdefault("private_pending", [])
+                for i, op, ptrs in found:
+                    b = bindings.get(d.keys[i])
+                    if not b or not b.get("private"):
+                        if not ptrs or not any((bindings.get(d.keys[j]) or {}).get("private")
+                                               for (s, e) in self._segs(d) if s <= i < e for j in range(s, e)):
+                            continue                      # a page with no gist anywhere, or rm private meanwhile
+                        b = self._binding(d.keys[i])      # private by its group: bound, to carry its pointer
+                        b.update(private=True, tokens_est=page_chars(d.messages[i]) // 4, private_op=op)
+                        b["tags"] = list(dict.fromkeys([*(b.get("tags") or []), "private"]))
+                    new = set(ptrs) - set(b.get("pointers") or [])
+                    b["match"] = PRIVATE_MATCH
+                    self._dirty = True
+                    if new:
+                        n += len(new)
+                        b["pointers"] = sorted(set(b.get("pointers") or []) | new)
+                        if op and op not in pend:
+                            pend.append(op)
+                if n:
+                    self.persist(force=True)
+            if n:
+                self._log("info", f"[TAGS] private: {n} index line(s) of pages marked earlier found by what they say; "
+                                  f"their gists go at the next curation")
+        except Exception as e:
+            self._log("error", f"[TAGS] private pages marked earlier not looked for: {type(e).__name__}: {e}")
 
     def _archive_matches(self, cands, page, cache):
         """-> every 'archive_X.jsonl#Ln' among `cands` whose record says what `page` says (said_key): a

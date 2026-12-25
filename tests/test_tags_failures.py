@@ -55,6 +55,8 @@ before its fix, taken from history (`git log -S <a name the fix brought in>`, th
 
   Z   what a request compares is read from the archive at once and never under the lock, earlier versions included.
 
+  U   a mark an older Ferry made without finding the page's archived line finishes its job after the update, once.
+
 In process: the module's four hook calls in the handler's order, on a request parsed from JSON each time, with
 the files read back from disk. Private temp root. Hark, 2026-12-25.
 """
@@ -1396,6 +1398,48 @@ try:
         oc = w2_thunk(old)
         check("CONTROL (must FAIL W2): before, the receipt says applied and B's write has undone it: the set is on the wire",
               oc["receipt"] == "applied" and oc["state"] != "thunked" and oc["on_wire"] == 6, oc)
+
+    # =====================================================================================
+    print("U a private mark an older Ferry left half done")
+    # =====================================================================================
+    def u_run(mod):
+        """Curated with a reminder; the reminder goes; marked private under the Ferry before said_key; then `mod` takes over."""
+        d, store = new_dir("finish"), {}
+        h = hist(3) + [FORMS["the reminder block gone"][0], a("PRIVBEACON answer")] + hist(3, start=10)
+        store["p"] = cur.FerryCurationProducer(data_dir=str(d)).produce(h, 0, 10, "")
+        h = hist(3) + [FORMS["the reminder block gone"][1], a("PRIVBEACON answer")] + hist(3, start=10) + [u("go"), a("k")]
+
+        def gists():
+            return sum("PRIVBEACON" in ln for ln in store["p"].splitlines())
+        m = Mind(MARKER, d, prefix_text=lambda: store["p"])
+        m.req(h + [u("n0")])
+        oid = m.req(h + [u("n0"), a("k"), u("n1")], op={"op": "add", "tag": "private", "selector": {"grep": "PRIVBEACON"}})
+        out = {"marked": m.outcome(oid), "gists": [gists()]}
+        looked = []
+        m = Mind(mod, d, prefix_text=lambda: looked.append(1) or store["p"])
+        m.req([u("another session")] + hist(6, start=40), sess="S2")      # carries none of the marked pages
+        x = [u("n0"), a("k"), u("n1"), a("k")]
+        for i in range(3):
+            m.req(h + x + [u(f"n{i + 2}")])
+            x = x + [u(f"n{i + 2}"), a("k")]
+        ptrs = m.t.private_pointers()
+        store["p"], _n = cur.scrub_private_slugs(store["p"], ptrs)       # what the next curation does with them
+        done = m.t.reconcile_curation(None, [], [], set(), lambda p: (1, 1))
+        out["gists"].append(gists())
+        out.update(looked=len(looked), pointers=len(ptrs), receipts=done, last=str(m.receipts(oid)[-1].get("gist_removed_at")),
+                   private=private_n(m.disk()))
+        return out
+    MARKER = before("def said_key(")
+    if MARKER:
+        o = u_run(NOW)
+        check("U: marked by the older Ferry, the question's line kept its gist; after the update both lines are found at the first "
+              "request that carries the page, looked for once, and the next curation removes them and says so in the op's receipt",
+              o["marked"] == "applied" and o["gists"] == [2, 0] and o["looked"] == 1 and o["pointers"] == 2 and o["receipts"] == 1
+              and "next-curation (done" in o["last"] and o["private"] == 2, o)
+    old = before("def _finish_private(")
+    if old and MARKER:
+        oc = u_run(old)
+        check("CONTROL (must FAIL U): before, nobody looks again: the question's gist stays", oc["gists"] == [2, 1] and not oc["looked"], oc)
 finally:
     if check.failed:
         print(f"(kept {root} for inspection: {check.failed} failed)")
