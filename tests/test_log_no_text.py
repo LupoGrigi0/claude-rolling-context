@@ -11,6 +11,8 @@ and logged query strings.
          a history that no longer matches its stored chain. The secret, a page's words and the query string are in no file
          but the page's archive record, and not in /health. The log still says what a human needs.
          control: the tree before (from history) writes all three.
+  F13    twelve shapes of a "too long" error, the tree before against this one: the same estimate, the same messages kept.
+         control: the strict pattern for what is written, used to decide, does not
   SUM    the summarizer, native and flat: a refusal, an error in its stream, no text, an answer of another shape.
   OPT    FERRY_LOG_ERROR_BODY=1 writes the body to the debug log and nowhere else; /health says so; off by default.
   WORDS  upstream_errors.describe: each known phrase in our words; numbers only beside their phrase; a beta or model name only
@@ -72,6 +74,8 @@ class Stub:
                 self.wfile.write(body)
 
             def answer(self, what, raw):
+                if isinstance(what, bytes):
+                    return self.out(400, what)
                 echo = f"{PHRASE} {SECRET}: your request was {raw[:6000].decode('utf-8', 'replace')}"
                 err = {"type": "error", "error": {"type": SECRET, "message": echo}}
                 if isinstance(what, int):
@@ -222,6 +226,43 @@ try:
           {"debug.log", "proxy.log", "metrics.csv"} <= set(oc["secret"]) and SECRET in oc["alarm"], (oc["secret"], oc["alarm"]))
     check("CONTROL (must FAIL the page and the query string): before, both were in the debug log",
           "debug.log" in oc["page"] and "debug.log" in oc["query"], (oc["page"], oc["query"]))
+
+    print("F13")
+
+    def shape(message):
+        return json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": message}}).encode()
+    SHAPES = [shape(x) for x in (
+        "prompt is too long: 25000 tokens > 20000 maximum", "prompt is too long: 25,000 tokens > 20,000 maximum",
+        "too long\n25000 tokens > 20000", "too long\t25000 tokens > 20000", "25000      tokens      >      20000",
+        "123456789 tokens > 100000000", "prompt is too long", "25000 token > 20000", "in25000 tokens > 20000",
+        "1.25000 tokens > 20000", "25000 tokens\n> 20000")] + [b"too long: 25000 tokens\n> 20000 (plain text)"]
+
+    def decide(name, tree):
+        """[(the estimate Ferry logged, the messages of its second body behind the index)] per shape, each on a fresh proxy."""
+        out = []
+        for i, body in enumerate(SHAPES):
+            stub = Stub()
+            px = tp.start_proxy(root, f"{name}-{i}", None, stub.port, PROCS, tree=tree, trigger=20000, target=12000)
+            stub.plan = [body]
+            ask(px.port, "/v1/messages?beta=true", fx.payload(mn.work(30, "w", 600) + [mn.u("go")]))
+            px.stop()
+            line = next((x for x in (root / f"{name}-{i}" / "debug.log").read_text(encoding="utf-8").splitlines()
+                         if "curating NOW" in x), "")
+            est = line.partition("messages, ~")[2].partition(")")[0]
+            out.append((est, len(stub.got), stub.got[-1]["messages"][2:]))
+        return out
+    was, now = decide("f13-was", OLD), decide("f13-now", REPO)
+    check(f"{len(SHAPES)} error shapes: the same estimate and the same messages kept as before {[x[0] for x in now]}",
+          was == now and all(e and n == 2 and 0 < len(m) < 60 for e, n, m in now), [(a[:2], b[:2], len(a[2]), len(b[2])) for a, b in zip(was, now)])
+    check("...and the shapes do tell: with a count (whatever stands around it), and without one (estimated from the size)",
+          [x[0].split(" ")[0] for x in now][:6] == ["25,000"] * 5 + ["123,456,789"] and "2.5 chars" in now[6][0]
+          and "2.5 chars" in now[10][0] and len({len(x[2]) for x in now}) > 1, [(x[0], len(x[2])) for x in now])
+    strict, prob = tp.plant_tree(root, "strict", {"proxy/server.py": [
+        ('m = re.search(r"(\\d[\\d,]{3,})\\s*tokens?\\s*>\\s*(\\d[\\d,]{3,})",\n                      body_bytes',
+         'm = upstream_errors.TOKENS_OVER.search(\n                      body_bytes')]})
+    bad_ = decide("f13-strict", strict)
+    check("CONTROL (must FAIL the same estimate): deciding with the strict pattern misses four shapes or more", not prob
+          and sum(a[0] != b[0] for a, b in zip(was, bad_)) >= 4, (prob, [x[0] for x in bad_]))
 
     print("SUM")
     CASES = {"refused, native then flat": ([400, 400], 2, "the summarizer answered status 400, type unknown, "),

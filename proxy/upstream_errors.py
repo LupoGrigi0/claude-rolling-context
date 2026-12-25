@@ -10,7 +10,8 @@ status and size always; the type only when it is one of TYPES; and of the messag
 model only when it stands in this request's own anthropic-beta header or model field. Anything else is
 "message withheld, N chars".
 
-Ferry still DECIDES on the text where it has to (server._estimate_tokens_from_400); it just does not write it.
+Ferry still DECIDES on the text where it has to (server._estimate_tokens_from_400, with a wider pattern of its own); it
+just does not write it.
 
 FERRY_LOG_ERROR_BODY=1 (off by default) writes the first 500 characters of the body to the debug log, and only there;
 /health says `log_error_body: true` while it is on. Private pages included: turn it off again.
@@ -32,7 +33,7 @@ TYPES = frozenset((
 
 _N = r"(?<![\w.,])(\d{1,3}(?:,\d{3}){1,2}|\d{4,8})(?![\d,]*\d)"
 _LONG = re.compile(r"prompt is too long:?\s{0,3}" + _N + r"\s{0,3}tokens?\s{0,3}>\s{0,3}" + _N, re.I)
-TOKENS_OVER = re.compile(_N + r"\s{0,3}tokens?\s{0,3}>\s{0,3}" + _N, re.I)      # what Ferry decides on (F13)
+TOKENS_OVER = re.compile(_N + r"\s{0,3}tokens?\s{0,3}>\s{0,3}" + _N, re.I)
 _CONTEXT = re.compile(r"maximum context length (?:is|of)\s{0,3}" + _N, re.I)
 PHRASES = [(re.compile(rx, re.I), says) for rx, says in (
     (r"(?:unexpected|unsupported|unknown|invalid|not supported)[^\n]{0,200}anthropic-beta"

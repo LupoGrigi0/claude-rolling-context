@@ -1339,7 +1339,9 @@ def _estimate_tokens_from_400(body_bytes, total_chars):
     contains it), else a CONSERVATIVE chars estimate: 2.5 chars/token (lower
     than any ratio measured on a real mind, 2.6-2.8), so the cut is not short."""
     try:
-        m = upstream_errors.TOKENS_OVER.search(body_bytes.decode("utf-8", "replace"))
+        # Ferry's own pattern, not upstream_errors': that one is strict because it decides what is WRITTEN.
+        m = re.search(r"(\d[\d,]{3,})\s*tokens?\s*>\s*(\d[\d,]{3,})",
+                      body_bytes.decode("utf-8", "replace"))
         if m:
             return int(m.group(1).replace(",", "")), "from the error"
     except Exception:
