@@ -1564,6 +1564,7 @@ class Tags:
             prio = sum(int(g.get("tokens_est") or 0) for g in (self.state.get("priority") or {}).values())
             held = len(self.state.get("held_ops") or [])
             open_min = len(self.state.get("open_minimal") or {})
+            last_op, last_fire = self._last_times()
         detail = {name: {"wrapped": r.wrapped, "source_prefix": r.source_prefix, "reply_tools": r.reply_tools,
                          "tail_version": r.tail_version, "policy": r.policy}
                   for name, r in self.rules.items()}
@@ -1571,7 +1572,8 @@ class Tags:
             sw_dir = os.path.isdir(os.path.dirname(self.kill_switch))
         except Exception:
             sw_dir = False
-        return {"state": st, "switch_path": self.kill_switch, "switch_dir_exists": sw_dir, "sidecar": self.path,
+        return {"state": st, "schema": SCHEMA, "last_op_at": last_op, "last_rule_fire_at": last_fire,
+                "switch_path": self.kill_switch, "switch_dir_exists": sw_dir, "sidecar": self.path,
                 "rules": list(self.rules), "rule_detail": detail, "owners": owners, "kinds": kinds,
                 "pinned_est": pinned, "pin_budget": self.pin_budget, "target": self.target,
                 "set_by": self.pin_set_by, "pins": n_pins, "pinned_total": pinned_total,
@@ -1584,6 +1586,21 @@ class Tags:
                 "open_minimal": open_min,
                 "store": bad[0] if bad else ("unreadable" if self.off else "ok"),
                 "reason": bad[1] if bad else None}
+
+    def _last_times(self):
+        """(last_op_at, last_rule_fire_at) for /health.tags (card T29): the applied_ts of the last APPLIED
+        op, and the newest known time a rule fired: a kind's own fire (never an unrecognised one, never
+        one backfilled after a reset, whose time is not known) or a minimal rule answering its event.
+        None: none yet. Stored, not looked up in the receipt ring, which discards can push an op out
+        of; the ring is the fallback for a store from before the field. Caller holds the lock."""
+        op = self.state.get("last_op_at") or next(
+            (r.get("applied_ts") for r in reversed(self.state.get("receipts") or [])
+             if r.get("op_id") and r.get("outcome") == "applied"), None)
+        fires = [self.state.get("last_minimal_at")]
+        for name in self.rules:
+            fired = ((self.state.get("kinds") or {}).get(name) or {}).get("fired") or []
+            fires.append(next((ts for ts in map(fire_ts, reversed(fired)) if ts), None))
+        return op, max((ts for ts in fires if ts), default=None)
 
     @staticmethod
     def spool_trust():
@@ -2634,6 +2651,8 @@ class Tags:
             # Stage 4 (§3.8): the stretch opens (or advances) only on a 200 for the minimal
             # body: the reply it produced is the page the next request labels.
             om = self.state.setdefault("open_minimal", {})
+            if not d.minimal.get("continuation"):
+                self.state["last_minimal_at"] = d.ts      # a minimal rule fired: /health.last_rule_fire_at
             prev = om.get(d.owner) or {}
             om[d.owner] = {"rule": d.minimal["rule"], "event_key": d.minimal["event_key"],
                            "sent_n": d.minimal["group_n"], "steps": d.minimal.get("steps", 0),
@@ -2961,6 +2980,7 @@ class Tags:
             results.append(r)
             if r["outcome"] == "applied":
                 applied_ops.append(oid)
+                self.state["last_op_at"] = r.get("applied_ts")
                 self._receipt(**{k: v for k, v in r.items() if k not in ("id", "ts")})
                 r["id"] = self.state["receipts"][-1]["id"]
                 changed = True
@@ -4556,6 +4576,7 @@ class Tags:
                         results.append(r)
                         if r["outcome"] == "applied":
                             applied_ops.append(op["op_id"])
+                            self.state["last_op_at"] = r.get("applied_ts")
                             self._receipt(**{k: v for k, v in r.items() if k not in ("id", "ts")})
                         elif r["outcome"] == "queued":
                             self.state["held_ops"].append(op)

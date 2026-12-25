@@ -72,6 +72,7 @@ CARD_KEYS = ["state", "enabled", "schema", "rules", "bad_rules", "pinned_est", "
              "target", "sets", "pending_proposals", "last_rule_fire_at", "last_op_at", "store", "stale",
              "kill_switch", "local_limit", "raw_chars", "reason"]
 STATES = re.compile(r"^(on|off|absent|scaffold|config-error|unreadable|module-error|off:[a-z-]+)$")
+TS = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
 # The keys the product carries, with the type each must have. `kill_switch` is carried
 # under the spelling `switch_path` (test_tags_health.py asserts that name).
 TYPED = {
@@ -85,6 +86,9 @@ TYPED = {
     "sets": lambda v: isinstance(v, dict),
     "store": lambda v: isinstance(v, str) and v in ("ok", "unreadable", "unwritable", "missing"),
     "reason": lambda v: v is None or isinstance(v, str),
+    "schema": lambda v: v == "ferry-tags/1",
+    "last_op_at": lambda v: v is None or bool(TS.match(str(v))),
+    "last_rule_fire_at": lambda v: v is None or bool(TS.match(str(v))),
     "switch_path": lambda v: isinstance(v, str) and v.startswith("/"),
 }
 
@@ -124,8 +128,12 @@ try:
     check("bookkeeping: the carried and the absent keys partition the card's 19 (kill_switch as switch_path)",
           len(CARD_KEYS) == 19 and sorted(set(CARD_KEYS) - set(absent))
           == sorted(k if k != "switch_path" else "kill_switch" for k in TYPED), absent)
-    # The three keys CHANGES 34 still wants (schema, last_op_at, last_rule_fire_at), as the check that
-    # would prove them: driven (one op applied, one ring fired), then compared with the proxy's own files.
+    # The three keys CHANGES 34 still wanted (schema, last_op_at, last_rule_fire_at; carried since 2026-12-25):
+    # null before anything happened, then driven (one op applied, one ring fired) and compared with the
+    # proxy's own files, and once more after a restart on the same data dir.
+    check("before any op and any fire: last_op_at and last_rule_fire_at are null, never absent",
+          t.get("last_op_at", "<absent>") is None and t.get("last_rule_fire_at", "<absent>") is None,
+          (t.get("last_op_at", "<absent>"), t.get("last_rule_fire_at", "<absent>")))
     hist = slab(3) + ring_group("t29a") + ring_group("t29b") + event("go")
     px.send(live.port, payload(hist), session="sess-t29")
     r_ = subprocess.run([sys.executable, str(REPO / "proxy" / "ferry_tag.py"), "--data", str(live.data), "add", "notes",
@@ -137,16 +145,35 @@ try:
     kinds = json.loads((live.data / "tags.json").read_text(encoding="utf-8")).get("kinds") or {}
     fired = [f.get("ts") if isinstance(f, dict) else f for f in (kinds.get("doorbell-ring") or {}).get("fired") or []]
     t2 = px.health(live.port).get("tags") or {}
-    check("setup for the absent keys: an op applied (its receipt has applied_ts) and a ring fired (its kind record has "
-          "the time): the values the keys would carry EXIST in the proxy's files", rec_ts and rec_ts[-1] and fired
+    check("setup for the three keys: an op applied (its receipt has applied_ts) and a ring fired (its kind record has "
+          "the time): the values the keys must carry EXIST in the proxy's files", rec_ts and rec_ts[-1] and fired
           and fired[-1], (rec_ts, fired))
-    px.finding("T29 `schema`: /health.tags.schema == the sidecar's schema", t2.get("schema") == "ferry-tags/1",
-               t2.get("schema", "<absent>"))
-    px.finding("T29 `last_op_at`: == the last applied op's applied_ts", bool(rec_ts) and t2.get("last_op_at") == rec_ts[-1],
-               t2.get("last_op_at", "<absent>"))
-    px.finding("T29 `last_rule_fire_at`: == the last rule fire's time", bool(fired)
-               and t2.get("last_rule_fire_at") == fired[-1], t2.get("last_rule_fire_at", "<absent>"))
+    side_schema = json.loads((live.data / "tags.json").read_text(encoding="utf-8")).get("schema")
+
+    def three(h):
+        return (h.get("schema", "<absent>"), h.get("last_op_at", "<absent>"), h.get("last_rule_fire_at", "<absent>"))
+    want = (side_schema, rec_ts[-1] if rec_ts else "?", fired[-1] if fired else "?")
+    check("T29: /health.tags.schema is the sidecar's, last_op_at the last applied op's applied_ts, last_rule_fire_at the "
+          "last rule fire's time", three(t2) == want, (three(t2), want))
     live.stop()
+    try:
+        again = px.start_proxy(root, "live", BLOCK, rec.port, PROCS, data=live.data, target=600000)
+    except px.CouldNotLook as e:
+        print(f"COULD-NOT-LOOK: {e}"); teardown(); sys.exit(3)
+    t3 = px.health(again.port).get("tags") or {}
+    check("T29: the same three after a restart on that data dir, before any request", three(t3) == want, (three(t3), want))
+    again.stop()
+    htree, hsha, _i = px.history_tree(root, "before-t29", "last_rule_fire_at", "proxy/ferry_tags.py")
+    check("control setup: the tree before the three keys, from history", htree is not None, hsha)
+    if htree is not None:
+        try:
+            old = px.start_proxy(root, "before-t29-live", BLOCK, rec.port, PROCS, tree=htree, data=live.data, target=600000)
+        except px.CouldNotLook as e:
+            print(f"COULD-NOT-LOOK: {e}"); teardown(); sys.exit(3)
+        cp = key_type_problems(px.health(old.port).get("tags") or {})
+        check(f"CONTROL (must FAIL it): {hsha[:10]} on the same data dir carries none of the three",
+              sorted(k for k, _ in cp) == ["last_op_at", "last_rule_fire_at", "schema"], cp)
+        old.stop()
 
     needle_prio = '"spool_trust": self.spool_trust(), "sets": sets, "priority_est": prio,'
     needle_pin = '"pinned_est": pinned, '
