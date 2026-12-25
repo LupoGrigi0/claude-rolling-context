@@ -328,6 +328,25 @@ try:
     for ag, o in runs.items():
         check(f"S1: the discard whose write failed is on disk after the next request ({'a subagent' if ag else 'main'}'s), with its "
               "example's pointer", o["at_failure"] == 0 and o["now"] == 1 and o["example"], o)
+    def s1_dirty(mod):
+        """A failed write, then an ordinary (unforced) one with nothing changed since."""
+        m = Mind(mod, new_dir("s1-dirty"))
+        m.req(hist(8) + [u("go")])
+
+        def bad(x, y):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        m.t._dirty = True
+        mod.os = FakeOs(replace=bad)
+        first = m.t.persist(force=True)
+        mod.os = os
+        return first, m.t.persist()
+    check("S1: after a failed write the state is still unsaved: an unforced write makes it, with no 30 s wait",
+          s1_dirty(NOW) == (False, True), s1_dirty(NOW))
+    tree, prob = tp.plant_tree(root, "plant-forgotten", {"proxy/ferry_tags.py": [(
+        '            self._not_written("tags.json", e)\n',
+        '            self._not_written("tags.json", e)\n            self._dirty = False  # PLANTED: forgotten\n')]})
+    oc = s1_dirty(load(tree))
+    check("CONTROL (must FAIL it): a failure that clears `_dirty` is never made good", not prob and oc == (False, False), (prob, oc))
     old = before("_save_owed")
     if old:
         oc = [s1_run(old, ag) for ag in (False, True)]
@@ -454,6 +473,29 @@ try:
         check("S3: ... and the next request writes it: `--last 2` marks the secret and the turn after it, those and no others",
               o["cli2"] == 0 and o["right"] == ["MY SECRET", "secret kept", "mark that private", "done"]
               and o["gen"] == ((1, 1) if stuck else (None, 0)), o)
+    def s3_same(mod):
+        """The view write fails; then the SAME history again (Claude Code's own retry): nothing new to note."""
+        m = Mind(mod, new_dir("s3-same"))
+        h = hist(6)
+        m.req(h + [u("go")])
+
+        def full(p, *x, **k):
+            if "tags.view.json" in str(p):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return os.open(p, *x, **k)
+        mod.os = FakeOs(open=full)
+        h = h + [u("go"), a("ok"), u("more")]
+        m.req(h)
+        mod.os = os
+        gone = not (m.d / "tags.view.json").exists()
+        m.req(h)
+        return gone, [v["n"] for v in (m.disk("tags.view.json").get("views") or {}).values()]
+    o = s3_same(NOW)
+    check("S3: the retry of the same request writes the file that failed", o == (True, [15]), o)
+    tree, prob = tp.plant_tree(root, "plant-no-retry", {"proxy/ferry_tags.py": [(
+        "            self._view_on_disk = False                    # tried again at the next request\n", "")]})
+    oc = s3_same(load(tree))
+    check("CONTROL (must FAIL it): with the failure not remembered the file stays away", not prob and oc == (True, []), (prob, oc))
     old = before("_withdraw_view")
     if old:
         oc = s3_run(old, False)
