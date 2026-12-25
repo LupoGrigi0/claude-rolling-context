@@ -3816,12 +3816,12 @@ class Tags:
             # the first request after the landing.
             r.update(outcome="queued", note="curation in flight: applied after it lands")
             return r
-        if verb in SET_MOVE_VERBS and op.get("set") and any(
-                h.get("set") == op["set"] and h.get("op") in SET_MOVE_VERBS and self._owner_matches(d, h)
-                for h in self.state.get("held_ops") or []):
+        about = self._set_of(op)
+        if about and any(self._set_of(h) == about and self._owner_matches(d, h) for h in self.state.get("held_ops") or []):
             # IN THE ORDER THEY WERE ASKED (review S2): "re-thunk, then ka-thunk" ended with the set on the wire
-            # when only the re-thunk had to wait. held_ops holds what is still waiting before this op.
-            r.update(outcome="queued", note=f"an earlier op on set {op['set']} is held: applied after it")
+            # when only the re-thunk had to wait; "ka-thunk, then add a group" hid the group added after (round
+            # 3, S5). held_ops holds what is still waiting before this op.
+            r.update(outcome="queued", note=f"an earlier op on set {about} is held: applied after it")
             return r
         if verb in ("set-open", "set-close", "ka-thunk", "re-thunk"):
             return self._set_verb(d, r, op, payload)
@@ -3873,6 +3873,21 @@ class Tags:
         if len(groups) > FP_MAX:
             r["fp_more"] = len(groups) - FP_MAX
         return r
+
+    @staticmethod
+    def _set_of(op):
+        """The named set an op is about, or None: a move op's set, the set `add` / `rm NAME` puts groups in or
+        takes them out of, the set a synopsis belongs to. A yeet makes a set of its own; pinned, private and
+        priority are no sets."""
+        if op.get("op") in SET_MOVE_VERBS:
+            name = op.get("set")
+        elif op.get("op") in ("add", "rm") and op.get("tag") not in RESERVED_TAGS:
+            name = op.get("tag")
+            if isinstance(name, str) and name.startswith(SYNOPSIS_PREFIX):
+                name = name[len(SYNOPSIS_PREFIX):]
+        else:
+            name = None
+        return name if isinstance(name, str) and name else None
 
     @staticmethod
     def _history_changed(d, op):

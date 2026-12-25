@@ -1100,6 +1100,32 @@ try:
     check("O: the ka-thunk asked after a held re-thunk waits behind it; another set's op does not; both apply on the next request, "
           "in order: the set ends hidden, as asked last", o["first"] == ["queued", "queued", "applied"]
           and o["then"] == ["applied"] * 3 and o["in_order"] and o["on"] == 0 and not o["held"], o)
+    def o_add(mod):
+        """`ka-thunk A` waits for a curation; `add A` of one more group, `rm A` of another and an unrelated add come after it."""
+        m = Mind(mod, new_dir("order-add"))
+        h = hist(10, lambda i: "ORDA" if i < 3 else "")
+        m.req(h + [u("s0")])
+        m.req(h + [u("s0"), a("k"), u("s1")], op={"op": "add", "tag": "A", "selector": {"grep": "ORDA"}})
+        h = h + [u("s0"), a("k"), u("s1"), a("k")]
+        ids = [m.queue(x) for x in ({"op": "ka-thunk", "set": "A"}, {"op": "add", "tag": "A", "selector": {"grep": "turn 7"}},
+                                    {"op": "add", "tag": "B", "selector": {"grep": "turn 8"}},
+                                    {"op": "add", "tag": "private", "selector": {"grep": "turn 7"}})]
+        m.busy = True
+        m.req(h + [u("s2")])
+        m.busy, first = False, [m.outcome(x) for x in ids]
+        m.req(h + [u("s2"), a("k"), u("s3")])
+        g = m.t.state["sets"]["A"]["groups"]
+        return {"first": first, "then": [m.outcome(x) for x in ids], "groups": len(g), "hidden": sum(bool(x.get("hidden")) for x in g.values()),
+                "added on the wire": any("turn 7" in json.dumps(x) for x in m.wire), "set off": not any("ORDA" in json.dumps(x) for x in m.wire)}
+    o = o_add(NOW)
+    check("O: an `add` to a set with a held ka-thunk waits behind it, so the group added after is not hidden with it; an add to "
+          "another set, and `add private`, do not wait", o == {"first": ["queued", "queued", "applied", "applied"], "then": ["applied"] * 4,
+                                                            "groups": 4, "hidden": 3, "added on the wire": True, "set off": True}, o)
+    old = before("def _set_of(")
+    if old:
+        oc = o_add(old)
+        check("CONTROL (must FAIL O): before, the add overtakes the held ka-thunk and its group is hidden too",
+              oc["first"][1] == "applied" and oc["hidden"] == 4 and not oc["added on the wire"], oc)
     old = before("IN THE ORDER THEY WERE ASKED")
     if old:
         oc = o_run(old)
