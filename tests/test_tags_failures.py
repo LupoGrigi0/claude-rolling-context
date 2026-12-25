@@ -819,6 +819,8 @@ try:
              "a reminder block added in front": (said(WORDS), said(TODO, WORDS)),
              "the reminder inside the text changed": (said({"type": "text", "text": WORDS["text"] + "<system-reminder>A</system-reminder>"}),
                                                       said({"type": "text", "text": WORDS["text"] + "<system-reminder>B</system-reminder>"})),
+             "the reminder on a line of its own inside the text gone": (
+                 said({"type": "text", "text": WORDS["text"] + "\n<system-reminder>A</system-reminder>\n"}), said(WORDS)),
              "a list of one text now a string": (said(WORDS), {"role": "user", "content": WORDS["text"]})}
 
     def l_run(mod, was, now_):
@@ -836,6 +838,11 @@ try:
     for what, (was, now_) in FORMS.items():
         o = l_run(NOW, was, now_)
         check(f"L {what}: both index lines of the group are found, and no other", o == ("applied", [True, True], 2), o)
+    old = before("def bare(c):")
+    if old:
+        o = l_run(old, *FORMS["the reminder on a line of its own inside the text gone"])
+        check("CONTROL (must FAIL L): before outer blanks were left out, the line break beside the reminder hid the question's line",
+              o[1] == [True] and o[2] == 2, o)
     old = before("def said_key(")
     if old:
         o = l_run(old, *FORMS["the reminder block gone"])

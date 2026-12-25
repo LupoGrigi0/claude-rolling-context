@@ -4341,9 +4341,19 @@ class Tags:
         with inline media as archived (review F5). The hash, not the bytes: the record may hold
         thinking that Claude Code has stripped from the page since, or have another form (a list, a
         string; a reminder block, should one ever be dropped), and its gist line must go all the same.
+        Outer blanks do not count either: a reminder inside a text leaves the line break beside it behind.
         Matching too much is the safe side here: a gist less. Read-only over the archive."""
+        def bare(c):
+            """The texts without volatile tags and outer blanks; a block with nothing left is left out."""
+            if isinstance(c, str):
+                return strip_volatile_tags(c).strip()
+            if not isinstance(c, list):
+                return c
+            out = [{**b, "text": bare(b["text"])} if isinstance(b, dict) and isinstance(b.get("text"), str) else b for b in c]
+            return [b for b in out if not (isinstance(b, dict) and b.get("type") == "text" and b.get("text") == "")]
+
         def of(m):
-            return hash_message({"role": m.get("role", ""), "content": archived_content(m.get("content", ""))})
+            return hash_message({"role": m.get("role", ""), "content": bare(archived_content(m.get("content", "")))})
         want = of(page)
         out = []
         for (fname, n) in cands:
