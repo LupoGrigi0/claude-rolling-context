@@ -246,12 +246,13 @@ def _flock(fd, on):
 
 
 def frame_est(payload):
-    """system + tools + the CLAUDE.md block at the head of messages[0] (evicted, then carried
-    on every request: lead_context.py), chars/4: the frame no curation can evict (floor_est,
-    §6.4)."""
+    """system + tools + the latest copy of each CLAUDE.md file in the messages (evicted, then
+    carried on every request: lead_context.py), chars/4: the frame no curation can evict
+    (floor_est, §6.4)."""
     if not isinstance(payload, dict):
         return 0
-    chars = lead_context.chars(lead_context.leading_context(payload.get("messages")))
+    msgs = payload.get("messages") or []
+    chars = lead_context.chars(lead_context.select(msgs, len(msgs)))
     system = payload.get("system")
     if isinstance(system, str):
         chars += len(system)

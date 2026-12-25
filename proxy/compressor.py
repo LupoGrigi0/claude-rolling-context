@@ -360,24 +360,25 @@ class RollingCompressor:
             accumulated += msg_chars
         return 0
 
-    def _find_keep_index(self, messages: list, keep_ratio: float, skip=None, lead_chars: int = 0) -> int:
+    def _find_keep_index(self, messages: list, keep_ratio: float, skip=None, lead: dict = None) -> int:
         """Find the cut point: keep the last keep_ratio fraction of content.
 
         `skip` (ferry-tags §3.9): indices of PINNED pages. They ride the wire
         whichever side of the cut they fall (resident, or re-inserted after the
         ack), so they are not evictable content: neither the total nor the
         accumulation counts them. Empty/None -> exactly the old arithmetic.
-        `lead_chars`: chars of messages[0] that stay on the wire after eviction (the
-        carried CLAUDE.md block): not evictable content either."""
+        `lead`: {index: chars} of a message that stay on the wire after eviction (its
+        CLAUDE.md text, which Ferry carries): not evictable content either."""
         if len(messages) <= 4:
             return 0
         skip = skip or ()
+        lead = lead or {}
         max_idx = len(messages) - 4
-        total_chars = self._count_chars([m for k, m in enumerate(messages) if k not in skip]) - lead_chars
+        total_chars = self._count_chars([m for k, m in enumerate(messages) if k not in skip]) - sum(lead.values())
         target_chars = int(total_chars * keep_ratio)
         accumulated = 0
         for i in range(len(messages) - 1, -1, -1):
-            msg_chars = 0 if i in skip else self._count_chars([messages[i]]) - (0 if i else lead_chars)
+            msg_chars = 0 if i in skip else self._count_chars([messages[i]]) - lead.get(i, 0)
             if accumulated + msg_chars > target_chars:
                 for j in range(i + 1, len(messages)):
                     if messages[j].get("role") == "user":
@@ -946,13 +947,13 @@ class RollingCompressor:
         # the pins. Without this the first curation after a pin near the cap
         # landed the pin's size above plan (80k/60k, pin 19,165 -> 79,376 on a
         # 75,000 ceiling). None / empty -> exactly the old arithmetic.
-        # THE CARRIED CLAUDE.md (lead_context.py): `lead` = {"chars", "resident"}. Claude
-        # Code sends it at the head of messages[0]; the proxy puts it back in front of the
-        # injected prefix on every request, so it is frame: on the wire before and after this
-        # curation. `resident`: its chars are still inside messages[0]; else they are on the
-        # wire (in the usage total) but not in `messages`. None -> exactly the old arithmetic.
-        _lead_chars = int((lead or {}).get("chars") or 0)
-        _lead_in = _lead_chars if (lead or {}).get("resident") else 0
+        # THE CARRIED CLAUDE.md (lead_context.py). Claude Code sends it at the head of user
+        # messages; the proxy puts the latest copies in front of the injected prefix on every
+        # request, so it is frame: on the wire before and after this curation. `lead` =
+        # {"inside": {index: chars still inside `messages`}, "extra": chars on the wire (in the
+        # usage total) but not in `messages`}. None -> exactly the old arithmetic.
+        _lead_in = dict((lead or {}).get("inside") or {})
+        _lead_extra = int((lead or {}).get("extra") or 0)
         self.planned_pinned = 0
         self.released_map_in = []
         _pin_idx = set((pinned or {}).get("idx") or ())
@@ -967,8 +968,9 @@ class RollingCompressor:
         # (lossless: they are archived). Absent -> exactly the 2a arithmetic.
         _hid_idx = set((pinned or {}).get("hidden_idx") or ())
         _map_in = [(lbl, int(c)) for (lbl, c) in ((pinned or {}).get("mapped_in") or [])]
-        if _lead_in and 0 in (_pin_idx | _hid_idx):
-            _lead_chars = _lead_in = 0       # messages[0] is already counted whole, as pinned or hidden
+        for _i in _pin_idx | _hid_idx:
+            _lead_in.pop(_i, None)           # already counted whole, as pinned or hidden
+        _lead_chars = _lead_extra + sum(_lead_in.values())
         _lead_tokens = 0
         if real_token_count and real_token_count > 0:
             msg_chars = self._count_chars(messages)
@@ -979,7 +981,7 @@ class RollingCompressor:
             # The wire carries the re-inserted pins: they are in the usage total,
             # so they belong in the character ruler too (§3.9 msg_chars_wire);
             # hidden pages are not on the wire, so they leave it.
-            msg_chars_wire = msg_chars - _hid_chars + _pin_extra + (_lead_chars - _lead_in)
+            msg_chars_wire = msg_chars - _hid_chars + _pin_extra + _lead_extra
             msg_tokens, unevictable, _split_src = measured_split(
                 real_token_count, msg_chars_wire, payload, observed_floor)
             pinned_tokens = (int(msg_tokens * _pin_chars / msg_chars_wire)
@@ -1092,7 +1094,7 @@ class RollingCompressor:
             log.info(f"Keep ratio: {keep_ratio:.1%} (fallback, no real token count)")
 
         keep_from_idx = self._find_keep_index(messages, keep_ratio, skip=(_pin_idx | _hid_idx),
-                                              lead_chars=_lead_in)
+                                              lead=_lead_in)
 
         # WHY THE TARGET IS MISSED, INSTRUMENTED RATHER THAN ARGUED (§21.4).
         # Observed 2026-08-26: keep_ratio is a steady ~66% (evict ~34%, ~51k

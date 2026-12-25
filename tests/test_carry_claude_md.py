@@ -1,39 +1,42 @@
 #!/usr/bin/env python3
-"""CLAUDE.md survives curation (proxy/lead_context.py; Crossing's spec, 2026-12-24).
+"""CLAUDE.md survives curation (proxy/lead_context.py; Crossing's spec, 2026-12-24/25).
 
-Claude Code sends CLAUDE.md as a <system-reminder> text block at the head of messages[0],
-not in the system prompt, so the first curation evicted it for good. Now the block is read
-from each request's own messages[0] and placed in front of the injected prefix.
+Claude Code sends CLAUDE.md as <system-reminder> text blocks at the head of USER messages, not in
+the system prompt: every file in messages[0], and the changed ones again at the head of a later
+turn, messages[0] keeping the old text. Curation evicted them for good. Now the latest evicted
+copy of each file is read from each request's own history and placed before the injected prefix.
 
 A REAL proxy (python3 server.py) against a recording stub: the evidence is what the stub
 RECEIVED. The histories have the shapes measured from Claude Code 2.1.353 (synthetic text).
 
-  RULE      what is carried and what is not (hook output, date, the user's words), in process
-  A         tags off, over two curations: one copy on every request, verbatim, in front of the
-            prefix; the index still chains; a subagent on the same proxy carries its own block;
-            nothing carried is persisted
+  FILES     in process: the latest copy per file as verbatim spans; edits, reverts, removals; a file
+            quoting a delimiter never costs another file; an uncertain block stays whole
+  HUMAN     in process: a queued message, hook output, a quoted instructions sentence in a human's
+            text or a tool_result are never carried; a reworded opening is logged
+  COST      milliseconds for a 3,000-message history
+  A         tags off, over two curations: one copy on every request, verbatim, before the prefix;
+            the index still chains; a subagent on the same proxy carries its own; nothing persisted
   CONTROL   the same run on the tree before the fix (git log -S, never a branch) loses it
-  EDIT      a changed block is on the wire at the next request, the old one is not
-  IDENTICAL no leading block -> every body byte-identical to the old tree over two curations;
-            with a block, every body before the first curation is byte-identical too
-  BOUNDARY  after /compact, both measured shapes: reminders + summary in messages[0] -> carried, the
-            summary is not; a bare summary at messages[0] and the block in a LATER message -> NOT
-            carried, byte-identical to the old tree. A KNOWN GAP of reading messages[0] only, pinned.
-            Likewise an edit announced in a later turn (what Claude Code does on resume)
-  F13       the 400 retry carries it: emergency curation, and a stored prefix promoted in the retry;
-            tags: the retry after a 400 on a body with a re-inserted pin
-  PLAN      a 6,000-token block with a 12,000 target still lands under target x 1.25 (control: the
-            plan not told of it -> every landing over it, thrash lockout); a block ABOVE target ends
-            in the thrash alarm, still carried
+  IDENTICAL no CLAUDE.md block -> every body byte-identical to the old tree over two curations;
+            with one, every body before the first curation is byte-identical too
+  LATER     the edit announced in a later turn; both /compact shapes; the block on the newest turn
+            of a resumed older history: all on the wire once those turns are evicted
+            CONTROL: reading messages[0] only (planted) sends the OLD text alone
+  F13       the 400 retry carries it: emergency curation, a stored prefix promoted in the retry, a
+            body with a re-inserted pin
+  PLAN      a 6,000-token block with a 12,000 target still lands under target x 1.25, in messages[0]
+            or in a later turn (control: the plan not told of it -> every landing over it, thrash
+            lockout); a block ABOVE target ends in the thrash alarm, still carried
   TAGS      pins keep their wire index and the index keeps chaining (control: planning on the
-            carried wire hides the prefix); a pinned FIRST group -> one copy; a private first group
-            -> the block, none of its words; the forced private re-curation; a minimal body is
-            unchanged and its raw retry carries the block
+            carried wire hides the prefix); a pinned FIRST group -> one copy, and an edit is read
+            AFTER it; private pages, first or later -> the block, none of the words; the forced
+            private re-curation; a minimal body unchanged, its raw retry carries
   STRIP     cache_control leaves the carried block for a non-Claude model, stays for a Claude one
 
-Private temp root, removed unless a check failed. Hark, 2026-12-24.
+Private temp root, removed unless a check failed. Hark, 2026-12-25.
 """
 import json
+import logging
 import shutil
 import sys
 import tempfile
@@ -162,38 +165,165 @@ def teardown():
 
 try:
     # =============================================================================================
-    print("RULE what is carried (in process)")
+    print("FILES the latest copy of each file (in process)")
     # =============================================================================================
-    f = first()
-    got = lc.leading_context([f])
-    check("the instructions block alone, by identity: not the environment, the hook output, the date or the "
-          "user's words", len(got) == 1 and got[0] is f["content"][2], got)
-    check("no CLAUDE.md block / a plain string / an assistant first / an empty list -> nothing",
-          [lc.leading_context(x) for x in ([{"role": "user", "content": [ENV, DATE]}],
-                                           [{"role": "user", "content": "hello"}],
-                                           [{"role": "assistant", "content": [instr("B")]}], [], None)] == [[]] * 5)
-    check("an instructions-shaped block AFTER the user's first own block is turn content: not carried",
-          lc.leading_context([{"role": "user", "content": [ENV, {"type": "text", "text": "words"}, instr("B")]}]) == [])
-    quoting = instr("B quotes <system-reminder>x</system-reminder> and a lone </system-reminder> tag")
-    check("a CLAUDE.md quoting reminder tags (Claude Code does not escape them) is carried whole",
-          lc.leading_context([{"role": "user", "content": [quoting]}]) == [quoting])
-    one = instr("B")["text"]
-    for label, c in (("a string", one + "\nHUMANWORDS"), ("one block", [{"type": "text", "text": one + "\nHUMANWORDS"}]),
-                     ("a string of two reminders", ENV["text"] + "\n" + one + "\nHUMANWORDS")):
-        check(f"{label} holding the reminder AND the user's words: the span up to the closing tag only",
-              lc.leading_context([{"role": "user", "content": c}]) == [{"type": "text", "text": one}])
+    LOGGED = []
+    H = logging.Handler()
+    H.emit = lambda rec_: LOGGED.append(rec_.getMessage())
+    logging.getLogger("rolling-context").addHandler(H)
+    LBL = {"/h/.claude/CLAUDE.md": "user's private global instructions for all projects",
+           "/p/CLAUDE.md": "project instructions, checked into the codebase",
+           "/p/x.md": "project instructions, checked into the codebase"}
+    U, P, X = LBL
+    FULL = "Codebase and user instructions are shown below. Be sure to adhere to these instructions."
+    AGAIN = ("Instruction files were re-read when this session started; these differ from their earlier copies — "
+             "each replaces its earlier copy, and the instructions preamble above still applies:")
+
+    def sec(path, text):
+        return f"\n\nContents of {path} ({LBL.get(path, 'an unlisted label')}):\n\n{text}"
+
+    def files(*pairs, opening=FULL, gone=()):
+        return {"type": "text", "text": "<system-reminder>\n" + opening + "".join(sec(p_, t) for p_, t in pairs)
+                + "".join(f"\n\nInstructions no longer present: {g}" for g in gone) + "\n</system-reminder>\n"}
+
+    def said(block_, words="words"):
+        return {"role": "user", "content": [block_, {"type": "text", "text": words}]}
+
+    def sel(*blocks, end=None, wire=()):
+        ms = [x for b_ in blocks for x in (said(b_), asst("ok"))]
+        got = lc.select(ms, len(ms) if end is None else 2 * end, {id(ms[2 * i]) for i in wire})
+        return [(i // 2, b_["text"]) for i, b_ in got], [b_ for _i, b_ in got]
+
+    def body(*pairs):
+        return "".join(sec(p_, t) for p_, t in pairs)
+
+    I0 = files((U, "user v1\nline"), (P, "proj v1\nshared one\nshared two"), (X, "extra v1\nkeep a\nkeep b"))
+    R_P2 = files((P, "proj v2\nshared one\nshared two"), opening=AGAIN)
+    R_P3 = files((P, "proj v3\nshared one\nshared two"), opening=AGAIN)
+    cut_u_x = files((U, "user v1\nline"), (X, "extra v1\nkeep a\nkeep b"))["text"]
+    t, o = sel(I0)
+    check("nothing newer: the block itself, by identity", o == [I0] and o[0] is I0)
+    t, o = sel(I0, R_P2)
+    check("one of the files edited: its old copy leaves the first block, every other file and the opening stay byte "
+          "for byte; the re-read block is carried whole, by identity", t == [(0, cut_u_x), (1, R_P2["text"])] and o[1] is R_P2, t)
+    check("the same file edited twice: only the newest copy", sel(I0, R_P2, R_P3)[0] == [(0, cut_u_x), (2, R_P3["text"])])
+    check("edited and put back: the LAST copy counts, not the first of two equal ones",
+          sel(I0, R_P2, R_P3, R_P2)[0] == [(0, cut_u_x), (3, R_P2["text"])])
+    both = files((P, "proj v2\nshared one\nshared two"), (X, "extra v2\nkeep a\nkeep b"), opening=AGAIN)
+    check("two files edited together: both old copies leave",
+          sel(I0, both)[0] == [(0, files((U, "user v1\nline"))["text"]), (1, both["text"])])
+    gone = files(opening="Instruction files were re-read when this session started.", gone=[X])
+    check("a file removed (Claude Code says so): its copies leave, the removal line is carried",
+          sel(I0, gone)[0] == [(0, files((U, "user v1\nline"), (P, "proj v1\nshared one\nshared two"))["text"]), (1, gone["text"])])
+    egone = files((P, "proj v2\nshared one\nshared two"), opening=AGAIN, gone=[X])
+    check("a removal line behind an edited file could be that file's own last line: the old copy stays, the line after it",
+          sel(I0, egone)[0] == [(0, cut_u_x), (1, egone["text"])])
+    t, _o = sel(I0, R_P2, end=1, wire=(1,))
+    check("the newest copy is in the kept tail: nothing is carried for that file, the rest is", t == [(0, cut_u_x)], t)
+    solo = files((P, "proj v1\nshared one"))
+    check("the only file's newest copy is in the tail: just the opening, which that copy refers to",
+          sel(solo, R_P2, end=1, wire=(1,))[0] == [(0, files()["text"])])
+    check("a later copy that is NOT on the wire (withheld by an overlay) replaces nothing",
+          sel(I0, R_P2, end=1)[0] == [(0, I0["text"])])
+    I1 = files((U, "user v2\nline"), (P, "proj v9\nshared one\nshared two"), (X, "extra v9\nkeep a\nkeep b"))
+    check("everything sent afresh: only the fresh block", sel(I0, R_P2, I1)[0] == [(2, I1["text"])])
+    for why in ("after settings were synced onto this machine; these differ", "after a working directory was added.", "for a "
+                "reason nobody has seen"):
+        v = files((P, "proj v2\nshared one\nshared two"), opening="Instruction files were re-read " + why)
+        check(f"any reason for a re-read is a re-read ({why[:38]}...)", sel(I0, v)[0] == [(0, cut_u_x), (1, v["text"])])
+
+    quote = "proj v2 documents the format:" + sec(X, "this is still the project file's own text\nand so is this")
+    R_Q = files((P, quote), opening=AGAIN)
+    t, _o = sel(I0, R_Q)
+    check("a CLAUDE.md quoting another file's delimiter line: that file's real copy is NOT lost, and the quoting file is "
+          "whole", t == [(0, cut_u_x), (1, R_Q["text"])], t)
+    del LOGGED[:]
+    I_Q = files((P, quote), (X, "extra v1\nkeep a\nkeep b"))
+    t, _o = sel(I_Q, R_P3)
+    check("the same path twice in one block: not cut, carried whole beside the newer copy, and logged",
+          t == [(0, I_Q["text"]), (1, R_P3["text"])] and any("cannot be cut" in x for x in LOGGED), (t, LOGGED))
+    del LOGGED[:]
+    odd = files((P, "proj v1\nshared one\nshared two"), ("/p/managed.md", "managed text"))
+    check("a label this module does not know: not cut (its file would be lost with the one before it), and logged",
+          sel(odd, R_P3)[0] == [(0, odd["text"]), (1, R_P3["text"])] and any("cannot be cut" in x for x in LOGGED))
+    prose = files((P, "proj v1\n\nContents of the box (three things):\n\nshared one\nshared two"))
+    check("prose that only resembles a delimiter (no absolute path) is text", sel(prose, R_P3)[0] == [(0, files()["text"]), (1, R_P3["text"])])
+    quoting = files((P, "quotes <system-reminder>x</system-reminder> and a lone </system-reminder> tag"))
+    check("a CLAUDE.md quoting reminder tags (Claude Code does not escape them) is carried whole", sel(quoting)[1] == [quoting])
+
     head = {"role": "user", "content": "[ROLLING_CONTEXT_SUMMARY]\nindex"}
-    before = json.dumps([head, f])
-    wire = [head, asst("ack"), user("tail", 5)]
-    w2, n = lc.place(wire, head, got, f)
-    check("place: a copy (the shared stored prefix and the wire list are never mutated), no message added, "
-          "the block first, by identity",
-          json.dumps([head, f]) == before and wire[0] is head and len(w2) == 3 and w2[0]["content"][0] is got[0]
-          and w2[1:] == wire[1:] and n == len(got[0]["text"]))
-    check("place: not on a body that does not start with the prefix; not while messages[0] itself, or the same "
-          "text, is on the wire",
-          lc.place(wire[1:], head, got, f)[1] == lc.place(wire + [f], head, got, f)[1]
-          == lc.place(wire + [{"role": "user", "content": [dict(got[0])]}], head, got, f)[1] == 0)
+    raw = [said(I0), asst("ok"), said(R_P2), asst("ok"), user("tail", 5)]
+    frozen = json.dumps([head, raw])
+    wire = [head, asst("ack"), raw[4]]
+    w2, n = lc.place(wire, head, raw, 4)
+    check("place: copies (the shared stored prefix, the wire and the raw messages are never mutated), no message added, "
+          "the blocks in original order before the index",
+          json.dumps([head, raw]) == frozen and wire[0] is head and len(w2) == 3 and w2[1:] == wire[1:]
+          and [x["text"] for x in w2[0]["content"]] == [cut_u_x, R_P2["text"], head["content"]]
+          and n == len(cut_u_x) + len(R_P2["text"]))
+    check("place: not on a body that does not start with the prefix", lc.place(wire[1:], head, raw, 4)[1] == 0)
+    w3, n = lc.place([head, asst("ack"), raw[0], raw[1], raw[4]], head, raw, 4)
+    check("place: messages[0] itself back on the wire (pinned): the newer copy is read AFTER it, not before, one copy each",
+          w3[0] is head and w3[2] is raw[0] and w3[4]["content"][0] is R_P2 and n == len(R_P2["text"]))
+
+    # =============================================================================================
+    print("HUMAN words are never carried (in process)")
+    # =============================================================================================
+    SENT = FULL + sec(P, "HUMANWORDS")
+    def none(desc, m_, **kw):
+        ms = [said(I0), asst("ok"), m_, asst("ok")]
+        got = [b_["text"] for _i, b_ in lc.select(ms, 4)]
+        check(desc, got == [I0["text"]], got)
+    none("a queued human message as a leading reminder, quoting a whole instructions block",
+         said(rem("The user sent a new message while you were working:\n" + SENT)))
+    none("hook output as a leading reminder, quoting one", said(rem("UserPromptSubmit hook success: " + SENT)))
+    none("the sentence and a file section in the human's own block", said({"type": "text", "text": SENT}))
+    none("in a human's plain string message", {"role": "user", "content": SENT})
+    none("a complete instructions reminder BEHIND the human's own block",
+         {"role": "user", "content": [{"type": "text", "text": "look at this:"}, files((P, "HUMANWORDS"))]})
+    none("in a tool_result, and in a block behind one", {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t", "content": [files((P, "HUMANWORDS"))]}, files((P, "HUMANWORDS"))]})
+    none("in an assistant message", {"role": "assistant", "content": [files((P, "HUMANWORDS"))]})
+    one = files((P, "x"))["text"].strip()
+    for label, c in (("a string", one + "\nHUMANWORDS"), ("one block", [{"type": "text", "text": one + "\nHUMANWORDS"}]),
+                     ("a string of two reminders", ENV["text"] + "\n" + one + "\nHUMANWORDS\n" + DATE["text"])):
+        got = [b_["text"] for _i, b_ in lc.select([{"role": "user", "content": c}], 1)]
+        check(f"{label} holding the reminder AND the human's words: the span up to the closing tag only", got == [one], got)
+    del LOGGED[:]
+    new_words = rem("Your instruction files follow." + sec(P, "SECRETTEXT"))
+    lc.select([said(new_words), said(HOOK), said(DATE)], 3)
+    lc.select([said(new_words)], 1)
+    check("a leading reminder naming a CLAUDE.md under an unknown opening is logged once, without its text",
+          len(LOGGED) == 1 and "NOT carried" in LOGGED[0] and "SECRETTEXT" not in LOGGED[0], LOGGED)
+
+    # =============================================================================================
+    print("COST per request, 3,000 messages")
+    # =============================================================================================
+    TOK = rem("<total_tokens>15000000 tokens left</total_tokens>")
+    big = [said(files((U, "u" * 9000), (P, "p" * 30000)))]
+    for i in range(1500):
+        big += [asst(f"reply {i} " + "y" * 1500), said(TOK, f"turn {i} " + "x" * 1500)]
+        if i % 150 == 0:
+            big[-1] = said(files((P, f"v{i}\n" + "p" * 30000), opening=AGAIN))
+    bh = {"role": "user", "content": "[ROLLING_CONTEXT_SUMMARY]\nindex"}
+    bw = [bh, asst("ack"), *big[-200:]]
+    lc._cut.cache_clear()
+    t0 = time.perf_counter()
+    lc.place(bw, bh, big, len(big) - 200)
+    cold = (time.perf_counter() - t0) * 1000
+    runs = []
+    for _ in range(20):
+        t0 = time.perf_counter()
+        lc.place(bw, bh, big, len(big) - 200)
+        runs.append((time.perf_counter() - t0) * 1000)
+    warm = sorted(runs)[10]
+    from pagekey import hash_messages
+    t0 = time.perf_counter()
+    hash_messages(big)
+    hashing = (time.perf_counter() - t0) * 1000
+    check(f"one scan-and-place of {len(big)} messages with 11 instructions blocks: {cold:.1f} ms cold, {warm:.1f} ms after "
+          f"(two per request; the proxy already spends {hashing:.0f} ms hashing the same history): under 25 ms", warm < 25)
+    logging.getLogger("rolling-context").removeHandler(H)
 
     # =============================================================================================
     print("A tags off, over two curations; a subagent interleaved on the same proxy")
@@ -282,20 +412,42 @@ try:
     check("reminders and summary together in messages[0]: the block is carried, the summary is not",
           inj and all(carried_first(w, one0["content"][2]) and copies(w, "BEACON-A") == 1 and copies(w, "SUMMARYWORDS") == 0
                       for w in inj))
-    reread = {"role": "user", "content": [rem("Instruction files were re-read when this session started; these differ "
-                                              "from their earlier copies\n\nBEACON-NEWTEXT"), {"type": "text", "text": "go on"}]}
-    x = [b["messages"] for b in on(new, "reread", [first("BEACON-OLDTEXT"), asst("ok"), reread])]
-    check("KNOWN GAP, pinned: once the turn that announced the edit is evicted, only the OLD text is on the wire",
-          copies(x[0], "BEACON-NEWTEXT") == 1 and prefixed(x[-1]) and copies(x[-1], "BEACON-OLDTEXT") == 1
-          and copies(x[-1], "BEACON-NEWTEXT") == 0)
+    P0 = "/srv/p/CLAUDE.md"
+    LBL[P0] = LBL[P]
+    reread = said(files((P0, "You are TESTMIND. BEACON-NEWTEXT"), opening=AGAIN), "go on")
+    hist = [first("BEACON-OLDTEXT"), asst("ok"), user("early"), asst("ok"), reread]
+    x = [b["messages"] for b in on(new, "reread", hist)]
+    inj = [w for w in x if prefixed(w)]
+    check("an edit announced in a later turn (what a resume does): once that turn is evicted the NEW text is on every "
+          "request once, the OLD text on none",
+          len({slugs(w) for w in inj}) >= 2 and all(copies(w, "BEACON-NEWTEXT") == 1 for w in x)
+          and all(copies(w, "BEACON-OLDTEXT") == 0 for w in inj if slugs(w) > 3) and copies(inj[-1], "BEACON-OLDTEXT") == 0,
+          [(slugs(w), copies(w, "BEACON-OLDTEXT"), copies(w, "BEACON-NEWTEXT")) for w in inj])
+    c0 = inj[-1][0]["content"]
+    check("...the opening line stands before it, then the re-read block byte for byte, then the index",
+          c0[0]["text"].startswith("<system-reminder>\nCodebase and user instructions") and "Contents of" not in c0[0]["text"]
+          and c0[1] == reread["content"][0] and c0[2]["text"].startswith("[ROLLING_CONTEXT_SUMMARY]"))
+    only0, prob = tp.plant_tree(root, "only-first", {"proxy/lead_context.py": [
+        ("enumerate(messages or [])", "enumerate((messages or [])[:1])")]})
+    x = [b["messages"] for b in on(only0, "reread-ctl", hist)]
+    check("CONTROL: reading messages[0] only (planted) sends the OLD text alone on every later request",
+          not prob and copies(x[-1], "BEACON-OLDTEXT") == 1 and copies(x[-1], "BEACON-NEWTEXT") == 0, prob)
     comp = [{"role": "user", "content": "This session is being continued from a previous conversation that ran out of "
                                         "context. The summary below covers the earlier portion of the conversation."},
             asst("ok"), first("BEACON-A", words="AFTERCOMPACT")]
     x, y = on(old, "cmp-old", comp), on(new, "cmp-new", comp)
-    check("KNOWN GAP, pinned: a bare summary at messages[0], the block later: nothing is carried, byte-identical to "
-          "the old tree, and gone once curated",
-          any(prefixed(b["messages"]) for b in y) and [b["raw"] for b in x] == [b["raw"] for b in y]
-          and copies(y[-1]["messages"], "BEACON-A") == 0)
+    yi = [b["messages"] for b in y if prefixed(b["messages"])]
+    check("/compact with a kept reply: the block is in a LATER message; one copy on every request, before the prefix once "
+          "evicted (the old tree loses it)",
+          copies(x[-1]["messages"], "BEACON-A") == 0 and yi and all(copies(b["messages"], "BEACON-A") == 1 for b in y)
+          and carried_first(yi[-1], comp[2]["content"][2]))
+    older = [user("old turn 0", 900), asst("ok"), user("old turn 1", 900), asst("ok"), user("old turn 2", 900), asst("ok"),
+             first("BEACON-A", words="RESUMED")]
+    y = on(new, "older", older)
+    yi = [b["messages"] for b in y if prefixed(b["messages"])]
+    check("a resumed older history (no block in messages[0], one on the newest turn): one copy on every request, before "
+          "the prefix once evicted",
+          yi and all(copies(b["messages"], "BEACON-A") == 1 for b in y) and carried_first(yi[-1], older[6]["content"][2]))
 
     # =============================================================================================
     print("F13 the 400 retry")
@@ -347,6 +499,17 @@ try:
     check(f"a 6,000-token block: every curation lands at or under target x 1.25, no strike, no alarm {L}",
           len(L) >= 2 and all(a <= TARGET * 1.25 for _p, a in L) and alarm(m) is None
           and "-- strike " not in log_of(m), alarm(m))
+    m.stop()
+    m = mind("plan-later")
+    late = said(files(("/srv/p/CLAUDE.md", "You are TESTMIND. BEACON-A\n" + "i" * BIG), opening=AGAIN))
+    hist = [first("BEACON-OLD"), asst("ok"), user("early", 3000), asst("ok"), late]
+    out = []
+    for i in range(28):
+        out.append((list(hist), ship(m, hist)[-1]))
+        hist += [asst(f"ok l{i}"), user(f"l{i}", 3000)]
+    LL = landings(m, out)
+    check(f"the same block in a later, evicted turn: under target x 1.25 too, no alarm {LL}",
+          len(LL) >= 2 and all(a <= TARGET * 1.25 for _p, a in LL) and alarm(m) is None)
     m.stop()
     blind, prob = tp.plant_tree(root, "plan-blind", {"proxy/server.py": [
         ("            _ckw[\"lead\"] = lead\n", "            pass   # PLANTED: the plan is not told\n")]})
@@ -418,6 +581,39 @@ try:
     check("the FIRST group pinned: messages[0] rides again after the ack, so nothing is carried: one copy",
           m.status(oid)[0] == 0 and inj and all(copies(w, "BEACON-A") == 1 and w[2] == json.loads(json.dumps(out[0][0][0]))
                                                 for w in inj), m.status(oid))
+    m.stop()
+
+    m = mind("pin0-edit", BLK)
+    hist = [first("BEACON-OLD"), asst("ok first"), user("early", 300), asst("ok"), user("go", 300)]
+    ship(m, hist)
+    oid = m.queue("pin", "--grep", "FIRSTWORDS")[0]
+    hist += [asst("ok"), said(files(("/srv/p/CLAUDE.md", "You are TESTMIND. BEACON-NEW"), opening=AGAIN), "LATERWORDS")]
+    out = []
+    for i in range(20):
+        hist += [asst(f"ok e{i}"), user(f"e{i}")]
+        out.append(ship(m, hist)[-1]["messages"])
+    inj = [w for w in out if prefixed(w) and copies(w, "LATERWORDS") == 0]
+    where = [[k for k, mm in enumerate(w) if needle in json.dumps(mm)] for w in inj for needle in ("BEACON-OLD", "BEACON-NEW")]
+    check("the FIRST group pinned and CLAUDE.md edited since: the pinned page keeps its old text, the new one is read "
+          "after it, one copy",
+          m.status(oid)[0] == 0 and inj and all(len(a) == len(b) == 1 and a[0] < b[0] for a, b in zip(where[::2], where[1::2])),
+          (m.status(oid), where))
+    m.stop()
+
+    m = mind("priv-later", BLK)
+    hist = [first("BEACON-OLD"), asst("ok first"), user("early", 300), asst("ok"),
+            said(files(("/srv/p/CLAUDE.md", "You are TESTMIND. BEACON-NEW"), opening=AGAIN), "LATERSECRET"), asst("ok"), user("go", 300)]
+    ship(m, hist)
+    oid = m.queue("add", "private", "--grep", "LATERSECRET")[0]
+    out = []
+    for i in range(20):
+        hist += [asst(f"ok v{i}"), user(f"v{i}")]
+        out.append(ship(m, hist)[-1]["messages"])
+    inj = [w for w in out if prefixed(w)]
+    check("a LATER page private, its block the newest copy: the block is carried, none of the page's words",
+          m.status(oid)[0] == 0 and inj and all(copies(w, "BEACON-NEW") == 1 for w in out)
+          and copies(inj[-1], "LATERSECRET") == 0 and copies(inj[-1], "BEACON-OLD") == 0 and in_state(m, "LATERSECRET") == 0,
+          m.status(oid))
     m.stop()
 
     m, oid, out = tagged("priv", ("add", "private"), "FIRSTWORDS")
