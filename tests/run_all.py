@@ -39,6 +39,12 @@ today -- and an exemption cannot be granted by the suite itself.
 """
 import os, re, subprocess, sys
 from pathlib import Path
+# Windows' default console encoding (cp1252) crashed this runner on a non-ASCII line (Lodestone).
+for _st in (sys.stdout, sys.stderr):
+    try:
+        _st.reconfigure(encoding="utf-8", errors="backslashreplace")
+    except (AttributeError, ValueError):
+        pass
 
 TESTS = Path(__file__).resolve().parent
 REPO = TESTS.parent

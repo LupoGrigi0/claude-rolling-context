@@ -20,6 +20,9 @@ import os
 import sys
 import uuid
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "proxy"))
+from tmpfiles import pid_alive  # noqa: E402  Ferry's own, Windows-safe (OpenProcess, never os.kill)
+
 TESTED = {"2.1.285"}
 # A new Claude Code version needs ONE rehearsal on a copy (see docs/RUNBOOK-boundary-fix.md)
 # before it is trusted; the steward can name versions they have rehearsed:
@@ -80,13 +83,10 @@ def holders(jsonl):
             continue
         pid = d.get("pid")
         if d.get("sessionId") == sid and isinstance(pid, int):
-            try:
-                os.kill(pid, 0)
+            # NEVER os.kill on Windows: there it does not probe, it TERMINATES (Lodestone's
+            # review, 2026-12-24). Ferry's own probe is Windows-safe and says "alive" on doubt.
+            if pid_alive(pid):
                 found.append(f"Claude Code session record {f} names live pid {pid}")
-            except ProcessLookupError:
-                pass
-            except PermissionError:
-                found.append(f"Claude Code session record {f} names pid {pid} (alive, not ours)")
     real = os.path.realpath(jsonl)
     for fd in glob.glob("/proc/[0-9]*/fd/*"):
         try:
@@ -207,11 +207,23 @@ summary = dict(base, parentUuid=b, type="user", isCompactSummary=True, isVisible
 # COPY FIRST (Forge): a wrong boundary is one `mv` away from undone.
 import shutil
 backup = f"{a.jsonl}.pre-boundary.{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
-shutil.copy2(a.jsonl, backup)
-with open(backup, "rb") as bf:
-    os.fsync(bf.fileno())
+try:
+    shutil.copy2(a.jsonl, backup)
+    with open(backup, "rb") as bf:
+        os.fsync(bf.fileno())
+except OSError as e:
+    die(f"could not write the backup {backup}: {e}")
 print(f"backup: {backup}   (undo: mv '{backup}' '{a.jsonl}')")
-with open(a.jsonl, "a", encoding="utf-8") as f:
+try:
+    with open(a.jsonl, "rb") as f:                    # a valid last line with no "\n" would be GLUED
+        f.seek(0, 2)                                  # to the boundary (Lodestone, B2): end it first
+        ends_nl = f.tell() == 0 or (f.seek(-1, 2) is not None and f.read(1) == b"\n")
+    f = open(a.jsonl, "a", encoding="utf-8", newline="\n")   # LF on every OS: the transcript is LF (B1)
+except OSError as e:                                  # e.g. Windows: the file is locked by its session
+    die(f"cannot open the transcript for writing ({type(e).__name__}: {e}) -- is the session stopped?")
+with f:
+    if not ends_nl:
+        f.write("\n")
     f.write(json.dumps(boundary) + "\n")
     f.write(json.dumps(summary) + "\n")
     f.flush()
