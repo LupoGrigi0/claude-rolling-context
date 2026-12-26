@@ -183,6 +183,12 @@ try:
         tg = Transcript(config).start().record((U[0], f"CUT RULE\n\n{heading(P[0])}\n\nBEACON of old, quoted, and more"), P, rendered=[block((U[0], cut_), P)["text"]])
         x = head(tg, turn)
         check(f"...cut {what_}: that file is carried whole, from its own heading on", x.blocks == [block(P)["text"], lc.NOTICE.format(U[0])], x)
+    quotes_ = (P[0], "> ")                                   # a file without a word, cut; another cut file quotes its heading and nothing behind it
+    tg = Transcript(config).start().record(quotes_, U, rendered=[block((P[0], "CUT RULE [too long]"), (U[0], f"CUT RULE\n\n{heading(P[0])}\n\n\r\n"))["text"]])
+    x = head(tg, turn)
+    check("...an empty place behind a quoted heading is not a file that has no word (session fuzz, seed 110001)", not x.files and x.missing == [U[0], P[0]] or x.missing == [P[0], U[0]], x)
+    x = head(Transcript(config).start().record(quotes_, U), turn)
+    check("...but such a file that was sent whole is", [p_ for p_, _of in x.files] == [P[0], U[0]] and not x.missing, x)
     tg = Transcript(config).start().record(P, U, rendered=[block((P[0], "CUT RULE [too long]"), U)["text"]]).record(P2)
     x = head(tg, turn)
     check("...and once a whole newer copy has followed, that one counts", x.blocks == [block(U)["text"], block(P2, opening=AGAIN)["text"]] and not x.why, x)

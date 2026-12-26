@@ -41,16 +41,17 @@ def finished(record):
     for r in d.get("rendered") or []:
         c = r.get("content") if isinstance(r, dict) else None
         blocks += [c] if isinstance(c, str) else [b["text"] for b in c or [] if isinstance(b, dict) and isinstance(b.get("text"), str)]
-    files = [(f["path"], same(f["content"])) for f in d["attachment"]["files"]]
+    files = [(f["path"], same(f["content"]), f["content"].strip()) for f in d["attachment"]["files"]]
+    is_ = lambda text, want, raw: same(text) == want and (want or text.strip() and text.strip() == raw)      # (a file of quote signs alone: these very ones)
     for text in blocks:
         last, found, at = text.rfind(CLOSE), [], 0
-        for k, (path, want) in enumerate(files):
+        for k, (path, want, raw) in enumerate(files):
             # Its heading is a whole line; another file, whole or cut, may quote one: the first behind which its text is whole.
             for m in re.finditer(rf"\n\n(?:{re.escape(AGAIN)})?{re.escape(f'Contents of {path} (')}[^\n]*\):\n", text[:max(last, 0)]):
                 # It ends where another file of this record begins, a removal, or the block: where its text is just whole.
-                ends = [last, *(e.start() for s in ["Instructions no longer present: ", *(f"Contents of {p} (" for p, _w in files[k + 1:])]
+                ends = [last, *(e.start() for s in ["Instructions no longer present: ", *(f"Contents of {p} (" for p, _w, _r in files[k + 1:])]
                                 for e in re.finditer(r"\n\n(?:" + re.escape(AGAIN) + ")?" + re.escape(s), text[:last]) if e.start() >= m.end())]
-                end = next((e for e in sorted(ends) if same(text[m.end():e]) == want), None) if m.start() >= at else None
+                end = next((e for e in sorted(ends) if is_(text[m.end():e], want, raw)), None) if m.start() >= at else None
                 if end is not None:
                     found.append((path, m.start(), end))
                     at = end
