@@ -2948,6 +2948,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 f"untouched ({len(store.compressions)} compression(s) kept for later)"
             )
             if _tdec is not None and _tdec.live:
+                _tagger.pins_off(_tdec)
                 _tdec = _tagger.null(_tdec, "disabled")     # Ferry off = tags off (§4, T28)
 
         # H1b consume the spool (ferry-tags design §3.7, §4; card T22): a WRITE under

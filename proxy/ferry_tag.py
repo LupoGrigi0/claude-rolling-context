@@ -12,6 +12,9 @@ The CLI never writes tags.json and never writes the receipts: the proxy is the
 only writer of both -- with ONE exception, the operator's `reset --confirm` below.
 
     ferry_tag.py pin <selector> | unpin <selector>      a pin is a tag + a cap (§6.4)
+    ferry_tag.py name <key> "core" | name --grep LABEL "core" | name <key> --clear
+                                                         your own label for one pin (<key>: from `ls`), for whoever looks at
+                                                         your pins: visible, also for a private page; at most 40 characters
     ferry_tag.py add TAG <selector> | rm TAG <selector>  a tag is a set (D-15); kind groups skipped
     ferry_tag.py add private <selector> [--now]          no gist anywhere; late private: the gist
                                                          leaves at the next curation, or (--now) at
@@ -26,7 +29,7 @@ only writer of both -- with ONE exception, the operator's `reset --confirm` belo
                                                         (a pinned member always stays resident: pinned
                                                          beats the set, so there is no --except pinned)
     ferry_tag.py re-thunk NAME [--budget Nk]            in place, or mapped in after the ack, newest first
-    ferry_tag.py status <op_id> | receipts [N] | quota | ls [--set NAME] | sets | health
+    ferry_tag.py status <op_id> | receipts [N] | quota | ls [--json | --set NAME] | sets | health
     ferry_tag.py kill-switch on|off|status [--path P]
                                       the tags kill switch for THIS mind's own Ferry: a flag
                                       file in its data dir (<data dir>/tags-kill-switch; created
@@ -96,6 +99,7 @@ import sys
 import time
 
 import tagnames
+import tmpfiles
 
 SCHEMA = "ferry-tags/1"                 # proxy/ferry_tags.SCHEMA (tests assert they agree)
 SPOOL_NAME = "tags.ops.jsonl"
@@ -104,7 +108,9 @@ RECEIPTS_NAME = "tags.receipts.jsonl"
 SIDECAR_NAME = "tags.json"
 VIEW_NAME = "tags.view.json"            # proxy/ferry_tags.VIEW_NAME: the views --ord / --last count in, the quota
 VIEW_SCHEMA = "ferry-tags-view/1"
-OP_VERBS = ("pin", "unpin", "add", "rm", "yeet", "set-open", "set-close", "ka-thunk", "re-thunk")
+PINS_NAME, PINS_SCHEMA = "tags.pins.json", "ferry-tags-pins/1"      # proxy/ferry_tags: where each pin is (_note_pin_states)
+KEY_RE = re.compile(r"^[0-9a-f]{16}\.[0-9]+$")
+OP_VERBS = ("pin", "unpin", "name", "add", "rm", "yeet", "set-open", "set-close", "ka-thunk", "re-thunk")
 READS = ("status", "receipts", "quota", "ls", "health", "sets", "set show", "kill-switch")
 SELECTORS = {"--ord": "ord", "--last": "last", "--grep": "grep", "--line": "line", "--set": "set",
              "--from-find": "from_find"}
@@ -151,6 +157,44 @@ def die(code, msg):
 
 
 # -- op commands ---------------------------------------------------------------------
+def parse_name(args):
+    """name <key> TEXT | name --grep LABEL TEXT | name ... --clear [provenance]."""
+    op, rest = {"op": "name"}, []
+    while args:
+        a = args.pop(0)
+        if a == "--clear":
+            op["clear"] = True
+        elif a == "--grep" or a in PROVENANCE:
+            if not args or not args[0]:
+                die(EXIT_MALFORMED, f"{a} needs a value")
+            v = args.pop(0)
+            if a == "--grep":
+                op["selector"] = {"grep": v}
+            elif not TAG_RE.match(v):
+                die(EXIT_MALFORMED, f"malformed {a} {v!r} (one token of [A-Za-z0-9:._@+-]: no spaces, no '=')")
+            else:
+                op[PROVENANCE[a]] = v
+        elif a.startswith("--"):
+            die(EXIT_MALFORMED, f"unknown flag {a!r} for name")
+        else:
+            rest.append(a)
+    if "selector" not in op:
+        if not rest or not KEY_RE.match(rest[0]):
+            die(EXIT_MALFORMED, "name needs the key of a pin (`ls` shows it) or --grep LABEL")
+        op["selector"] = {"pin": rest.pop(0)}
+    if op.get("clear"):
+        if rest:
+            die(EXIT_MALFORMED, "name: --clear takes no name")
+        return op
+    if len(rest) != 1:
+        die(EXIT_MALFORMED, "name needs ONE name; put it in quotes if it has spaces")
+    fault = tagnames.name_fault(rest[0])
+    if fault:
+        die(EXIT_MALFORMED, f"NOT queued: {fault}")
+    op["name"] = rest[0]
+    return op
+
+
 def check_name(name):
     word = tagnames.meant(name)
     if word:
@@ -515,6 +559,8 @@ def plainly(r, st, op_id):
         return f"NOT applied: {what}. The reason: {out.partition(' ')[0]}. Ask for it again once that is gone."
     if out != "applied":
         return "queued: not decided yet" + (", the page is NOT private" if is_private_op(r) else "")
+    if r.get("op") == "name":
+        return f"applied: {r.get('note')}"
     fp = [g for g in r.get("fp") or [] if isinstance(g, dict)]
     if r.get("op") not in ("pin", "unpin", "add", "rm") or not fp:
         return f"applied: {r.get('op')} {r.get('set') or r.get('tag') or ''}".rstrip()
@@ -616,18 +662,82 @@ def sets(ddir):
     sys.exit(0)
 
 
-def ls(ddir, set_name=None):
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            x = json.load(f)
+        return x if isinstance(x, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def store_for_view(ddir):
+    """read_store, for one who must not take "cannot look" for "no pins": exit 4 also when there is no data dir, or when tags.json
+    is gone although a file beside it says that there was one."""
+    if not os.path.isdir(ddir):
+        die(ST_UNREADABLE, f"COULD-NOT-LOOK: no data dir {ddir}")
+    try:
+        names = os.listdir(ddir)
+    except OSError as e:
+        die(ST_UNREADABLE, f"COULD-NOT-LOOK: {ddir} unreadable ({type(e).__name__}: {e})")
+    if SIDECAR_NAME not in names:
+        was = next((f for f in sorted(names) if f in (RECEIPTS_NAME, PINS_NAME) or f.startswith(("tags.json.corrupt.", "tags.json.tmp."))), None)
+        if was:
+            die(ST_UNREADABLE, f"COULD-NOT-LOOK: tags.json is missing, but {was} says that there was one")
+    return read_store(ddir)
+
+
+def pin_records(ddir, st):
+    """The pins as docs/PRIVATE-PINS.md §7 has them, oldest first. Reads only: the tag store, tags.pins.json (what the proxy saw on its
+    last full request), status.json, whether the kill switch is there."""
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    seen = read_json(os.path.join(ddir, PINS_NAME))
+    pid = seen.get("pid")
+    runs = seen.get("schema") == PINS_SCHEMA and isinstance(pid, int) and pid > 0 and (
+        tmpfiles.pid_alive(pid) and seen.get("proc") == tmpfiles.process_id(pid))
+    states = seen.get("pins") if runs and isinstance(seen.get("pins"), dict) else {}
+    every, at = None, seen.get("at")                      # one state for all of them, or None
+    if runs:
+        switch = seen.get("switch") or kill_switch_path([], ddir)[0]
+        if os.path.exists(switch):
+            every, at = "kill-switch", now
+    else:
+        prefs = _prefs_ferry()
+        tags = prefs.get("tags")
+        mine = os.path.realpath(data_dir([])) == os.path.realpath(ddir)
+        if mine and prefs and not (isinstance(tags, dict) and tags.get("enabled") is True):
+            every, at = "tags-off", now
+        else:
+            every = "unknown"
+    alarm = read_json(os.path.join(ddir, "status.json"))
+    moved = alarm.get("ok") is False and alarm.get("kind") == "tags-private-provider"
+    quiet, out = private_keys(st), []
+    for gid, p in sorted((st.get("pins") or {}).items(), key=lambda kv: kv[1].get("pinned_ts") or ""):
+        private = not quiet.isdisjoint(p.get("keys") or [])
+        rec = {"key": gid, "pages": len(p.get("keys") or []), "tokens_est": p.get("tokens_est"), "pinned_ts": p.get("pinned_ts"),
+               "private": private, "pointer": p.get("pointer"), "sent_to": seen.get("upstream") or p.get("sent_to"),
+               "sent_to_changed": bool(moved and private and p.get("sent_was")), "state": every or states.get(gid) or "unknown", "state_ts": at}
+        if isinstance(p.get("name"), str) and tagnames.name_fault(p["name"]) is None:
+            rec["name"] = p["name"]
+        out.append(rec)
+    return out
+
+
+def ls(ddir, set_name=None, as_json=False):
     if set_name is not None:
         set_show(ddir, set_name)
-    st = read_store(ddir)
-    keys = private_keys(st)
-    for gid, p in sorted((st.get("pins") or {}).items(), key=lambda kv: kv[1].get("pinned_ts") or ""):
-        if not keys.isdisjoint(p.get("keys") or []):      # what /tags/view may say of one (docs/PRIVATE-PINS.md §7)
-            print(f"pinned  group={gid} private=true pages={len(p.get('keys', []))} est={p.get('tokens_est')} "
-                  f"pinned_ts={p.get('pinned_ts')} pointer={p.get('pointer')}")
-            continue
-        print(f"pinned  group={gid} pages={len(p.get('keys', []))} est={p.get('tokens_est')} "
-              f"pointer={p.get('pointer')} by={p.get('by')}")
+    st = store_for_view(ddir) if as_json else read_store(ddir)
+    recs = pin_records(ddir, st)
+    if as_json:
+        print(json.dumps({"schema": "ferry-tags-view/1", "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "pins": recs},
+                         ensure_ascii=False))
+        sys.exit(0)
+    for x in recs:
+        p = st["pins"][x["key"]]
+        name = f" name=\"{x['name']}\"" if "name" in x else ""
+        print(f"pinned  group={x['key']} {'private=true ' if x['private'] else ''}pages={x['pages']} est={x['tokens_est']} "
+              + (f"pinned_ts={x['pinned_ts']} " if x["private"] else "") + f"pointer={x['pointer']}" + ("" if x["private"] else f" by={p.get('by')}")
+              + f" state={x['state']} state_ts={x['state_ts']}{name}")
     for k, b in sorted((st.get("bindings") or {}).items()):
         tags = [t for t in b.get("tags", []) if t != "pinned"]
         if tags and not b.get("alias_of"):       # alias_of: the same page under an older Ferry's key
@@ -751,10 +861,11 @@ def reset(ddir, args):
     if why is None:
         die(EXIT_MALFORMED, "the tag store is readable: nothing to reset (rm private / unpin change bindings)")
     ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    try:
-        os.unlink(os.path.join(ddir, VIEW_NAME))          # rebuilt by the proxy at its next full request
-    except OSError:
-        pass
+    for f in (VIEW_NAME, PINS_NAME):                      # rebuilt by the proxy at its next full request
+        try:
+            os.unlink(os.path.join(ddir, f))
+        except OSError:
+            pass
     aside = None
     if os.path.lexists(p):
         aside = f"{p}.reset.{ts}"
@@ -838,6 +949,13 @@ def main(argv):
         op.setdefault("via", "cli")
         say_queued(queue(ddir, op), op, given)
         return EXIT_QUEUED
+    if verb == "name":
+        op = parse_name(args)
+        op.setdefault("via", "cli")
+        say_queued(queue(ddir, op), op, given)
+        if not op.get("clear"):
+            print("This name is visible to anyone who can read your Observatory; Ferry does not hide it, also for a private page.")
+        return EXIT_QUEUED
     if verb in OP_VERBS:
         owner = None
         if "--owner" in args:
@@ -865,7 +983,7 @@ def main(argv):
     if verb == "quota":
         quota(ddir)
     if verb == "ls":
-        ls(ddir, args[1] if len(args) >= 2 and args[0] == "--set" else None)
+        ls(ddir, args[1] if len(args) >= 2 and args[0] == "--set" else None, "--json" in args)
     if verb == "sets":
         sets(ddir)
     if verb == "health":
