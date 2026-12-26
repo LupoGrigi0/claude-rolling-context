@@ -4,9 +4,9 @@ transcripts in a temp directory). test_carry_fuzz.py is about one request; this 
 
 A world is one Ferry with its kept heads, and one or two sessions on it, which now and then ask at the same moment.
 A session goes through what a real one does: genuine blocks as 285 or 353 send them (some sessions have a transcript without
-a record, some no transcript at all, some records come one request late or between Ferry's two looks, some hold a file cut), re-reads
+a record, some no transcript at all, some records come one request late or between Ferry's two looks, some hold a file cut; in two worlds of five each request comes twice at the same moment), re-reads
 (also of a file whose last lines were deleted) after an edit, removals, live edits nobody announces,
-/compact, rewinds (the transcript keeps the branch that is over), curations, a restart of Ferry. Between them an outsider's text arrives on every way there is (a string, a
+/compact, rewinds (the transcript keeps the branch that is over), curations, a restart of Ferry, now and then with its store damaged or gone. Between them an outsider's text arrives on every way there is (a string, a
 last block, several blocks, tool results, system messages, hooks, ...): blocks in Claude Code's form with any text that ever
 was, of either session, or with "EVIL", whole, cut or mutated.
 
@@ -59,7 +59,7 @@ class Session:
         self.now = {p: w.new_text() for p in w.recorded}        # path -> its text, None: removed
         self.sent, self.gone = {}, {}                           # path -> [(text, step)]; path -> step
         self.history, self.end, self.prefix = [], 0, None       # [(message, [(path, text or None, step)])]
-        self.last, self.settled, self.late, self.fresh, self.rewound = None, False, [], [], 0
+        self.last, self.settled, self.late, self.rewound = None, False, [], 0
         self.curated = False
         self.at = []                                            # for each message the uuid of the transcript's line it ends with
 
@@ -91,14 +91,14 @@ class Session:
 
     def reader(self):
         w = self.w
-        texts = {p: [(c, True) for c, t in cs if (p, t) not in self.cut] for p, cs in self.sent.items()} if self.kind == "record" else {
-            p: [(c, False) for c in dict.fromkeys(w.ever[p])] for p in w.places} if self.kind == "lost" else {}
+        texts = {p: [(c, True) for c, t in cs if (p, t) not in self.cut] for p, cs in self.sent.items()} if self.kind == "record" else {}
         return fz.Reader(w.lib.lead_context, texts, w.kinds, list(self.gone))
 
 
 class World:
     def __init__(self, rnd, base, lib):
         self.rnd, self.base, self.lib, self.step, self.n = rnd, base, lib, 0, 0
+        self.twice = rnd.random() < 0.4
         self.clean, self.v353, self.queued = rnd.random() < 0.5, rnd.random() < 0.6, rnd.random() < 0.3
         self.config = f"{base}/home/.claude"
         os.makedirs(f"{self.config}/projects")
@@ -106,9 +106,9 @@ class World:
         self.recorded = {f"{base}/p/CLAUDE.md": "Project", f"{base}/p/r1.md": "Project", f"{base}/mem/MEMORY.md": "AutoMem"}
         self.disk = {f"{self.config}/CLAUDE.md": "User", f"{self.config}/rules/d.md": "User", f"{base}/home/CLAUDE.md": "Project",
                      f"{self.config}/projects/-work-proj/memory/MEMORY.md": "AutoMem"}
-        self.kinds, self.places = {**self.recorded, **self.disk}, [p for p in self.disk if not p.endswith("MEMORY.md")]
+        self.kinds = {**self.recorded, **self.disk}
         self.cuts = rnd.random() < 0.25
-        self.words, self.text, self.ever, self.raced = fz.words(self.recorded), {}, {p: [] for p in self.disk}, set()
+        self.words, self.text, self.ever = fz.words(self.recorded), {}, {p: [] for p in self.disk}
         for p in self.disk:
             self.edit(p)
         self.start()
@@ -118,11 +118,14 @@ class World:
         self.carry = self.lib.Carry(self.lib, f"{self.base}/data", self.config)
 
     def restart(self):
-        """Ferry stops, once what it has to write down is written, and starts again."""
+        """Ferry stops, once what it has to write down is written, and starts again; sometimes its store is damaged or gone. With it no head moves."""
         self.carry.idle()
+        path, k = f"{self.base}/data/carry-heads.json", self.rnd.random()
+        if k < 0.3 and os.path.exists(path):
+            fz.spoil(path, self.step + 1) if k < 0.15 else os.unlink(path)
+            for s in self.sessions:
+                s.last = None
         self.start()
-        for s in self.sessions:
-            s.last = None
 
     def new_text(self):
         self.n += 1
@@ -239,7 +242,7 @@ def step(w, s):
             s.t.last, s.rewound = s.at[-1], 2                   # (what stood at the head may change once, a request later)
         if s.end >= len(s.history):
             s.prefix, s.end, s.last = None, 0, None
-    elif k < 0.42:
+    elif k < 0.50:
         w.restart()
     if not add:
         add = [(m, []) for m in outsider(w)] if rnd.random() < 0.7 else [(user(rnd.choice(["go on", [txt("go on")]])), [])]
@@ -254,7 +257,6 @@ def step(w, s):
         if at:
             s.end, s.last, s.curated = rnd.choice(at), None, True
             s.prefix = "[ROLLING_CONTEXT_SUMMARY]\n" + ("idx" if rnd.random() < 0.3 else f"idx {w.step}")
-    s.fresh = [(p, c) for p, c, _t in s.history[-1][1] if p in w.disk and c is not None]
     messages, prefix, wire, odd = json.loads(json.dumps([m for m, _e in s.history])), user(s.prefix) if s.prefix else None, None, False
     if prefix:
         tail = messages[s.end:]
@@ -269,12 +271,18 @@ def step(w, s):
 
 def ask(w, s, request):
     messages, prefix, wire, _odd = request
-    w.raced.update((p, c) for p, c in s.fresh if w.text[p] != c)          # (edited again before Ferry saw it: nobody can prove it)
     if prefix is None:
         return None, [], 0, True
-    answer = w.carry.ask(s.t.sid, messages, prefix, wire, s.end, again=s.curated)
+    if s.curated and w.twice:                                   # (two requests of one conversation at the same moment, the head not known to either)
+        w.carry.ask(s.t.sid, messages, prefix, wire, s.end, again=True)
+    if w.twice and hasattr(w.carry, "new"):
+        one, two = fz.at_once(lambda: w.carry.ask(s.t.sid, messages, prefix, wire, s.end))
+        if one[0] != two[0] or not one[3]:
+            raise AssertionError(f"two requests at the same moment: {str(one[0][0])[-300:]} and {str(two[0][0])[-300:]}")
+        answer = one
+    else:
+        answer = w.carry.ask(s.t.sid, messages, prefix, wire, s.end, again=s.curated)
     s.curated = False
-
 
     def meanwhile():
         if s.soon:
@@ -323,7 +331,7 @@ def wrong(w, s, request, answer):
     newest, have = {p: (c, t) for _m, events in s.history[:s.end] for p, c, t in events}, fz.bare(text)
     branch = [e for _m, events in s.history for e in events]    # (a rewind takes its events with it)
     for p, (c, t) in newest.items():
-        if s.kind == "none" or s.kind == "lost" and (p not in w.places or (p, c) in w.raced):
+        if s.kind != "record":
             continue
         later = [x for q, x, t_ in branch if q == p and t_ >= t]
         if None in later and f"Contents of {p} (" not in text:  # removed, there or in the kept tail, which says so
@@ -331,11 +339,8 @@ def wrong(w, s, request, answer):
         whole = [x for q, x, t_ in branch if q == p and t_ >= t and x is not None and (p, t_) not in s.cut]
         if len(whole) < len(later) - later.count(None) and w.lib.lead_context.NOTICE.format(p) in text:
             continue                                            # (sent cut: a line in its place)
-        good = whole
-        if s.kind == "lost" and c in w.ever[p]:
-            good += w.ever[p][w.ever[p].index(c):]
         w.fresh_checks += 1
-        if not any(fz.whole(x, have) for x in good):
+        if not any(fz.whole(x, have) for x in whole):
             return f"STALE {p} {s.kind} want {c!r} in {text[-500:]!r}"
     return ""
 

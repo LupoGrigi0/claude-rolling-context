@@ -1741,6 +1741,9 @@ class Tags:
         for kind in ("private_pending", "pending_slugs"):
             have = mine.setdefault(kind, [])
             have.extend(x for x in st.get(kind) or [] if x not in (base.get(kind) or []) and x not in have)
+        if mine.get("pending_slugs"):
+            owners = {**(st.get("pending_owner") or {}), **(mine.get("pending_owner") or {})}
+            mine["pending_owner"] = {k: v for k, v in owners.items() if k in mine["pending_slugs"]}
         # `reset_seen`: every id either side knows. A marker still in the file is a reset made while this request
         # was in flight: this very write undoes it (the CLI says so), and it must not come back later.
         self._take_reset(st, mine.get("reset_seen") or ())
@@ -5533,7 +5536,9 @@ class Tags:
                             if ptr:
                                 ptr_of_key[k] = ptr
                 keys -= off
-                pending = list(self.state.get("pending_slugs") or [])
+                pending = self._pending_for(d, pos, current_messages)
+                if self._dirty:
+                    self.persist(force=True)
             ids = {id(raw[i]) for i, k in enumerate(d.keys) if k in keys}
             idx = [i for i, m in enumerate(current_messages) if id(m) in ids]
             on_cur = {id(current_messages[i]) for i in idx}
@@ -5567,6 +5572,34 @@ class Tags:
         except Exception as e:
             self._log("error", f"[TAGS] curation pins failed: {type(e).__name__}: {e}")
             return None
+
+    def _pending_for(self, d, pos, current_messages):
+        """The waiting set lines that belong into the index THIS curation writes (2026-12-26: they had no owner, and a subagent's
+        curation took the mind's: they stood in its index and in no other). The session that hid the set; and another one that holds a
+        turn of it (the same history gone on under another id, a fork). Never a subagent. A line from an older Ferry has no session:
+        only the second rule. NOBODY gets a line that stands in the prefix this curation goes on from: sessions with one history
+        share it, and a fork that curated first may have put the line there. For the session that hid the set the line has then
+        arrived, and waits no longer. Caller holds the lock."""
+        if d.agent:
+            return []
+        owners, sets, out = self.state.get("pending_owner") or {}, self.state.get("sets") or {}, []
+        head = current_messages[0].get("content") if current_messages else None
+        head = set(head.split("\n")) if isinstance(head, str) else ()
+        for ln in list(self.state.get("pending_slugs") or []):
+            who = owners.get(ln) or {}
+            if ln in head:
+                if who and who.get("session") == d.session:
+                    self.state["pending_slugs"].remove(ln)
+                    del owners[ln]
+                    self._dirty = True
+                continue
+            if who.get("session") != d.session or not who:
+                m = re.match(r"- \[set:([^\]]+)\]", ln)
+                st = sets.get(who.get("set") or (m.group(1) if m else "")) or {}
+                if not any(self._locate(pos, g.get("keys")) for g in (st.get("groups") or {}).values()):
+                    continue
+            out.append(ln)
+        return out
 
     def curation_known(self, raw, hashes, current_messages):
         """-> {"pointer_of": {id(page): pointer}} for the pages of `current_messages` some set or
@@ -6474,6 +6507,11 @@ class Tags:
             slugs = self.state.setdefault("pending_slugs", [])
             slugs.append(f"- [set:{name}] {n_rec} turn{'s' if n_rec != 1 else ''} → {batch}")
             del slugs[:-PENDING_SLUGS_MAX]
+            # Whose index it goes into (_pending_for). Beside the lines, which stay plain text: an older Ferry joins them.
+            owners = self.state.setdefault("pending_owner", {})
+            owners[slugs[-1]] = {"session": d.session, "set": name}
+            for ln in set(owners) - set(slugs):
+                del owners[ln]
         withheld, left_pinned, private_n = 0, 0, 0
         priv = self._private_here(d)
         for gid, g in groups.items():
@@ -6804,7 +6842,12 @@ class Tags:
             with self.lock:
                 changed = False
                 done = set((dedupe or {}).get("pending_slugs") or [])
+                owners = self.state.get("pending_owner") or {}
+                # Another session's copy of a line leaves it waiting for the session that hid the set.
+                done = {ln for ln in done if (owners.get(ln) or {}).get("session", arg.get("session")) == arg.get("session")}
                 if done:
+                    for ln in done:
+                        owners.pop(ln, None)
                     self.state["pending_slugs"] = [x for x in (self.state.get("pending_slugs") or [])
                                                    if x not in done]
                     changed = True

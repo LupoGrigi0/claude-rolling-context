@@ -20,25 +20,15 @@ import stat
 import threading
 from collections import namedtuple
 
-from lead_context import sha
+from lead_context import AGAIN, CLOSE, EACH_LINE, MARK, same, sha      # noqa: F401 (two of them for the tests)
 
 SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 MAX_LINE = 8 << 20            # bytes; a longer line is not parsed, only counted
 TAIL = 1024                   # bytes before the offset by which a rewritten file is noticed
-CLOSE = "\n</system-reminder>"
-AGAIN = "This replaces any earlier copy of the file.\n"
-# What Claude Code 2.1.353 adds inside a file's text on the wire; left out of account when a text is looked for in its block.
-MARK = "[text of this file, not a heading from Claude Code]"
-EACH_LINE = "Each line's leading \"> \" was added here: leave it out of edits to the file."
 
 # `sizes`: path -> chars.
 Record = namedtuple("Record", "file offset length uuid changed sizes removed")
-
-
-def same(text):
-    """A text without what may differ between a file's record, its finished block and the wire: marks, quotes, blanks."""
-    return re.sub(r"[>\s]", "", text.replace(EACH_LINE, "").replace(MARK, ""))
 
 
 def finished(record):
@@ -51,16 +41,17 @@ def finished(record):
     for r in d.get("rendered") or []:
         c = r.get("content") if isinstance(r, dict) else None
         blocks += [c] if isinstance(c, str) else [b["text"] for b in c or [] if isinstance(b, dict) and isinstance(b.get("text"), str)]
-    files = [(f["path"], same(f["content"])) for f in d["attachment"]["files"]]
+    files = [(f["path"], same(f["content"]), f["content"].strip()) for f in d["attachment"]["files"]]
+    is_ = lambda text, want, raw: same(text) == want and (want or text.strip() and text.strip() == raw)      # (a file of quote signs alone: these very ones)
     for text in blocks:
         last, found, at = text.rfind(CLOSE), [], 0
-        for k, (path, want) in enumerate(files):
+        for k, (path, want, raw) in enumerate(files):
             # Its heading is a whole line; another file, whole or cut, may quote one: the first behind which its text is whole.
             for m in re.finditer(rf"\n\n(?:{re.escape(AGAIN)})?{re.escape(f'Contents of {path} (')}[^\n]*\):\n", text[:max(last, 0)]):
                 # It ends where another file of this record begins, a removal, or the block: where its text is just whole.
-                ends = [last, *(e.start() for s in ["Instructions no longer present: ", *(f"Contents of {p} (" for p, _w in files[k + 1:])]
+                ends = [last, *(e.start() for s in ["Instructions no longer present: ", *(f"Contents of {p} (" for p, _w, _r in files[k + 1:])]
                                 for e in re.finditer(r"\n\n(?:" + re.escape(AGAIN) + ")?" + re.escape(s), text[:last]) if e.start() >= m.end())]
-                end = next((e for e in sorted(ends) if same(text[m.end():e]) == want), None) if m.start() >= at else None
+                end = next((e for e in sorted(ends) if is_(text[m.end():e], want, raw)), None) if m.start() >= at else None
                 if end is not None:
                     found.append((path, m.start(), end))
                     at = end

@@ -465,17 +465,18 @@ sys.path[:] = _saved_path
 os.environ["FERRY_CORE"] = _saved_core
 logging.getLogger("rolling-context").removeHandler(_errs)
 
-# ── review F7: last_dedupe never outlives the produce() that wrote it ──────
-print("\nlast_dedupe refreshed on an empty eviction (review F7):")
+# ── review F7: a dedupe never outlives the produce() that wrote it ─────────
+print("\nthe dedupe refreshed on an empty eviction (review F7):")
 d_dd = Path(tempfile.mkdtemp()) / "ferry-data"
 p_dd = FerryCurationProducer(data_dir=d_dd)
+res_dd = curation_mod.CurationResults()
 p_dd.produce(MESSAGES, 0, 3, existing_payload="", pointer_of=lambda t: None,
-             pending_slugs=["- [set:x] 1 turn → archive_20261219.jsonl#L1"])
-had = p_dd.last_dedupe
-p_dd.produce(MESSAGES, 3, 3, existing_payload="")          # nothing evicted
-check("a produce() that evicts nothing leaves last_dedupe None (not the previous cycle's pending slugs "
+             pending_slugs=["- [set:x] 1 turn → archive_20261219.jsonl#L1"], out=res_dd)
+had = res_dd.dedupe
+p_dd.produce(MESSAGES, 3, 3, existing_payload="", out=res_dd)          # nothing evicted
+check("a produce() that evicts nothing leaves its results without a dedupe (not the previous cycle's pending slugs "
       "and discards, which after_curation would act on again)",
-      had is not None and had.get("pending_slugs") and p_dd.last_dedupe is None, (had, p_dd.last_dedupe))
+      had is not None and had.get("pending_slugs") and res_dd.dedupe is None, (had, res_dd.dedupe))
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

@@ -7,10 +7,12 @@
          keeps failing, and the main loop goes over the trigger: its curation starts with that very request
          control: the tree before the lanes, from history: it waits
   SIDE   a side call over the trigger starts no curation; the fourth in a row does, or the loop's next turn at once
+  CARRY  in process: the carry reads transcripts from a disk. A helper whose read hangs does not hold up, nor cut
+         short, what the mind's own curation or request waits for
   TWO    a main and a helper curation at the same time, a page made private meanwhile: each index line points to
          its own page, the private page's words are nowhere, the archive's batches do not overlap, the state file
          finds both again; a third curation is not started
-         control (planted): both on one compressor object, as when there was only ever one: the page's words go out
+         control (planted): both write into one CurationResults, as when there was only ever one: the page's words go out
 
 Run: python3 tests/test_two_lanes.py      (stdlib only)
 """
@@ -80,11 +82,35 @@ def gate():
     check("the mind's own takes the slot; a helper's next failure or success does not touch it",
           trail == [("curation-failing", "helper")] + [("curation-failing", "main")] * 3, trail)
     check("... its own success ends it", curate("main", False) == (None, None), srv._alarm)
-    one, two = srv.compressor.for_one_curation(), srv.compressor.for_one_curation()
-    one.last_batch, two.last_batch = "one", "two"
-    n = [one._count_one(5), two._count_one(5)]
-    check("each curation has its own results, and the counters are common", one.last_batch == "one" and n[1] == n[0] + 1
-          and srv.compressor.compression_count == n[1] and srv.compressor.total_tokens_saved >= 10, (n, srv.compressor.compression_count))
+
+
+def carry():
+    print("CARRY")
+    import threading
+    import time
+    import uuid
+    import lead_head
+    for d in ("heads", "cfg"):
+        (root / d).mkdir()
+    h, sid = lead_head.Heads(str(root / "heads"), str(root / "cfg")), str(uuid.uuid4())
+    real, hold = h._decide, threading.Event()
+
+    def slow(sid_, agent, *a):
+        if agent:
+            hold.wait(30)
+        return real(sid_, agent, *a)
+    h._decide = slow
+    msgs = [{"role": "user", "content": f"m{k}"} for k in range(6)]
+    try:
+        helper = h.choose_aside([0.2], sid, "agent-1", {"role": "user", "content": "P-helper"}, msgs, 4)
+        t0 = time.monotonic()
+        mind = h.choose_aside([10.0], sid, "", {"role": "user", "content": "P-mind"}, msgs, 4)
+        took = time.monotonic() - t0
+        check(f"a helper's choice hangs on its disk: the mind's own is made at once ({took:.1f} s)", helper is None and mind is not None and took < 5)
+        h.running[object()] = time.monotonic() - 60, (sid, "agent-1")
+        check("a helper that is stuck cuts its own waits short, not the mind's", h.stuck((sid, "agent-1")) and not h.stuck((sid, "")))
+    finally:
+        hold.set()
 
 
 def world(name, tree, stories):
@@ -107,11 +133,12 @@ def result(run):
 
 try:
     gate()
+    carry()
     before, sha = tp.history_tree_before(root, "before", "_helpers = _new_lane", "proxy/server.py")
     check(f"the control tree is the parent of the lanes, from history ({str(sha)[:10]})", before is not None, sha)
     shared, prob = tp.plant_tree(root, "plant-shared", {"proxy/server.py": [(
-        "        one = compressor.for_one_curation()       # what it leaves for us to read is this curation's alone\n",
-        "        one = compressor                          # PLANTED: both on one object\n")]})
+        "        res = CurationResults()                  # this curation's own; another may run at the same time\n",
+        "        res = globals().setdefault('_planted', CurationResults())   # PLANTED: both write into one\n")]})
     runs = [world("new", REPO, "lanes"), world("old", before, "lanes"), world("two", REPO, "two"), world("two-shared", shared, "two")]
     new, old, two, bad = [result(x) for x in runs]
 
@@ -144,7 +171,7 @@ try:
         check("the archive: every line in exactly one batch, one writer at a time", two["ledger"] and all(two["ledger"]) and two["inside"] == 1, two)
         check("proxy-state.json holds both, and the next proxy finds both", two["state"]["entries"] == 2 and two["state"]["found"] == [True, True], two["state"])
         check("two cycle numbers, two plans, two counted", two["cycles"] == ["1", "2"] and two["plans"] == 2 and two["count"] == 2, two)
-        check("CONTROL (planted: one compressor object for both): the private page's words go out", not prob and bad["mind"]["secret"], (prob, bad["mind"]))
+        check("CONTROL (planted: one CurationResults for both): the private page's words go out", not prob and bad["mind"]["secret"], (prob, bad["mind"]))
 finally:
     for p in RUNS:
         if p.poll() is None:

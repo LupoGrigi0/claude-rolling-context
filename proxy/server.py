@@ -2546,8 +2546,9 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
     before and the entry lands exactly as before.
     `raw_hashes`: the hashes, in versions (2, 3), of the client's whole history, whose tail is the tail of `messages`
     (which may start with an injected prefix): what the chain's lineage is taken from.
-    `carry` (the carry on): (stream, the client's whole history, chars of carried files on the wire now). The files are
-    frame in the plan, and what stands at the head of the new prefix is chosen here."""
+    `carry` (the carry on): (stream, the client's whole history, chars of carried files on the wire now[, [seconds to wait]]).
+    The files are frame in the plan, and what stands at the head of the new prefix is chosen here."""
+    _left = carry[3] if carry and len(carry) > 3 else [CARRY_WAIT]
     lane = _lane_of(entry)
     if os.environ.get("FERRY_TEST_HOOKS") == "1":
         # review F7's instrument: is this thread already the entry's thread (so H8's
@@ -2561,19 +2562,20 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         _ckw = {"pinned": pinned} if pinned else {}
         if private:
             _ckw["private"] = private
-        if carry and (_lead := _carry_do(_carry.aside, CARRY_WAIT, _carry.plan, *carry[0], messages, carry[2])):
+        if carry and (_lead := _carry_do(_carry.aside, _left, carry[0], _carry.plan, *carry[0], messages, carry[2])):
             _ckw["lead"] = _lead
-        one = compressor.for_one_curation()       # what it leaves for us to read is this curation's alone
-        compressed = one.compress(messages, auth_headers,
-                                  real_token_count=real_token_count,
-                                  observed_floor=_observed["floor"],
-                                  payload=payload, **_ckw)
+        from curation import CurationResults
+        res = CurationResults()                  # this curation's own; another may run at the same time
+        compressed = compressor.compress(messages, auth_headers,
+                                         real_token_count=real_token_count,
+                                         observed_floor=_observed["floor"],
+                                         payload=payload, out=res, **_ckw)
         if compressed is None:
             # Nothing worth compressing — don't leave an empty entry behind
             entry["nothing"] = True              # over the trigger all the same: _landing_over
             store.remove(entry)
             if entry.get("recurate") and _tagger is not None:
-                _imp = bool(getattr(one, "recurate_impossible", False))
+                _imp = res.recurate_impossible
                 _tagger.recurate_failed(_imp, "no legal cut above the floor carries no private tool_use" if _imp
                                         else "the forced re-curation found nothing to curate")
             return
@@ -2582,19 +2584,17 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         # pages curation skipped are recorded (T34b). Only when the tags layer handed
         # an overlay over (`pinned`); never raises.
         if pinned and _tagger is not None:
-            _tagger.after_curation(
-                pinned, released=getattr(one, "released_map_in", None),
-                dedupe=getattr(getattr(one, "_curation_producer", None), "last_dedupe", None))
+            _tagger.after_curation(pinned, released=res.released_map_in, dedupe=res.dedupe)
         # F2: the PLANNED landing, as a metrics row (the UI reads metrics.csv,
         # never the debug log, which can hold content -- Zara, 2026-11-26). The
         # ACTUAL landing is the next injected request's context_tokens.
-        _plan = getattr(one, "planned_landing", None)
+        _plan = res.planned_landing
         if _metrics and _plan:
-            _pin_note = (f"; pinned_est={getattr(one, 'planned_pinned', 0)}"
+            _pin_note = (f"; pinned_est={res.planned_pinned}"
                          if pinned else "")
             _metrics.row("plan", context_tokens=real_token_count,
                          note=f"planned_landing={_plan}; target={TARGET_TOKENS}; "
-                              f"index_est={getattr(one, 'planned_index', 0)}{_pin_note}")
+                              f"index_est={res.planned_index}{_pin_note}")
         # compressed = [summary, ack] + recent_verbatim
         # Prefix = ONLY [summary, ack] — verbatim messages come from the
         # original request during injection, so including them in the prefix
@@ -2614,7 +2614,7 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         key_hashes = _legacy_hashes(summarized[start:], v3_hashes)
         lineages = ([_lineage(hs, len(hs) - recent_count) for hs in raw_hashes] if raw_hashes else [None, None])
         if carry:                                 # before the prefix can be promoted
-            _carry_do(_carry.aside, CARRY_WAIT, _carry.choose, *carry[0], prefix[0], carry[1], len(carry[1]) - recent_count)
+            _carry_do(_carry.choose_aside, _left, *carry[0], prefix[0], carry[1], len(carry[1]) - recent_count)
 
         def _land(ptrs):
             """Set the entry's pending prefix (it can be promoted from here on), first
@@ -2649,7 +2649,7 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         # decision, review F1/F2): the decision's pointers, no receipt. No decision and no
         # tagger: exactly the old landing.
         if _tagger is not None and page_keys is not None:
-            _batch = getattr(one, "last_batch", None)
+            _batch = res.batch
             _btoks = []
             if _batch:
                 from curation import _page_tokens
@@ -2709,7 +2709,7 @@ _carry_broken = {}                            # (step, session, agent) -> (when,
 # 591cc75): above it curation has too little room and ends in the thrash lockout. RUNBOOK 4b.
 CARRY_FRAME_LIMIT = 0.75
 CARRY_FRAME_CLEAR = 0.72        # the alarm ends below this, so that it does not flicker at the limit
-CARRY_WAIT, CARRY_LOOK_AGAIN = 5.0, 1.5     # seconds a curation waits for the carry; between two looks at what seems amiss
+CARRY_WAIT, CARRY_RETRY_WAIT = 10.0, 2.0      # seconds a curation waits for the carry, all in all; a request the provider refused
 
 
 def _carry_do(what, *args, instead=None):
@@ -2717,9 +2717,11 @@ def _carry_do(what, *args, instead=None):
     costs the carry, and is an alarm, never the request or the curation. -> what(*args), or `instead`."""
     who = args[0] if args and isinstance(args[0], tuple) else args[:2]
     step = (what.__name__, *(a for a in who if isinstance(a, str)))         # (session and agent: one's success does not end another's)
+    began = time.monotonic()
     try:
         result = what(*args)
-        _carry_broken.pop(step, None)
+        if _carry_broken.get(step, (began,))[0] < began:       # (a success that began before a fault says nothing about it)
+            _carry_broken.pop(step, None)
         return result
     except Exception as e:
         try:
@@ -2734,23 +2736,41 @@ def _carry_do(what, *args, instead=None):
         return instead
 
 
-def _carry_head(who, messages, lead_at):
+def _carry_head(who, messages, lead_at, budget=None):
     """The lead_head.Head for a body that starts with an injected prefix, or None. `who`: (session id, agent id);
-    `lead_at`: (the prefix's first message, how many raw messages it replaced)."""
-    return None if _carry is None or lead_at is None else _carry_do(_carry.head, *who, lead_at[0], messages, lead_at[1])
+    `lead_at`: (the prefix's first message, how many raw messages it replaced); `budget`: [the seconds it may wait]."""
+    if _carry is None or lead_at is None:
+        return None
+    head = _carry_do(_carry.head, *who, lead_at[0], messages, lead_at[1], budget, instead=False)
+    if head is False:                                     # whatever went wrong: it goes out without its files, and says so
+        head = _carry_do(_carry.without, who) or lead_head.Head([lead_context.LATE], [], [], [], None)
+    if head is not None and head.newest is None:
+        _carry_do(_carry_tell, who)                       # the alarm, at once
+    return head
 
 
 def _carry_place(wire, head, messages, lead_at):
     """-> (the wire with the head on it, chars added)."""
     if head is None or lead_at is None:
         return wire, 0
-    return _carry_do(lead_context.place, wire, lead_at[0], head, messages, lead_at[1], instead=(wire, 0))
+    placed = _carry_do(lead_context.place, wire, lead_at[0], head, messages, lead_at[1])
+    if placed is None:                                    # (as above; and nothing of that module can be asked)
+        if not wire or wire[0] is not lead_at[0]:
+            return wire, 0
+        was = wire[0].get("content")
+        was = was if isinstance(was, list) else [{"type": "text", "text": was}]
+        return [dict(wire[0], content=[{"type": "text", "text": lead_context.LATE}, *was]), *wire[1:]], len(lead_context.LATE)
+    return placed
 
 
 def _carry_report(who, main, head):
     """/health "carry" (from a MAIN session) and the alarm. Never text."""
     if main:
         _carry_state.update(_carry.about(who[0], head))
+    _carry_tell(who)
+
+
+def _carry_tell(_who):
     _carry_why["files"], _carry_why["agents"] = _carry.why()
     _carry_alarm()
 
@@ -2759,14 +2779,16 @@ def _carry_look(who, main, head, messages, lead_at, wire):
     """After a body is built: the report, and beside the request what takes time; then the report is true."""
     first, end = lead_at if head is not None else (None, 0)
 
-    def rest():
-        if _carry_do(_carry.check, *who, first, messages, end, wire, False):
-            time.sleep(CARRY_LOOK_AGAIN)
-            _carry_do(_carry.check, *who, first, messages, end, wire)
-        _carry_do(_carry_report, who, main, _carry_do(_carry.head, *who, first, messages, end) if first is not None else None)
+    def look(last):
+        amiss = _carry_do(_carry.check, *who, first, messages, end, wire, last)
+        if last or not amiss:
+            _carry_do(_carry_report, who, main, _carry.known(*who, first, end))
+        return amiss
+    if lead_at is None:
+        _carry_do(_carry.back, who, time.monotonic())     # no prefix: the files are where they were
     if main:
         _carry_do(_carry_report, who, main, head)
-    _carry.aside(0, rest)
+    _carry.after(who, look)
 
 
 def _carry_frame(payload, messages, total_input, sent_chars):
@@ -3598,7 +3620,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 log.warning(f"[FERRY] upstream 400 on a full-history turn ({len(messages)} "
                             f"messages, ~{est:,} tokens {est_src}); curating NOW and retrying once; "
                             f"{upstream_errors.describe(resp.status, first_body, req_headers, model)}")
-                retry = _retry_entry = None
+                retry, _retry_entry, _carry_left = None, None, [CARRY_RETRY_WAIT]       # (one limit for all that this retry waits for of the carry)
                 # An in-flight curation that has now finished: promote and try it first.
                 _promoted = False
                 for _e in list(store.compressions):
@@ -3624,7 +3646,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         and not _rc_f13):
                     _r0 = _validate_tool_pairs(_m0["prefix"] + messages[_end0:])
                     _at0 = (_r0[0], _end0) if _r0 and _r0[0] is _m0["prefix"][0] else None
-                    _h0 = _carry_head(_lead_who, messages, _at0)
+                    _h0 = _carry_head(_lead_who, messages, _at0, _carry_left)
                     if (compressor._count_chars(_r0)
                             + _carry_place(_r0, _h0, messages, _at0)[1]) < msg_chars:
                         retry, _lead_at, _head, _retry_entry = _r0, _at0, _h0, _m0
@@ -3643,7 +3665,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     _f13_kw = ({"page_keys": _tagger.keys_for(messages, msg_hashes, messages)}
                                if _tagger is not None else {})
                     if _carry is not None:
-                        _f13_kw["carry"] = (_lead_who, messages, 0)
+                        _f13_kw["carry"] = (_lead_who, messages, 0, _carry_left)
                     # It fills its lane like any other: no second one is started beside it.
                     entry["thread"] = threading.current_thread()
                     try:
@@ -3671,7 +3693,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                             b.pop("cache_control", None)
                             retry, _retry_entry = _validate_tool_pairs(m2["prefix"] + messages[end2:]), m2
                             _at2 = (retry[0], end2) if retry and retry[0] is m2["prefix"][0] else None
-                            _h2 = _carry_head(_lead_who, messages, _at2)
+                            _h2 = _carry_head(_lead_who, messages, _at2, _carry_left)
                             if (compressor._count_chars(retry)
                                     + _carry_place(retry, _h2, messages, _at2)[1]) >= msg_chars:
                                 retry = None   # nothing evicted: not a size problem,
