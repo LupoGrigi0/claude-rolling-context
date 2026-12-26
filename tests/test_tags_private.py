@@ -746,7 +746,7 @@ try:
         ru = u4_run("u4", REPO, now=False)
         check("U4 setup: the private-to-be page was gisted first (beacon in the wire prefix and in proxy-state.json)",
               ru["c1"] and ru["gisted_wire"] and ru["gisted_state"] >= 1, (ru["c1"], ru["gisted_wire"], ru["gisted_state"]))
-        r0 = json.loads(ru["st"][1].splitlines()[0]) if ru["st"][0] == 0 else {}
+        r0 = json.loads(next(x for x in ru["st"][1].splitlines() if x.startswith("{"))) if ru["st"][0] == 0 else {}
         check("U4: `add private` applied (status 0); the receipt states the point: gist_removed_at = next-curation; "
               "gist still visible in the current prefix until then; names the files; gist_lines 2",
               r0.get("gist_removed_at") == "next-curation; gist still visible in the current prefix until then"
@@ -762,7 +762,7 @@ try:
         check(f"U4: ... and in NO stored prefix in proxy-state.json ({ru['n_prefixes']} stored, the older one too), "
               f"nor any other file but the archive's content",
               ru["n_prefixes"] >= 2 and BEACON not in ru["state"] and not ru["leaks"], (ru["n_prefixes"], ru["leaks"]))
-        r2 = json.loads(ru["st2"][1].splitlines()[0]) if ru["st2"][0] == 0 else {}
+        r2 = json.loads(next(x for x in ru["st2"][1].splitlines() if x.startswith("{"))) if ru["st2"][0] == 0 else {}
         check("U4: a second receipt for the same op_id says when: gist_removed_at next-curation (done <ts>), "
               "prefix_changes 1", str(r2.get("gist_removed_at", "")).startswith("next-curation (done ")
               and r2.get("prefix_changes") == 1 and r2.get("gist_lines_removed", 0) >= 2, ru["st2"])
@@ -774,7 +774,7 @@ try:
               len(ru["bind"]) == 2 and all(b.get("pointers") for b in ru["bind"]), ru["bind"])
 
         run_ = u4_run("u4now", REPO, now=True)
-        rn = json.loads(run_["st"][1].splitlines()[0]) if run_["st"][0] == 0 else {}
+        rn = json.loads(next(x for x in run_["st"][1].splitlines() if x.startswith("{"))) if run_["st"][0] == 0 else {}
         check("U4 --now setup: gisted first", run_["c1"] and run_["gisted_wire"] and run_["gisted_state"] >= 1)
         check("U4 --now: the receipt says gist_removed_at now (<request ts>), prefix_changes 1",
               str(rn.get("gist_removed_at", "")).startswith("now (") and rn.get("prefix_changes") == 1, run_["st"])

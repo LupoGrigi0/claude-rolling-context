@@ -86,12 +86,14 @@ from collections import OrderedDict
 
 try:
     import lead_context
+    import tagnames
     from pagekey import (PAGE_KEY_VERSION, THINKING_TYPES, has_thinking, hash_message, hash_messages,
                          legacy_hashes, strip_volatile_tags, v2_hashes)
 except ImportError:                                   # imported from outside proxy/
     import sys
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import lead_context
+    import tagnames
     from pagekey import (PAGE_KEY_VERSION, THINKING_TYPES, has_thinking, hash_message, hash_messages,
                          legacy_hashes, strip_volatile_tags, v2_hashes)
 
@@ -992,7 +994,7 @@ OFF_WIRE_NOTE = ("these pins are not (or not wholly) in your context for the rea
                  "ls` shows the pointer, ferry-fetch brings the page. A group the cut fell into rides again after the next "
                  "curation; one whose pages were reworded must be pinned again")
 SYSTEM_IN_KIND = "a system message stands in the turn"
-RETURNED_NOTE = "their text is not the archived text any more (another reminder or command output in them)"
+RETURNED_NOTE = "their text is not the archived text any more (another reminder, command output or `system` message in them)"
 WS_OVERSIZE_ALARM_AFTER = 3               # consecutive ws_oversize fall-backs before the alarm (§8)
 
 
@@ -1134,6 +1136,39 @@ def build_minimal_rules(block_rules, rules):
 # ---------------------------------------------------------------------------
 # the decision
 # ---------------------------------------------------------------------------
+
+class Pos(dict):
+    """{page key: index} of one request's raw history, which can also find a group by its user and assistant pages.
+
+    A key is a text and how often it came before. Claude Code repeats its notes (`system` pages) word for word, so when
+    one EARLIER copy is gone every later one has another number: a pinned turn with such a note was not found any more,
+    and nothing said so (review of 8963768)."""
+    __slots__ = ("d", "ends", "notes")
+
+    def __init__(self, d):
+        super().__init__((k, i) for i, k in enumerate(d.keys or []))
+        self.d, self.ends, self.notes = d, None, None
+
+    def find(self, keys, notes=None):
+        """-> (start, end) of the turn here whose user and assistant pages are exactly those of `keys`, or None. `notes`:
+        which of `keys` were system pages when recorded (a pin's `sys`): then any system pages may stand in it now, for
+        the pages of this request are what is put back. None (a set: pointers go by position): the same texts in the
+        same places, only their numbers may differ."""
+        raw, own = self.d.messages or [], self.d.keys or []
+        if len(raw) != len(own):
+            return None
+        if self.ends is None:
+            self.ends = dict(Tags._segs(self.d))
+            self.notes = {k.partition(".")[0] for k, m in zip(own, raw) if m.get("role") == "system"}
+        want = [k for k in keys if k not in (notes or ()) and k.partition(".")[0] not in self.notes]
+        s = self.get(want[0]) if want else None
+        e = self.ends.get(s)
+        if e is None or [own[i] for i in range(s, e) if raw[i].get("role") != "system"] != want:
+            return None
+        if notes is None and [k.partition(".")[0] for k in keys] != [k.partition(".")[0] for k in own[s:e]]:
+            return None
+        return s, e
+
 
 class Decision:
     """The classifier's output. `live` False is THE NULL DECISION: nothing acts.
@@ -2341,15 +2376,14 @@ class Tags:
             if gid in labels:
                 continue
             labels[gid] = "pin" if gid in pins else next(lbl for (g, _k, lbl) in extras if g == gid)
-            keys = p.get("keys") or []
-            s, found = pos.get(gid), [pos.get(k) for k in keys]
-            if s is None or found != list(range(s, s + len(keys))):
-                s = self._reworded_at(d, p, found, closed) if gid in pins else None
-                if s is not None and s < evicted:
-                    skipped.append((gid, "some of its pages are no longer the ones that were pinned (reworded)",
-                                    "wholly" if s + len(keys) <= evicted else "partly"))
+            loc = self._locate(pos, p.get("keys"), (p.get("sys") or []) if gid in pins else None)
+            if loc is None:
+                near = self._reworded_at(d, p, pos) if gid in pins else None
+                if near is not None and near[0] < evicted:
+                    skipped.append((gid, "some of its pages are no longer the ones that were pinned (reworded, or gone)",
+                                    "wholly" if near[1] <= evicted else "partly"))
                 continue                          # not in this request's history (another stream)
-            e = s + len(keys)
+            s, e = loc
             if e > evicted:
                 if s < evicted:
                     skipped.append((gid, "straddles the cut: its head is behind the prefix, its tail resident", "partly"))
@@ -2408,22 +2442,24 @@ class Tags:
         return private_keys if d.agent else frozenset()
 
     @staticmethod
-    def _reworded_at(d, p, found, closed):
-        """Where a pin's group stands in this history when only SOME of its pages are the ones that were pinned
-        (`found`: their places, None where missing), or None: it is not here. Claude Code rewrites old pages for some
-        models. Two pages in their places are proof; ONE may be anybody's (`ok`), so then the page after the
-        group must be the one that stood there when it was pinned (`next`, a hash; pins from before have none)."""
-        have = [(i, at) for i, at in enumerate(found) if at is not None]
-        notes = set(p.get("sys") or [])                   # a note of Claude Code's is no proof: it repeats them
-        proof = [i for i, _at in have if p["keys"][i] not in notes]
-        if not proof or len(have) == len(found):
+    def _reworded_at(d, p, pos):
+        """(start, end) of the turn that holds a pin's group when only SOME of its pages are the ones that were pinned, or
+        None: it is not here. Claude Code rewrites old pages for some models, and one can be gone. Its user and
+        assistant pages speak, never a note of Claude Code's (it repeats them). More than half of them in ONE turn and
+        in order are proof; fewer may be anybody's (`ok`), so then the page after the turn must be the one that stood
+        there when it was pinned (`next`, a hash; pins from before have none)."""
+        notes = set(p.get("sys") or [])
+        want = [k for k in p.get("keys") or [] if k not in notes]
+        best = None
+        for (s, e) in Tags._segs(d):
+            at = [pos[k] for k in want if s <= pos.get(k, -1) < e]
+            if at and at == sorted(at) and (best is None or len(at) > best[2]):
+                best = (s, e, len(at))
+        if best is None:
             return None
-        s = have[0][1] - have[0][0]
-        e = s + len(found)
-        if s < 0 or any(at - i != s for i, at in have) or closed.get(s) != e:
-            return None
+        s, e, n = best
         follows = e < len(d.keys) and p.get("next") == d.keys[e].partition(".")[0]
-        return s if len(proof) > 1 or follows else None
+        return (s, e) if 2 * n > len(want) or follows else None
 
     @staticmethod
     def _prefix_of(base):
@@ -2454,7 +2490,7 @@ class Tags:
                 if once and why in seen:
                     continue
                 p["off_seen"] = seen if why in seen else [*seen, why]
-                loc = self._locate(pos, p.get("keys"))
+                loc = self._locate(pos, p.get("keys"), p.get("sys") or [])
                 if loc and off == "wholly":               # so that `ferry_tag.py ls` says where the archive has it
                     self._point(p, summary, d.messages[loc[0]:loc[1]])
                 who = {"private": True} if not private_keys.isdisjoint(p.get("keys") or []) else {"key": gid}
@@ -2474,7 +2510,7 @@ class Tags:
         ptrs = self._find_pointers(summary, pages) if not p.get("pointer") else None
         if ptrs:
             bindings = self.state.setdefault("bindings", {})
-            for k, ptr in zip(p["keys"], ptrs):
+            for k, ptr in zip(p["keys"], ptrs) if len(p["keys"]) == len(ptrs) else ():
                 bindings.setdefault(k, {"tags": ["pinned"], "pointer": None, "tokens_est": None,
                                         "private": False, "pin_reason": None})["pointer"] = ptr
             f0, l0 = ptrs[0].split("#L")
@@ -2489,9 +2525,9 @@ class Tags:
                 return
             on, pos, off = {id(m) for m in sent}, self._pos(d), []
             with self.lock:
-                pins = {g: list(p.get("keys") or []) for g, p in (self.state.get("pins") or {}).items()}
-            for gid, keys in pins.items():
-                loc = self._locate(pos, keys)
+                pins = {g: (list(p.get("keys") or []), list(p.get("sys") or [])) for g, p in (self.state.get("pins") or {}).items()}
+            for gid, (keys, notes) in pins.items():
+                loc = self._locate(pos, keys, notes)
                 n = sum(id(d.messages[i]) in on for i in range(*loc)) if loc else 0
                 if loc and n < loc[1] - loc[0]:
                     off.append((gid, f"the provider refused this request ({int(status)}) and it was sent again without pins: only "
@@ -3983,18 +4019,29 @@ class Tags:
         return len(results)
 
     def _say_undone(self, results):
-        """NEVER SILENT: an `add private` or a pin that was not applied is an alarm, naming the op and why, no text. The
-        mind that typed it saw `queued`, and may believe that a page is private when it is not. (A pin refused for the
-        budget has its own alarm.)"""
-        bad = [r for r in results if str(r["outcome"]).startswith(("failed", "refused")) and r["outcome"] != "refused:budget"
-               and (r.get("op") == "pin" or r.get("op") == "add" and r.get("tag") in ("private", "pinned"))]
+        """NEVER SILENT: an `add private`, a pin or a synopsis that was not applied is an alarm, naming the op and why, no
+        text; so are a tag that only looks like a reserved word and an op this Ferry does not know. The mind that typed
+        it saw `queued`, and may believe that a page is private when it is not. (What is refused for the budget has its
+        own alarm.)"""
+        def what(r):
+            verb, tag = r.get("op"), r.get("tag") if isinstance(r.get("tag"), str) else ""
+            if verb not in OP_VERBS:
+                return "an unknown op"
+            if verb == "pin":
+                return "pin"
+            if verb == "add" and (tag in RESERVED_TAGS[:2] or tagnames.meant(tag)):
+                word = tagnames.meant(tag) or tag
+                return f"add {word}" + ("" if word == tag else " (misspelt)")
+            return "synopsis" if verb == "add" and tag.startswith(SYNOPSIS_PREFIX) else None
+        bad = [(what(r), r) for r in results if str(r["outcome"]).startswith(("failed", "refused")) and r["outcome"] != "refused:budget"]
+        bad = [(w, r) for w, r in bad if w]
         if not bad:
             return
-        private = any(r.get("tag") == "private" for r in bad)
-        self._alarm("tags: a page is NOT private: `add private` was not applied" if private else
-                    "tags: a page is NOT pinned: the pin was not applied", kind="tags-op-undone",
-                    ops="; ".join(f"{r['op_id']} {'add private' if r.get('tag') == 'private' else 'pin'}: "
-                                  f"{str(r['outcome']).split(' ')[0]}" for r in bad)[:400],
+        said = " ".join(w for w, _r in bad)
+        self._alarm("tags: a page is NOT private: `add private` was not applied" if "add private" in said else
+                    "tags: a page is NOT pinned: the pin was not applied" if "pin" in said else "tags: an op was NOT applied",
+                    kind="tags-op-undone",
+                    ops="; ".join(f"{r['op_id']} {w}: {str(r['outcome']).split(' ')[0]}" for w, r in bad)[:400],
                     step="`ferry_tag.py status <op id>` says why; ask for it again")
 
     def _reject_lines(self, lines, d):
@@ -4247,6 +4294,10 @@ class Tags:
                 # Ferry's own record that a reply was produced on minimal context (Crossing
                 # F-5): never added or removed by an op, so the record cannot be made to lie.
                 r["outcome"] = "failed:reserved-label (produced-on:minimal:* is Ferry's record)"
+                return r
+            word = tagnames.meant(tag)
+            if word and not (verb == "rm" and tag in (self.state.get("sets") or {})):
+                r["outcome"] = f"failed:near-reserved-tag ({tagnames.refusal(tag, word)})"
                 return r
             if tag == "pinned":                            # a pin is a tag + a cap: one code path
                 verb = "pin" if verb == "add" else "unpin"
@@ -5352,14 +5403,14 @@ class Tags:
                 keys = self._pinned_keys(pos)
                 prio = self.state.get("priority") or {}
                 for gid in self._priority_kept(d, pos):
-                    keys.update(prio[gid]["keys"])
+                    keys.update(d.keys[slice(*self._locate(pos, prio[gid]["keys"]))])
                 mapped, ptr_of_key = [], {}
                 for name, st in (self.state.get("sets") or {}).items():
                     for gid, g in (st.get("groups") or {}).items():
                         if g.get("mapped_in"):
-                            keys.update(g["keys"])
                             loc = self._locate(pos, g["keys"])
                             if loc:
+                                keys.update(d.keys[slice(*loc)])
                                 mapped.append((loc[0], f"{name}|{gid}", loc))
                         for k, ptr in zip(g.get("keys") or [], g.get("pointers") or []):
                             if ptr:
@@ -5475,7 +5526,15 @@ class Tags:
         (§3.6, §6.4; nothing is fetched from the archive for a pin), so it costs this request
         nothing and is not counted against its budget."""
         pos = {k: i for i, k in enumerate(self._live_keys() if keys is None else keys)}
-        return {g: p for g, p in (self.state.get("pins") or {}).items() if self._locate(pos, p.get("keys"))}
+        return {g: p for g, p in (self.state.get("pins") or {}).items()
+                if self._locate(pos, p.get("keys")) or p.get("sys") and self._about_here(pos, p)}
+
+    @staticmethod
+    def _about_here(pos, p):
+        """Only keys are known here, no pages: do a pin's user and assistant pages stand in order, close together? (Its
+        notes may have another number now: Pos.)"""
+        want = [pos.get(k) for k in p.get("keys") or [] if k not in p["sys"]]
+        return bool(want) and None not in want and want == sorted(want) and want[-1] - want[0] <= 2 * len(p["keys"])
 
     def _pinned_est(self, keys=None):
         """pinned_est for ONE request: the pins resolving in its history (`_pins_live`).
@@ -5493,8 +5552,9 @@ class Tags:
         request's positions) the pages themselves are asked for: a pin that stands there counts whole."""
         out = set()
         for p in (self.state.get("pins") or {}).values():
-            keys = p.get("keys") or []
-            out.update(keys if pos is not None and self._locate(pos, keys) else set(keys) - set(p.get("sys") or []))
+            keys, notes = p.get("keys") or [], p.get("sys") or []
+            loc = self._locate(pos, keys, notes) if pos is not None else None
+            out.update(pos.d.keys[loc[0]:loc[1]] if loc else set(keys) - set(notes))
         return out
 
     def _quota(self):
@@ -5553,7 +5613,7 @@ class Tags:
     def _pos(d):
         """{page key: index} of this request's raw history: one per request, read only."""
         if d.pos is None:
-            d.pos = {k: i for i, k in enumerate(d.keys or [])}
+            d.pos = Pos(d)
         return d.pos
 
     @staticmethod
@@ -5564,13 +5624,14 @@ class Tags:
         return d.segs
 
     @staticmethod
-    def _locate(pos, keys):
-        """-> (start, end) of a recorded group in this request's raw history, or None."""
+    def _locate(pos, keys, notes=None):
+        """-> (start, end) of a recorded group in this request's raw history, or None: by its keys, one after the other;
+        else, with this request's own positions (Pos), by its user and assistant pages alone (Pos.find)."""
         if not keys:
             return None
         s = pos.get(keys[0])
         if s is None or [pos.get(k) for k in keys] != list(range(s, s + len(keys))):
-            return None
+            return pos.find(keys, notes) if s is not None and isinstance(pos, Pos) else None
         return s, s + len(keys)
 
     @staticmethod
@@ -5607,13 +5668,18 @@ class Tags:
         segs = self._segs(d)
         closed = {s: e for (s, e) in segs}
         trailing = segs[-1][0] if segs else len(raw)
-        drop, est, left_pinned, missing, names, ready = set(), 0, 0, 0, set(), []
+        drop, est, left_pinned, missing, names, ready, odd = set(), 0, 0, 0, set(), [], []
         for (name, gid, g) in hid:
             loc = self._locate(pos, g.get("keys"))
+            other = loc is None                           # the turn is here with other notes in it than were archived
+            loc = loc or self._locate(pos, g.get("keys"), [])
             if loc is None:
                 continue
             s, e = loc
             if s < evicted or s >= trailing:              # behind the prefix, or the event
+                continue
+            if other:
+                odd.append((name, gid, s, e))             # on the wire, and said (_put_back)
                 continue
             if closed.get(s) != e or not is_closed(raw, s, e):
                 continue
@@ -5628,7 +5694,7 @@ class Tags:
             ready.append((name, gid, g, s, e, ptrs))
         same = iter(self._names_page([x for (_n, _i, _g, s, e, ptrs) in ready for x in zip(raw[s:e], ptrs)]))   # one read
         agree = [all([next(same) for _ in range(s, e)]) for (_n, _i, _g, s, e, _p) in ready]
-        back = []
+        back = odd
         for (name, gid, g, s, e, ptrs), ok in zip(ready, agree):
             if not ok:
                 # On the wire. Another text than the archived one: in the session that hid it the group is hidden
@@ -6065,6 +6131,9 @@ class Tags:
             return r
         sets = self.state.setdefault("sets", {})
         st = sets.get(name)
+        if verb == "set-open" and st is None and tagnames.meant(name):
+            r["outcome"] = f"failed:near-reserved-tag ({tagnames.refusal(name, tagnames.meant(name))})"
+            return r
         if verb == "set-open":
             if st is not None and st.get("state") == "open":
                 r.update(outcome="applied", note="already-open (no new set-session)",

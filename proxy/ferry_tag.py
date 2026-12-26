@@ -95,6 +95,8 @@ import stat
 import sys
 import time
 
+import tagnames
+
 SCHEMA = "ferry-tags/1"                 # proxy/ferry_tags.SCHEMA (tests assert they agree)
 SPOOL_NAME = "tags.ops.jsonl"
 CONSUMING_SUFFIX = ".consuming"         # the proxy renames the spool to this while deciding it
@@ -149,6 +151,12 @@ def die(code, msg):
 
 
 # -- op commands ---------------------------------------------------------------------
+def check_name(name):
+    word = tagnames.meant(name)
+    if word:
+        die(EXIT_MALFORMED, "NOT queued: " + tagnames.refusal(name, word))
+
+
 def parse_op(verb, args):
     """-> the spool line (without op_id/ts), or exit 2. Visible malformations only."""
     op = {"op": verb}
@@ -158,6 +166,8 @@ def parse_op(verb, args):
         tag = args.pop(0)
         if "/" in tag or not TAG_RE.match(tag):
             die(EXIT_MALFORMED, f"malformed tag name {tag!r}")
+        if verb == "add":                                 # (`rm`: the proxy knows whether such a set exists)
+            check_name(tag)
         op["tag"] = tag
     sel = {}
     while args:
@@ -220,6 +230,8 @@ def parse_set_op(verb, args):
     if "/" in name or not TAG_RE.match(name) or name in ("pinned", "private", "priority") \
             or name.startswith("synopsis-of:"):
         die(EXIT_MALFORMED, f"malformed set name {name!r}")
+    if verb == "set-open":
+        check_name(name)
     op = {"op": verb, "set": name}
     while args:
         a = args.pop(0)
@@ -495,6 +507,29 @@ def still_pinned(st, op_id):
     return any(op_id in (p.get("told_ops") or []) for p in (st.get("pins") or {}).values())
 
 
+def plainly(r, st, op_id):
+    """The first line of `status`: what became of the op, in words. The receipt follows."""
+    out = str(r.get("outcome", ""))
+    if out.startswith(("refused", "failed")):
+        what = "the page is NOT private" if is_private_op(r) else "the page is NOT pinned" if r.get("op") == "pin" else "nothing changed"
+        return f"NOT applied: {what}. The reason: {out.partition(' ')[0]}. Ask for it again once that is gone."
+    if out != "applied":
+        return "queued: not decided yet" + (", the page is NOT private" if is_private_op(r) else "")
+    fp = [g for g in r.get("fp") or [] if isinstance(g, dict)]
+    if r.get("op") not in ("pin", "unpin", "add", "rm") or not fp:
+        return f"applied: {r.get('op')} {r.get('set') or r.get('tag') or ''}".rstrip()
+    n = len(fp) + int(r.get("fp_more") or 0)
+    size = f"applied: {n} turn{'s' if n != 1 else ''}, {'at least ' if r.get('fp_more') else ''}{sum(int(g.get('chars') or 0) for g in fp):,} characters"
+    if r["op"] != "pin" and not is_private_op(r):
+        return f"{size}, {r['op']} {r.get('tag') or ''}".rstrip()
+    is_ = [w for w, yes in (("private", all(g.get("private") for g in fp)), ("pinned", r["op"] == "pin" or r.get("pinned_kept"))) if yes]
+    mine = [p for p in (st.get("pins") or {}).values() if p.get("op_id") == op_id or op_id in (p.get("told_ops") or [])]
+    gone = (["pinned"] if "pinned" in is_ and not mine and (r.get("groups") or r.get("pinned_kept")) else []) + (
+        ["private"] if is_private_op(r) and r.get("private_n") and not any(b.get("private") and b.get("private_op") == op_id
+                                                                         for b in (st.get("bindings") or {}).values()) else [])
+    return f"{size}, {' and '.join(is_)}" + (f"; no longer {' and '.join(gone)} now" if gone else "")
+
+
 def status(ddir, op_id):
     st = read_store(ddir)
     rows = [r for r in read_receipts(ddir) if r.get("op_id") == op_id]
@@ -505,12 +540,11 @@ def status(ddir, op_id):
         if r.get("sent_to") and not still_pinned(st, op_id):
             r["sent_to"] = "nobody any more: what this op was about is not pinned now"
         out = str(r.get("outcome", ""))
+        print(plainly(r, st, op_id))
         print(json.dumps(r, ensure_ascii=False))
         if out == "applied":
             sys.exit(ST_APPLIED)
         if out.startswith(("refused", "failed")):
-            print(f"NOT applied: {'the page is NOT private. Ask' if is_private_op(r) else 'nothing changed. Ask'} for it again "
-                  f"once the reason above is gone.")
             sys.exit(ST_REFUSED if out.startswith("refused") else ST_FAILED)
         sys.exit(ST_QUEUED)                         # queued / pending-*: not decided yet
     for sp in spool_paths(ddir):                    # the spool, and one being decided right now

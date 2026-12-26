@@ -136,7 +136,7 @@ class Run:
         s = subprocess.run([sys.executable, str(self.tree / "proxy" / "ferry_tag.py"), "--data", str(self.data),
                             "status", oid], capture_output=True, text=True, timeout=30)
         try:
-            return s.returncode, json.loads(s.stdout.strip().splitlines()[0])
+            return s.returncode, json.loads(next(x for x in s.stdout.splitlines() if x.startswith("{")))
         except (ValueError, IndexError):
             return s.returncode, {"raw": s.stdout + s.stderr}
 

@@ -11,6 +11,8 @@ only `status` said so. A mind could believe a page private that was not.
   PRIVATE  the system pages of a private turn are private; a note that Claude Code repeats does not make another turn
            private, take another turn's index line, or count as another conversation's pin. Controls planted.
   TAIL     an interrupted turn in the kept tail does not keep the pins off the wire.
+  MOVED    an earlier copy of a repeated note is gone, or a page of the turn itself: found by its other pages, or a receipt.
+  NAMES    `add Private`, `add privat`, ...: refused by the CLI and by the proxy, with the right word.
   SAID     a failed `add private` or pin is an alarm that names the op; the CLI says that queued is not applied.
   PROXY    a real proxy: the recipe of docs/PRIVATE-PINS.md over two curations, a restart and a refused request.
 
@@ -281,7 +283,7 @@ try:
     oc = spread(load(tree))
     check("CONTROL (must FAIL it): without the rule the note makes the other turn private", not prob and oc[1] != [5], (prob, oc))
     tree, prob = tp.plant_tree(root, "plant-sys", {"proxy/ferry_tags.py": [(
-        "else set(keys) - set(p.get(\"sys\") or []))", "else set(keys))  # PLANTED")]})
+        "if loc else set(keys) - set(notes))", "if loc else set(keys))  # PLANTED")]})
     oc = spread(load(tree))
     check("CONTROL (must FAIL it): counting the note as pinned keeps the set on the wire", not prob and oc[3] is False, (prob, oc))
 
@@ -302,6 +304,97 @@ try:
         "            out[i] = [p for p in out[i] if p in beside] or out[i]\n", "            pass  # PLANTED\n")]})
     oc = late(load(tree))
     check("CONTROL (must FAIL it): every turn with that note loses the note's line", not prob and oc == [6, 8, 9, 10, 11, 12, 16], (prob, oc))
+
+    print("MOVED")
+    LONG = turn("U T1 R1 S T1 R1 S A", "PINME")
+
+    def moved(mod, how):
+        """A turn with two notes is pinned and private; then one EARLIER copy of the note is gone (`one gone`), or a page of the turn
+        itself (`a page gone`). -> (outcomes, is it on the wire whole, private pages, receipts pin-off-wire: off / key said, what
+        `pinned_est` counts)."""
+        t, data, _r, _a = make("moved", mod)
+        first_ = turn("U T1 R1 S T1 R1 S A", "FIRST")
+        h = first_ + LONG + turn("U T1 R1 S A", "LATER") + [fx.user("go")]
+        do(t, data, h)
+        do(t, data, h, op("pin", grep="PINME ask"), op("add", "private", grep="PINME ask"))
+        kept = LONG
+        if how == "one gone":
+            first_ = first_[:3] + first_[4:]
+        elif how == "own note gone":
+            kept = LONG[:3] + LONG[4:]
+        elif how == "a page gone":
+            kept = LONG[:-1] + [fx.assistant("another end")]
+        h = first_ + kept + turn("U T1 R1 S A", "LATER") + [fx.user("go")]
+        n = len(first_)
+        _d, w = do(t, data, h, cut=n + len(kept))
+        dec = t.curation_private(h, hash_messages(h), h) or {}
+        off = [(p["off"], "key" in p) for r in receipts(data) if r["op"] == "pin-off-wire" for p in r["pins"]]
+        return ([r["outcome"] for r in receipts(data)[:2]], find_run(w, kept) is not None, set(range(n, n + len(kept))) <= set(dec.get("idx") or ()), off,
+                t._pinned_est() > 0)
+    OK2 = ["applied"] * 2
+    for how, what in (("one gone", "an earlier copy of the note is gone, so its own have other numbers"), ("own note gone", "one of its own notes is gone")):
+        o = moved(NOW, how)
+        check(f"{what}: the pinned turn is found by its user and assistant pages: on the wire as it is now, private, counted", o == (OK2, True, True, [], True), o)
+    o = moved(NOW, "a page gone")
+    check("one of its assistant pages is another: not on the wire, still private, and a receipt says so (size only)", o[:4] == (OK2, False, True, [("wholly", False)]), o)
+    tree, prob = tp.plant_tree(root, "plant-numbers", {"proxy/ferry_tags.py": [(
+        "            return pos.find(keys, notes) if s is not None and isinstance(pos, Pos) else None\n", "            return None  # PLANTED\n")]})
+    oc = moved(load(tree), "one gone")
+    check("CONTROL (must FAIL it): found by the numbered keys alone it is off the wire", not prob and oc[1] is False, (prob, oc))
+    numbers = tp.history_tree(root, "before-moved", "class Pos(dict)", "proxy/ferry_tags.py")[0]
+    oc = moved(load(numbers), "one gone")
+    check("CONTROL (must FAIL it): the tree before took it off the wire without a word", oc[1] is False and not oc[3], oc)
+
+    def set_moved(own):
+        """A hidden turn; then an earlier copy of the note is gone, or a note of its own. -> (is it off the wire, `returned` receipts)."""
+        t, data, _r, _a = make("set-moved", NOW)
+        first_ = turn("U T1 R1 S T1 R1 S A", "FIRST")
+        h = first_ + LONG + turn("U T1 R1 S A", "LATER") + [fx.user("go")]
+        do(t, data, h)
+        do(t, data, h, op("add", "lore", grep="PINME ask"))
+        do(t, data, h, {"op": "ka-thunk", "set": "lore", "selector": {"grep": "x"}})
+        h = (first_ + LONG[:3] + LONG[4:] if own else first_[:3] + first_[4:] + LONG) + h[16:]
+        _d, w = do(t, data, h)
+        return "PINME ask" not in json.dumps(w), sum(r["op"] == "returned" for r in receipts(data))
+    o = (set_moved(False), set_moved(True))
+    check("a hidden turn stays hidden when only the notes' numbers move; with another note in it than was archived it is back on the wire, with a receipt",
+          o == ((True, 0), (False, 1)), o)
+    t, data, _r, _a = make("stranger", NOW)
+    do(t, data, fx.slab(2) + LONG + [fx.user("go")])
+    do(t, data, fx.slab(2) + LONG + [fx.user("go")], op("pin", grep="PINME ask"))
+    hx = fx.slab(1, start=40) + LONG[:1] + turn("U T1 R1 S A", "OTHER")[1:-1] + [LONG[-1]] + fx.slab(2, start=50) + [fx.user("go")]
+    do(t, data, hx, cut=7, session="sess-x")
+    check("another conversation's turn that shares only its first and last page with the pin: no receipt there", not [r for r in receipts(data) if r["op"] == "pin-off-wire"],
+          receipts(data)[-1])
+
+    print("NAMES")
+    import tagnames
+    LIKE = {"private": ("Private", "PRIVATE", "privat", "private:", "privates", "pirvate", "pri-vate", "private:diary", "unprivate"),
+            "pinned": ("Pinned", "pin", "pined", "pinend", "pinned."), "priority": ("Priority", "prioritty"), "synopsis-of:NAME": ("synopsis", "Synopsis-of:lore", "synopsys-of:lore")}
+    OWN = ("lore", "for:heartbeat", "dnd-night", "planned", "notes", "private-notes", "synopsis-of:lore", "private", "pinned", "priority")
+    check("names much like a reserved word are recognised, each as the right one; names of one's own are not", all(tagnames.meant(x) == w for w, xs in LIKE.items() for x in xs)
+          and not any(tagnames.meant(x) for x in OWN), {x: tagnames.meant(x) for xs in (*LIKE.values(), OWN) for x in xs})
+
+    def named(mod, *ops):
+        t, data, _r, alarms = make("named", mod)
+        h = fx.slab(2) + turn("U A", "MARKSEL") + [fx.user("go")]
+        do(t, data, h)
+        do(t, data, h, *ops)
+        return [str(r["outcome"]).split(" ")[0] for r in receipts(data)], sorted(t.state["sets"]), [a[0] for a in alarms.raised], str(receipts(data)[-1]["outcome"])
+    o = named(NOW, op("add", "Private", grep="MARKSEL ask"), op("add", "privat", grep="MARKSEL ask"), {"op": "set-open", "set": "private:", "selector": {"grep": "x"}})
+    check("the proxy refuses them too, makes no set of that name, names the right word, and raises the alarm that the page is NOT private", o[0] == ["failed:near-reserved-tag"] * 3
+          and not o[1] and len(o[2]) == 1 and "NOT private" in o[2][0] and "`private`" in o[3], o)
+    o = named(NOW, op("add", "synopsis-of:nothing", grep="MARKSEL ask"), {"op": "frobnicate", "selector": {"grep": "x"}})
+    check("a synopsis of an unknown set, and an op that Ferry does not know: an alarm", len(o[2]) == 1 and o[2][0] == "tags: an op was NOT applied", o)
+    oc = named(load(numbers), op("add", "Private", grep="MARKSEL ask"))
+    check("CONTROL (must FAIL it): before, `add Private` was applied: a set of that name", oc[0] == ["applied"] and oc[1] == ["Private"] and not oc[2], oc)
+    t, data, _r, _a = make("old-set", NOW)
+    h = fx.slab(2) + turn("U A", "MARKSEL") + [fx.user("go")]
+    do(t, data, h)
+    do(t, data, h, op("add", "lore", grep="MARKSEL ask"))
+    t.state["sets"]["Private"] = t.state["sets"].pop("lore")   # made by an older Ferry
+    do(t, data, h, op("rm", "Private", grep="MARKSEL ask"))
+    check("a set of such a name from before can still be emptied", receipts(data)[-1]["outcome"] == "applied", receipts(data)[-1])
 
     print("TAIL")
 
@@ -349,11 +442,13 @@ try:
     check("the CLI's answer: queued, NOT applied, NOT private until then, and the exact command to ask", rc == 0 and lines[0].startswith(f"queued {oid}: NOT applied yet")
           and lines[1].strip() == f"python3 {REPO / 'proxy' / 'ferry_tag.py'} --data {data} status {oid}" and "NOT private" in lines[2], out)
     r = subprocess.run([sys.executable, *lines[1].split()[1:]], capture_output=True, text=True, timeout=60)
+    rcs = {x: cli(REPO, *x) for x in (("add", "Private", "--grep", "x"), ("add", "privat", "--grep", "x"), ("set", "open", "pinnde"))}
+    check("the CLI refuses a name much like a reserved word before it queues anything (exit 2)", all(rc_ == 2 for rc_, _o in rcs.values()), rcs)
     check("... and that command works as printed", r.returncode == 1 and "queued" in r.stdout, r.stdout + r.stderr)
     check("a pin's answer does not speak of private", "NOT private" not in cli(REPO, "pin", "--grep", "MARKSEL ask")[1])
     rc, out = cli(REPO, "status", rr[0]["op_id"])
-    check("`status` of a failed one: exit 2, the receipt, and in plain words that the page is NOT private", rc == 2 and json.loads(out.splitlines()[0])["op_id"] == rr[0]["op_id"]
-          and "the page is NOT private" in out, out)
+    check("`status` of a failed one: exit 2, the receipt, and in plain words that the page is NOT private", rc == 2 and json.loads(out.splitlines()[1])["op_id"] == rr[0]["op_id"]
+          and out.startswith("NOT applied: the page is NOT private. The reason: failed:no-match."), out)
     oc = cli(before, "add", "private", "--grep", "MARKSEL ask")
     check("CONTROL (must FAIL it): before, one line that says it applies", "NOT" not in oc[1], oc)
 
@@ -385,6 +480,7 @@ try:
         send()
         o["status"] = [m.status(i)[0] for i in ids]
         o["chars"] = (m.status(ids[1])[1].get("fp") or [{}])[0].get("chars")
+        o["plain"] = [m.cli("status", i)[1].splitlines()[0] for i in ids]
         o["curated"], on = [], []
         for k in range(2):
             m.hist += [fx.assistant("k")] + work(16, f"w{k}") + [fx.user("more")]
@@ -418,6 +514,7 @@ try:
         return o
     o = recipe("recipe", REPO)
     check("the recipe: applied; the size is the file's and a little more", o["status"] == [0, 0] and len(FILE) < (o["chars"] or 0) < len(FILE) + 900, (o, len(FILE)))
+    check("`status` says it in one plain line first", o["plain"] == [f"applied: 1 turn, {o['chars']:,} characters, private", f"applied: 1 turn, {o['chars']:,} characters, private and pinned"], o["plain"])
     check("over two curations, a restart and a refused request the page is there, whole and once, and every body is one the API takes",
           o["curated"] == [True, True] and o["on"] == [True] * 3 and not o["faults"] and o["more"] == 1, o)
     check("its words, the hook's quote of them in the system page included, are in no file but private archive records", not o["leaks"], o["leaks"])

@@ -133,8 +133,8 @@ class Run:
         self.send(then)
         rc, out = self.cli("status", oid)
         try:
-            return rc, json.loads(out.splitlines()[0])
-        except (ValueError, IndexError):
+            return rc, json.loads(next(x for x in out.splitlines() if x.startswith("{")))
+        except (ValueError, StopIteration):
             return rc, {"raw": out}
 
     def look(self):
@@ -593,7 +593,7 @@ try:
             for oid in (first_, second, third):
                 r = subprocess.run([sys.executable, str(Path(tree) / "proxy" / "ferry_tag.py"), "--data", str(data), "status", oid],
                                    capture_output=True, text=True, timeout=60)
-                out.append(str(json.loads(r.stdout).get("sent_to")).split(":")[0])
+                out.append(str(json.loads(next(x for x in r.stdout.splitlines() if x.startswith("{"))).get("sent_to")).split(":")[0])
             return out
         was = ask()
         do(t, data, H, dict(sel("PRIVSEL"), op="unpin"))
@@ -777,7 +777,7 @@ try:
         (data / "tags.receipts.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
         r = subprocess.run([sys.executable, str(Path(tree) / "proxy" / "ferry_tag.py"), "--data", str(data), "status", mine["op_id"]],
                            capture_output=True, text=True, timeout=60)
-        got = json.loads(r.stdout)
+        got = json.loads(next(x for x in r.stdout.splitlines() if x.startswith("{")))
         return (r.returncode, got.get("recurate"), got.get("gist_removed_at"), got.get("ts"), got.get("by"), got.get("private_n"),
                 got.get("note"), "prefix_kept" in got)
     o = told(REPO, "ops-told")
