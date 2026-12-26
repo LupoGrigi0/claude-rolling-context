@@ -37,7 +37,7 @@ ALLOW-LIST, deliberately empty: a suite permitted to run zero checks must be
 named HERE, in the runner, by a human. An empty list means no exemptions exist
 today -- and an exemption cannot be granted by the suite itself.
 """
-import os, re, subprocess, sys
+import os, re, subprocess, sys, tempfile
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
@@ -101,17 +101,52 @@ if os.name == "nt":
 # cron it guarded (the test proxies it watched were retired the same night).
 SUMMARY = re.compile(r'(\d+)\s+passed,\s+(\d+)\s+failed')
 
+# WHAT A SUITE SAID THAT IS NOT GREEN is kept in a file, and the run names it (2026-12-26: a suite failed once
+# in 110 and never again, and its words were gone). In FERRY_RUN_ALL_KEEP, else in a directory of this run's
+# own, made with the first such suite, under the temp dir.
+_kept = None
+
+
+def keep(path, out):
+    """-> the file that holds `out`, or why there is none. Never raises."""
+    global _kept
+    try:
+        if _kept is None:
+            _kept = os.environ.get("FERRY_RUN_ALL_KEEP") or tempfile.mkdtemp(prefix="ferry-run-all-")
+        os.makedirs(_kept, exist_ok=True)
+        f = os.path.join(_kept, f"{path.parent.name}-{path.stem}.{os.getpid()}.log")
+        with open(f, "w", encoding="utf-8", errors="backslashreplace") as h:
+            h.write(out)
+        return f"its output: {f}"
+    except OSError as e:
+        return f"its output could not be kept: {e}"
+
+
 def run(path):
-    """-> (verdict, passed, failed, detail). Never raises."""
+    """-> (verdict, passed, failed, detail). Never raises. What is not GREEN and no allowed SKIP: `detail` names the file with its output."""
+    said = []
+    v, p, f, detail = _run(path, said)
+    if v not in ("GREEN", "SKIP") and said:
+        detail += f"; {keep(path, said[0])}"
+    return v, p, f, detail
+
+
+def _run(path, said):
+    """`said` gets the output."""
+    text = lambda x: x.decode("utf-8", "backslashreplace") if isinstance(x, bytes) else x or ""
     try:
         r = subprocess.run([sys.executable, str(path)], cwd=str(REPO),
                            capture_output=True, text=True, timeout=TIMEOUT)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as e:
+        said.append(text(e.stdout) + "\n" + text(e.stderr))
         return ("NO-VERDICT", 0, 0, f"timed out after {TIMEOUT}s")
     except Exception as e:                      # could not even launch it
         return ("NO-VERDICT", 0, 0, f"could not run: {type(e).__name__}: {e}")
 
     out = r.stdout + "\n" + r.stderr
+    said.append(out)
+    if r.returncode < 0:
+        said[0] += f"\n(run_all: the suite died of signal {-r.returncode})\n"
     lines = out.splitlines()
     skip = next((l.split("SKIP(env):", 1)[1].strip() for l in lines if "SKIP(env):" in l), None)
     partial = None
@@ -218,7 +253,7 @@ def self_test():
     A runner that has never returned non-zero is not a runner. Planted
     cases, each a way a suite can look green while proving nothing.
     """
-    import tempfile, os
+    global _kept
     cases = {
         "test_zz_zero_checks.py":  "print('0 passed, 0 failed')\n",            # nothing ran
         "test_zz_no_summary.py":   "print('all good!')\n",                      # no summary line
@@ -233,11 +268,13 @@ def self_test():
     }
     ok = True
     with tempfile.TemporaryDirectory() as d:
+        _kept = os.path.join(d, "kept")
         for name, body in cases.items():
             p = Path(d) / name
             p.write_text(body)
             v, _, _, detail = run(p)
-            good = v != "GREEN"
+            f = detail.rpartition("its output: ")[2]                  # and what it said is in the file that is named
+            good = v != "GREEN" and os.path.isfile(f) and os.path.getsize(f) > 5
             ok &= good
             print(f"  {'PASS' if good else 'FAIL'}  planted {name:<28} -> {v}  {detail}")
         # and the inverse: a well-formed green must still read GREEN
