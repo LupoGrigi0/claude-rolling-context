@@ -69,7 +69,7 @@ export function mount(el, api) {
       const cnt = Array(nb).fill(0);
       for (const [t] of arr(v.points)) cnt[bin(t)]++;
       const cm = Math.max(1, ...cnt);
-      svgEl("text", { x: 8, y: y0 - 4, class: "fl-lab", text: `minimal ${rule}: answers · break-outs not exposed yet` }, svg);
+      svgEl("text", { x: 8, y: y0 - 4, class: "fl-lab", text: `${rule}: answered on small context` }, svg);
       cnt.forEach((c, i) => {
         const x = 8 + i * bw;
         const g = svgEl("g", { "data-bin": `${rule}:${i}`, class: "fl-bin" }, svg);
@@ -102,14 +102,14 @@ export function mount(el, api) {
     const badge = r.policy === "minimal" ? `<span class="fl-badge" data-policy="minimal"><svg width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" class="fl-b-o"/><path d="M8 1.5 A6.5 6.5 0 0 1 8 14.5 Z" class="fl-b-f"/></svg>MINIMAL</span>`
       : r.policy === "discard" ? `<span class="fl-badge" data-policy="discard"><svg width="16" height="16" aria-hidden="true"><rect x="2" y="2" width="12" height="12" class="fl-b-o"/><line x1="2" y1="14" x2="14" y2="2" class="fl-b-s"/></svg>DISCARD</span>`
       : `<span class="fl-badge">policy not reported</span>`;
-    const match = r.source_prefix ? `the whole message is a ring from <code>${esc(r.source_prefix)}</code>…, nothing else in it` : "a custom whole-message pattern (its shape is not exposed yet, ask #1)";
+    const match = r.source_prefix ? `the whole message is a ring from <code>${esc(r.source_prefix)}</code>…, nothing else in it` : "a custom whole-message pattern (Ferry doesn't report its shape yet)";
     const lane = (L.minimal || {})[r.name];
     const mainMed = L.main ? L.main.median_est : null;
     let fam = "";
     if (r.policy === "minimal") {
       const m = r.minimal || {};
       fam = `<p>Answers with system + tools + ${m.context ? `set <code>${esc(m.context)}</code>` : "a working set Ferry did not name"} + the event. <a href="#kept" class="fl-link">The Sets twisty on Pinned</a> (a working set is not counted against the pin budget). Loop tools: ${num(m.loop_tools) === null ? "not reported" : fmt(m.loop_tools)}${m.inert ? " · inert (not answering)" : ""}.</p>
-        <p class="num">Answers (24 h): ${lane ? fmt(lane.n) : "0 recorded"} · median body <span class="kp-est-t" data-basis="est">${esc(P.kTokEst(lane && lane.median_est))}</span> against the main chain's <span class="kp-est-t" data-basis="est">${esc(P.kTokEst(mainMed))}</span> · break-outs not exposed yet</p>`;
+        <p class="num">Answers (24 h): ${lane ? fmt(lane.n) : "0 recorded"} · median body <span class="kp-est-t" data-basis="est">${esc(P.kTokEst(lane && lane.median_est))}</span> against the main chain's <span class="kp-est-t" data-basis="est">${esc(P.kTokEst(mainMed))}</span> · break-outs: Ferry doesn't report these yet</p>`;
     } else if (r.policy === "discard") {
       fam = `<p class="fl-whole" data-whole-mind>Each ring is still answered by the whole mind; only older copies are dropped from history.</p>
         <p class="co-small">${k ? `${k.why ? "why: " + esc(k.why) + " · " : ""}copies ${k.copies === null ? "—" : fmt(k.copies)} · ${k.bytes_discarded === null ? "bytes dropped: —" : fmt(k.bytes_discarded) + " bytes dropped"}${k.keep_last !== null ? " · keeps the last " + fmt(k.keep_last) : ""}` : "no kind recorded under this name yet"}${r.tail_version ? " · tail " + esc(r.tail_version) : ""}</p>`;
@@ -132,7 +132,7 @@ export function mount(el, api) {
         ${ticks ? `<div class="co-small co-muted">${ticks}</div>` : ""}
         ${k.example_ptr ? `<button type="button" class="kp-ptr" data-copy="${esc("ferry-fetch '" + k.example_ptr + "'")}"><code>ferry-fetch '${esc(k.example_ptr)}'</code><span class="kp-cp">Copy</span></button>` : ""}
       </div>`;
-    }).join("") + `<p class="co-small co-muted">Counts may be wrong across /compact (T8 partial).</p>`;
+    }).join("") + `<p class="co-small co-muted">Counts may be off after a /compact: Ferry only partly tracks them across one.</p>`;
   }
 
   function proposeHTML(kinds) {
@@ -144,7 +144,7 @@ export function mount(el, api) {
       const p = P.proposeFilter({ kind: sel.kind, policy: sel.policy, set: null, humanSender: !!k.human_sender }, { hName: say("{h.Name}"), now: Date.now() / 1000 });
       out = p.refused ? `<p class="kp-warn" data-refused>${esc(p.refused)}</p>`
         : `<p class="kp-clab">1. To ${sayHTML("{name}")} first</p><textarea readonly rows="5" data-consent-msg>${esc(p.message)}</textarea>
-           <p class="kp-clab">2. The steward block</p><div class="fl-steward" data-steward aria-disabled="true">waiting for ${sayHTML("{pos}")} yes (<code>consent ${esc(p.id)}</code>) · validate flag not confirmed (B3): no Copy. Filters live in the <code>ferry.tags.rules</code> array of ${sayHTML("{pos}")} own <code>~/preferences.json</code>, are validated by <code>ferry_config.py</code>, and take effect at a proxy restart.</div>`;
+           <p class="kp-clab">2. The steward block</p><div class="fl-steward" data-steward aria-disabled="true">waiting for ${sayHTML("{pos}")} yes (<code>consent ${esc(p.id)}</code>) · no Copy yet: Ferry can't yet check a rule before it runs. Filters live in the <code>ferry.tags.rules</code> array of ${sayHTML("{pos}")} own <code>~/preferences.json</code>, are validated by <code>ferry_config.py</code>, and take effect at a proxy restart.</div>`;
     }
     return `<p class="co-small co-muted">Consent first: the page writes a message to ${sayHTML("{name}")}; the steward's step stays greyed until ${sayHTML("{sub} {says|say}")} yes.</p>
       <div class="co-row fl-pk">${kindBtns}</div>
@@ -170,23 +170,27 @@ export function mount(el, api) {
     if (typeof D.state === "string" && D.state.startsWith("config-error")) { root.dataset.state = "config-error"; root.innerHTML = `${banner}<div class="co-placeholder" data-could-not-look><b>Ferry's tags configuration has an error</b><span>${esc(D.state.slice(13) || "field not named")}</span></div>`; return; }
     root.dataset.state = "ok";
     const rules = arr(D.rules), kinds = arr(D.kinds), c = D.counts || {}, L = D.lanes || {};
-    const state = `<p class="fl-state" data-state-line>Filters: ${fmt(c.rules)} ${c.rules === 1 ? "rule" : "rules"} loaded · minimal: ${fmt(c.minimal)} · discard-only: ${fmt(c.discard)} · neither: ${fmt(c.neither)} ${c.neither === 1 ? "kind" : "kinds"} seen${D.t23b_open ? ` · <span data-t23b>minimal is built, not yet proven on the real API (T23b open)</span>` : ""} · rules read at Ferry start</p>`;
+    const state = `<p class="co-small co-muted fl-state" data-state-line>Filters: ${fmt(c.rules)} ${c.rules === 1 ? "rule" : "rules"} loaded · small-context: ${fmt(c.minimal)} · drop-old-copies: ${fmt(c.discard)} · neither: ${fmt(c.neither)} ${c.neither === 1 ? "kind" : "kinds"} seen · rules read at Ferry start</p>`;
     const nMin = Object.values(L.minimal || {}).reduce((s, v) => s + v.n, 0);
     const medMin = (() => { const xs = Object.values(L.minimal || {}).flatMap(v => arr(v.points).map(p => p[1])).filter(x => x !== null).sort((a, b) => a - b); return xs.length ? xs[Math.floor(xs.length / 2)] : null; })();
-    const head = !rules.length ? `<p class="fl-head" data-headline>No filters are set for ${sayHTML("{name}")}. Every message gets ${sayHTML("{pos}")} whole mind. Filters are set by the steward, in ${sayHTML("{pos}")} preferences.json, with ${sayHTML("{pos}")} agreement.</p>`
-      : nMin === 0 ? `<p class="fl-head" data-headline>No small answers yet. Minimal is still being proven, so a quiet strip may mean not-yet-sampled, not not-needed.${L.main ? ` Main chain median body <span class="kp-est-t" data-basis="est">${esc(P.kTokEst(L.main.median_est))}</span>.` : ""}</p>`
-      : `<p class="fl-head" data-headline>Last 24 h: ${fmt(nMin)} minimal ${nMin === 1 ? "answer" : "answers"} · median body <span class="kp-est-t" data-basis="est">${esc(P.kTokEst(medMin))}</span> per answer; main chain median <span class="kp-est-t" data-basis="est">${esc(P.kTokEst(L.main && L.main.median_est))}</span> · break-outs: not exposed yet (needs outcome field, ask #2).</p>`;
-    const basis = `<p class="co-small co-muted" data-basis-line>Sizes estimated (basis: ${esc(L.basis || "—")})${L.raw_chars ? "" : "; this metrics.csv has no raw_chars column, so no body size is drawn"}. Whether a small answer paid off is not measured (1 h cache TTL, v2 #36), so nothing here is a saving.</p>`;
-    root.innerHTML = `${banner}${state}${head}${basis}
+    const about = v => `<span class="kp-est-t" data-basis="est">about ${esc(P.kTok(v))} (est.)</span>`;
+    const mainMed = L.main ? L.main.median_est : null;
+    // ONE plain sentence that answers "what does a doorbell cost?", then ONE quiet caveat line
+    const head = !rules.length ? `<p class="fl-head" data-headline>No filters are set for ${sayHTML("{name}")}, so every doorbell gets ${sayHTML("{pos}")} whole mind.</p>`
+      : nMin === 0 ? `<p class="fl-head" data-headline>Last 24 h: no doorbells answered on small context${num(mainMed) !== null ? `; every request used the full window of ${about(mainMed)}` : ""}.</p>`
+      : `<p class="fl-head" data-headline>Last 24 h: ${fmt(nMin)} ${nMin === 1 ? "doorbell" : "doorbells"} answered on small context, ${about(medMin)}${nMin === 1 ? "" : " each"}${num(mainMed) !== null ? `, instead of the full window of ${about(mainMed)}` : ""}.</p>`;
+    const unproven = D.t23b_open ? `<span data-unproven>Small-context answers are built but not yet proven against the real model${rules.length && nMin === 0 ? ", so a quiet strip may mean not sampled yet" : ""}. </span>` : "";
+    const basis = `<p class="co-small co-muted" data-basis-line>Sizes are estimates from message length${L.raw_chars ? "" : " (this metrics.csv has no raw_chars column, so no size is drawn)"}. ${unproven}Whether a small answer paid off isn't measured yet, and Ferry doesn't report break-outs yet.</p>`;
+    root.innerHTML = `${banner}${head}${basis}
       <div class="co-chart fl-chan" data-chan-wrap></div><p class="co-small co-muted" data-binsize></p>
-      <div data-binlist-wrap>${binListHTML()}</div>
+      <div data-binlist-wrap>${binListHTML()}</div>${state}
       <section class="kp-sec"><div class="kp-sechead"><h3>Dropped at the door</h3></div>${doorHTML(rules, kinds)}</section>
       <details class="co-twisty kp-tw" data-twisty="rules" open data-open-phone="false"><summary>Rule cards<span class="co-tw-aside">${fmt(rules.length)}</span></summary><div class="co-twisty-body">${rules.map(x => ruleCardHTML(x, kinds, L)).join("") || `<p class="co-small co-muted">No rules.</p>`}</div></details>
       <details class="co-twisty kp-tw" data-twisty="propose"><summary>Propose a filter</summary><div class="co-twisty-body" data-propose>${proposeHTML(kinds)}</div></details>
       <section class="kp-sec"><h3 class="kp-canth">What this can't show</h3><ul class="co-small co-muted kp-cant">
-        <li>ring and heartbeat content</li><li>break-outs (not exposed yet, ask #2)</li>
-        <li>whether minimal paid off against the 1 h cache TTL (v2 #36)</li><li>what the mind would have done with full context</li>
-        <li>live-reload state</li><li>counts across /compact (T8 partial)</li></ul></section>`;
+        <li>ring and heartbeat content</li><li>break-outs: Ferry doesn't report these yet</li>
+        <li>whether a small answer paid off against the 1 h cache (not measured yet)</li><li>what the mind would have done with full context</li>
+        <li>live-reload state</li><li>counts across a /compact (only partly tracked)</li></ul></section>`;
     const cb = root.querySelector("[data-chan-wrap]");
     const draw = () => { drawChannels(cb); const s = cb.querySelector("[data-channels]"); const bh = s && s.getAttribute("data-bin-hours"); root.querySelector("[data-binsize]").textContent = bh ? `Bars are ${bh} h bins; tap one to list it. MAIN's thickness is its median body against its own peak (${P.kTokEst(+s.getAttribute("data-peak"))}).` : ""; };
     draw();

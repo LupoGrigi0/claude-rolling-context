@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The proof pass: one command, every MUST row a machine can judge (v1 card O1..O16, v2 card P1..P6, Pinned/Filters PF1..PF7).
+"""The proof pass: one command, every MUST row a machine can judge (v1 card O1..O16, v2 card P1..P6, Pinned/Filters PF1..PF8).
 
     python3 ui/ferry-p1/tests/run_all.py                 # rows + the three earlier suites + every control
     python3 ui/ferry-p1/tests/run_all.py --only O4,O9    # some rows (and their controls)
@@ -71,6 +71,7 @@ ROWS = [
     ("PF5", "test_PF5_filters", "Filters: main is exactly stream main; a person never served; tokens est., no saving"),
     ("PF6", "test_PF6_never_acts", "Never acts: no write route; the one process is the read ls --json"),
     ("PF7", "test_PF7_pins_page", "Pinned: state, provider line and label honest; estimates marked; fits a phone"),
+    ("PF8", "test_PF8_plain_words", "Pinned + Filters: plain words, no internal ticket id on the page"),
 ]
 SUITES = [("identity", "test_identity"), ("main chain", "test_main_chain"),
           ("windows D.2", "test_D2_windows")]
@@ -127,7 +128,7 @@ def main():
     out = {"row": {}, "suite": {}, "control": {}}
     for (kind, rid, mod, _), r in res.items():
         out[kind][rid] = r
-    print("Context Observatory proof pass (v1 rows O1..O16, v2 privacy rows P1..P6, shrink rows T1..T4 + TA, Kept rows K1..K6, Pinned/Filters rows PF1..PF7); %s" % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    print("Context Observatory proof pass (v1 rows O1..O16, v2 privacy rows P1..P6, shrink rows T1..T4 + TA, Kept rows K1..K6, Pinned/Filters rows PF1..PF8); %s" % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     print()
     for rid, mod, claim in rows:
         r = out["row"][rid]

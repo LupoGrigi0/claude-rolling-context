@@ -3,7 +3,8 @@ the whole mind.
 
 SYNTHETIC: two discard rules (keepalive-check, doorbell) and one minimal rule in Ferry's /health. Page (Filters,
 phone and desktop): one "Dropped at the door" row per discard rule, each carrying the whole-mind line, N of N; the
-word "yeet" nowhere in those rows; no "saved" and no "instead of" anywhere on the tab (no counterfactual).
+word "yeet" nowhere in those rows; no "saved" and no "saving" anywhere on the tab (the headline may say "instead of the full window": a size,
+not a saving; whether it paid off is stated as not measured).
 COULD-NOT-RUN without Chrome.
 CONTROL K4: the discard rows say "yeeted at the door" instead of the whole-mind line.
 """
@@ -28,8 +29,9 @@ class K4Wording(unittest.TestCase):
             for r in m["door"]:
                 if re.search(r"yeet", r, re.I):
                     bad.append("%s: 'yeet' in a discard row: %r" % (vn, r[:120]))
-            if re.search(r"\bsaved\b|instead of", m["panel"], re.I):
-                bad.append("%s: a counterfactual ('saved' / 'instead of') on Filters" % vn)
+            # "instead of the full window" is allowed since 2026-12-26 (a size, said plainly); a saving is not
+            if re.search(r"\bsaved\b|\bsavings?\b", m["panel"], re.I):
+                bad.append("%s: a saving claimed ('saved' / 'saving') on Filters" % vn)
             bad += ["%s: %s" % (vn, e) for e in m["errors"]]
         print("K4: %d problems over %d views; whole-mind line on %s of %d discard rows" % (len(bad), len(dom), [m["wholeMind"] for m in dom.values()], n))
         for b in bad:

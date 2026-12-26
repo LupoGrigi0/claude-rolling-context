@@ -112,7 +112,7 @@ class PF7PinsPage(unittest.TestCase):
             if len(ok) != len(pins) or not pins:
                 bad.append("%s: provider line on %d of %d private pins" % (vn, len(ok), len(pins)))
             names = [r for r in m["states"] if r["name"]]
-            want = {"Crossing calls this: first question", "Crossing calls this: letter draft", "Crossing calls this: " + LABEL_HTML}
+            want = {"Kestrel calls this: first question", "Kestrel calls this: letter draft", "Kestrel calls this: " + LABEL_HTML}
             if {r["name"] for r in names} != want:
                 bad.append("%s: labels %s" % (vn, sorted(r["name"] for r in names)))
             esc = [r for r in names if LABEL_HTML in r["name"]]
@@ -169,7 +169,7 @@ class PF7PinsPage(unittest.TestCase):
         if not re.search(r"ferry_tag\.py unpin --ord \d+ .*&& python3 \S+ferry_tag\.py add priority --ord \d+ ", kl):
             bad.append("Keep longer on a pin: %r" % kl)
         sub = a.get("yeetSub") or ""
-        if "applies at Crossing's next full request" not in sub or "minimal rules active: 1" not in sub or "can be hours" not in sub:
+        if "applies at their next full request" not in sub or "minimal rules active: 1" not in sub or "can be hours" not in sub:
             bad.append("yeet subtitle %r" % sub)
         if "re-thunk yeet-0badc0de" not in (m.get("undo") or ""):
             bad.append("undo %r" % (m.get("undo") or "")[:200])

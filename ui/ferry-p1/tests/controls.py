@@ -84,6 +84,7 @@ DESCRIPTION = {
     "PF7-sent": "the provider line is dropped from private pins",
     "PF7-name": "the mind's label is written unescaped",
     "PF7-hatch": "the hold's blocks lose the estimate mark (drawn as measured)",
+    "PF8": "the Filters caveat line carries a ticket id again (\"(T23b open)\")",
     "PF6": "server.py also runs `ferry_tag.py pin` (one more process start, an op verb)",
     "PF3": "the commands of one request are joined with `;` (a failed spool write no longer stops the rest)",
     "PF3-priv": "the composer is fed a private row as if it were public (its ord reaches the command)",
@@ -529,6 +530,9 @@ def apply(row, server):
         _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), "calls this: ${esc(r.name)}", "calls this: ${r.name}"))
     elif row == "PF7-hatch":
         _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), "class: `kp-est kp-blk", "class: `kp-blk"))
+    elif row == "PF8":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "filters.js"), "not yet proven against the real model$",
+                                        "not yet proven against the real model (T23b open)$"))
     elif row == "PF6":
         pass                                  # breaks a copy of server.py that PF6 reads: see pf6_server_source()
     elif row == "PF4":

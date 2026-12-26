@@ -83,7 +83,7 @@ class Server:
         env = {k: v for k, v in os.environ.items() if not k.startswith("FERRY_UI_")}
         env["HOME"] = self.tmp
         self.p = subprocess.Popen([sys.executable, SERVER, "--bind", "127.0.0.1", "--port", "0", "--data-dir", data,
-                                   "--profile", prof, "--mind", "Crossing-2d23", "--quiet"] + list(args),
+                                   "--profile", prof, "--mind", "Kestrel-4e7a", "--quiet"] + list(args),
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
         line = self.p.stdout.readline()
         self.port = int(re.search(r":(\d+)/", line).group(1))
@@ -115,7 +115,7 @@ class Identity(unittest.TestCase):
         i = self.run_meta({"glyph": "x", "color": "#05336b"})
         self.assertIsNone(i["pronouns"])
         self.assertIsNone(i["human"])
-        self.assertEqual(i["mind_label"], "Crossing")
+        self.assertEqual(i["mind_label"], "Kestrel")
 
     def test_pronouns_from_the_minds_own_profile(self):
         i = self.run_meta({"pronouns": {"subject": "they", "object": "them", "possessive": "their"}})
@@ -145,7 +145,7 @@ globalThis.getComputedStyle = () => ({ getPropertyValue: () => "" });
 const C = await import(process.argv[2]);
 const T = "What's in {pos} mind? How {is|are} {sub} sounding? Ask {obj}. {h.Name} decides.";
 const out = {};
-C.setIdentity({ identity: { mind: "Crossing-2d23", mind_label: "Crossing", human: null } });
+C.setIdentity({ identity: { mind: "Kestrel-4e7a", mind_label: "Kestrel", human: null } });
 out.unset = C.say(T);
 C.setIdentity({ identity: { mind: "M", mind_label: "Mo", human: "Sam", pronouns: { subject: "she", object: "her", possessive: "her" } } });
 out.she = C.say(T);
@@ -186,7 +186,7 @@ class SayHelper(unittest.TestCase):
 
     def test_unset_uses_the_name(self):
         self.assertEqual(self.out["unset"],
-                         "What's in Crossing's mind? How is Crossing sounding? Ask Crossing. Collaborator decides.")
+                         "What's in Kestrel's mind? How is Kestrel sounding? Ask Kestrel. Collaborator decides.")
 
     def test_declared_pronouns(self):
         self.assertEqual(self.out["she"], "What's in her mind? How is she sounding? Ask her. Sam decides.")

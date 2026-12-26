@@ -2,8 +2,9 @@
 
 SYNTHETIC: a stand-in Ferry serves /tags/view (five pins, two kept longer). API: the quota passes through, with
 the target and the trigger from /health. Page (headless Chrome, phone 384x694 and desktop 1440x900): the
-"Always" total equals the sum of the rows; the hold's scale is max(pin budget, pinned + priority) x 1.2; its
-blocks add up to pinned + priority; the target and the trigger sit OFF that scale as labelled arrows; the
+"Always" total equals the sum of the rows; the hold's scale is max(pin budget, pinned + priority), so the held
+blocks (which add up to pinned + priority) fill at least 40% of the column; no off-scale markers, and the target
+and trigger are ONE quiet line under it ("Ferry curates at 800k tokens, down to 600k tokens."); the
 headline names the ONE shared pin budget; the pins-wall warning fires only when it can (budgets >= target) and
 the pins reach the target; the composer writes `python3 <clone>/proxy/ferry_tag.py unpin ... && ... yeet ...` for
 Yeet now on a pinned row. COULD-NOT-RUN without Chrome.
@@ -59,7 +60,7 @@ class K1Quota(unittest.TestCase):
         P = sum(p["tokens_est"] for p in v["pins"])
         R = sum(p["tokens_est"] for p in v["priority"])
         PB = v["quota"]["pin_budget"]
-        want_max = max(PB, P + R) * 1.2
+        want_max = max(PB, P + R)                     # the column IS the larger of the pin budget and what is held
         bad = []
         for vn, m in d.items():
             tot = m["totals"].get("pin", "")
@@ -71,9 +72,13 @@ class K1Quota(unittest.TestCase):
             s = sum(b["tokens"] for b in h.get("blocks") or ())
             if abs(s - (P + R)) > 1:
                 bad.append("%s: blocks add to %s, want %s" % (vn, s, P + R))
-            off = " ".join(h.get("offscale") or ())
-            if "target 600k tokens" not in off or "trigger 800k tokens" not in off:
-                bad.append("%s: target/trigger not shown off scale: %r" % (vn, off))
+            if h.get("offscale"):
+                bad.append("%s: off-scale markers drawn: %r" % (vn, h.get("offscale")))
+            if (m.get("curates") or "") != "Ferry curates at 800k tokens, down to 600k tokens.":
+                bad.append("%s: target/trigger line %r" % (vn, m.get("curates")))
+            fill = sum(b["h"] for b in h.get("blocks") or ())
+            if m["heroH"] and fill < 0.4 * m["heroH"]:
+                bad.append("%s: the held blocks fill %d of the column's %d px (want >= 40%%)" % (vn, fill, m["heroH"]))
             if "pin budget" not in (h.get("marks") or []):
                 bad.append("%s: pin budget line missing (%s)" % (vn, h.get("marks")))
             if not re.search(r"One budget: every pin, public or private, counts against the same pin budget", m["panel"]):

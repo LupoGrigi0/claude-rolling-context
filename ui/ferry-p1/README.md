@@ -57,7 +57,7 @@ No authentication: per-mind tools rely on the fleet-wide HACS authentication pla
   ```
 
   or pass `--pronouns she/her/her`. **Unset = no pronoun**: the page uses the name ("What's in
-  Crossing's mind right now?"). A subject of "they" takes plural verbs ("How are they sounding?").
+  Kestrel's mind right now?"). A subject of "they" takes plural verbs ("How are they sounding?").
 - **The collaborator is named, never "the human".** `--human <name>` (and optionally
   `--human-pronouns he/him/his`). Unset, the page says "collaborator". A viewer can rename either
   person for their own browser under Settings.

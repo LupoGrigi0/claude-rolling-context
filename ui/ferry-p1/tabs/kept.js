@@ -4,7 +4,7 @@
 // its state, where it is sent and the mind's own label, nothing else). Top to bottom:
 //   alarm band (Ferry's own words, only when there are any) · headline sentence · THE HOLD (the hero: one
 //   column of pins and priority, levels only, estimates hatched; budget, target and trigger as lines or as
-//   off-scale arrows) · what it's made of · the ledger (Always / Longer) · the action box (proposals only) ·
+//   target and trigger said in one quiet line under it) · what it's made of · the ledger (Always / Longer) · the action box (proposals only) ·
 //   Documents · Read this together · Sets · Recent receipts · what this can't show.
 // The page never acts (D-03): every action box writes a message with a one-line command in it, and a person
 // sends it. The composer is tabs/pins-core.js, shared with the tests.
@@ -162,11 +162,11 @@ export function mount(el, api) {
     const svg = svgEl("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: "co-svg kp-holdsvg", role: "img",
       "aria-label": "Ferry's pins and priority as one column, measured from the bottom", "data-hold": "" }, box);
     const hatch = ensureHatch(svg);
-    // which marks sit past the top of the scale: each gets its own labelled arrow line above the column
-    const max0 = S.fullScale ? Math.max(1, TR || 0, T || 0, PB || 0, Pv + Rv) * 1.05 : Math.max(1, PB || 0, Pv + Rv) * 1.2;
-    const nOff = [PB, PB !== null && RB !== null ? PB + RB : null, T, TR].filter(v => v !== null && v > max0).length;
-    const top = 26 + 16 * nOff, bot = 26, plotH = H - top - bot;
-    const max = max0;
+    // pins scale: the column IS the larger of the pin budget and what is held, so the pins fill a readable share
+    // and the budget line sits at (or under) the top. Target and trigger are far above it: they are said in one
+    // quiet line of text under the chart ([data-curates]), never drawn as off-scale arrows.
+    const max = S.fullScale ? Math.max(1, TR || 0, T || 0, PB || 0, Pv + Rv) * 1.05 : Math.max(1, PB || 0, Pv + Rv);
+    const top = 26, bot = 26, plotH = H - top - bot;
     svg.setAttribute("data-scale-max", String(max));
     const y = v => top + plotH - (v / max) * plotH;
     const colX = 8, colW = Math.min(150, Math.round(W * 0.36)), lx = colX + colW + 10;
@@ -206,22 +206,18 @@ export function mount(el, api) {
       if (b.label && y0 - y1 >= 16) svgEl("text", { x: lx, y: (y0 + y1) / 2 + 4, class: "kp-blklab", text: b.label }, g);
       acc += b.tokens;
     }
-    // budget lines in scale; target and trigger (and anything past the top) as labelled off-scale arrows
+    // budget lines that fall inside the scale; anything above it is left to the line under the chart
     const marks = [["pin budget", PB, "kp-mk-budget"], ["pin + priority budgets", PB !== null && RB !== null ? PB + RB : null, "kp-mk-budget2"],
       ["target", T, "kp-mk-target"], ["trigger", TR, "kp-mk-trigger"]];
-    const off = [];
     for (const [nm, v, cls] of marks) {
-      if (v === null) continue;
-      if (v <= max) {
-        svgEl("line", { x1: colX - 4, x2: W - 4, y1: y(v), y2: y(v), class: "kp-mk " + cls, "data-mark": nm }, svg);
-        svgEl("text", { x: W - 6, y: y(v) - 5, "text-anchor": "end", class: "kp-mklab", text: `${nm} ${P.kTok(v)}` }, svg);
-      } else off.push(`${nm} ${P.kTok(v)}`);
-    }
-    if (off.length) {
-      off.forEach((t, i) => svgEl("text", { x: colX, y: 14 + 16 * i, class: "kp-offlab", "data-offscale": "", text: `↑ ${t} (off scale)` }, svg));
-      svgEl("line", { x1: colX, x2: W - 4, y1: top - 8, y2: top - 8, class: "kp-axbreak" }, svg);
+      if (v === null || v > max) continue;
+      svgEl("line", { x1: colX - 4, x2: W - 4, y1: y(v), y2: y(v), class: "kp-mk " + cls, "data-mark": nm }, svg);
+      svgEl("text", { x: W - 6, y: y(v) - 5, "text-anchor": "end", class: "kp-mklab", text: `${nm} ${P.kTok(v)}` }, svg);
     }
     svgEl("text", { x: colX, y: H - 6, class: "kp-scalelab", text: `scale ${P.kTok(max)}${S.fullScale ? " (full window)" : ""} · all sizes est., hatched` }, svg);
+    const cur = box.parentNode && box.parentNode.querySelector("[data-curates]");
+    if (cur) cur.textContent = TR !== null && T !== null ? `Ferry curates at ${P.kTok(TR)}, down to ${P.kTok(T)}.`
+      : TR !== null ? `Ferry curates at ${P.kTok(TR)}; its target was not reported.` : "Ferry did not report when it curates.";
   }
 
   /* ---------------------------------------------------------------- the action box (proposals only) */
@@ -276,7 +272,7 @@ export function mount(el, api) {
           ${S.action === "keep" ? `<span class="kp-strength" role="group" aria-label="How firmly"><button type="button" data-strength="always" aria-pressed="${S.strength === "always"}">Always</button><button type="button" data-strength="longer" aria-pressed="${S.strength === "longer"}">Longer</button></span>` : ""}</div>
         <div><button type="button" data-do="yeet-now" aria-pressed="${pressed("yeet-now")}">Yeet now</button><p class="co-small co-muted" data-yeet-sub>${esc(sub)}</p></div>
         <div><button type="button" data-do="let-go" aria-pressed="${pressed("let-go")}"${allTagged ? "" : " disabled"}>Let it go</button><p class="co-small co-muted">${allTagged ? "back to ordinary curation: it leaves in age order" : "Already ordinary: Ferry curates this oldest-first."}</p>
-          <button type="button" disabled class="kp-grey" title="Ferry v2 #5">go before older things: not built (v2 #5)</button></div>
+          <button type="button" disabled class="kp-grey" title="Ferry can't do this yet">go before older things: Ferry can't do this yet</button></div>
         <div><button type="button" class="kp-link" data-do="mark-private" aria-pressed="${pressed("mark-private")}">Mark private</button></div>
       </div>
       ${comp}
@@ -349,7 +345,7 @@ export function mount(el, api) {
     const sumT = rs => rs.reduce((s, x) => s + (num(x.tokens_est) || 0), 0);
     const share = rs => (PE ? ` · ${Math.round(100 * sumT(rs.filter(x => x.kind === "pin")) / PE)}% of pinned` : "");
     const madeOf = `<div class="kp-made" data-made-of>
-      <div class="kp-chipbox"><b>Documents</b><span>— not measured (F6)</span></div>
+      <div class="kp-chipbox"><b>Documents</b><span>— not measured yet</span></div>
       <div class="kp-chipbox"><b>Synopses</b><span>${present() ? "—" : `${fmt(synN.length)} · ${esc(P.kTokEst(sumT(synN)))}${share(synN)}`}</span></div>
       <div class="kp-chipbox"><b>Conversation</b><span>${present() ? "—" : `${fmt(conv.length)} · ${esc(P.kTokEst(sumT(conv)))}${share(conv)}`}</span></div>
       <div class="kp-chipbox"><b>Private</b><span>${present() ? "hidden (presentation mode)" : `${fmt(privRows.length)} ${privRows.length === 1 ? "thing" : "things"} only ${sayHTML("{name}")} sees`}</span></div></div>`;
@@ -359,13 +355,14 @@ export function mount(el, api) {
     const rt = P.readTogether(ctx);
     const can = `<ul class="co-small co-muted kp-cant">
         <li>the content of private pins, and anything not on a safe path under withhold</li>
-        <li>whether a pin is still worth its room</li><li>pending proposals (Ferry stage 5)</li>
-        <li>declines recorded before the decline marker existed</li><li>Claude Code's own history size (G3, unmeasured)</li>
+        <li>whether a pin is still worth its room</li><li>proposals still waiting for an answer (Ferry doesn't report these yet)</li>
+        <li>declines recorded before the decline marker existed</li><li>Claude Code's own history size (not measured)</li>
         ${wallCan ? "" : `<li>pins-wall witness: cannot fire at current budgets (pin + priority budgets are under the target)</li>`}
         ${present() ? `<li>Presentation mode: the private count is hidden.</li>` : ""}</ul>`;
     root.innerHTML = `${banner}${chg}${band}${head}${wall}
       <div class="kp-grid">
         <div class="kp-holdcol"><div class="co-chart kp-hold" data-hold-wrap></div>
+          <p class="co-small co-muted kp-curates" data-curates></p>
           <div class="co-row"><button type="button" data-fullscale aria-pressed="${S.fullScale}">${S.fullScale ? "Show pins scale" : "Show full window scale"}</button></div></div>
         <div class="kp-main">
           ${madeOf}
@@ -374,7 +371,7 @@ export function mount(el, api) {
           ${bandHTML("pin", rows.filter(x => x.kind === "pin"), PE)}
           ${bandHTML("priority", rows.filter(x => x.kind === "priority"), RE)}
           <div data-action>${actionHTML()}</div>
-          <details class="co-twisty kp-tw" data-twisty="documents" open><summary>Documents<span class="co-tw-aside">not measured</span></summary><div class="co-twisty-body"><p class="co-small co-muted">Document reads are not measured yet (F6). The page does not classify reads itself.</p></div></details>
+          <details class="co-twisty kp-tw" data-twisty="documents" open><summary>Documents<span class="co-tw-aside">not measured</span></summary><div class="co-twisty-body"><p class="co-small co-muted">Ferry doesn't measure document reads yet, and the page does not guess at them itself.</p></div></details>
           <details class="co-twisty kp-tw" data-twisty="read-together"><summary>Read this together</summary><div class="co-twisty-body">
             <p class="co-small co-muted">${sayHTML("A message for {name}: {sub} {reads|read} first, alone if {sub} {likes|like}, and {shares|share} what {sub} {chooses|choose}. Until then this page shows totals only.")}</p>
             <textarea readonly rows="7" data-together>${esc(rt.message)}</textarea><div class="co-row"><button type="button" data-copytogether>Copy request</button><span class="co-small co-muted" data-tstatus></span></div></div></details>

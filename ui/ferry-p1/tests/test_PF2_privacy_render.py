@@ -63,7 +63,7 @@ class PF2PrivacyRender(unittest.TestCase):
             pins = [r for r in rows if r["rid"].startswith("priv:pin")]
             if sum(1 for r in pins if r["sent"] and "word for word on every full request" in r["sent"]) != len(pins):
                 bad.append("%s: provider line on %d of %d private pins" % (vn, sum(1 for r in pins if r["sent"]), len(pins)))
-            if not any(r["name"] == "Crossing calls this: letter draft" for r in rows):
+            if not any(r["name"] == "Kestrel calls this: letter draft" for r in rows):
                 bad.append("%s: the mind's label not shown as '<Name> calls this: <label>'" % vn)
             if "a set, 3 members, some private" not in m["panel"] and "a set, 3 members, some private" not in m["html"]:
                 bad.append("%s: sets not anonymous" % vn)

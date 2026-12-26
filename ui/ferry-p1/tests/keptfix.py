@@ -163,6 +163,8 @@ def health(tags=None):
             "target_tokens": F.TARGET, "tags": RULES_TAGS if tags is None else tags}
 
 
+# the fixture mind: an invented name (Kestrel-4e7a), pronoun they -- never a real mind's name in a public repo
+PROFILE = {"glyph": "◇", "color": "#2d6a4f", "pronouns": {"subject": "they", "object": "them", "possessive": "their"}}
 SHOW = {"observatory": {"default": "show"}}
 WITHHOLD = {"observatory": {"default": "withhold", "safe_paths": []}}
 
@@ -173,7 +175,7 @@ class World:
 
     def __init__(self, d, make, repo=REPO, ferry=True, extra_args=(), prefs=SHOW, metrics_extra=None):
         self.d = d
-        self.x = F.build(d)
+        self.x = F.build(d, profile=PROFILE)
         if metrics_extra:
             metrics_extra(self.x)
         self.stubcfg = make(self.x)
@@ -183,7 +185,7 @@ class World:
         with open(self.cfg, "w") as f:
             json.dump(self.stubcfg, f)
         self.stub = None
-        args = ["--mind", "Crossing-2d23"] + list(extra_args)
+        args = ["--mind", "Kestrel-4e7a"] + list(extra_args)
         # the mind's declared privacy: SHOW (default here, so public rows stay public), a dict, raw text, or None (absent)
         if prefs is not None:
             pp = os.path.join(d, "mind-preferences.json")

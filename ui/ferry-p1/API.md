@@ -503,7 +503,7 @@ id table, promised for one version in v0.4) is gone in 0.5.1. A page that reads 
 ### `/api/v1/meta` `identity`: pronouns and the collaborator
 
 ```json
-{"identity": {"mind": "Crossing-2d23", "mind_label": "Crossing",
+{"identity": {"mind": "Kestrel-4e7a", "mind_label": "Kestrel",
               "pronouns": null, "pronouns_source": null,
               "human": null, "human_pronouns": null, "...": "as v0.4"}}
 ```

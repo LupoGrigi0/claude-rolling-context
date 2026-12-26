@@ -5,7 +5,9 @@ SYNTHETIC: three rules in Ferry's /health (two discard, one minimal "hb"), kinds
 person ("client-a"), and metrics rows on stream "main", "main:minimal:hb" and a decoy "mainline". API: the main
 chain is exactly stream == "main" (the decoy is not in it), one lane per exact "main:minimal:<rule>", counts
 {rules 3, minimal 1, discard 2, neither 1}; "client-a" 0 times in the raw JSON; no saving field. Page (phone,
-desktop): the T23b caveat; the headline's counts with "(est.)" sizes and "break-outs: not exposed yet"; bins at
+desktop): ONE plain headline sentence ("Last 24 h: N doorbells answered on small context, about Xk tokens (est.)
+each, instead of the full window of about Yk tokens (est.).") and one quiet caveat line (not yet proven against the
+real model; payoff not measured; break-outs not reported); no "saved"/"saving"; bins at
 least 44 px wide; the channels >= 60% of the phone's height; no bare "k"; every estimate marked; "client-a" 0
 times. COULD-NOT-RUN without Chrome (the API half runs).
 CONTROL PF5: the main chain read with startswith("main").  PF5-human: every sender treated as a fleet mind.
@@ -51,10 +53,11 @@ class PF5Filters(unittest.TestCase):
         bad = []
         for vn, m in self.dom.items():
             p = m["panel"]
-            if "minimal is built, not yet proven on the real API (T23b open)" not in p:
-                bad.append("%s: no T23b caveat" % vn)
+            cav = m.get("caveat") or ""
+            if "Small-context answers are built but not yet proven against the real model." not in cav or "Ferry doesn't report break-outs yet" not in cav:
+                bad.append("%s: caveat line %r" % (vn, cav))
             h = m["headline"] or ""
-            if not re.search(r"Last 24 h: %d minimal answers · median body ≈\d+k tokens \(est\.\) per answer; main chain median ≈\d+k tokens \(est\.\) · break-outs: not exposed yet" % self.exp["hb"], h):
+            if not re.fullmatch(r"Last 24 h: %d doorbells answered on small context, about \d+k tokens \(est\.\) each, instead of the full window of about \d+k tokens \(est\.\)\." % self.exp["hb"], h.strip()):
                 bad.append("%s: headline %r" % (vn, h))
             if not m["binPx"] or m["binPx"] < 44:
                 bad.append("%s: bins %s px" % (vn, m["binPx"]))
@@ -63,7 +66,7 @@ class PF5Filters(unittest.TestCase):
                 bad.append("%s: a bare k %s" % (vn, bare[:4]))
             if m["estBare"] or not m["estN"]:
                 bad.append("%s: %d of %d estimates unmarked" % (vn, m["estBare"], m["estN"]))
-            if "client-a" in m["html"] or re.search(r"\bsaved\b|instead of", p, re.I):
+            if "client-a" in m["html"] or re.search(r"\bsaved\b|\bsavings?\b", p, re.I):
                 bad.append("%s: a person's name or a counterfactual drawn" % vn)
             if m["scrollW"] > m["W"] or m["nSmall"]:
                 bad.append("%s: scroll %d/%d, small %s" % (vn, m["scrollW"], m["W"], m["small"]))

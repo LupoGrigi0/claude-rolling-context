@@ -32,7 +32,7 @@ def run(scenario, page=True):
             os.remove(os.path.join(x["data"], "metrics.csv"))
         elif scenario == "ferry-down":
             args = ["--ferry-port", str(F.free_port())]
-        s = F.Server(x["data"], tr, args=args + ["--mind", "Crossing-2d23"])
+        s = F.Server(x["data"], tr, args=args + ["--mind", "Kestrel-4e7a"])
         try:
             api = {p: s.json(p)[1] for p in ("/api/v1/meta", "/api/v1/events", "/api/v1/window", "/api/v1/series",
                                               "/api/v1/witness")}
