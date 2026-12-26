@@ -1,11 +1,13 @@
-"""K1 -- The Kept tab's pinned total is the sum of the pins, and the quota bar shows it against Ferry's target.
+"""K1 -- The Pinned tab's totals are the sum of the rows, and the hold draws them on the declared scale.
 
-SYNTHETIC: a stand-in Ferry serves /tags/view (five pins, two kept with priority). API: the quota passes
-through. Page (headless Chrome, phone 384x694 and desktop 1440x900): the "Pinned" total equals the sum of the
-rows; the quota bar's pinned width and the target line sit where the numbers put them on one scale; a pin set
-that fills the target raises the wall warning; the composer writes a ferry_tag.py command; no sideways
-scroll, no target under 44 px, no console error. COULD-NOT-RUN without Chrome.
-CONTROL K1: the pinned list's total keeps only the largest row (a summing bug).
+SYNTHETIC: a stand-in Ferry serves /tags/view (five pins, two kept longer). API: the quota passes through, with
+the target and the trigger from /health. Page (headless Chrome, phone 384x694 and desktop 1440x900): the
+"Always" total equals the sum of the rows; the hold's scale is max(pin budget, pinned + priority) x 1.2; its
+blocks add up to pinned + priority; the target and the trigger sit OFF that scale as labelled arrows; the
+headline names the ONE shared pin budget; the pins-wall warning fires only when it can (budgets >= target) and
+the pins reach the target; the composer writes `python3 <clone>/proxy/ferry_tag.py unpin ... && ... yeet ...` for
+Yeet now on a pinned row. COULD-NOT-RUN without Chrome.
+CONTROL K1: the band's total keeps only the largest row (a summing bug).
 """
 import re
 import unittest
@@ -18,8 +20,8 @@ def wall(x):
     t = x["transcript"]
     ks = K.keys_by_seq(t, K.load_pagekey(K.REPO).page_keys)
     L = K.lines(t)
-    return {"view": K.view([K.pin(ks[L["user0"]], 3, 400000, role="user"), K.pin(ks[L["text3"]], 16, 250000)]),
-            "health": None}
+    return {"view": K.view([K.pin(ks[L["user0"]], 3, 400000, role="user"), K.pin(ks[L["text3"]], 16, 250000)],
+                           quota={"pin_budget": 700000, "priority_budget": 100000})}
 
 
 class K1Quota(unittest.TestCase):
@@ -43,50 +45,60 @@ class K1Quota(unittest.TestCase):
 
     def test_api_quota(self):
         v, api, _ = self.res["standard"]
-        want = sum(p["est_tokens"] for p in v["pins"])
+        want = sum(p["tokens_est"] for p in v["pins"])
         q = api["tags_view"]["quota"]
-        print("K1 API: view %s, pinned_est %s (rows sum %d), target %s" % (api["view"], q["pinned_est"], want, q["target"]))
+        print("K1 API: view %s via %s, pinned_est %s (rows sum %d), target %s, trigger %s" % (api["view"], api["via"], q["pinned_est"], want, q["target"], q["trigger"]))
         self.assertEqual(api["view"], "ok")
         self.assertEqual(q["pinned_est"], want)
-        self.assertEqual(q["target"], F.TARGET)
+        self.assertEqual((q["target"], q["trigger"]), (F.TARGET, F.TRIGGER))
         self.assertEqual(len(api["tags_view"]["pins"]), len(v["pins"]))
 
-    def test_page_total_and_bar(self):
+    def test_page_total_and_hold(self):
         v, _, _ = self.res["standard"]
         d = self.dom("standard")
-        want = sum(p["est_tokens"] for p in v["pins"])
+        P = sum(p["tokens_est"] for p in v["pins"])
+        R = sum(p["tokens_est"] for p in v["priority"])
+        PB = v["quota"]["pin_budget"]
+        want_max = max(PB, P + R) * 1.2
         bad = []
         for vn, m in d.items():
             tot = m["totals"].get("pin", "")
-            if "≈" + format(want, ",") not in tot:
-                bad.append("%s: pinned total %r, want ≈%s" % (vn, tot, format(want, ",")))
-            q = m["quota"] or {}
-            if q.get("pinned") != str(want) or q.get("target") != str(F.TARGET):
-                bad.append("%s: quota data %r" % (vn, q))
-            mx = float(q.get("max") or 0)
-            if not mx or abs((q.get("pinnedPct") or -1) - 100 * want / mx) > 0.01:
-                bad.append("%s: pinned bar %s%%, want %.3f%%" % (vn, q.get("pinnedPct"), 100 * want / mx if mx else -1))
-            if not mx or abs((q.get("targetPct") or -1) - 100 * F.TARGET / mx) > 0.01:
-                bad.append("%s: target line %s%%, want %.3f%%" % (vn, q.get("targetPct"), 100 * F.TARGET / mx if mx else -1))
-            if q.get("wall"):
-                bad.append("%s: wall warning at %d of %d" % (vn, want, F.TARGET))
+            if "≈%dk tokens (est.)" % round(P / 1000) not in tot:
+                bad.append("%s: Always total %r, want ≈%dk tokens (est.)" % (vn, tot, round(P / 1000)))
+            h = m["hold"] or {}
+            if abs((h.get("scaleMax") or 0) - want_max) > 1:
+                bad.append("%s: hold scale %s, want %s" % (vn, h.get("scaleMax"), want_max))
+            s = sum(b["tokens"] for b in h.get("blocks") or ())
+            if abs(s - (P + R)) > 1:
+                bad.append("%s: blocks add to %s, want %s" % (vn, s, P + R))
+            off = " ".join(h.get("offscale") or ())
+            if "target 600k tokens" not in off or "trigger 800k tokens" not in off:
+                bad.append("%s: target/trigger not shown off scale: %r" % (vn, off))
+            if "pin budget" not in (h.get("marks") or []):
+                bad.append("%s: pin budget line missing (%s)" % (vn, h.get("marks")))
+            if not re.search(r"One budget: every pin, public or private, counts against the same pin budget", m["panel"]):
+                bad.append("%s: the one shared budget is not stated" % vn)
+            if "data-wall" in m["html"]:
+                bad.append("%s: wall warning at %d of %d" % (vn, P + R, F.TARGET))
+            if "pins-wall witness: cannot fire at current budgets" not in m["panel"]:
+                bad.append("%s: the witness does not say it cannot fire" % vn)
             if m["scrollW"] > m["W"]:
                 bad.append("%s: sideways scroll %d > %d" % (vn, m["scrollW"], m["W"]))
             if m["nSmall"]:
                 bad.append("%s: %d targets under 44 px %s" % (vn, m["nSmall"], m["small"]))
             bad += ["%s: %s" % (vn, e) for e in m["errors"]]
-        c = d["desktop"].get("compose") or {}
-        if not re.match(r"^ferry_tag\.py unpin --ord \d+( --proposed-by [a-z0-9._-]+)? --via chat$", c.get("cmd") or ""):
+        c = (d["desktop"].get("actions") or {}).get("public", {}).get("yeet-now") or {}
+        if not re.match(r"^python3 /\S+/proxy/ferry_tag\.py unpin --ord \d+(-\d+)?( --proposed-by [a-z0-9._-]+)? --via chat && python3 /\S+/proxy/ferry_tag\.py yeet --ord \d+(-\d+)?( --proposed-by [a-z0-9._-]+)? --via chat$", c.get("cmd") or ""):
             bad.append("composer command %r" % c.get("cmd"))
-        print("K1 page: %d problems over %d views (pinned total ≈%s, bar and target on one scale)" % (len(bad), len(d), format(want, ",")))
+        print("K1 page: %d problems over %d views (Always ≈%dk, scale %.0f, blocks = pinned + priority)" % (len(bad), len(d), round(P / 1000), want_max))
         for b in bad:
             print("  " + b)
         self.assertEqual(bad, [])
 
     def test_page_wall(self):
         d = self.dom("wall")
-        flags = {vn: (m["quota"] or {}).get("wall") for vn, m in d.items()}
-        print("K1 wall: pins 650,000 against target %d: warning shown %s" % (F.TARGET, flags))
+        flags = {vn: "data-wall" in m["html"] for vn, m in d.items()}
+        print("K1 wall: pins 650,000 against target %d with budgets 800,000: warning shown %s" % (F.TARGET, flags))
         self.assertTrue(all(flags.values()))
 
 

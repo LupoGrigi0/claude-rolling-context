@@ -43,11 +43,11 @@ class K5Off(unittest.TestCase):
                     bad.append("%s %s: state %s" % (sc, vn, m["state"]))
                 if "ferry.tags.enabled" not in p:
                     bad.append("%s %s: does not say how tags are enabled" % (sc, vn))
-                if m["quota"] is not None or re.search(r"\d", p):
+                if m["hold"] is not None or re.search(r"\d", p):
                     bad.append("%s %s: numbers drawn (state %s): %r" % (sc, vn, m["state"], p[-200:]))
                 bad += ["%s %s: %s" % (sc, vn, e) for e in m["errors"]]
         for vn, m in self.res["unreadable"].items():
-            if m["state"] != "unreadable" or "Could not look" not in m["panel"] or m["quota"] is not None:
+            if m["state"] != "unreadable" or "Could not look" not in m["panel"] or m["hold"] is not None:
                 bad.append("unreadable %s: state %s" % (vn, m["state"]))
         print("K5: %d problems over %d views (off, off via /health, unreadable)" % (len(bad), sum(len(v) for v in self.res.values())))
         for b in bad:

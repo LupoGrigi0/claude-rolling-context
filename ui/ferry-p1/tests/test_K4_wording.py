@@ -1,9 +1,11 @@
-"""K4 -- What Ferry removed by rule reads "discarded: N× <kind> — <why>", never "yeet".
+"""K4 (D2-12) -- A discard is never called "yeeted", and every discard row says each ring is still answered by
+the whole mind.
 
-SYNTHETIC: two discarded kinds in Ferry's view. Page (phone, desktop): one row per kind in that wording, and
-the word "yeet" nowhere in the Kept tab (a rule's discard is not the mind's or the human's yeet: it is
-Ferry's, by a rule the mind set). COULD-NOT-RUN without Chrome.
-CONTROL K4: the removed rows say "yeeted: N×" instead of "discarded: N×".
+SYNTHETIC: two discard rules (keepalive-check, doorbell) and one minimal rule in Ferry's /health. Page (Filters,
+phone and desktop): one "Dropped at the door" row per discard rule, each carrying the whole-mind line, N of N; the
+word "yeet" nowhere in those rows; no "saved" and no "instead of" anywhere on the tab (no counterfactual).
+COULD-NOT-RUN without Chrome.
+CONTROL K4: the discard rows say "yeeted at the door" instead of the whole-mind line.
 """
 import re
 import unittest
@@ -14,21 +16,22 @@ import keptfix as K
 
 class K4Wording(unittest.TestCase):
     def test_page(self):
-        with F.Tmp() as d, K.World(d, K.standard) as w:
-            kinds = len(w.stubcfg["view"]["removed"])
-            dom = w.dom()["results"]
+        with F.Tmp() as d, K.World(d, K.standard, metrics_extra=K.filter_metrics) as w:
+            n = sum(1 for r in K.RULES_TAGS["rule_detail"].values() if r["policy"] == "discard")
+            dom = w.dom("filters")["results"]
         bad = []
         for vn, m in dom.items():
-            rows = m["removed"]
-            if len(rows) != kinds:
-                bad.append("%s: %d removed rows, want %d" % (vn, len(rows), kinds))
-            for r in rows:
-                if not re.match(r"^discarded: \d[\d,]*× \S+ — \S", r):
-                    bad.append("%s: row reads %r" % (vn, r.splitlines()[0]))
-            if re.search(r"yeet", m["panel"], re.I) or re.search(r"yeet", m["removedSection"] or "", re.I):
-                bad.append("%s: 'yeet' in the Kept tab" % vn)
+            if len(m["door"]) != n:
+                bad.append("%s: %d door rows, want %d" % (vn, len(m["door"]), n))
+            if m["wholeMind"] != n:
+                bad.append("%s: whole-mind line on %d of %d discard rows" % (vn, m["wholeMind"], n))
+            for r in m["door"]:
+                if re.search(r"yeet", r, re.I):
+                    bad.append("%s: 'yeet' in a discard row: %r" % (vn, r[:120]))
+            if re.search(r"\bsaved\b|instead of", m["panel"], re.I):
+                bad.append("%s: a counterfactual ('saved' / 'instead of') on Filters" % vn)
             bad += ["%s: %s" % (vn, e) for e in m["errors"]]
-        print("K4: %d problems over %d views, %d kinds each" % (len(bad), len(dom), kinds))
+        print("K4: %d problems over %d views; whole-mind line on %s of %d discard rows" % (len(bad), len(dom), [m["wholeMind"] for m in dom.values()], n))
         for b in bad:
             print("  " + b)
         self.assertEqual(bad, [])

@@ -46,7 +46,7 @@ class K6Join(unittest.TestCase):
                     cls.dom = str(e)
         with F.Tmp() as d, K.World(d, K.standard) as w:
             cls.b, _ = w.api()
-            cls.b_want = {p["ord"]: p["key"] for p in w.stubcfg["view"]["pins"]}
+            cls.b_want = {p["ord"]: p["key"] for p in w.stubcfg["view"]["pins"] if not p["private"]}
             t = w.x["transcript"]
             ks = K.keys_by_seq(t, K.load_pagekey(K.REPO).page_keys)
             cls.b_lines = {k: s for s, k in ks.items()}
@@ -77,7 +77,7 @@ class K6Join(unittest.TestCase):
         self.assertEqual(bad, [])
 
     def test_pre_versioned(self):
-        rows = self.b["tags_view"]["pins"]
+        rows = [p for p in self.b["tags_view"]["pins"] if not p["private"]]
         bad = []
         for p in rows:
             want = self.b_lines.get(self.b_want[p["ord"]])
@@ -92,7 +92,7 @@ class K6Join(unittest.TestCase):
         self.assertEqual(self.b["join"]["module"]["versioning"], "pre-versioned")
 
     def test_no_clone(self):
-        rows = self.c["tags_view"]["pins"]
+        rows = [p for p in self.c["tags_view"]["pins"] if not p["private"]]
         states = sorted({p["join_state"] for p in rows})
         print("K6 no clone: join %s (%s); row states %s" % (self.c["join"]["state"], self.c["join"]["reason"], states))
         self.assertEqual(self.c["join"]["state"], "could-not-look")

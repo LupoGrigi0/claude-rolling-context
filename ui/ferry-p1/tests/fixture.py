@@ -413,8 +413,14 @@ def cdp(mode, port, *args, timeout=600):
     if not CHROME or not nc:
         raise unittest.SkipTest("COULD-NOT-RUN: %s" % ("no Chrome" if not CHROME else "no node with WebSocket"))
     env = dict(os.environ, OBS_CHROME=CHROME)
-    r = subprocess.run(nc + [os.path.join(HERE, "cdp_check.mjs"), mode, str(port)] + [str(a) for a in args],
-                       capture_output=True, text=True, timeout=timeout, env=env)
+    # ONE headless Chrome at a time on this machine, across every parallel row of the proof pass (the box is
+    # small and shared: a Chrome swarm took it down on 2026-12-24). cdp_check.mjs starts its Chrome and kills
+    # it before it exits, so holding the lock for the run holds it for that Chrome's whole life.
+    import fcntl
+    with open(os.path.join(tempfile.gettempdir(), "obs-cdp-%d.lock" % os.getuid()), "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        r = subprocess.run(nc + [os.path.join(HERE, "cdp_check.mjs"), mode, str(port)] + [str(a) for a in args],
+                           capture_output=True, text=True, timeout=timeout, env=env)
     lines = [l for l in r.stdout.splitlines() if l.startswith("{")]
     if r.returncode != 0 or not lines:
         if "COULD-NOT-RUN" in (r.stderr or ""):
