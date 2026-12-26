@@ -67,12 +67,15 @@ def place(wire, first, head, messages, end):
     """-> (wire, chars added). `first`: the injected prefix's own first message, which replaced messages[:end]; only a wire
     that starts with that very object is touched, and what changes is COPIED (stored prefixes are shared between threads).
     The blocks go in front of it. Where an older message that names one of these files is on the wire again (a pinned page,
-    re-inserted after the ack), they go to the first plain user message behind that one: the newer text is read later."""
+    re-inserted after the ack), they go to the first plain user message behind that one: the newer text is read later. If the
+    last it says of them is these very blocks, they are not sent twice."""
     if first is None or not wire or wire[0] is not first or not head or not head.blocks:
         return wire, 0
     early = {id(m) for m in messages[:end]}
-    behind = max((i for i, m in enumerate(wire) if id(m) in early and any(names(m, p) for p, _of in head.files)), default=None)
-    at = 0 if behind is None else next((i for i in range(behind + 1, len(wire)) if _plain_user(wire[i])), 0)
+    said = [(i, t.strip()) for i, m in enumerate(wire) if id(m) in early for t in _texts(m) if any(f"Contents of {p} (" in t for p, _of in head.files)]
+    if said and [t for _i, t in said[-len(head.blocks):]] == [t.strip() for t in head.blocks]:
+        return wire, 0
+    at = next((i for i in range(said[-1][0] + 1, len(wire)) if _plain_user(wire[i])), 0) if said else 0
     content = wire[at].get("content")
     blocks = [{"type": "text", "text": t} for t in head.blocks]
     out = list(wire)

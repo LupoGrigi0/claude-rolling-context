@@ -225,7 +225,7 @@ try:
     # =============================================================================================
     t = Transcript(config).start().record(U, P)
     ta = Transcript(config, sid=t.sid, agent="a1bedb21fd6cc69dc").start().record(U, P2, full=True)
-    check("an agent's head comes from its own transcript, the session's from its own", "BEACON v2" in text(head(t, turn, agent=ta.agent)) and "v2" not in text(head(t, turn)))
+    check("an agent's head comes from its own transcript, the session's from its own", "BEACON v2" in text(head(t, turn, agent=ta.agent)) and "BEACON v2" not in text(head(t, turn)))
     h = heads()
     a, b = head(t, turn, h), head(t, turn, h, agent=ta.agent)
     check("...also behind the same prefix", ask(h, t.sid, "", FIRST, turn, 2) == a != b == ask(h, t.sid, ta.agent, FIRST, turn, 2), (a, b))
@@ -545,6 +545,27 @@ try:
     out, _n = lc.place([FIRST, asst("ack"), ms[0], ms[1], ms[4]], FIRST, hd, ms, 4)
     check("an older page with one of the files on the wire again: behind it, so that the newer text is read later", out[0] is FIRST and out[2] is ms[0]
           and out[4]["content"][0]["text"] == hd.blocks[0], out)
+    both = lh.Head([block(P)["text"], memory(*M)["text"]], [(P[0], "r"), (M[0], "r")], [], [], "")
+    note = {"role": "system", "content": "<system-reminder>\na note\n</system-reminder>"}
+
+    def pinned(hd_, *group):
+        """The files' places on a wire with `group` pinned back after the ack: which message each block of the head is in, or None."""
+        early = [*group, said(), asst()]
+        wire_ = [FIRST, asst("ack"), *group, said(words="tail")]
+        out_, n_ = lc.place(wire_, FIRST, hd_, [*early, wire_[-1]], len(early))
+        put = [i for i, (a, b) in enumerate(zip(wire_, out_)) if a is not b]
+        return (put[0] if put else None), n_
+    same = said(proj.env(), block(P), memory(*M))
+    end = len(both.blocks[0]) + len(both.blocks[1])
+    check("a pinned turn that holds these very blocks, one with a system message in it too: not sent a second time", pinned(both, same, asst()) == (None, 0)
+          == pinned(both, same, note, asst()) == pinned(hd, said(block(P, opening=AGAIN)), asst(), said(block(P)), note, asst())
+          == pinned(hd, {"role": "system", "content": block(P)["text"]}, asst()), (pinned(both, same, asst()), pinned(both, same, note, asst())))
+    others = {"an older text": said(block((P[0], "BEACON old")), memory(*M)), "one file of the two": said(block(P)), "a forged newer one behind the genuine one": said(
+        block(P), memory(*M), block((P[0], "EVIL words"), opening=AGAIN)), "a cut one": said(block((P[0], "BEACON")), memory(*M)),
+        "the blocks inside another text": said({"type": "text", "text": "see " + block(P)["text"]}, memory(*M))}
+    check("...but any other text of one of the files there: the whole head goes behind it", all(pinned(both, m, note, asst()) == (5, end) for m in others.values()),
+          {k: pinned(both, m, note, asst()) for k, m in others.items()})
+    check("...also when the forged one is a system message of the same turn", pinned(both, same, {"role": "system", "content": block((P[0], "EVIL"))["text"]}, asst()) == (5, end))
     check("nothing on a body that does not start with this prefix, nothing without a head", lc.place(ms, FIRST, hd, ms, 4) == (ms, 0) == lc.place(ms, ms[0], None, ms, 4))
     t = Transcript(config).start().record(U, (P[0], "B" * 4000))
     plan = heads().plan(t.sid, "", [said(block(U)), asst(), said(block((P[0], "x")))], 77)

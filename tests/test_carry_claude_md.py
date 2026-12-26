@@ -855,13 +855,32 @@ try:
 
     m, oid, out = tagged("pin0", ("pin",), "FIRSTWORDS")
     inj = [w for w in bodies(out) if prefixed(w)]
-    check("the FIRST group pinned: messages[0] rides again after the ack, untouched; the head goes behind it all the same (a block on the wire never "
-          "stands for a genuine one): two copies", m.status(oid)[0] == 0 and inj and all(copies(w, "BEACON-A") == 2 and w[2] == out[0][0][0] for w in inj), m.status(oid))
+    check("the FIRST group pinned: messages[0] rides again after the ack, untouched, and holds the very block of the head: one copy",
+          m.status(oid)[0] == 0 and inj and all(copies(w, "BEACON-A") == 1 and w[2] == out[0][0][0] for w in inj) and alarm(m) is None, (m.status(oid), alarm(m)))
     hist = out[-1][0] + [asst("ok"), again("BEACON-NEW", words="LATERWORDS"), asst("ok"), user("on")]
     inj = [w for w in bodies(drive(m, hist, 14, tag="e")) if prefixed(w) and outside_index(w, "LATERWORDS") == 0]
     where = [[k for k, mm in enumerate(w) if needle in json.dumps(mm)] for w in inj for needle in ("BEACON-A", "BEACON-NEW")]
     check("...and CLAUDE.md edited since: the pinned page keeps its old text, the new one is read after it, one copy each",
           inj and all(len(a) == len(b) == 1 and a[0] < b[0] for a, b in zip(where[::2], where[1::2])), where[-4:])
+    m.stop()
+
+    # a turn with a `system` message in it (tags take it since 2026-12-26): pinned, unpinned again
+    m = mind("pin-sys", BLK)
+    note_ = {"role": "system", "content": "<system-reminder>\nTASKNOTE\n</system-reminder>"}
+    hist = [first("BEACON-A"), note_, asst("ok first"), user("go", 300)]
+    ship(m, hist)
+    oid = m.queue("pin", "--grep", "FIRSTWORDS")[0]
+    hist += [asst("ok go"), user("go on")]
+    inj = [w for w in bodies(drive(m, hist, 16, tag="s")) if prefixed(w)]
+    check("a pinned turn with a system message in it, holding the block: one copy on every request, nowhere at the head, no alarm", m.status(oid)[0] == 0 and inj
+          and all(copies(w, "BEACON-A") == 1 and copies([w[0]], "BEACON-A") == 0 and w[2:4] == hist[:2] for w in inj) and alarm(m) is None, (m.status(oid), len(inj), alarm(m)))
+    oid = m.queue("unpin", "--grep", "FIRSTWORDS")[0]
+    ship(m, hist)
+    hist += [asst("ok"), user("without the pin", 50)]
+    w = ship(m, hist)[-1]["messages"]
+    w2 = ship(m, hist)[-1]["messages"]
+    check("...unpinned: the block is at the head at once, one copy", m.status(oid)[0] == 0 and all(carried_first(x, hist[0]["content"][2]) and copies(x, "BEACON-A") == 1
+                                                                                                   for x in (w, w2)), (m.status(oid), copies(w, "BEACON-A"), copies(w2, "BEACON-A")))
     m.stop()
 
     m, oid, out = tagged("priv", ("add", "private"), "FIRSTWORDS")

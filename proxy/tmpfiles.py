@@ -1,6 +1,6 @@
 """The temp files a proxy killed in the middle of a write left behind (2026-12-25).
 
-Every store is written as `<name>.tmp.<pid>` (proxy-state.json: `<name>.tmp.<pid>.<thread>`) and renamed. A plain stop is
+Every store is written as `<name>.tmp.<pid>` (proxy-state.json, and the carry's until e87ac05: `<name>.tmp.<pid>.<thread>`) and renamed. A plain stop is
 a kill too (SIGTERM is not caught), so a file can stay: a copy of the store, private page keys and gists included.
 server.py calls sweep() once at its start, before it writes anything itself.
 """
@@ -8,8 +8,8 @@ import json
 import os
 import re
 
-STORES = ("tags.json", "tags.view.json", "proxy-state.json")
-_TMP = re.compile(r"(tags\.json|tags\.view\.json|proxy-state\.json)\.tmp\.([0-9]+)(?:\.[0-9]+)?")
+STORES = ("tags.json", "tags.view.json", "proxy-state.json", "carry-heads.json")
+_TMP = re.compile(r"(tags\.json|tags\.view\.json|proxy-state\.json|carry-(?:heads|verified|transcripts)\.json)\.tmp\.([0-9]+)(?:\.[0-9]+)?")
 
 
 def pid_alive(pid):

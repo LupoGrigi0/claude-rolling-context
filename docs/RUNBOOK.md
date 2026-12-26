@@ -252,6 +252,8 @@ is measured. While it is on, `/health` `carry.paths` lists what stands at the he
 - **When the head changes:** only with a curation. A file that Claude Code sends again is in the kept turns until then. Three
   exceptions, one cache miss each: a rewind to before the last re-read; a kept page with an instruction file that ferry-tags
   takes off the wire; a restart of Ferry in a session without records after such a file was edited.
+- **A pinned turn that holds the files itself** (tags): it is on the wire as it was, and if it says exactly what the head would, the head
+  is left out, so nothing is sent twice. Holds it an older text, the head goes behind it: both are there, the newer one last.
 - **Which record a file came from:** the debug log says it once per curation, `[CARRY] session 1a2b3c4d: <path> from record
   <uuid>` (or `from the disk`); `/health` `carry.paths` has the uuid too. `grep <uuid>` in the transcript finds the line.
 - **`/health` `carry.transcript`:** the state (above; `not read yet`: no request since Ferry started), `records`, `read_to` of `bytes`, `skipped_lines` (over 8 MB, not parsed).

@@ -661,8 +661,8 @@ try:
     spec = importlib.util.spec_from_file_location("tmpfiles_t", str(REPO / "proxy" / "tmpfiles.py"))
     tmpfiles = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tmpfiles)
-    FORMS = ("tags.json.tmp.{}", "tags.view.json.tmp.{}", "proxy-state.json.tmp.{}.140001")
-    OTHERS = ("tags.json.tmp.notes", "proxy-state.json.tmp", "tags.json.corrupt.20261225T000000Z", "metrics.csv.tmp.1")
+    FORMS = ("tags.json.tmp.{}", "tags.view.json.tmp.{}", "proxy-state.json.tmp.{}.140001", "carry-heads.json.tmp.{}", "carry-verified.json.tmp.{}.140001")
+    OTHERS = ("carry-notes.json.tmp.1", "tags.json.tmp.notes", "proxy-state.json.tmp", "tags.json.corrupt.20261225T000000Z", "metrics.csv.tmp.1")
 
     def leave(data, tags="reads"):
         """Temp files of a dead process, a live one and our own pid. -> (the two, what is left of each after `then`)."""
@@ -683,13 +683,13 @@ try:
                         [f for f in OTHERS if not (data / f).exists()])
     left = leave(root / "sweep-1")
     n = tmpfiles.sweep(str(root / "sweep-1"))
-    check("one helper for the three stores: a dead process's temp files and those of our own pid go; a live process's, and files "
-          "that are none, stay", (n, left()) == (6, ({"dead": [False] * 3, "live": [True] * 3, "own": [False] * 3}, [])), (n, left()))
+    check("one helper for all stores, the carry's too: a dead process's temp files and those of our own pid go; a live process's, and files "
+          "that are none, stay", (n, left()) == (10, ({"dead": [False] * 5, "live": [True] * 5, "own": [False] * 5}, [])), (n, left()))
     for tags in ("missing", "torn"):
         left = leave(root / f"sweep-{tags}", tags)
         tmpfiles.sweep(str(root / f"sweep-{tags}"))
         check(f"with tags.json {tags} the tag store's stay (they are the evidence that it existed); proxy-state.json's go",
-              left()[0]["dead"] == [True, True, False], left())
+              left()[0]["dead"] == [True, True] + [False] * 3, left())
     check("no data dir: nothing happens", tmpfiles.sweep(str(root / "never")) == 0)
 
     def started(name, tree):
@@ -699,9 +699,9 @@ try:
         px.stop()
         return left()[0]
     o = started("sweep-start", REPO)
-    check("a proxy's start does it", o["dead"] == [False] * 3 and o["live"] == [True] * 3, o)
+    check("a proxy's start does it", o["dead"] == [False] * 5 and o["live"] == [True] * 5, o)
     oc = started("ctl-sweep-start", OLD)
-    check("CONTROL (must FAIL it): before, a dead proxy's copies of the stores stayed for good", oc["dead"] == [True] * 3, oc)
+    check("CONTROL (must FAIL it): before, a dead proxy's copies of the stores stayed for good", oc["dead"] == [True] * 5, oc)
     if os.name != "nt":
         def tmp_mode(mod, name):
             """The mode tags.json's temp file has while it is written, under umask 022."""
