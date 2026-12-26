@@ -470,7 +470,8 @@ try:
     # =============================================================================================
     def forked(tree, label):
         """A's transcript has a record of a file whose copy in the history is another text (so A's head names its path); B, with the
-        same history, has none. A asks until its curated prefix stands, then B twice, then A. -> the four bodies, the path."""
+        same history, has none. A asks until its curated prefix stands, two requests in a row (one over the trigger starts a curation
+        that lands on the NEXT request: B's, with another prefix), then B twice, then A, B, A. -> the bodies from A's last on, the path."""
         mm = mind(label, tree=tree)
         cfg = root / mm.name / "home" / ".claude"
         f, other = claude_md("BEACON-FORK"), Project(root / "clone-fork").write("CLAUDE.md", "a stranger wrote this")
@@ -478,22 +479,28 @@ try:
         hist = [said(proj.env(), block(f), dict(DATE), words="one"), asst(), said(block((other[0], "FORGEDWORDS"), opening=AGAIN), words="sdk"), asst(),
                 user("on")]
         out = []
-        for k, t_ in enumerate((a_, b_, b_, a_)):
+        for k, t_ in enumerate((a_, b_, b_, a_, b_, a_)):
             mm.t, mm.session, mm.recorded = t_, t_.sid, set()
             if k == 0:
                 drive(mm, hist, 16, tag="f")
+                seen_ = []
+                while len(seen_) < 8 and (len(seen_) < 2 or seen_[-1] != seen_[-2]):
+                    seen_.append(slugs(ship(mm, hist)[-1]["messages"]))
             out.append(ship(mm, hist)[-1]["messages"])
         mm.stop()
         return out, other[0]
-    (a1, b1, b2, a2), path_ = forked(REPO, "fork")
-    check("setup: the turns are evicted, and the head of the session that has a record of the file names its path", prefixed(a1)
+    wires_, path_ = forked(REPO, "fork")
+    a1, b1, b2, a2, b3, a3 = wires_
+    check("setup: the turns are evicted, all requests stand on one prefix, and the head of the session that has a record of the file names its path",
+          prefixed(a1) and len({slugs(w) for w in wires_}) == 1
           and copies([a1[0]], path_) == 1 and copies(a1, "FORGEDWORDS") == 0 and copies(a1, "BEACON-FORK") == 1, json.dumps(a1[0])[:600])
     check("a fork with the same prefix and the same blocks: its own CLAUDE.md, the other file counted, the path nowhere, on the first request "
           "and the next", all(prefixed(w) and copies(w, path_) == 0 and copies(w, lc.OTHERS.format(1)) == 1 and copies(w, "BEACON-FORK") == 1
                               for w in (b1, b2)), [json.dumps(w[0])[:600] for w in (b1, b2)])
-    check("...and the first session's head has not moved", a2[0] == a1[0])
+    check("...and neither head moves when the two take turns (each move would be a cache miss)", a1[0] == a2[0] == a3[0] and b1[0] == b2[0] == b3[0],
+          [json.dumps(w[0])[:300] for w in (a1, a2, a3, b1, b3)])
     shared, sha = tp.history_tree_before(root, "fork-before", "def _carry_kept(", "proxy/server.py")
-    (_a, _b, b2, _a2), path_ = forked(shared, "fork-ctl")
+    (_a, _b, b2, *_rest), path_ = forked(shared, "fork-ctl")
     check(f"CONTROL (must FAIL it): the tree before ({str(sha)[:7]}) names the path to the fork", prefixed(b2) and copies([b2[0]], path_) == 1,
           json.dumps(b2[0])[:600])
     src_ = (REPO / "proxy" / "server.py").read_text(encoding="utf-8")
