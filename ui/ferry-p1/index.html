@@ -62,6 +62,9 @@ code{font-size:12px}
 .seg{display:flex;gap:0;margin:4px 0 8px;border:1px solid var(--rule);border-radius:12px;overflow:hidden;background:var(--surface)}
 .seg a{flex:1 1 0;min-width:0;min-height:44px;display:flex;align-items:center;justify-content:center;color:var(--muted);text-decoration:none;font-size:13px;border-right:1px solid var(--rule)}
 .seg a:last-child{border-right:0}
+.seg .gchip{flex:0 0 auto;min-height:44px;min-width:44px;padding:0 5px;border:0;border-radius:0;border-right:3px solid var(--rule);background:var(--surface-2);color:var(--ink);font-size:11px;font-weight:650;letter-spacing:-.01em}
+.seg[data-group] a{font-size:12px;letter-spacing:-.01em}
+.gpick{display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:88px;padding:0 12px;border:1px solid var(--rule);border-radius:10px;color:var(--ink);text-decoration:none}
 .seg a.gstart{border-left:3px solid var(--rule)}
 .seg a[aria-current="page"]{background:var(--surface-2);color:var(--ink);font-weight:650;box-shadow:inset 0 -2px 0 var(--accent)}
 
@@ -274,6 +277,8 @@ const ORDER = [
   { id: "tide",   label: "Tide",   group: "CAPACITY", question: "How has Ferry been doing?" },
   { id: "events", label: "Events", group: "CAPACITY", question: "What happened, one thing at a time?" },
   { id: "yeeted", label: "Yeeted", group: "CAPACITY", question: "What did {sub} forget?" },
+  { id: "kept",   label: "Pinned", group: "CAPACITY", question: "What is Ferry holding in {pos} window on purpose, and how firmly?" },
+  { id: "filters", label: "Filters", group: "CAPACITY", question: "What does a doorbell cost {obj}?" },
   { id: "voice",  label: "Voice",  group: "CHANGE",   question: "How {is|are} {sub} sounding, and how am I?" },
   { id: "ferry",  label: "Ferry",  group: "DEBUG",    question: "Is Ferry healthy, and what did it do?" },
 ];
@@ -526,20 +531,43 @@ function makeApi(id) {
 }
 
 /* ---------- nav ---------- */
+// Phone nav, group-first (spec 91 §3 Nav): eight segments do not fit 384 px, so the segmented control shows
+// a group chip ("Capacity ▾") and then THAT group's tabs. The chip opens the sheet of groups.
+const GROUP_LABEL = { CAPACITY: "Capacity", CHANGE: "Change", DEBUG: "Debug" };
+function navGroup() {
+  const d = tabs.get(active) && tabs.get(active).def;
+  return (d && d.group) || "CAPACITY";
+}
+function renderSeg() {
+  const defs = ORDER.map(o => tabs.get(o.id).def), g = navGroup();
+  let seg = `<button type="button" class="gchip" data-groups aria-label="Groups: ${C.esc(GROUP_LABEL[g] || g)}. Choose another group">${C.esc(GROUP_LABEL[g] || g)} ▾</button>`;
+  for (const d of defs.filter(x => x.group === g))
+    seg += `<a href="#${d.id}" data-id="${d.id}" title="${C.esc(C.say(d.question))}">${C.esc(d.label)}</a>`;
+  $("seg").innerHTML = seg;
+  $("seg").dataset.group = g;
+}
 function renderNav() {
   const defs = ORDER.map(o => tabs.get(o.id).def);
   let rail = `<div class="brandrow" aria-hidden="true"></div>`;   // the title bar carries the identity; the rail lines up under it
-  let lastG = null, seg = "";
+  let lastG = null;
   defs.forEach((d, i) => {
     if (d.group !== lastG) { rail += `<h3>${C.esc(d.group)}</h3>`; }
     rail += `<a href="#${d.id}" data-id="${d.id}"><span class="l">${C.esc(d.label)}</span><span class="qq">${C.esc(C.say(d.question))}</span></a>`;
-    seg += `<a href="#${d.id}" data-id="${d.id}" class="${i && d.group !== lastG ? "gstart" : ""}" title="${C.esc(C.say(d.question))}">${C.esc(d.label)}</a>`;
     lastG = d.group;
   });
   $("rail").innerHTML = rail;
-  $("seg").innerHTML = seg;
+  renderSeg();
 }
+$("seg").addEventListener("click", ev => {
+  if (!ev.target.closest("[data-groups]")) return;
+  const defs = ORDER.map(o => tabs.get(o.id).def);
+  const groups = [...new Set(defs.map(d => d.group))];
+  const html = groups.map(g => `<p class="lbl">${C.esc(GROUP_LABEL[g] || g)}</p><div class="co-row">${defs.filter(d => d.group === g).map(d => `<a class="gpick" href="#${d.id}" data-gpick>${C.esc(d.label)}</a>`).join("")}</div>`).join("");
+  const dlg = C.openSheet({ title: "Questions", html });
+  dlg.querySelectorAll("[data-gpick]").forEach(a => a.addEventListener("click", () => dlg.close()));
+});
 function paintNav() {
+  if ($("seg").dataset.group !== navGroup()) renderSeg();
   document.querySelectorAll("#rail a[data-id], #seg a[data-id]").forEach(a => {
     if (a.dataset.id === active) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });

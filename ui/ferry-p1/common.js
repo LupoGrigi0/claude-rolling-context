@@ -5,7 +5,7 @@
 // Explain-mode registry, and the proposal composer (D-03).
 // SHELL.md documents every export. Change an export = change SHELL.md.
 
-export const UI_VERSION = "0.6.1";
+export const UI_VERSION = "0.6.2";
 
 /* =========================================================================
    1. Fetch with schema check (Cairn's canary)
@@ -1293,7 +1293,7 @@ const possName = n => (/s$/i.test(n) ? `${n}'` : `${n}'s`);
 const PLURAL_SUBJECTS = new Set(["they", "we", "you"]);
 /**
  * who() -> the words for the two people on this page, built from config ONCE per call:
- *   who().mind  = {name, sub, obj, pos, Sub, Pos, plural}   e.g. Zara: she / her / her ; unset: Crossing / Crossing / Crossing's
+ *   who().mind  = {name, sub, obj, pos, Sub, Pos, plural}   e.g. they: they / them / their ; unset: Kestrel / Kestrel / Kestrel's
  *   who().human = the same for the collaborator.
  * say(template) is the ONE copy helper every tab uses; see below.
  */

@@ -503,7 +503,7 @@ id table, promised for one version in v0.4) is gone in 0.5.1. A page that reads 
 ### `/api/v1/meta` `identity`: pronouns and the collaborator
 
 ```json
-{"identity": {"mind": "Crossing-2d23", "mind_label": "Crossing",
+{"identity": {"mind": "Kestrel-4e7a", "mind_label": "Kestrel",
               "pronouns": null, "pronouns_source": null,
               "human": null, "human_pronouns": null, "...": "as v0.4"}}
 ```
@@ -555,3 +555,95 @@ only from that file, so when it is not `ok` an empty `curations` list means **co
 has not curated" (ship card O9). A synthetic shrink event's `note` then says the cause is unknown instead of
 "no Ferry curation before it". The page words its curation counts, Tide's headline and the drop label
 ("drop, cause unknown (metrics.csv unread)") from this field and from `/meta`'s `sources.metrics.state`.
+
+## v0.6.3: `GET /api/v1/tags` (the Kept tab, 2026-12-25)
+
+Ferry's TAGS as Ferry reports them. The server asks the mind's Ferry for `GET /tags/view` (schema
+`ferry-tags-view/1`) on every request: **never cached, never logged**.
+
+| `view` | meaning |
+|---|---|
+| `ok` | `tags_view` holds Ferry's view, re-shaped to a whitelist (no paths). Its own `state` (`ok` · `off` · `unreadable` · `config-error`) says whether tags are on. |
+| `unavailable` | Ferry answered 404 (or another schema) on `/tags/view`: `health_tags` is the `/health` `"tags"` summary (pinned_est, pin_budget, priority_est, priority_budget, target, set_by, pins, private, sets, kinds, alarm, state). `reason`: "this Ferry has no /tags/view yet (needs a newer Ferry)". |
+| `could-not-look` | no Ferry port, Ferry not answering, or neither endpoint usable. `reason` names which. |
+
+Each pin / priority row: `key, ord, ptr, role, est_tokens, tags, pinned_at, reason, private, ferry_private,
+gist, join, join_state, seq, preview, preview_state`.
+
+- **The join.** Ferry never reads the transcript (`line` is always null). This server maps each row's page key to
+  a transcript line with `proxy/pagekey.py` from the mind's OWN Ferry clone (`--ferry-repo` /
+  `FERRY_UI_FERRY_REPO`, else `~/preferences.json` `ferry.repo`, else the clone Ferry's SessionStart hook runs;
+  none = `join_state: "could-not-look"`, never a vendored copy). Keys are computed over the live chain since the
+  boundary, read two ways (one message per record; assistant blocks merged per `message.id`), with the current
+  `page_keys` and then, when the module has a `VERSION` and a legacy function, the legacy one. `join`:
+  `current` · `legacy` · `pre-versioned` (today's module, no VERSION) · `none`. A key matches exactly or the row
+  is `not-found` ("not found in this session's transcript").
+- **Privacy, belt and braces.** A row is `private` when Ferry says so, when its joined line is private by the
+  mind's declared rules, or when those rules failed closed and the row could not be joined. A private row has
+  `gist: null` and `preview: null`. Any gist that names a declared-private path is nulled too. `preview` is at
+  most 80 characters from `/event`'s own renderer (so the same D-01 and P1-P6 rules), checked again with the
+  rules' text check (`preview_state: shown | private | withheld | none | not-joined`).
+- `join` (top level): `{state, reason, records, module: {state, source, versioning, version}, matched, of}`.
+
+## v0.7.0: `/api/v1/tags` re-shaped, and `GET /api/v1/filters` (Pinned and Filters tabs, 2026-12-26)
+
+Spec: `design/context-tools/91-SPEC-pins-and-filters.md` (v2). Both routes are read-only, never cached, never
+logged, and apply the mind's declared privacy **server-side, before serialisation**: what a row may not say is
+absent from the JSON, not hidden by the page.
+
+**Privacy mode.** Both carry `privacy_mode` (`withhold` | `show`) and `privacy_mode_source` (`declared` |
+`fail-closed`). Only a valid `observatory` block in the mind's own `~/preferences.json` is a declaration;
+absent, unreadable or invalid is `withhold`, `fail-closed`. Under withhold every pin and priority row is private
+(no document records yet, F6, so nothing is "wholly on a safe path").
+
+### `/api/v1/tags`
+
+**Source, in order, by transaction:** `GET /tags/view` on the mind's Ferry (schema `ferry-tags-view/1`); else the
+mind's own `<clone>/proxy/ferry_tag.py [--data DIR] ls --json` (READ-ONLY, this server's uid, the ONLY process the
+server ever starts; exit 4 = the store is unreadable -> `view: could-not-look`, `tags_view.state: unreadable`; its
+stderr is dropped, never served); else `view: unavailable` with the `/health.tags` summary and "needs a newer
+Ferry". `via` names the source used. The `ls --json` body is the Ferry contract's `{"schema", "at", "pins": [...]}`; `at` is the
+snapshot time (`tags_view.generated_ts`). The quota numbers it lacks come from `/health.tags`.
+
+Each **public** row: `kind (pin|priority), private: false, key, ord, pages, tokens_est, pinned_ts, pointer,
+sent_to, sent_to_changed, state, state_ts, role, gist, tags, reason, owner, name?` and the join fields (`join`,
+`join_basis`, `join_state`, `seq`, `preview`, `preview_state`, as v0.6.3). Each **private** row: `kind,
+private: true, ferry_private, pages, tokens_est, state, state_day (YYYY-MM-DD only), sent_to, sent_to_changed,
+name?`, and nothing else (no key, ord, pointer, time, role, gist, tag, join). Private rows come last, ordered by
+size. A row is private when Ferry's flag is anything but `false` ("unknown" and a missing flag count), OR its
+joined line is private by the declared rules, OR the rules failed closed and it could not be joined, OR the mode
+is withhold.
+
+- `state`: `riding | cut-inside-group | waiting-for-place | reworded | retry-without-pins | overlay-refused |
+  not-in-this-history | kill-switch | tags-off | unknown`; any other word is served as `unknown`. "riding" means
+  seen on the wire at the last full request, not a guarantee: the page always says "as of <state_ts>".
+- `name`: the mind's own label, ABSENT when unset, one line, <= 40 chars, control characters removed, withheld
+  when it names a declared-private path. The page escapes it and renders it only as "<Name> calls this: <name>".
+- `receipts`: public receipts `{id, ts, op, outcome, reason, tokens_est, by, set}` (`set` only for `yeet-<8 hex>`:
+  the undo is `re-thunk <set>`). `private_receipts`: `[{op, outcome, n, tokens_est}]`, an aggregate with no times
+  and no order, for receipts about private things (all of them under withhold).
+- `sets`: a set with any private member (every set under withhold) is `{name: null, private: true, members,
+  in_window_est, archived_est, anon}`.
+- `ferry`: `{health, tags_state, trigger, target, minimal_rules, kill_switch, spool_lines, pins_private,
+  last_main_ts}`. `spool_lines` is the line COUNT of `tags.ops.jsonl` (no line is read as text), or null.
+  `last_main_ts`: the newest metrics row with `stream == "main"` exactly.
+- `clone`: the mind's Ferry clone (absolute), for the composed commands; null when not found (no command then).
+- `tags_view.quota` adds `trigger`; `tags_view.private_count`.
+
+### `/api/v1/filters`
+
+`{view, reason, state, rules[], kinds[], counts, lanes, breakouts: null, t23b_open: true, configured_vs_loaded:
+null, privacy_mode, privacy_mode_source}`.
+
+- `rules[]`: from `/health.tags` `rules`, `rule_detail`, `minimal_rules`: `{name, policy (minimal|discard|null),
+  source_prefix, wrapped, reply_tools (a count), tail_version, pattern: null (shape not exposed yet, ask #1),
+  minimal: {context, loop_tools, inert} | null}`.
+- `kinds[]`: `{kind, count, why, copies, bytes_discarded, tail_version, keep_last, found, human_sender, senders,
+  fires, fires_by_day, example_ptr, last_day}`. A sender that is not a fleet instance id (`Name-xxxx`) is "a
+  person": its name never leaves the server, `fires` is null and `fires_by_day` counts per day, and
+  `example_ptr` is null. Under withhold no `example_ptr` is served.
+- `counts`: `{rules, minimal, discard, neither}` (neither = kinds seen with no rule).
+- `lanes`: `{state, basis, window: [t0, t1] (24 h ending at the newest request row), raw_chars: bool, main: {n,
+  median_est, points: [[ts, tokens_est|null]]}, minimal: {<rule>: {...}}}`. Main is `stream == "main"`
+  EXACTLY; a lane is `stream == "main:minimal:<rule>"` exactly. `tokens_est = raw_chars / 4`, stamped in `basis`.
+  No saving, relief or "instead of" field exists: whether a minimal answer paid off is not measured (v2 #36).

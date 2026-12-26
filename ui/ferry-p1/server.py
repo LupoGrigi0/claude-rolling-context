@@ -15,6 +15,8 @@ Endpoints (all JSON carries "schema" and "server_version"; see API.md):
   GET /api/v1/window       -> v0.3: the current window composition
   GET /api/v1/archive      -> v0.3: Ferry archive summary + index gists (never archive bodies)
   GET /api/v1/voice        -> v0.3: deterministic Tier A voice metrics per event
+  GET /api/v1/tags         -> v0.6: Ferry's tags (/tags/view, else ferry_tag.py ls --json, else /health "tags"), pins joined to transcript lines
+  GET /api/v1/filters      -> v0.7: Ferry's rules (shape only), kinds, the main chain against each minimal lane
 
 No authentication: per-mind tools rely on the fleet-wide HACS authentication planned after Independence V2.
 
@@ -57,7 +59,7 @@ from urllib.parse import parse_qs, urlparse
 
 SCHEMA = "ferry-p1.v2"           # v0.2 endpoints (meta, series, witness): unchanged shape
 SCHEMA3 = "ferry-observatory.v3"  # v0.3 endpoints (events, event, window, archive, voice)
-SERVER_VERSION = "0.6.2"
+SERVER_VERSION = "0.7.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # The metrics.csv contract this UI was written against (proxy/metrics.py).
@@ -68,7 +70,7 @@ EXPECTED_COLUMNS = [
 # v0.5: columns Ferry added later (F3, 2026-11). Understood when present, never required:
 #   stream  -- which call this request was: "main" (the mind's own loop), "side", "agent:<id>:main", ...
 #   session -- Claude Code session id. Read for nothing yet; listed so it is not called "unknown".
-OPTIONAL_COLUMNS = ["session", "stream"]
+OPTIONAL_COLUMNS = ["session", "stream", "raw_chars"]   # raw_chars: the body size the Filters tab estimates from
 # How a request row is put on the main chain, in order of authority:
 #   1. the `stream` column, when the row has one: main iff stream == "main";
 #   2. otherwise (older rows, older Ferry): the v0.2 rule -- note without "interleaved", minus side calls.
@@ -3649,6 +3651,800 @@ def ferry_port_from_prefs(path=None):
         return None
 
 
+# ---------------------------------------------------------------- /api/v1/tags (the Kept tab)
+#
+# Ferry's TAGS (pins, priority, discarded kinds, sets) as Ferry itself reports them: GET /tags/view on the
+# mind's Ferry, schema "ferry-tags-view/1". Never cached (a curation moves pins); never logged. When the
+# Ferry is older and has no /tags/view, the summary numbers come from /health "tags" and the page says
+# "needs a newer Ferry". Ferry never reads the transcript, so a pin's line is null there: THIS server joins
+# each pin's page key to a transcript line with the page-key module of the mind's OWN Ferry clone (never a
+# vendored copy), and shows a short preview of that line only when the Observatory's declared rules let it.
+
+TAGS_VIEW_SCHEMA = "ferry-tags-view/1"
+TAGS_NO_VIEW_REASON = "this Ferry has no /tags/view yet (needs a newer Ferry)"
+TAGS_PREVIEW_CHARS = 80
+TAGS_TEXT_CHARS = 200                 # receipts' reasons, alarms' details, kinds' why: cut here
+_HOOK_RE = re.compile(r"""(?:^|[\s"'])((?:/|[A-Za-z]:[\\/])[^"'\s]*?)[\\/]hooks[\\/]start-proxy\.(?:sh|ps1)""")
+
+
+def fetch_ferry(port, path, limit=4 << 20, timeout=3):
+    """One GET to the mind's Ferry. {state: ok|http_error|bad_json|unreachable, http_status?, data?}.
+    No cache: every call asks Ferry again."""
+    url = "http://127.0.0.1:%d%s" % (port, path)
+    v = {"fetched_at": time.time()}
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            body = r.read(limit)
+            v["http_status"] = r.status
+        try:
+            v["data"] = json.loads(body)
+            v["state"] = "ok"
+        except ValueError:
+            v["state"] = "bad_json"
+    except urllib.error.HTTPError as e:
+        v["state"] = "http_error"
+        v["http_status"] = e.code
+    except (urllib.error.URLError, OSError) as e:
+        v["state"] = "unreachable"
+        v["error"] = type(getattr(e, "reason", e)).__name__
+    return v
+
+
+def ferry_repo_from_settings(home=None):
+    """The clone the mind's Ferry runs from: the SessionStart hook Ferry's installer registers in Claude
+    Code's settings.json runs <clone>/hooks/start-proxy.{sh,ps1}. Returns the clone's path or None."""
+    home = home or os.path.expanduser("~")
+    cdir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude")
+    for name in ("settings.json", "settings.local.json"):
+        try:
+            with open(os.path.join(cdir, name), "rb") as f:
+                raw = f.read(1 << 20).decode("utf-8", "replace")
+        except OSError:
+            continue
+        m = _HOOK_RE.search(raw.replace("\\\\", "\\"))
+        if m:
+            return m.group(1)
+    return None
+
+
+def resolve_ferry_repo(cfg):
+    """(path or None, source). --ferry-repo / FERRY_UI_FERRY_REPO, else ~/preferences.json ferry.repo, else
+    the clone Ferry's SessionStart hook runs. Nothing found = None: the join cannot look."""
+    if getattr(cfg, "ferry_repo", None):
+        return cfg.ferry_repo, "flag/env"
+    try:
+        with open(getattr(cfg, "preferences", None) or os.path.expanduser("~/preferences.json"), "rb") as f:
+            v = json.loads(f.read(1 << 20)).get("ferry", {}).get("repo")
+        if isinstance(v, str) and v.strip():
+            return os.path.expanduser(v.strip()), "preferences"
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    p = ferry_repo_from_settings()
+    return (p, "settings hook") if p else (None, None)
+
+
+# Names a versioned pagekey.py may give its legacy function (the Ferry tags contract, 2026-12-24: "a VERSION constant and TWO
+# functions: current and legacy"). The current one is always page_keys(messages).
+PAGEKEY_LEGACY_NAMES = ("page_keys_legacy", "legacy_page_keys", "page_keys_v1")
+
+
+class PageKeyModule:
+    """<ferry clone>/proxy/pagekey.py, loaded by path (never vendored, never this UI's own clone by default),
+    re-loaded when the file changes. get() -> {state, source, versioning, version, current, legacy}."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.lock = threading.Lock()
+        self._key = None
+        self._val = None
+
+    def get(self):
+        repo, source = resolve_ferry_repo(self.cfg)
+        if not repo:
+            return {"state": "not_configured", "source": None,
+                    "reason": "the mind's Ferry clone was not found (--ferry-repo, ~/preferences.json ferry.repo, "
+                              "or Ferry's SessionStart hook in settings.json)"}
+        path = os.path.join(repo, "proxy", "pagekey.py")
+        try:
+            st = os.stat(path)
+        except FileNotFoundError:
+            return {"state": "absent", "source": source,
+                    "reason": "the mind's Ferry clone has no proxy/pagekey.py (an older Ferry)"}
+        except OSError as e:
+            return {"state": "unreadable", "source": source, "reason": "proxy/pagekey.py: " + type(e).__name__}
+        key = (path, st.st_ino, st.st_mtime_ns, st.st_size)
+        with self.lock:
+            if key == self._key:
+                return self._val
+            import importlib.util
+            try:
+                spec = importlib.util.spec_from_file_location("ferry_ui_pagekey_%d" % (hash(key) & 0xffffff), path)
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                cur = getattr(mod, "page_keys")
+                if not callable(cur):
+                    raise TypeError("page_keys")
+            except Exception as e:  # never echo the module's text
+                v = {"state": "unreadable", "source": source,
+                     "reason": "proxy/pagekey.py could not be loaded: " + type(e).__name__}
+            else:
+                leg = next((getattr(mod, n) for n in PAGEKEY_LEGACY_NAMES if callable(getattr(mod, n, None))), None)
+                ver = getattr(mod, "VERSION", None)
+                versioned = ver is not None and leg is not None
+                v = {"state": "ok", "source": source, "reason": None,
+                     "versioning": "versioned" if versioned else "pre-versioned",
+                     "version": ver if isinstance(ver, (int, float, str)) else None,
+                     "current": cur, "legacy": leg if versioned else None}
+            self._key, self._val = key, v
+            return v
+
+
+def _merged_messages(recs, msgs):
+    """Assistant records of one API message (same message.id, consecutive) merged into one message, the way
+    Claude Code rebuilds its history from the one-block-per-line transcript. -> [(first record, message)]."""
+    out = []
+    for r, m in zip(recs, msgs):
+        prev = out[-1] if out else None
+        mid = m.get("_id")
+        if (prev and mid and r["rt"] == "assistant" and prev[1].get("_id") == mid
+                and isinstance(prev[1].get("content"), list) and isinstance(m.get("content"), list)):
+            prev[1]["content"] = prev[1]["content"] + m["content"]
+            prev[2].append(r)
+            continue
+        out.append((r, dict(m), [r]))
+    return out
+
+
+class TagJoin:
+    """Ferry page key -> transcript line, over the live chain since the boundary (the history Claude Code
+    sends). Two readings of that history (one message per record; assistant blocks merged per message.id),
+    each under the current and, when Ferry has one, the legacy key. A key matches exactly or not at all.
+    Cached on the transcript's derive key and the module; holds keys and line numbers only, never content."""
+
+    def __init__(self, tev, pk):
+        self.tev, self.pk = tev, pk
+        self.lock = threading.Lock()
+        self._key = None
+        self._val = None
+
+    def get(self):
+        mod = self.pk.get()
+        if mod.get("state") != "ok":
+            return {"state": "could-not-look", "reason": mod.get("reason"), "module": mod}
+        if not self.tev.path:
+            return {"state": "could-not-look", "reason": "no transcript configured (--transcript)", "module": mod}
+        with self.tev.view_lock:          # derive() mutates the light records when the file changes
+            st, d = self.tev.derive()
+            recs = None if d is None else [r for r in d["chain"] if r["rt"] in ("user", "assistant")]
+        if d is None:
+            return {"state": "could-not-look", "reason": "the transcript is " + str(st.get("state")), "module": mod}
+        key = (st.get("key"), id(mod.get("current")), id(mod.get("legacy")))
+        with self.lock:
+            if key == self._key:
+                return self._val
+            msgs = []
+            for r in recs:
+                try:
+                    o = json.loads(self.tev.read_line(r["off"], r["ln"]))
+                    m = o.get("message") if isinstance(o.get("message"), dict) else {}
+                    msgs.append({"role": m.get("role", r["rt"]), "content": m.get("content", ""),
+                                 "_id": m.get("id") if isinstance(m.get("id"), str) else None})
+                    del o, m
+                except (OSError, ValueError):
+                    msgs.append({"role": r["rt"], "content": None, "_id": None})
+            merged = _merged_messages(recs, msgs)
+            readings = {
+                "record": [(r, {"role": m["role"], "content": m["content"]}, [r]) for r, m in zip(recs, msgs)],
+                "merged": [(r, {"role": m["role"], "content": m["content"]}, rs) for r, m, rs in merged],
+            }
+            fns = [("current" if mod["versioning"] == "versioned" else "pre-versioned", mod["current"])]
+            if mod.get("legacy"):
+                fns.append(("legacy", mod["legacy"]))
+            maps = []
+            err = None
+            for ver, fn in fns:
+                for basis in ("record", "merged"):
+                    rows = readings[basis]
+                    try:
+                        keys = fn([m for _, m, _ in rows])
+                    except Exception as e:  # never echo content
+                        err = type(e).__name__
+                        continue
+                    mp = {}
+                    for (r, _, rs), k in zip(rows, keys):
+                        if isinstance(k, str):
+                            mp[k] = {"seq": r["seq"], "private": any(x["private"] for x in rs)}
+                    maps.append((ver, basis, mp))
+            del msgs, merged, readings
+            v = {"state": "ok" if maps else "could-not-look",
+                 "reason": None if maps else "Ferry's page-key function failed (%s)" % err,
+                 "module": mod, "maps": maps, "records": len(recs)}
+            self._key, self._val = key, v
+            return v
+
+    @staticmethod
+    def lookup(j, key):
+        """-> (version, basis, {seq, private}) or None. Current before legacy; per record before merged."""
+        if not isinstance(key, str):
+            return None
+        for ver, basis, mp in j.get("maps") or ():
+            if key in mp:
+                return ver, basis, mp[key]
+        return None
+
+
+_VOLATILE_RE = re.compile(r"<(system-reminder|local-command-caveat|local-command-stdout|available-deferred-tools)>"
+                          r".*?</\1>", re.S)
+
+
+def tags_preview(tev, seq, rules):
+    """<= 80 chars of the transcript line `seq`, from /event's own privacy-governed renderer.
+    -> (text or None, state: shown | private | withheld | none)."""
+    code, ev = render_event(tev, seq)
+    if code != 200:
+        return None, "none"
+    if ev.get("private"):
+        return None, "private"
+    for p in ev.get("parts") or ():
+        t = p.get("text")
+        if not isinstance(t, str) or not t.strip():
+            continue
+        t = " ".join(_VOLATILE_RE.sub(" ", t).split())
+        if not t:
+            continue
+        if p.get("kind") == "tool_input" and ev.get("tool"):
+            t = "%s %s" % (ev["tool"], t)
+        if rules.text_private(t):
+            return None, "withheld"
+        return (t if len(t) <= TAGS_PREVIEW_CHARS else t[:TAGS_PREVIEW_CHARS - 1].rstrip() + "…"), "shown"
+    return None, "none"
+
+
+def _num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _short(v, n=TAGS_TEXT_CHARS):
+    if not isinstance(v, str):
+        return None
+    v = re.sub(r"[\x00-\x1f\x7f]", " ", v)
+    return v if len(v) <= n else v[:n - 1] + "…"
+
+
+def _safe_text(v, rules, n=TAGS_TEXT_CHARS):
+    """A short Ferry string (a reason, a detail, a why): withheld when it names a declared-private path."""
+    s = _short(v, n)
+    if s and rules.text_private(s):
+        return "[withheld: names a private path]"
+    return s
+
+
+def tags_health_summary(t):
+    """The /health "tags" block's summary numbers (no paths, no rule detail)."""
+    if not isinstance(t, dict):
+        return None
+    kinds = t.get("kinds") if isinstance(t.get("kinds"), dict) else {}
+    sets = t.get("sets")
+    return {"state": _short(t.get("state"), 64), "enabled": t.get("enabled") if isinstance(t.get("enabled"), bool) else None,
+            "rules": [_short(x, 64) for x in t.get("rules") or () if isinstance(x, str)] if isinstance(t.get("rules"), list) else None,
+            "pinned_est": _num(t.get("pinned_est")), "pin_budget": _num(t.get("pin_budget")),
+            "priority_est": _num(t.get("priority_est")), "priority_budget": _num(t.get("priority_budget")),
+            "target": _num(t.get("target")), "set_by": _short(t.get("set_by"), 64), "pins": _num(t.get("pins")),
+            "private": _num(t.get("private")), "owners": _num(t.get("owners")),
+            "sets": len(sets) if isinstance(sets, (dict, list)) else _num(sets),
+            "kinds": {_short(k, 64): _num(v if not isinstance(v, dict) else v.get("count")) for k, v in kinds.items()},
+            "alarm": _short(t.get("alarm") if isinstance(t.get("alarm"), str) else
+                            (t.get("alarm") or {}).get("name") if isinstance(t.get("alarm"), dict) else None, 120),
+            "reason": _short(t.get("reason"))}
+
+
+def tags_off(state, enabled):
+    return enabled is False or (isinstance(state, str) and (state == "off" or state.startswith("off:") or state == "absent"))
+
+
+def tags_fallback(port, why):
+    """/tags/view is not there (or speaks another schema): the summary numbers from /health "tags"."""
+    h = fetch_ferry(port, "/health", limit=1 << 20)
+    t = h.get("data", {}).get("tags") if h.get("state") == "ok" and isinstance(h.get("data"), dict) else None
+    if not isinstance(t, dict):
+        return {"view": "could-not-look",
+                "reason": "%s, and /health has no \"tags\" block (%s)" % (why, h.get("state"))}
+    return {"view": "unavailable", "reason": why, "health_tags": tags_health_summary(t)}
+
+
+def tags_privacy(rules):
+    """The declared mode the Pinned and Filters routes honour: (mode, source). Only a valid "observatory" block
+    is a declaration; absent, unreadable or invalid is withhold, fail closed (spec 91 §4, §6)."""
+    if getattr(rules, "state", None) == "ok" and not rules.fail_closed and rules.mode in OBS_MODES:
+        return rules.mode, "declared"
+    return "withhold", "fail-closed"
+
+
+def tags_row_private(row, joined, rules, mode="show"):
+    """Belt and braces, ORed, never ANDed: a row is private when Ferry says so (true, or anything that is not a
+    plain false: "unknown" counts as true), when its joined transcript line is private by the Observatory's
+    declared rules, when the rules failed closed and the row could not be joined, or under withhold (every
+    conversation element is on no safe path: until Ferry exposes document records, F6, that is every row)."""
+    ferry = row.get("private") is not False          # absent, null, "unknown", true: all private
+    return (ferry or bool(joined and joined[2]["private"]) or (rules.fail_closed and not joined)
+            or mode == "withhold")
+
+
+# `ferry_tag.py ls --json` (the Ferry contract, branch pins-view, 2026-12-26): states may be ADDED; any word not known here is "unknown"
+TAG_PIN_STATES = ("riding", "cut-inside-group", "waiting-for-place", "reworded", "retry-without-pins", "overlay-refused",
+                  "not-in-this-history", "kill-switch", "tags-off", "unknown")
+TAG_NAME_CHARS = 40
+YEET_SET_RE = re.compile(r"^yeet-[0-9a-f]{8}$")
+
+
+def _ts_iso(v):
+    """An ISO "...Z" string or epoch seconds -> ISO "...Z", else None."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return iso(v)
+    if isinstance(v, str):
+        t = parse_ts(v.strip())
+        return iso(t) if t is not None else None
+    return None
+
+
+def _tag_name(x, rules):
+    """The mind-chosen label (ferry-tags-view/1 `name`): ABSENT when unset, one line, <= 40 chars. Control
+    characters out; withheld when it names a declared-private path. The page escapes it as well."""
+    if "name" not in x or not isinstance(x.get("name"), str):
+        return None
+    v = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", x["name"]).split())[:TAG_NAME_CHARS]
+    if not v or rules.text_private(v):
+        return None
+    return v
+
+
+def _tag_state(x):
+    s = x.get("state")
+    return s if s in TAG_PIN_STATES else ("unknown" if isinstance(s, str) else None)
+
+
+def tags_rows(rows, rules, join, tev, mode="show", kind="pin"):
+    """ferry-tags-view/1 pin or priority records -> rows for the page. A PRIVATE row keeps only what may be said
+    of it anywhere: its size (pages, tokens_est), its state with the day it began, where it is sent, and the
+    mind's own label. No key, ord, pointer, pinned_ts, role, gist, tag, reason or join of it is served, and the
+    private rows come last, ordered by size (so their order says nothing of when or where they are)."""
+    pub, priv = [], []
+    for x in rows if isinstance(rows, list) else ():
+        if not isinstance(x, dict):
+            continue
+        jn = TagJoin.lookup(join, x.get("key")) if join.get("state") == "ok" else None
+        isp = tags_row_private(x, jn, rules, mode)
+        tokens = _num(x.get("tokens_est")) if "tokens_est" in x else _num(x.get("est_tokens"))
+        name = _tag_name(x, rules)
+        st = _tag_state(x)
+        changed = x.get("sent_to_changed") is True
+        if isp:
+            since = _ts_iso(x.get("state_ts", x.get("state_since")))
+            r = {"kind": kind, "private": True, "ferry_private": x.get("private") is not False,
+                 "pages": _num(x.get("pages")), "tokens_est": tokens, "state": st,
+                 "state_day": since[:10] if since else None, "sent_to": _short(x.get("sent_to"), 120),
+                 "sent_to_changed": changed, "synopsis": None}
+            if name:
+                r["name"] = name
+            priv.append(r)
+            continue
+        gist = _short(x.get("gist"), TAGS_PREVIEW_CHARS)
+        if gist and rules.text_private(gist):
+            gist = None
+        r = {"kind": kind, "private": False, "ferry_private": False,
+             "key": _short(x.get("key"), 64), "ord": _num(x.get("ord")), "pages": _num(x.get("pages")),
+             "tokens_est": tokens, "pinned_ts": _ts_iso(x.get("pinned_ts", x.get("pinned_at"))),
+             "pointer": _short(x.get("pointer", x.get("ptr")), 300), "sent_to": _short(x.get("sent_to"), 120),
+             "state": st, "state_ts": _ts_iso(x.get("state_ts", x.get("state_since"))), "sent_to_changed": changed,
+             "role": _short(x.get("role"), 32), "gist": gist,
+             "tags": [_short(t, 64) for t in x.get("tags") or () if isinstance(t, str)][:24],
+             "reason": _short(x.get("pin_reason", x.get("reason")), 32), "owner": _short(x.get("owner"), 32)}
+        if name:
+            r["name"] = name
+        if join.get("state") != "ok":
+            r.update(join="none", join_state="could-not-look", seq=None, preview=None, preview_state="not-joined")
+        elif jn is None:
+            r.update(join="none", join_state="not-found", seq=None, preview=None, preview_state="not-joined")
+        else:
+            ver, basis, hit = jn
+            pv, ps = tags_preview(tev, hit["seq"], rules)
+            r.update(join=ver, join_basis=basis, join_state="joined", seq=hit["seq"], preview=pv, preview_state=ps)
+        pub.append(r)
+    priv.sort(key=lambda r: (-(r["tokens_est"] or 0), r.get("name") or ""))
+    return pub + priv
+
+
+LS_JSON_TIMEOUT = 8
+
+
+def ferry_ls_json(cfg):
+    """The mind's own `<clone>/proxy/ferry_tag.py ls --json`, READ-ONLY, as this server's uid (the mind's), on
+    this machine. ls is a read: it never writes the spool, tags.json or a receipt. This is the ONLY process this
+    server starts (test D2-06 counts it). -> {state: ok | unsupported | unreadable | error | not_configured |
+    absent, data?, rc?}. stdout is parsed and never logged; stderr is dropped."""
+    repo, _ = resolve_ferry_repo(cfg)
+    if not repo:
+        return {"state": "not_configured"}
+    path = os.path.join(repo, "proxy", "ferry_tag.py")
+    if not os.path.isfile(path):
+        return {"state": "absent"}
+    import subprocess
+    argv = [sys.executable, path] + (["--data", cfg.data_dir] if getattr(cfg, "data_dir", None) else []) + ["ls", "--json"]
+    try:
+        r = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           timeout=LS_JSON_TIMEOUT, cwd=repo)
+    except subprocess.TimeoutExpired:
+        return {"state": "error", "rc": None, "why": "ferry_tag.py ls --json took longer than %d s" % LS_JSON_TIMEOUT}
+    except OSError as e:
+        return {"state": "error", "rc": None, "why": "ferry_tag.py could not be started (%s)" % type(e).__name__}
+    if r.returncode == 4:                                # can't look: no object on stdout, the reason on stderr (dropped)
+        return {"state": "unreadable", "rc": 4}
+    if r.returncode != 0:
+        # an older ls exits 2 on a flag it does not know
+        return {"state": "unsupported" if r.returncode == 2 else "error", "rc": r.returncode}
+    try:
+        d = json.loads(r.stdout[: 4 << 20].decode("utf-8", "replace"))
+    except ValueError:
+        return {"state": "unsupported", "rc": 0}         # today's ls prints text: --json is not known yet
+    if isinstance(d, list):                              # a bare list of records
+        d = {"schema": TAGS_VIEW_SCHEMA,
+             "pins": [x for x in d if isinstance(x, dict) and "priority" not in (x.get("tags") or ())],
+             "priority": [x for x in d if isinstance(x, dict) and "priority" in (x.get("tags") or ())]}
+    # the contract's ls --json: {"schema", "at", "pins": [...]}; a ferry-tags-view body is accepted too
+    if not isinstance(d, dict) or not isinstance(d.get("pins"), list) or not (
+            d.get("schema") is None or str(d.get("schema")).startswith("ferry-tags")):
+        return {"state": "unsupported", "rc": 0}
+    return {"state": "ok", "data": d, "rc": 0}
+
+
+def tags_source(cfg):
+    """Where the tag view comes from, in order: GET /tags/view on the mind's Ferry; else the mind's own
+    `ferry_tag.py ls --json`; else (neither speaks ferry-tags-view/1) the /health summary, "needs a newer Ferry".
+    -> {state: ok, V, via} | {state: unavailable, why} | {state: could-not-look, why}."""
+    r = fetch_ferry(cfg.ferry_port, "/tags/view")
+    src = {k: r.get(k) for k in ("state", "http_status", "error")}
+    V = r.get("data") if r["state"] == "ok" else None
+    if isinstance(V, dict) and V.get("schema") == TAGS_VIEW_SCHEMA:
+        return {"state": "ok", "V": V, "via": "tags/view", "source": src}
+    why = TAGS_NO_VIEW_REASON
+    if isinstance(V, dict) and V.get("schema"):
+        why = "this Ferry's /tags/view speaks %s; this page reads %s (needs a matching Ferry)" % (
+            _short(V.get("schema"), 40), TAGS_VIEW_SCHEMA)
+    elif r["state"] == "http_error" and r.get("http_status") != 404:
+        why = "Ferry's /tags/view answered HTTP %s" % r.get("http_status")
+    ls = ferry_ls_json(cfg)
+    src["ls"] = {k: ls.get(k) for k in ("state", "rc")}
+    if ls["state"] == "ok":
+        return {"state": "ok", "V": ls["data"], "via": "ferry_tag.py ls --json", "source": src,
+                "ferry_answering": r["state"] != "unreachable"}
+    if ls["state"] == "unreadable":
+        return {"state": "could-not-look", "why": "Ferry's tag store is unreadable (ferry_tag.py ls exited 4)",
+                "source": src, "store": "unreadable"}
+    if r["state"] == "unreachable":
+        return {"state": "could-not-look", "source": src,
+                "why": "Ferry is not answering on :%d (%s)" % (cfg.ferry_port, r.get("error"))}
+    if ls["state"] == "error":
+        why += "; ferry_tag.py ls --json failed (%s)" % (ls.get("why") or "exit %s" % ls.get("rc"))
+    elif ls["state"] == "unsupported":
+        why += "; this Ferry's ferry_tag.py has no `ls --json` yet"
+    return {"state": "unavailable", "why": why, "source": src}
+
+
+def _spool_lines(path):
+    """The second witness for queued ops: the spool's LINE COUNT (no line is read as text), or None."""
+    if not isinstance(path, str) or os.path.basename(path) != "tags.ops.jsonl":
+        return None
+    try:
+        with open(path, "rb") as f:
+            n = 0
+            for chunk in iter(lambda: f.read(1 << 16), b""):
+                n += chunk.count(b"\n")
+                if f.tell() > 16 << 20:
+                    return None
+            return n
+    except OSError:
+        return None
+
+
+def _last_main_ts(msrc):
+    """The newest request row with stream == "main" (exactly), or None."""
+    if msrc is None:
+        return None
+    m = msrc.load()
+    if m.get("state") != "ok":
+        return None
+    best = None
+    for r in m["rows"]:
+        if r.get("event") == "request" and request_stream(r) == "main":
+            t = parse_ts(r.get("ts_iso"))
+            if t is not None and (best is None or t > best):
+                best = t
+    return best
+
+
+def tags_receipts(rows, rules, mode):
+    """Public receipts as rows; receipts about private things (or every receipt under withhold) only as an
+    aggregate of op type, outcome and size, so neither their order nor their time says anything."""
+    pub, agg = [], {}
+    for x in (rows if isinstance(rows, list) else ())[-200:]:
+        if not isinstance(x, dict):
+            continue
+        tgt = x.get("target")
+        isp = (mode == "withhold" or x.get("private") is True or (isinstance(tgt, str) and "(private)" in tgt)
+               or (_num(x.get("private_n")) or 0) > 0)
+        op = _short(x.get("op"), 32) or "op"
+        outcome = _short(x.get("outcome", x.get("state")), 48) or "outcome not given"
+        tokens = _num(x.get("tokens_est")) if "tokens_est" in x else _num(x.get("est_tokens"))
+        if isp:
+            k = "%s %s" % (op, outcome.split(":")[0])
+            a = agg.setdefault(k, {"op": op, "outcome": outcome.split(":")[0], "n": 0, "tokens_est": 0})
+            a["n"] += 1
+            a["tokens_est"] += tokens or 0
+            continue
+        s = x.get("set")
+        pub.append({"id": _short(x.get("op_id", x.get("id")), 40), "ts": _ts_iso(x.get("ts")), "op": op,
+                    "outcome": outcome, "reason": _safe_text(x.get("reason"), rules), "tokens_est": tokens,
+                    "by": _short(x.get("by", x.get("proposed_by")), 64),
+                    "set": s if isinstance(s, str) and YEET_SET_RE.match(s) else None})
+    return pub, [agg[k] for k in sorted(agg)]
+
+
+def build_tags(cfg, tev, join, msrc=None):
+    """/api/v1/tags. view: ok | unavailable (no ferry-tags-view/1 anywhere: health_tags summary) | could-not-look.
+    Privacy is applied HERE, before serialisation: what a private row may not say is absent from the JSON."""
+    rules = tev.privacy.get()
+    mode, msource = tags_privacy(rules)
+    out = {"schema": SCHEMA3, "generated_at": time.time(), "view_schema": TAGS_VIEW_SCHEMA,
+           "view": None, "reason": None, "tags_view": None, "health_tags": None,
+           "privacy_mode": mode, "privacy_mode_source": msource}
+    if not cfg.ferry_port:
+        out.update(view="could-not-look", reason="no Ferry port configured (--ferry-port or ~/preferences.json ferry.port)",
+                   source={"state": "not_configured"})
+        return out
+    h = fetch_ferry(cfg.ferry_port, "/health", limit=1 << 20)
+    hd = h.get("data") if h.get("state") == "ok" and isinstance(h.get("data"), dict) else {}
+    ht = hd.get("tags") if isinstance(hd.get("tags"), dict) else {}
+    mr = ht.get("minimal_rules") if isinstance(ht.get("minimal_rules"), dict) else {}
+    out["ferry"] = {"health": h.get("state"), "tags_state": _short(ht.get("state"), 64),
+                    "trigger": _num(hd.get("trigger_tokens")), "target": _num(hd.get("target_tokens")),
+                    "minimal_rules": sum(1 for v in mr.values() if not (isinstance(v, dict) and v.get("inert"))) if ht else None,
+                    "kill_switch": ht.get("state") == "off:kill-switch" if ht else None,
+                    "spool_lines": _spool_lines(ht.get("spool")), "pins_private": _num(ht.get("pins_private")),
+                    "last_main_ts": _last_main_ts(msrc)}
+    repo, _ = resolve_ferry_repo(cfg)
+    out["clone"] = repo if repo and os.path.isabs(repo) else None
+    s = tags_source(cfg)
+    out["source"] = s.get("source")
+    out["via"] = s.get("via")
+    if s["state"] == "could-not-look":
+        out.update(view="could-not-look", reason=s["why"])
+        if s.get("store") == "unreadable":
+            out["tags_view"] = {"state": "unreadable"}
+        return out
+    if s["state"] == "unavailable":
+        if ht:
+            out.update(view="unavailable", reason=s["why"], health_tags=tags_health_summary(ht))
+        else:
+            out.update(view="could-not-look", reason="%s, and /health has no \"tags\" block (%s)" % (s["why"], h.get("state")))
+        return out
+    V = s["V"]
+    j = join.get()
+    jout = {"state": j.get("state"), "reason": j.get("reason"), "records": j.get("records"),
+            "module": {k: (j.get("module") or {}).get(k) for k in ("state", "source", "versioning", "version")}}
+    q = V.get("quota") if isinstance(V.get("quota"), dict) else {}
+    pins = tags_rows(V.get("pins"), rules, j, tev, mode, "pin")
+    prio = tags_rows(V.get("priority"), rules, j, tev, mode, "priority")
+    rc_pub, rc_priv = tags_receipts(V.get("receipts"), rules, mode)
+    sets = []
+    for x in V.get("sets") or ():
+        if not isinstance(x, dict):
+            continue
+        some_private = mode == "withhold" or bool(x.get("private") or x.get("some_private") or _num(x.get("private_members")))
+        base = {"members": _num(x.get("members")), "anon": bool(x.get("anon")),
+                "in_window_est": _num(x.get("in_window_est")), "archived_est": _num(x.get("archived_est"))}
+        if some_private:
+            sets.append(dict(base, name=None, private=True))
+        else:
+            sets.append(dict(base, name=_short(x.get("name"), 64), private=False, state=_short(x.get("state"), 16),
+                             mapped_in=_num(x.get("mapped_in")) if not isinstance(x.get("mapped_in"), bool) else x.get("mapped_in"),
+                             last_ka_thunk=_ts_iso(x.get("last_ka_thunk")), last_re_thunk=_ts_iso(x.get("last_re_thunk"))))
+    tv = {
+        "generated_ts": _ts_iso(V.get("at", V.get("generated_ts"))),      # the snapshot time: ls --json `at`
+        # the state is read from /health.tags.state by transaction; the view's own word only when /health has none
+        "state": _short(ht.get("state"), 64) if ht.get("state") else _short(V.get("state"), 32),
+        "reason": _safe_text(V.get("reason"), rules), "enabled": V.get("enabled") if isinstance(V.get("enabled"), bool) else None,
+        "quota": {k: _num(q.get(k)) for k in ("pinned_est", "pin_budget", "priority_est", "priority_budget", "target")},
+        "other_owners": _num(V.get("other_owners")),
+        "pins": pins, "priority": prio,
+        "removed": [{"kind": _short(x.get("kind"), 64), "why": _safe_text(x.get("why"), rules), "count": _num(x.get("count"))}
+                    for x in V.get("removed") or () if isinstance(x, dict)],
+        "sets": sets, "receipts": rc_pub, "private_receipts": rc_priv,
+        "alarms": [{"name": _short(x.get("name"), 64), "since": _ts_iso(x.get("since")), "detail": _safe_text(x.get("detail"), rules)}
+                   for x in V.get("alarms") or () if isinstance(x, dict)],
+        "stale": None,
+    }
+    for k_q, k_h in (("pinned_est", "pinned_est"), ("pin_budget", "pin_budget"), ("priority_est", "priority_est"),
+                     ("priority_budget", "priority_budget")):
+        if tv["quota"][k_q] is None:              # ls --json carries no quota: /health.tags has the numbers
+            tv["quota"][k_q] = _num(ht.get(k_h))
+    tv["quota"]["set_by"] = _short(q.get("set_by"), 64)
+    if tv["quota"]["target"] is None:
+        tv["quota"]["target"] = out["ferry"]["target"]
+    tv["quota"]["trigger"] = out["ferry"]["trigger"]
+    tv["private_count"] = sum(1 for r in pins + prio if r["private"])
+    pub = [x for x in pins + prio if not x["private"]]
+    jout["matched"] = sum(1 for x in pub if x["join_state"] == "joined")
+    jout["of"] = len(pub)
+    out.update(view="ok", tags_view=tv, join=jout)
+    return out
+
+
+# ---------------------------------------------------------------- /api/v1/filters (the Filters tab)
+#
+# What a doorbell costs the mind: Ferry's rules (shape only), the kinds it has seen and discarded, and the
+# main chain against each minimal lane, in tokens ESTIMATED from raw_chars. No saving is computed (whether a
+# minimal answer paid off is not measured: v2 #36). A sender who is not a fleet mind is "a person": the name
+# never leaves this server, and that kind's fire times are counted per day, no finer.
+
+FLEET_SENDER_RE = re.compile(r"^[A-Z][A-Za-z0-9]{1,31}-[0-9a-f]{4}$")
+FILTER_CHARS_PER_TOKEN = 4.0
+FILTER_BASIS = "raw_chars ÷ 4 (Ferry's own chars-per-token)"
+FILTER_WINDOW_S = 86400
+MINIMAL_PREFIX = "main:minimal:"
+
+
+def _median(xs):
+    xs = sorted(x for x in xs if x is not None)
+    if not xs:
+        return None
+    n = len(xs)
+    return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2
+
+
+def filter_lanes(msrc):
+    """Request rows of the last 24 h (ending at the newest request row): main = stream == "main" EXACTLY, and
+    one lane per stream == "main:minimal:<rule>" EXACTLY. Each point [ts, tokens_est or None]."""
+    out = {"state": None, "basis": FILTER_BASIS, "window": None, "main": None, "minimal": {}, "raw_chars": False}
+    if msrc is None:
+        out["state"] = "not_configured"
+        return out
+    m = msrc.load()
+    out["state"] = m.get("state")
+    if m.get("state") != "ok":
+        return out
+    out["raw_chars"] = "raw_chars" in m["header"]
+    reqs = []
+    for r in m["rows"]:
+        if r.get("event") != "request":
+            continue
+        t = parse_ts(r.get("ts_iso"))
+        if t is None:
+            continue
+        rc = to_int(r.get("raw_chars"))
+        reqs.append((t, request_stream(r), None if rc is None else rc / FILTER_CHARS_PER_TOKEN))
+    if not reqs:
+        return out
+    t1 = max(t for t, _, _ in reqs)
+    t0 = t1 - FILTER_WINDOW_S
+    out["window"] = [t0, t1]
+    lanes = {"main": []}
+    for t, s, e in reqs:
+        if t < t0 or s is None:
+            continue
+        if s == "main":
+            lanes["main"].append([t, e])
+        elif s.startswith(MINIMAL_PREFIX) and len(s) > len(MINIMAL_PREFIX):
+            lanes.setdefault(s[len(MINIMAL_PREFIX):], []).append([t, e])
+    for k, pts in lanes.items():
+        pts.sort()
+        v = {"n": len(pts), "median_est": _median([e for _, e in pts]), "points": pts[-2000:]}
+        if k == "main":
+            out["main"] = v
+        else:
+            out["minimal"][_short(k, 64)] = v
+    return out
+
+
+def filter_kinds(view_kinds, health_kinds, rules, mode="show"):
+    out = []
+    names = set()
+    vk = view_kinds if isinstance(view_kinds, dict) else {}
+    hk = health_kinds if isinstance(health_kinds, dict) else {}
+    for k in list(vk) + [k for k in hk if k not in vk]:
+        if not isinstance(k, str) or k in names:
+            continue
+        names.add(k)
+        v = vk.get(k) if isinstance(vk.get(k), dict) else {}
+        fleet, human, times = set(), False, []
+        for f in v.get("fired") or ():
+            snd, ts = None, None
+            if isinstance(f, dict):
+                snd, ts = f.get("sender", f.get("from")), f.get("ts")
+            else:
+                ts = f
+            if isinstance(snd, str) and snd:
+                if FLEET_SENDER_RE.match(snd):
+                    fleet.add(snd)
+                else:
+                    human = True                     # the name stays here
+            t = parse_ts(ts) if isinstance(ts, str) else _num(ts)
+            if t is not None:
+                times.append(t)
+        times.sort()
+        row = {"kind": _short(k, 64), "count": _num(v.get("count")) if "count" in v else _num(hk.get(k) if not isinstance(hk.get(k), dict) else hk[k].get("count")),
+               "why": _safe_text(v.get("why"), rules), "copies": _num(v.get("copies")),
+               "bytes_discarded": _num(v.get("bytes_discarded")), "tail_version": _short(v.get("tail_version"), 32),
+               "keep_last": _num(v.get("keep_last")), "human_sender": human,
+               "senders": sorted(fleet)[:8] + (["a person"] if human else []),
+               "found": _num(v.get("found"))}
+        if human:
+            days = {}
+            for t in times:
+                d = iso(t)[:10]
+                days[d] = days.get(d, 0) + 1
+            row.update(fires=None, fires_by_day=days, example_ptr=None, last_day=iso(times[-1])[:10] if times else None)
+        else:
+            row.update(fires=[iso(t) for t in times[-200:]], fires_by_day=None,
+                       # a pointer is a position: under withhold (or failed closed) it is not served
+                       example_ptr=None if mode == "withhold" else _short(v.get("example_ptr", v.get("example")), 300),
+                       last_day=iso(times[-1])[:10] if times else None)
+        out.append(row)
+    return out
+
+
+def build_filters(cfg, tev, msrc):
+    """/api/v1/filters: rules (shape only), kinds (a person's name never served), lanes, counts. No savings."""
+    rules = tev.privacy.get()
+    mode, msource = tags_privacy(rules)
+    out = {"schema": SCHEMA3, "generated_at": time.time(), "privacy_mode": mode, "privacy_mode_source": msource,
+           "view": None, "reason": None, "state": None, "rules": [], "kinds": [], "counts": None,
+           "lanes": filter_lanes(msrc), "breakouts": None, "t23b_open": True, "configured_vs_loaded": None}
+    if not cfg.ferry_port:
+        out.update(view="could-not-look", reason="no Ferry port configured (--ferry-port or ~/preferences.json ferry.port)")
+        return out
+    h = fetch_ferry(cfg.ferry_port, "/health", limit=1 << 20)
+    if h["state"] == "unreachable":
+        out.update(view="could-not-look", reason="Ferry is not answering on :%d (%s)" % (cfg.ferry_port, h.get("error")))
+        return out
+    hd = h.get("data") if h.get("state") == "ok" and isinstance(h.get("data"), dict) else None
+    if hd is None:
+        out.update(view="could-not-look", reason="Ferry's /health answered %s" % (h.get("http_status") or h.get("state")))
+        return out
+    t = hd.get("tags")
+    if not isinstance(t, dict):
+        out.update(view="ok", state="absent")
+        return out
+    out["state"] = _short(t.get("state"), 64)
+    detail = t.get("rule_detail") if isinstance(t.get("rule_detail"), dict) else {}
+    minimal = t.get("minimal_rules") if isinstance(t.get("minimal_rules"), dict) else {}
+    names = [x for x in t.get("rules") or () if isinstance(x, str)]
+    for n in names + [k for k in minimal if k not in names]:
+        d = detail.get(n) if isinstance(detail.get(n), dict) else {}
+        mr = minimal.get(n) if isinstance(minimal.get(n), dict) else None
+        pol = d.get("policy") if d.get("policy") in ("minimal", "discard") else ("minimal" if mr else None)
+        out["rules"].append({
+            "name": _short(n, 64), "policy": pol,
+            "source_prefix": _short(d.get("source_prefix"), 64), "wrapped": d.get("wrapped") if isinstance(d.get("wrapped"), bool) else None,
+            "reply_tools": len(d["reply_tools"]) if isinstance(d.get("reply_tools"), list) else _num(d.get("reply_tools")),
+            "tail_version": _short(d.get("tail_version"), 32),
+            "pattern": None,                          # not exposed by Ferry yet (ask #1); shape only when it is
+            "minimal": None if not mr else {"context": _short(mr.get("context"), 64), "loop_tools": _num(mr.get("loop_tools")),
+                                            "inert": bool(mr.get("inert"))}})
+    vk = None
+    if out["state"] == "on":
+        s = tags_source(cfg)
+        if s["state"] == "ok":
+            vk = s["V"].get("kinds")
+    out["kinds"] = filter_kinds(vk, t.get("kinds"), rules, mode)
+    pols = {r["name"]: r["policy"] for r in out["rules"]}
+    out["counts"] = {"rules": len(out["rules"]),
+                     "minimal": sum(1 for p in pols.values() if p == "minimal"),
+                     "discard": sum(1 for p in pols.values() if p == "discard"),
+                     "neither": sum(1 for k in out["kinds"] if k["kind"] not in pols)}
+    out["view"] = "ok"
+    return out
+
+
 # ---------------------------------------------------------------- HTTP
 
 KNOWN_HEALTH_KEYS = {
@@ -3656,6 +4452,7 @@ KNOWN_HEALTH_KEYS = {
     "summarizer_model", "curation_mode", "summarizer_mode", "upstream_url",
     "compression_count", "total_tokens_saved", "stored_compressions",
     "active_compressions", "curation_locked_out", "lockout_note",
+    "tags",            # the tags block (Ferry tags, stage 0+): the Kept tab reads it when there is no /tags/view
 }
 
 
@@ -3821,7 +4618,7 @@ STATIC_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; char
                 ".svg": "image/svg+xml"}
 
 
-def make_handler(cfg, msrc, wsrc, health, tev, asrc):
+def make_handler(cfg, msrc, wsrc, health, tev, asrc, join=None):
     class H(BaseHTTPRequestHandler):
         server_version = "ferry-p1/" + SERVER_VERSION
         sys_version = ""
@@ -3940,6 +4737,10 @@ def make_handler(cfg, msrc, wsrc, health, tev, asrc):
                     return self._json(build_archive(asrc, tev, msrc))
                 if u.path == "/api/v1/voice":
                     return self._json(build_voice(tev, msrc))
+                if u.path == "/api/v1/tags":
+                    return self._json(build_tags(cfg, tev, join or TagJoin(tev, PageKeyModule(cfg)), msrc))
+                if u.path == "/api/v1/filters":
+                    return self._json(build_filters(cfg, tev, msrc))
                 if u.path == "/favicon.ico":
                     return self._send(204, b"", "image/x-icon")
                 if u.path == "/healthz":
@@ -3957,6 +4758,13 @@ def make_handler(cfg, msrc, wsrc, health, tev, asrc):
         do_PUT = do_DELETE = do_PATCH = do_POST
 
     return H
+
+
+class _Server(ThreadingHTTPServer):
+    # The page opens every tab module, stylesheet and its first API calls at once (seven tabs: ~20 requests).
+    # The socketserver default backlog of 5 refused some of them on a loaded box ("Failed to fetch
+    # dynamically imported module", 2026-12-25, load 23 on 4 cores): a larger listen queue, nothing else.
+    request_queue_size = 64
 
 
 def main(argv=None):
@@ -4006,6 +4814,10 @@ def main(argv=None):
                          "unreadable or invalid withholds (fail closed), always, from startup (env "
                          "FERRY_UI_PRIVACY_REQUIRED=1). Without it, an unreadable block withholds only once a valid "
                          "block has been read since the server started")
+    ap.add_argument("--ferry-repo", default=env("FERRY_UI_FERRY_REPO"),
+                    help="the clone the mind's Ferry runs from; its proxy/pagekey.py joins Ferry's pins to transcript "
+                         "lines (env FERRY_UI_FERRY_REPO; default: ~/preferences.json ferry.repo, else the clone "
+                         "Ferry's SessionStart hook runs; none found = the join could not look)")
     ap.add_argument("--allow-remote", action="store_true",
                     help="permit a non-loopback --bind (the page serves this mind's context sizes)")
     ap.add_argument("--quiet", action="store_true")
@@ -4032,7 +4844,8 @@ def main(argv=None):
     tev = TranscriptEvents(cfg.transcript, privacy)
     tev.witness = wsrc                 # /events classifies shrinks with /witness's own table (one classifier)
     asrc = ArchiveSource(cfg.data_dir, privacy)
-    srv = ThreadingHTTPServer((cfg.bind, cfg.port), make_handler(cfg, msrc, wsrc, health, tev, asrc))
+    join = TagJoin(tev, PageKeyModule(cfg))
+    srv = _Server((cfg.bind, cfg.port), make_handler(cfg, msrc, wsrc, health, tev, asrc, join))
     srv.daemon_threads = True
     sys.stderr.write("ferry-p1 %s on http://%s:%d/ (data %s, transcript %s, ferry /health %s)\n" % (
         SERVER_VERSION, cfg.bind, srv.server_address[1], cfg.data_dir,

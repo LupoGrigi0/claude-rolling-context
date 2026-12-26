@@ -7,6 +7,8 @@
 //   layout              every tab, phone 384x694 + desktop 1440x900: page scroll width, targets under 44 px, console errors
 //   text                every tab (phone): the visible text of the tab panel + the top bar (SYNTHETIC fixtures only)
 //   est                 Events tab (desktop): candles drawn as estimates vs events whose provenance is an estimate
+//   kept [explain]      the Pinned tab (#kept), phone + desktop: text, markup, the hold, layout, nav, the action box
+//   filters             the Filters tab, phone + desktop: text, markup, the channels' bins, layout, nav
 //   touch               phone: two-finger pinch inside each chart (chart changes, page zoom/scroll does not);
 //                       one-finger drag outside charts (the page scrolls)
 import { spawn } from "node:child_process";
@@ -45,13 +47,14 @@ const wsUrl = await Promise.race([
   sleep(20000).then(() => null)]);
 if (!wsUrl) { console.error("COULD-NOT-RUN: Chrome gave no DevTools URL in 20 s"); process.exit(3); }
 const ws = new WebSocket(wsUrl); await new Promise(r => ws.onopen = r);
-let id = 0; const pend = {}; const errors = {};
+let id = 0; const pend = {}; const errors = {}; const handlers = []; const targetOf = {};
 ws.onmessage = e => {
   const m = JSON.parse(e.data);
   if (m.id && pend[m.id]) { pend[m.id](m); delete pend[m.id]; }
   const sid = m.sessionId;
   if (m.method === "Runtime.exceptionThrown") (errors[sid] ||= []).push("exception: " + (m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text || "").split("\n")[0].slice(0, 160));
   if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") (errors[sid] ||= []).push("console.error: " + m.params.args.map(a => a.value ?? a.description).join(" ").slice(0, 160));
+  for (const h of handlers) h(m);
   if (m.method === "Log.entryAdded" && m.params.entry.level === "error") (errors[sid] ||= []).push("log: " + (m.params.entry.text || "").slice(0, 160));
 };
 const send = (method, params = {}, sessionId) => new Promise(r => { const i = ++id; pend[i] = r; ws.send(JSON.stringify({ id: i, method, params, sessionId })); });
@@ -64,6 +67,7 @@ async function page(w, h, mobile) {
   const t = await send("Target.createTarget", { url: "about:blank" });
   const a = await send("Target.attachToTarget", { targetId: t.result.targetId, flatten: true });
   const sid = a.result.sessionId;
+  targetOf[sid] = t.result.targetId;
   await send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: mobile ? 2 : 1, mobile }, sid);
   if (mobile) await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 }, sid);
   await send("Page.enable", {}, sid); await send("Runtime.enable", {}, sid); await send("Log.enable", {}, sid);
@@ -199,6 +203,107 @@ if (mode === "layout") {
   await gesture([[pt.x, pt.y + 150 > 650 ? 600 : pt.y + 150]], [[pt.x, 120]]);
   out.results.outside = { pageDy: (await ev(sid, "scrollY")) - y0, docH: await ev(sid, "document.documentElement.scrollHeight"),
     vvScale: await ev(sid, "visualViewport.scale") };
+} else if (mode === "kept" || mode === "filters") {
+  // the Pinned tab (#kept, rows K1..K6, PF2, PF7) or the Filters tab (#filters, K4, PF5), phone and desktop:
+  // text and markup (SYNTHETIC fixtures only), the hero's geometry, the layout checks, the nav; on desktop
+  // (Pinned) the action box after "What should happen to this?" -> each action, on a public and a private row.
+  // rest[0] === "explain": also read the page with Explain on (presentation mode).
+  // ONE target for both views (re-emulated between them): a second target's first load had its stylesheets,
+  // modules and fetches canceled (net::ERR_ABORTED) about 1 run in 3 under the full proof pass (load 20+ on 4 cores)
+  const ROOT = mode === "kept" ? "[data-kept]" : "[data-filters]";
+  let sid = null;
+  for (const [vn, w, h, mob] of [["phone", 384, 694, true], ["desktop", 1440, 900, false]]) {
+    if (!sid) sid = await page(w, h, mob);
+    else {
+      await send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: mob ? 2 : 1, mobile: mob }, sid);
+      await send("Emulation.setTouchEmulationEnabled", { enabled: mob, maxTouchPoints: mob ? 5 : 1 }, sid);
+      await send("Page.navigate", { url: "about:blank" }, sid); await sleep(300);
+    }
+    const netFail = [];
+    await send("Network.enable", {}, sid);
+    handlers.length = 0;
+    handlers.push(msg => { if (msg.sessionId === sid && msg.method === "Network.loadingFailed")
+      netFail.push(`${msg.params.type || "?"} ${msg.params.errorText}${msg.params.canceled ? " (canceled)" : ""}`); });
+    const t0 = Date.now();
+    let retried = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt) { await send("Page.navigate", { url: "about:blank" }, sid); await sleep(2000 * attempt); }
+      await open(sid, mode === "kept" ? "kept" : "filters");
+      let st = null;
+      for (let t = 0; t < 20000 && !st; t += 250) {
+        try { st = await ev(sid, `(${PANEL}.querySelector('${ROOT}') || {dataset: {}}).dataset.state || null`); } catch (e) {}
+        if (!st) await sleep(250);
+      }
+      const loadFailed = !st || st === "failed" || (errors[sid] || []).some(e => /dynamically imported module|Failed to fetch/.test(e));
+      if (!loadFailed || attempt === 2) break;
+      retried = { attempt: attempt + 1, state: st, after_ms: Date.now() - t0, errors: (errors[sid] || []).slice(0, 4), net: netFail.slice(0, 6) };
+    }
+    await sleep(400);
+    const READ = `(() => { const P = ${PANEL}; const K = P.querySelector('${ROOT}');
+      const hold = P.querySelector('[data-hold]'), ch = P.querySelector('[data-channels]'), hero = hold || ch;
+      const hr = hero ? hero.getBoundingClientRect() : null;
+      const seg = document.getElementById('seg'); const segR = seg ? seg.getBoundingClientRect() : null;
+      const segItems = seg ? [...seg.querySelectorAll('a,button')].map(e => { const r = e.getBoundingClientRect(); return { t: e.textContent.trim(), w: Math.round(r.width), h: Math.round(r.height), clip: e.scrollWidth > e.clientWidth + 1 }; }) : [];
+      const est = [...P.querySelectorAll('[data-basis="est"]')];
+      return { panel: P.innerText, html: P.innerHTML, state: K ? K.dataset.state : null,
+        hold: hold ? { scaleMax: +hold.getAttribute('data-scale-max'), blocks: [...hold.querySelectorAll('[data-block]')].map(g => ({ kind: g.getAttribute('data-block'), tokens: +g.getAttribute('data-tokens'), h: g.getBoundingClientRect().height })),
+          plotH: null, offscale: [...hold.querySelectorAll('[data-offscale]')].map(e => e.textContent), marks: [...hold.querySelectorAll('[data-mark]')].map(e => e.getAttribute('data-mark')) } : null,
+        heroH: hr ? Math.round(hr.height) : 0, vh: innerHeight,
+        binPx: ch ? +ch.getAttribute('data-bin-px') : null, binHours: ch ? +ch.getAttribute('data-bin-hours') : null,
+        seg: segR && segR.width ? { W: Math.round(segR.width), scrollW: seg.scrollWidth, clientW: seg.clientWidth, items: segItems } : null,
+        estN: est.length, estBare: est.filter(e => !(e.classList.contains('kp-est') || e.classList.contains('kp-est-t'))).length,
+        headline: (P.querySelector('[data-headline]') || {}).innerText || null, curates: (P.querySelector('[data-curates]') || {}).innerText || null,
+        caveat: (P.querySelector('[data-basis-line]') || {}).innerText || null,
+        totals: Object.fromEntries([...P.querySelectorAll('[data-total]')].map(e => [e.dataset.total, e.innerText])),
+        witness: [...P.querySelectorAll('[data-witness]')].map(e => e.dataset.witness + ': ' + e.innerText),
+        states: [...P.querySelectorAll('[data-row]')].map(r => ({ rid: r.dataset.row, priv: r.hasAttribute('data-private-row'), state: (r.querySelector('[data-pin-state]') || {}).textContent || null,
+          name: (r.querySelector('[data-name]') || {}).textContent || null, nameHTML: (r.querySelector('[data-name]') || {}).innerHTML || null,
+          sent: (r.querySelector('[data-sent-to]') || {}).textContent || null, text: r.textContent })),
+        privCollapsed: [...P.querySelectorAll('[data-priv-collapsed] > summary')].map(e => e.innerText),
+        door: [...P.querySelectorAll('[data-door]')].map(e => e.innerText), wholeMind: P.querySelectorAll('[data-door] [data-whole-mind]').length,
+        goev: [...P.querySelectorAll('[data-goev]')].map(e => e.innerText), notFound: P.querySelectorAll('[data-notfound]').length }; })()`;
+    const m = await ev(sid, READ);
+    m.waitMs = Date.now() - t0; m.retried = retried; m.netFail = netFail.slice(0, 10);
+    Object.assign(m, await ev(sid, LAYOUT));
+    if (!mob && mode === "kept") {
+      // the action box, every action, on the first public row and on the first private row; the strength rule
+      m.actions = {};
+      for (const [which, selr] of [["public", "[data-act^='pub:pin']"], ["private", "[data-act^='priv:']"]]) {
+        const has = await ev(sid, `(() => { const d = ${PANEL}.querySelector('[data-priv-collapsed]'); if (d) d.open = true; return !!${PANEL}.querySelector("${selr}"); })()`);
+        if (!has) continue;
+        await ev(sid, `${PANEL}.querySelector("${selr}").click()`); await sleep(250);
+        const box = { join: await ev(sid, `(${PANEL}.querySelector('[data-join]') || {}).innerText || null`),
+          yeetSub: await ev(sid, `(${PANEL}.querySelector('[data-yeet-sub]') || {}).innerText || null`) };
+        for (const act of ["keep", "yeet-now", "let-go", "mark-private"]) {
+          await ev(sid, `(() => { const b = ${PANEL}.querySelector('[data-action-box] [data-do="${act}"]'); if (b && !b.disabled) b.click(); })()`); await sleep(200);
+          const r = await ev(sid, `(() => { const P = ${PANEL}; return { cmd: (P.querySelector('[data-cmd]') || {}).textContent || null, check: (P.querySelector('[data-check]') || {}).textContent || null,
+            msg: (P.querySelector('[data-msg]') || {}).value || null, exit: (P.querySelector('[data-exit]') || {}).textContent || null,
+            copy: !!P.querySelector('[data-copymsg]'), pickStrength: !!P.querySelector('[data-pick-strength]'), preview: (P.querySelector('[data-preview]') || {}).innerText || null,
+            box: (P.querySelector('[data-action-box]') || {}).innerText || null }; })()`);
+          box[act] = r;
+          if (act === "keep") for (const sv of ["always", "longer"]) {
+            await ev(sid, `(() => { const b = ${PANEL}.querySelector('[data-strength="${sv}"]'); if (b) b.click(); })()`); await sleep(200);
+            box["keep-" + sv] = await ev(sid, `(() => { const P = ${PANEL}; return { cmd: (P.querySelector('[data-cmd]') || {}).textContent || null, msg: (P.querySelector('[data-msg]') || {}).value || null, copy: !!P.querySelector('[data-copymsg]'), preview: (P.querySelector('[data-preview]') || {}).innerText || null }; })()`);
+          }
+        }
+        m.actions[which] = box;
+        await ev(sid, `(() => { const b = ${PANEL}.querySelector('[data-closeact]'); if (b) b.click(); })()`); await sleep(200);
+      }
+      // undo from the receipt, and Read this together
+      await ev(sid, `(() => { const b = ${PANEL}.querySelector('[data-undo]'); if (b) b.click(); })()`); await sleep(250);
+      m.undo = await ev(sid, `(${PANEL}.querySelector('[data-undo-msg]') || {}).value || null`);
+      m.together = await ev(sid, `(${PANEL}.querySelector('[data-together]') || {}).value || null`);
+      m.receipts = await ev(sid, `(${PANEL}.querySelector('[data-twisty="receipts"]') || {}).innerText || null`);
+      m.html2 = await ev(sid, `${PANEL}.innerHTML`);
+    }
+    if (rest[0] === "explain" && !mob) {
+      await ev(sid, `import('/common.js').then(C => C.Explain.set(true))`); await sleep(700);
+      m.present = await ev(sid, `({ panel: ${PANEL}.innerText, html: ${PANEL}.innerHTML })`);
+      await ev(sid, `import('/common.js').then(C => C.Explain.set(false))`); await sleep(300);
+    }
+    m.errors = (errors[sid] || []).slice();
+    out.results[vn] = m;
+  }
 } else {
   console.error("unknown mode " + mode); process.exit(2);
 }

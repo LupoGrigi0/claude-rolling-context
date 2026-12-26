@@ -2,15 +2,15 @@
 
 1. grep: tabs/*.js, common.js, index.html (comments stripped) -> 0 hits of she/her/hers/herself, "the human",
    Zara, Lupo. (Same scanner as test_identity.py, whose control plants a string and finds it.)
-2. Another mind's profile: run as Crossing-2d23 with its own profile (glyph, colour, pronouns they/them/their)
-   and a collaborator "Sam"; in headless Chrome every tab's visible text and the top bar name Crossing, and
+2. Another mind's profile: run as Kestrel-4e7a with its own profile (glyph, colour, pronouns they/them/their)
+   and a collaborator "Sam"; in headless Chrome every tab's visible text and the top bar name Kestrel, and
    no tab shows Zara, Lupo, she/her/hers/herself or "the human"; /meta serves the profile's glyph and
    pronouns. COULD-NOT-RUN without Chrome (the grep and /meta halves still run).
 3. Colour (verifier defect 3): the page draws the mind in a variant of ITS OWN profile hue, in both themes --
    identityColors().source is "profile", the dark and light --fam-mind the CSS resolves keep the profile's hue
    (within 4 degrees) and sit at least OKLab-ish distance from Zara's sky blue (hue at least 30 degrees away).
 CONTROL O12: identity ignores --mind/--profile and says Zara.
-CONTROL O12-colour (run_all extra): the fixed lift without the lightness walk -> Crossing's violet falls back.
+CONTROL O12-colour (run_all extra): the fixed lift without the lightness walk -> Kestrel's violet falls back.
 """
 import colorsys
 import os
@@ -31,7 +31,7 @@ class O12Names(unittest.TestCase):
         d = cls.tmp.__enter__()
         x = F.build(d, profile=ALT)
         s = F.Server(x["data"], x["transcript"], profile=x["profile"],
-                     args=["--mind", "Crossing-2d23", "--human", "Sam"])
+                     args=["--mind", "Kestrel-4e7a", "--human", "Sam"])
         try:
             cls.meta = s.json("/api/v1/meta")[1]
             try:
@@ -58,8 +58,8 @@ class O12Names(unittest.TestCase):
         i = self.meta["identity"]
         print("O12 /meta: mind %s, label %s, glyph from %s, pronouns %s, collaborator %s"
               % (i["mind"], i["mind_label"], i["glyph_source"], i["pronouns_source"], i["human"]))
-        self.assertEqual(i["mind"], "Crossing-2d23")
-        self.assertEqual(i["mind_label"], "Crossing")
+        self.assertEqual(i["mind"], "Kestrel-4e7a")
+        self.assertEqual(i["mind_label"], "Kestrel")
         self.assertEqual(i["glyph"], "◇")
         self.assertEqual(i["pronouns"]["subject"], "they")
         self.assertEqual(i["human"], "Sam")
@@ -70,12 +70,12 @@ class O12Names(unittest.TestCase):
         bad = []
         for tab, v in self.dom.items():
             text = v["panel"] + "\n" + v["top"]
-            if "Crossing" not in text:
+            if "Kestrel" not in text:
                 bad.append("%s: the mind's name is not shown" % tab)
             for m in PEOPLE.finditer(text + "\n" + v["title"]):
                 bad.append("%s: %r" % (tab, m.group(0)))
             bad += ["%s: %s" % (tab, e) for e in v["errors"]]
-        print("O12 page as Crossing: %d problems over %d tabs" % (len(bad), len(self.dom)))
+        print("O12 page as Kestrel: %d problems over %d tabs" % (len(bad), len(self.dom)))
         self.assertEqual(bad, [])
 
 

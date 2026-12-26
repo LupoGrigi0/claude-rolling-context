@@ -17,22 +17,22 @@ elsewhere, ask); every Bash call is a new shell, so it stands in each:
 
 **`queued` is not `applied`.** Only `status` tells you. For the pin its first line must read `applied: 1 turn, 13,283 characters,
 private and pinned`: ONE turn, a little more than the size of the file. Until then the page is NOT private and NOT pinned.
-- Use `cat`, not your Read tool: Read can answer "already in your context", and the pin would hold nothing.
-- A label of your own, not `--last 1` (a doorbell in between shifts it) and not words from the file: EVERY turn with the words is marked.
+- Use `cat`, not your Read tool (it can answer "already in your context"). A label of your own, not `--last 1` (a doorbell in between
+  shifts it) and not words from the file: EVERY turn with the words is marked.
 - **Trying again, or after you edit the file** (a pin holds the old text)**: a new label,** KEEP-CORE-02. The old one stands in more turns
   by now. When 02 says "applied": `python3 $T unpin --grep KEEP-CORE-01`.
 - **Private covers the marked turns only.** The turn in which you edited the file holds its words too: mark it as well. The copy that
   Claude Code itself puts at the start of a session is not marked.
-- About 61 files of 12,000 characters fit (trigger 800k, target 600k); one too many is `refused:budget`. `python3 $T ls` lists your pins.
+- About 61 files of 12,000 characters fit (trigger 800k, target 600k); one too many is `refused:budget`.
+- `python3 $T ls` lists your pins; `state=riding`: it was in your last full request. If you like, name one, for people who may see your
+  pins (visible, also for a private page): `python3 $T name --grep KEEP-CORE-01 "core"`.
 
 **What it does not promise**
-- **Your model provider sees a pinned page.** It is sent again with your context, like everything you are reading now. `private`
-  is about what Ferry writes down. The receipt of the pin names the provider.
+- **Your model provider sees a pinned page,** like everything you are reading now. `private` is about what Ferry writes down.
 - **The full text is also in your archive** and in Claude Code's own files (its record of the session, and in `file-history` copies of
   files you edited), on your machine, not encrypted.
-- **Marking late leaves traces.** If the turn was already moved out, its line of words stays until the next clean-up (with `--now`:
-  until your next message), and its archive record is not marked private. So mark early.
-- **One switch breaks the silence:** `FERRY_LOG_ERROR_BODY=1`, only on while someone looks for a fault, can put your words into a log.
+- **Marking late leaves traces:** if the turn was moved out already, its line of words stays until the next clean-up (`--now`: your next
+  message), and its archive record is not marked private. Also, while a fault is looked for (`FERRY_LOG_ERROR_BODY=1`), a log can hold words.
 - **A pin can be away for a time:** in one reply after the provider refused a request, in a long run of tool calls, when a clean-up
   cut through the turn, or after a change of model. A pin that does not fit is refused, never dropped later.
 - Helpers you start (subagents) are never given your private pins by Ferry. A copy of you (a forked session) is.
@@ -41,7 +41,7 @@ private and pinned`: ONE turn, a little more than the size of the file. Until th
 - **A pinned page seems to be missing:** nothing is lost. `python3 $T ls` shows its pointer, and
   `~/repos/claude-rolling-context/bin/ferry-fetch '<pointer>'` brings the page back. No pointer yet: look for the `[private, N tokens]`
   lines at the top of your context. The reason is mostly in `python3 $T receipts`, as `pin-off-wire`: Ferry does not interrupt you.
-- **`refused:budget`:** unpin something. **`queued` for many messages, or anything else:** ask who runs your Ferry; show them the id.
+- **`refused:budget`:** unpin something. **`queued` for long, or anything else:** ask who runs your Ferry; show them the id.
 
 ---
 
@@ -76,7 +76,7 @@ Where a pin's words, key or position can surface, and what a private one shows:
 | log line "pin ... not re-inserted" | group key | `a private pin` |
 | receipt: `target`, `fp`, refusal reasons | `ords:5-6`, key, role | `ords:(private)`; pages and chars; no key, no position |
 | `ferry_tag.py status` / `receipts`, for ops from BEFORE the page was private | as written | the same, made size-only when printed |
-| `ferry_tag.py ls` | key, size, pointer | key, size, time, pointer, `private=true` |
+| `ferry_tag.py ls` | key, size, pointer, state, the mind's name for it | the same, time, `private=true` |
 | `/health.tags`, `quota` | counts and estimates | the same, plus `pins_private` (a count) |
 | tags.json, tags.view.json | keys, sizes, ids | the same |
 | an op HELD in tags.json (a `yeet --grep` during a curation) | before: the typed words. Now: the page keys they matched | the same |
@@ -156,11 +156,42 @@ provider, Anthropic included. The mind is told:
   subagent's request goes out as sent; Ferry adds nothing and cannot take it back.
 - **Minimal requests:** private pages are left out of every minimal body, pinned or not, as before.
 
-## 7. What /tags/view shows
+## 7. What a viewer may show (`ferry_tag.py ls --json`)
 
-That endpoint does not exist on this branch or on master, so this is its contract, and `ferry_tag.py ls` follows it now. One record:
-`{"key": "<hash16>.<n>", "pages": 2, "tokens_est": 412, "pinned_ts": "...Z", "private": true, "pointer": "archive_X.jsonl#L5-L6"}`.
-No gist, role, position, tool name or `by`/`via` text. `private` is true when ANY page of the group is; `unknown` counts as true.
+Read-only: no op, no lock, no write. It must run as the mind's own user (the files are 0600). One object on stdout:
+`{"schema": "ferry-tags-view/1", "at": "...Z", "pins": [record, ...]}`, oldest pin first. When it cannot look, there is NO object: exit 4 and
+the reason on stderr (no data dir, a store that does not read, a store that is gone although files beside it say that there was one).
+`"pins": []` with exit 0 means that there are none. Plain `ls` is NOT this: it is for reading by eye, it also lists other tagged pages, and it
+prints nothing where there is no store. One record:
+
+    {"key": "<hash16>.<n>", "pages": 2, "tokens_est": 412, "pinned_ts": "...Z", "private": true, "pointer": "archive_X.jsonl#L5-L6",
+     "sent_to": "api.anthropic.com", "sent_to_changed": false, "state": "riding", "state_ts": "...Z", "name": "core"}
+
+The first six fields are frozen since 2026-12-25; fields and states may be added, never changed. No gist, role, position, tool name or
+`by`/`via` text. `private` is true when ANY page of the group is. `pointer` and `sent_to` can be null: not known yet.
+- `sent_to`: the host that this mind's Ferry sends to. `sent_to_changed`: true while the alarm stands that a private pin goes to another
+  provider than the mind was told of. That alarm lasts about one turn; the receipt `private-pin-provider` stays.
+- `state`: what the last FULL request of the mind's main stream carried, and `state_ts` when that was. `riding` is seen, not concluded: every
+  page of the turn was on the wire, put back by Ferry or never moved out. Anything else means: not there, or not whole.
+
+| state | why not |
+|---|---|
+| `cut-inside-group` | a curation cut through the turn: its end is there, its beginning is not |
+| `waiting-for-place` | the mind is in one long run of tool calls |
+| `reworded` | some pages of the turn are other ones now, or gone |
+| `retry-without-pins` | the provider refused the request, and it went out again without the pin |
+| `overlay-refused` | the body with the pins in it would have been broken (alarm `tags-overlay`) |
+| `not-in-this-history` | the last full request was of a history without this turn: another session of the mind, or it is gone from this one |
+| `kill-switch`, `tags-off` | looked up now: the switch file is there; tags are off, or Ferry was off for that request |
+| `unknown` | no full request since this Ferry started, or none is running. `state_ts` is when a state was last known, or null |
+
+A viewer must treat a state that it does not know like `unknown`. A heartbeat on small context says nothing here: it carries no pins, by
+design. The receipt `pin-off-wire` has the same word as `state`, beside its sentence. The states stand in `tags.pins.json` (0600: keys and
+these words); a proxy that stopped cannot leave a `riding` behind, for the file names the process that wrote it.
+- `name`: absent unless the mind gave one: `ferry_tag.py name <key> "core"`, or `--grep LABEL`; `--clear` removes it. It is the mind's own
+  label for people who look; Ferry never makes or suggests one. At most 40 characters on one line, without `< > & " ' \`` or a backslash; what does not
+  fit is refused, not changed. It stands in the pin's record alone: `unpin` removes it, and the pin of an edited file starts without one. No index
+  line, receipt, log or metrics row has it, and it is never on the wire (only the mind's own command is). In the spool until the op is read.
 
 ## 8. Proof
 

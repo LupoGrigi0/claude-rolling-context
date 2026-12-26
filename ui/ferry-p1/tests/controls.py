@@ -72,9 +72,38 @@ DESCRIPTION = {
     "T3": "\"felt it\" back to the first main-chain reading below target",
     "T4": "jumps next to a model change not detected",
     "TA": "Events derives its own attribution (pre-fix rule: any unused curation at or before the drop)",
+    # Pinned + Filters (spec 91): rows PF1-PF7
+    "PF1": "the declared mode is ignored: a declared withhold, or a rule that cannot be read, serves as show",
+    "PF1-or": "the private flags are ANDed: Ferry's private flag alone no longer hides a row",
+    "PF4": "the ls --json source is never asked (every missing /tags/view reads as \"needs a newer Ferry\")",
+    "PF2": "the declared mode is ignored on the rendered page (served as show)",
+    "PF2-present": "presentation mode ignored: Explain on still shows the private count and sizes",
+    "PF5": "the main chain read with startswith(\"main\") (a \"mainline\" stream and every minimal lane join it)",
+    "PF5-human": "every sender treated as a fleet mind (a person's name reaches the page)",
+    "PF7": "every pin state reads \"riding\" (a pin off the wire looks kept)",
+    "PF7-sent": "the provider line is dropped from private pins",
+    "PF7-name": "the mind's label is written unescaped",
+    "PF7-hatch": "the hold's blocks lose the estimate mark (drawn as measured)",
+    "PF8": "the Filters caveat line carries a ticket id again (\"(T23b open)\")",
+    "PF6": "server.py also runs `ferry_tag.py pin` (one more process start, an op verb)",
+    "PF3": "the commands of one request are joined with `;` (a failed spool write no longer stops the rest)",
+    "PF3-priv": "the composer is fed a private row as if it were public (its ord reaches the command)",
+    "PF3-seq": "the selector is written as --seq (exit 2 in Ferry, U5)",
+    "PF3-time": "Yeet now promises a fixed time (\"about 36 min\") instead of the data-driven warning",
+    # the Kept tab (Ferry's tags): rows K1-K6
+    "K1": "the band's total keeps only the largest row (a summing bug)",
+    "K2": "the row-privacy check returns \"public\" for every row (Ferry's private flag and the mind's rules ignored)",
+    "K3": "an older Ferry's missing /tags/view is drawn as an empty \"ok\" view (zeros), not the /health summary",
+    "K4": "the discard rows say \"yeeted at the door\" instead of the whole-mind line",
+    "K5": "the tab ignores the off state and draws the quota (zeros) anyway",
+    "K6": "the legacy page-key function is not looked for (pins under the legacy key stop joining)",
 }
 # extra controls: (control id, the row module it must make FAIL)
-EXTRA = [("O4-D1", "test_O04_private"), ("O10-hatch", "test_O10_blank_estimate"),
+EXTRA = [("PF5-human", "test_PF5_filters"), ("PF7-sent", "test_PF7_pins_page"), ("PF7-name", "test_PF7_pins_page"),
+         ("PF7-hatch", "test_PF7_pins_page"),
+         ("PF1-or", "test_PF1_privacy_api"), ("PF2-present", "test_PF2_privacy_render"), ("PF3-priv", "test_PF3_composer"), ("PF3-seq", "test_PF3_composer"),
+         ("PF3-time", "test_PF3_composer"),
+         ("O4-D1", "test_O04_private"), ("O10-hatch", "test_O10_blank_estimate"),
          ("O12-colour", "test_O12_names"), ("D2", "test_D2_windows"),
          ("P1-prefix", "test_P1_declared"), ("P1-symlink", "test_P1_declared"),
          ("P1-relative", "test_P1_declared"), ("P1-withhold", "test_P1_declared"),
@@ -113,6 +142,53 @@ def server_source():
     with open(dst, "w", encoding="utf-8") as f:
         f.write(src[:i] + "import pwd\n" + src[j:])
     return dst
+
+
+# controls that break tabs/pins-core.js itself, for a test that imports it under node (PF3): {control: (old, new)}
+PINS_CORE_BREAKS = {
+    "PF3": ('out.command = out.commands.join(" && ");', 'out.command = out.commands.join("; ");'),
+    "PF3-priv": ("const pub = rows.filter(r => !r.private);", "const pub = rows.slice();"),
+    "PF3-seq": ("ordArg = r => `--ord ${r[0]}", "ordArg = r => `--seq ${r[0]}"),
+    "PF3-time": ("if (minimalRules) s += \" · heartbeats answered small don't count; on a quiet mind this can be hours\";",
+                 "s += \" · about 36 min\";"),
+}
+
+
+def ui_file(rel):
+    """The product file a node-side test imports: the committed one, or (under a control in PINS_CORE_BREAKS) a
+    temp copy of the tabs directory with that one deliberate breakage."""
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    c = os.environ.get("OBS_CONTROL")
+    if c not in PINS_CORE_BREAKS:
+        return os.path.join(here, rel)
+    tmp = tempfile.mkdtemp(prefix="obs-control-js-")
+    atexit.register(shutil.rmtree, tmp, True)
+    shutil.copytree(os.path.join(here, "tabs"), os.path.join(tmp, "tabs"))
+    _sub(os.path.join(tmp, "tabs", "pins-core.js"), *PINS_CORE_BREAKS[c])
+    return os.path.join(tmp, rel)
+
+
+def pf6_server_source():
+    """server.py as PF6 reads it. Under control PF6: a temp copy that ALSO runs `ferry_tag.py pin`."""
+    real = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "server.py")
+    if os.environ.get("OBS_CONTROL") != "PF6":
+        return real
+    tmp = tempfile.mkdtemp(prefix="obs-control-pf6-")
+    atexit.register(shutil.rmtree, tmp, True)
+    dst = os.path.join(tmp, "server.py")
+    shutil.copy2(real, dst)
+    _sub(dst, "def tags_source(cfg):", "def _pin_for_them(path):\n    import subprocess\n    subprocess.run([sys.executable, path, \"pin\", \"--ord\", \"1\"])\n\n\ndef tags_source(cfg):")
+    return dst
+
+
+def _patch_fn(server, name, old, new):
+    """Re-define server.<name> from its own source with one deliberate change (a control)."""
+    import inspect
+    import textwrap
+    src = textwrap.dedent(inspect.getsource(getattr(server, name)))
+    if src.count(old) != 1:
+        raise SystemExit("control: %r not found once in %s" % (old, name))
+    exec(compile(src.replace(old, new), "<control %s>" % name, "exec"), server.__dict__)
 
 
 def _ui_copy(server, mutate):
@@ -430,6 +506,55 @@ def apply(row, server):
         server.curation_relief = cr
     elif row == "T4":
         server.MODEL_JUMP_FRACTION = 1e9
+    elif row == "PF1":
+        server.tags_privacy = lambda rules: ("show", "declared")
+    elif row == "PF1-or":
+        server.tags_row_private = lambda row, joined, rules, mode="show": (
+            (row.get("private") is True and bool(joined and joined[2]["private"])) or mode == "withhold")
+    elif row in PINS_CORE_BREAKS:
+        pass                                  # breaks tabs/pins-core.js for a node-side import: see ui_file()
+    elif row == "PF2":
+        server.tags_privacy = lambda rules: ("show", "declared")
+    elif row == "PF2-present":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), "const present = () => Explain.isOn();", "const present = () => false;"))
+    elif row == "PF5":
+        _patch_fn(server, "filter_lanes", 'if s == "main":', 'if s.startswith("main"):')
+    elif row == "PF5-human":
+        import re as _re
+        server.FLEET_SENDER_RE = _re.compile(r".+")
+    elif row == "PF7":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "pins-core.js"), 'if (st === "riding") return', 'if (st) return'))
+    elif row == "PF7-sent":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), '${r.kind === "pin" || r.sent_to ? `<div class="kp-sent"', '${false ? `<div class="kp-sent"'))
+    elif row == "PF7-name":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), "calls this: ${esc(r.name)}", "calls this: ${r.name}"))
+    elif row == "PF7-hatch":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), "class: `kp-est kp-blk", "class: `kp-blk"))
+    elif row == "PF8":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "filters.js"), "not yet proven against the real model$",
+                                        "not yet proven against the real model (T23b open)$"))
+    elif row == "PF6":
+        pass                                  # breaks a copy of server.py that PF6 reads: see pf6_server_source()
+    elif row == "PF4":
+        server.ferry_ls_json = lambda cfg: {"state": "unsupported", "rc": 0}
+    elif row == "K1":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), "const sum = rows.reduce((s, r) => s + (num(r.tokens_est) || 0), 0);",
+                                        "const sum = rows.reduce((s, r) => Math.max(s, num(r.tokens_est) || 0), 0);"))
+    elif row == "K2":
+        server.tags_row_private = lambda row, joined, rules, mode="show": False
+    elif row == "K3":
+        server.tags_source = lambda cfg: {"state": "ok", "via": "tags/view", "source": {}, "V": {
+            "schema": server.TAGS_VIEW_SCHEMA, "state": "on", "enabled": True,
+            "quota": {"pinned_est": 0, "pin_budget": 0, "priority_est": 0, "priority_budget": 0, "target": 0},
+            "pins": [], "priority": [], "removed": [], "sets": [], "receipts": [], "alarms": []}}
+    elif row == "K4":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "filters.js"),
+                                        "each ring still answered by the whole mind; only old copies dropped", "yeeted at the door"))
+    elif row == "K5":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), "if (isOff(V.state, V.enabled)) {",
+                                        "if (false && isOff(V.state, V.enabled)) {"))
+    elif row == "K6":
+        server.PAGEKEY_LEGACY_NAMES = ()
     elif row == "TA":
         orig = server._build_events_core
 

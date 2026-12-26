@@ -87,6 +87,7 @@ from collections import OrderedDict
 try:
     import lead_context
     import tagnames
+    import tmpfiles
     from pagekey import (PAGE_KEY_VERSION, THINKING_TYPES, has_thinking, hash_message, hash_messages,
                          legacy_hashes, strip_volatile_tags, v2_hashes)
 except ImportError:                                   # imported from outside proxy/
@@ -94,6 +95,7 @@ except ImportError:                                   # imported from outside pr
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import lead_context
     import tagnames
+    import tmpfiles
     from pagekey import (PAGE_KEY_VERSION, THINKING_TYPES, has_thinking, hash_message, hash_messages,
                          legacy_hashes, strip_volatile_tags, v2_hashes)
 
@@ -133,12 +135,18 @@ RECEIPTS_NAME = "tags.receipts.jsonl"    # one line per op state change, appende
 # which was therefore rewritten whole on every request that grew the history. Same rules as
 # tags.json: written by the proxy only, atomic replace, 0600, page keys and counts, no content.
 VIEW_NAME = "tags.view.json"
+# What became of each pin on the last full request of this mind's main stream (`_note_pin_states`), for `ferry_tag.py ls`.
+# Any state but "riding" means: not, or not wholly, on the wire. The CLI adds "kill-switch", "tags-off" and "unknown".
+PINS_NAME, PINS_SCHEMA = "tags.pins.json", "ferry-tags-pins/1"
+PIN_RIDING, PIN_CUT, PIN_WAITS, PIN_NOT_HERE, PIN_RETRY, PIN_OFF, PIN_REWORDED, PIN_REFUSED, PIN_UNKNOWN = (
+    "riding", "cut-inside-group", "waiting-for-place", "not-in-this-history", "retry-without-pins", "tags-off", "reworded",
+    "overlay-refused", "unknown")
 VIEW_SCHEMA = "ferry-tags-view/1"
 APPLIED_OPS_MAX = 2000
 FP_MAX = 64                              # per-group fingerprints in one receipt (the rest counted)
 # Reversible, lossless ops only (§3.7). 2a: pin / unpin / add / rm. Stage 3: yeet, the
 # named-set verbs (set open / close as `set-open` / `set-close`), ka-thunk, re-thunk.
-OP_VERBS = ("pin", "unpin", "add", "rm", "yeet", "set-open", "set-close", "ka-thunk", "re-thunk")
+OP_VERBS = ("pin", "unpin", "name", "add", "rm", "yeet", "set-open", "set-close", "ka-thunk", "re-thunk")
 # Set ops that MOVE content on or off the wire or write the archive: queued while a
 # curation thread is alive or its result has not landed, and applied after that (design §4 H8, §8; card T18).
 SET_MOVE_VERBS = ("yeet", "set-open", "set-close", "ka-thunk", "re-thunk")
@@ -1175,7 +1183,7 @@ class Decision:
     `hashes` is always present (computed by the caller outside any try)."""
     __slots__ = ("hashes", "live", "reason", "shape", "owner", "f3", "session", "agent", "n",
                  "head", "reset", "rewrite", "last_full_n", "new_idx", "matches", "counted",
-                 "kept", "noted", "would_match", "messages", "keys", "removed", "ts", "path",
+                 "kept", "noted", "pin_why", "would_match", "messages", "keys", "removed", "ts", "path",
                  "withheld_est", "mapped_in_est", "retained_est", "evicted", "thunked_est",
                  "main", "minimal", "breakout", "raw_bytes", "segs", "pos", "older_keys")
 
@@ -1194,6 +1202,7 @@ class Decision:
         self.counted = []        # [(counter, key)] unrecognised / unsourced, never removed
         self.kept = []           # [(kind, key, reason)] found-something exclusions
         self.noted = []          # starts of groups of a declared kind that stay only for a system page in them
+        self.pin_why = {}        # {gid: PIN_*} why a pin was not put back on this request's wire
         self.would_match = False
         self.messages = None
         self.keys = None
@@ -1353,6 +1362,7 @@ class Tags:
         self._recurate_prune = recurate_prune
         self._recurate_flight = False
         self.view_path = os.path.join(data_dir, VIEW_NAME)
+        self.pins_path = os.path.join(data_dir, PINS_NAME)
         self._views = {}                                  # owner -> its last full history (most recent last)
         self._view_txt = {}                               # owner -> that record's JSON (one owner changes per write)
         self._overlays = {}                               # owner -> {evicted, wire_est, main, ts} (most recent last)
@@ -1366,6 +1376,7 @@ class Tags:
         self._synced = None                               # tags.json's text when we last read or wrote it
         self.state = self._load()
         self._load_views()
+        self._start_pin_states()
 
     @property
     def _discards(self):
@@ -2327,7 +2338,70 @@ class Tags:
             self._note_overlay(d, current_messages, final if final is not None else current_messages)
         except Exception as e:
             self._log("error", f"[TAGS] overlay accounting failed: {type(e).__name__}: {e}")
+        self._note_pin_states(d, final if final is not None else current_messages)
         return final
+
+    # -- where each pin is (docs/PRIVATE-PINS.md §7) ---------------------------------------------------
+    def _note_pin_states(self, d, wire):
+        """Write down, for `ferry_tag.py ls`, what this full request of the mind's main stream carries of each pin. "riding" is
+        SEEN, never concluded: every page of it is on `wire`. A minimal request says nothing of the pins (it carries a
+        small context by design) and does not come here. Never raises."""
+        try:
+            if not d.live or d.agent or not d.main or d.shape != "FULL" or not d.keys:
+                return
+            on, pos = {id(m) for m in wire}, self._pos(d)
+            with self.lock:
+                states = {}
+                for gid, p in (self.state.get("pins") or {}).items():
+                    loc = self._locate(pos, p.get("keys"), p.get("sys") or [])
+                    if loc and all(id(d.messages[i]) in on for i in range(*loc)):
+                        states[gid] = PIN_RIDING
+                    else:
+                        states[gid] = d.pin_why.get(gid) or (PIN_UNKNOWN if loc else PIN_NOT_HERE)
+                self._write_pin_states(states, d.ts)
+        except Exception as e:
+            self._log("error", f"[TAGS] pin states not noted: {type(e).__name__}: {e}")
+            self._forget_pin_states()
+
+    def pins_off(self, d):
+        """server.py: Ferry is switched off for this request, so no pin is put on it. Never raises."""
+        try:
+            if d.live and not d.agent and d.main and d.shape == "FULL":
+                with self.lock:
+                    self._write_pin_states(dict.fromkeys(self.state.get("pins") or {}, PIN_OFF), d.ts)
+        except Exception as e:
+            self._log("error", f"[TAGS] pin states not noted: {type(e).__name__}: {e}")
+            self._forget_pin_states()
+
+    def _write_pin_states(self, states, at):
+        """tags.pins.json (0600, atomic). `pid`, `proc`: a state counts only while the proxy that wrote it runs. Caller
+        holds the lock."""
+        if self.store_bad or not states and not os.path.lexists(self.pins_path):
+            return
+        tmp = f"{self.pins_path}.tmp.{os.getpid()}"
+        with self._open_tmp(tmp) as f:
+            f.write(json_text({"schema": PINS_SCHEMA, "pid": os.getpid(), "proc": tmpfiles.process_id(os.getpid()), "at": at, "upstream": self.upstream,
+                               "switch": self.kill_switch, "pins": states}) + "\n")
+        os.replace(tmp, self.pins_path)
+
+    def _forget_pin_states(self):
+        """A file that could not be written anew must not go on saying "riding"."""
+        for p in (self.pins_path, f"{self.pins_path}.tmp.{os.getpid()}"):
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+
+    def _start_pin_states(self):
+        """A new process has seen nothing yet: the states of the last one go, their time stays."""
+        try:
+            with open(self.pins_path, encoding="utf-8") as f:
+                at = json.load(f).get("at")
+            self._write_pin_states({}, at)
+        except FileNotFoundError:
+            pass
+        except Exception:
+            self._forget_pin_states()
 
     @staticmethod
     def _legal_at(wire, i):
@@ -2381,18 +2455,19 @@ class Tags:
                 near = self._reworded_at(d, p, pos) if gid in pins else None
                 if near is not None and near[0] < evicted:
                     skipped.append((gid, "some of its pages are no longer the ones that were pinned (reworded, or gone)",
-                                    "wholly" if near[1] <= evicted else "partly"))
+                                    "wholly" if near[1] <= evicted else "partly", PIN_REWORDED))
                 continue                          # not in this request's history (another stream)
             s, e = loc
             if e > evicted:
                 if s < evicted:
-                    skipped.append((gid, "straddles the cut: its head is behind the prefix, its tail resident", "partly"))
+                    skipped.append((gid, "straddles the cut: its head is behind the prefix, its tail resident", "partly", PIN_CUT))
                 continue                          # resident: on the wire because Claude Code sent it
             if closed.get(s) != e or not is_closed(raw, s, e):
-                skipped.append((gid, "no longer a closed group in this history", "wholly"))
+                skipped.append((gid, "no longer a closed group in this history", "wholly", PIN_REWORDED))
                 continue
             chosen.append((s, e, gid))
-        for gid, why, _off in skipped:
+        d.pin_why.update({x[0]: x[3] for x in skipped})
+        for gid, why, _off, _state in skipped:
             who = "a private pin" if gid in private_keys else f"pin {gid}"
             self._log("info", f"[TAGS] {who} not re-inserted: {why}")
         self._note_off_wire(d, base, [x for x in skipped if x[0] in pins])
@@ -2409,8 +2484,9 @@ class Tags:
             # has followed yet): there is no legal place, so the pin rides from the first
             # request that has one. A receipt, no alarm: nothing is wrong, but the mind cannot see it.
             self._log("info", f"[TAGS] {len(chosen)} pinned group(s) wait for a legal insertion point")
+            d.pin_why.update(dict.fromkeys((g for (_s, _e, g) in chosen), PIN_WAITS))
             self._note_off_wire(d, base, [(g, "waits for a place: everything after the prefix is one run of tool calls; it rides again "
-                                              "after the next message that is not a tool result", "wholly")
+                                              "after the next message that is not a tool result", "wholly", PIN_WAITS)
                                           for (_s, _e, g) in chosen if g in pins])
             return None
         insert = [raw[i] for (s, e, _g) in chosen for i in range(s, e)]
@@ -2426,6 +2502,7 @@ class Tags:
         elif len(uses) != len(set(uses)):
             why = "a tool_use id would appear twice"
         if why:
+            d.pin_why.update(dict.fromkeys((g for (_s, _e, g) in chosen), PIN_REFUSED))
             self._alarm(f"tags: overlay refused: pin re-insertion: {why}", kind="tags-overlay",
                         owner=d.owner, pins=len(chosen))
             return None
@@ -2472,7 +2549,7 @@ class Tags:
             return None, ""
 
     def _note_off_wire(self, d, base, skipped, once=True):
-        """Pins that are not, or not wholly, on this mind's wire [(gid, why, "wholly" | "partly")]: one receipt per
+        """Pins that are not, or not wholly, on this mind's wire [(gid, why, "wholly" | "partly", PIN_*)]: one receipt per
         curated prefix and reason, so that a mind which pinned a page learns when it cannot see it. Size only for a
         private one. Nothing on a subagent's wire is this mind's to know. once=False: an event, said each time."""
         if d.agent or not skipped:
@@ -2481,7 +2558,7 @@ class Tags:
         pos = self._pos(d)
         with self.lock:
             pins, private_keys, out = self.state.get("pins") or {}, self._private_here(d), []
-            for gid, why, off in skipped:
+            for gid, why, off, state in skipped:
                 p = pins.get(gid)
                 if p is None:
                     continue
@@ -2494,7 +2571,8 @@ class Tags:
                 if loc and off == "wholly":               # so that `ferry_tag.py ls` says where the archive has it
                     self._point(p, summary, d.messages[loc[0]:loc[1]])
                 who = {"private": True} if not private_keys.isdisjoint(p.get("keys") or []) else {"key": gid}
-                out.append({**who, "pages": len(p.get("keys") or []), "est": int(p.get("tokens_est") or 0), "off": off, "why": why})
+                out.append({**who, "pages": len(p.get("keys") or []), "est": int(p.get("tokens_est") or 0), "off": off,
+                            "state": state, "why": why})
             if not out:
                 return
             self._dirty = True
@@ -2531,8 +2609,10 @@ class Tags:
                 n = sum(id(d.messages[i]) in on for i in range(*loc)) if loc else 0
                 if loc and n < loc[1] - loc[0]:
                     off.append((gid, f"the provider refused this request ({int(status)}) and it was sent again without pins: only "
-                                     f"this one reply was written without them", "partly" if n else "wholly"))
+                                     f"this one reply was written without them", "partly" if n else "wholly", PIN_RETRY))
+            d.pin_why.update({x[0]: PIN_RETRY for x in off})
             self._note_off_wire(d, sent, off, once=False)
+            self._note_pin_states(d, sent)
         except Exception as e:
             self._log("error", f"[TAGS] a retry without pins, not said: {type(e).__name__}: {e}")
 
@@ -2550,6 +2630,7 @@ class Tags:
                 if private and p.get("sent_to") != self.upstream:
                     if p.get("sent_to"):                  # another provider than the mind was told of
                         elsewhere += 1
+                        p["sent_was"] = p["sent_to"]
                     else:                                 # none was recorded (a synopsis, an older store): not "another"
                         untold += 1
                     p["sent_to"], changed = self.upstream, True
@@ -4159,6 +4240,8 @@ class Tags:
             return f"grep:{len(str(sel['grep']))} chars"
         if "last" in sel:
             return f"last:{sel['last']}"
+        if "pin" in sel:
+            return "pin"                                  # its key is a page key
         if "page_keys" in sel:
             return f"pages:{len(sel['page_keys'])} group(s)"
         for k in ("line", "set", "from_find"):
@@ -4307,6 +4390,8 @@ class Tags:
         if op.get("now") is True and verb != "private":
             r["outcome"] = "failed:--now applies to `add private` only"
             return r
+        if verb == "name":
+            return self._op_name(d, r, op)
         why = self._history_changed(d, op)
         if why:
             r["outcome"] = f"failed:history-changed ({self._no_position(why) if quiet else why})"
@@ -4529,6 +4614,37 @@ class Tags:
                  applied_ts=d.ts, applied_at_ord=d.n, landed="in-place",
                  # every thunked set whose whole restore would no longer fit (§6.4)
                  would_not_fit=self._would_not_fit(payload_frame=self._frame_now, exclude=None, spend=0))
+        return r
+
+    def _op_name(self, d, r, op):
+        """`name`: the mind's own label for ONE pin, for people who look at its pins. Ferry never makes one up. It stands in
+        the pin's record alone (tags.json, and what `ferry_tag.py ls` reads from there), so `unpin` takes it away and a new
+        pin has none. No receipt, row, log or index line repeats it, and it is never on the wire."""
+        sel, pins, name = op.get("selector") or {}, self.state.setdefault("pins", {}), op.get("name")
+        fault = None if op.get("clear") is True else tagnames.name_fault(name)
+        if fault:
+            r["outcome"] = f"failed:bad-name ({fault})"
+            return r
+        if "pin" in sel:
+            gids = [sel["pin"]] if isinstance(sel["pin"], str) and sel["pin"] in pins else []
+        else:
+            idxs, why = self._select(d, sel)
+            groups, why = self._whole_groups(d.messages, idxs) if not why else (None, why)
+            if why:
+                r["outcome"] = f"failed:{why}"
+                return r
+            gids = [d.keys[s] for (s, _e) in groups if d.keys[s] in pins]
+        if len(gids) != 1:
+            r["outcome"] = f"failed:{'no-such-pin' if not gids else 'more-than-one-pin'} ({len(gids)} pinned turns match; a name is for one)"
+            return r
+        p = pins[gids[0]]
+        if op.get("clear") is True:
+            p.pop("name", None)
+        else:
+            p["name"] = name
+        who = {"private": True} if not self._private_here(d).isdisjoint(p.get("keys") or []) else {"key": gids[0]}
+        r.update(outcome="applied", groups=1, applied_ts=d.ts, applied_at_ord=d.n, note="name cleared" if op.get("clear") is True else "name set",
+                 fp=[{**who, "pages": len(p.get("keys") or []), "chars": int(p.get("chars") or 0)}])
         return r
 
     def _sent_to(self):

@@ -14,7 +14,7 @@ class O13Layout(unittest.TestCase):
     def test_layout(self):
         with F.Tmp() as d:
             x = F.build(d)
-            s = F.Server(x["data"], x["transcript"], profile=x["profile"], args=["--mind", "Crossing-2d23"])
+            s = F.Server(x["data"], x["transcript"], profile=x["profile"], args=["--mind", "Kestrel-4e7a"])
             try:
                 r = F.cdp("layout", s.port)["results"]
             finally:

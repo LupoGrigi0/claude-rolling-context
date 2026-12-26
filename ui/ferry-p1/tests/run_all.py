@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The proof pass: one command, every MUST row a machine can judge (v1 card O1..O16, v2 card P1..P6).
+"""The proof pass: one command, every MUST row a machine can judge (v1 card O1..O16, v2 card P1..P6, Pinned/Filters PF1..PF8).
 
     python3 ui/ferry-p1/tests/run_all.py                 # rows + the three earlier suites + every control
     python3 ui/ferry-p1/tests/run_all.py --only O4,O9    # some rows (and their controls)
@@ -56,12 +56,28 @@ ROWS = [
     ("T3", "test_T3_above_target", "A curation landing above target is felt, with its distance from target"),
     ("T4", "test_T4_model_jump", "A jump next to a model change is labelled \"tokenizer may count differently\""),
     ("TA", "test_TA_agree", "Witness kind == Events kind for every shrink"),
+    # the Kept tab (Ferry's tags, 2026-12-24): rows K1-K6
+    ("K1", "test_K1_quota", "Kept: the pinned total is the sum of the pins, drawn against Ferry's target"),
+    ("K2", "test_K2_private", "Kept: a private pin shows no gist and no transcript preview anywhere"),
+    ("K3", "test_K3_fallback", "Kept: no /tags/view -> /health tags numbers + \"needs a newer Ferry\", never zeros"),
+    ("K4", "test_K4_wording", "Kept: removed kinds read \"discarded: N× kind — why\", never \"yeet\""),
+    ("K5", "test_K5_off", "Kept: tags off -> a calm state, no numbers drawn"),
+    ("K6", "test_K6_join", "Kept: page keys join to transcript lines (current, then legacy); unjoined = could not look"),
+    # Pinned + Filters (spec 91, ferry-tags-view/1, 2026-12-26): rows PF1-PF7
+    ("PF1", "test_PF1_privacy_api", "Declared privacy enforced in the raw JSON of /api/v1/tags and /api/v1/filters; fails closed"),
+    ("PF2", "test_PF2_privacy_render", "The rendered Pinned tab under withhold leaks nothing; presentation mode hides the private count"),
+    ("PF3", "test_PF3_composer", "One composer: one-line && commands from <clone>/proxy, no private ord, honest timing, undo"),
+    ("PF4", "test_PF4_source", "Source order: /tags/view, then ls --json (read-only), then \"needs a newer Ferry\""),
+    ("PF5", "test_PF5_filters", "Filters: main is exactly stream main; a person never served; tokens est., no saving"),
+    ("PF6", "test_PF6_never_acts", "Never acts: no write route; the one process is the read ls --json"),
+    ("PF7", "test_PF7_pins_page", "Pinned: state, provider line and label honest; estimates marked; fits a phone"),
+    ("PF8", "test_PF8_plain_words", "Pinned + Filters: plain words, no internal ticket id on the page"),
 ]
 SUITES = [("identity", "test_identity"), ("main chain", "test_main_chain"),
           ("windows D.2", "test_D2_windows")]
 
 
-def run_module(mod, control=None, timeout=900):
+def run_module(mod, control=None, timeout=5400):   # long: rows wait their turn for the ONE Chrome (fixture.cdp)
     env = {k: v for k, v in os.environ.items() if k != "OBS_CONTROL"}
     if control:
         env["OBS_CONTROL"] = control
@@ -112,7 +128,7 @@ def main():
     out = {"row": {}, "suite": {}, "control": {}}
     for (kind, rid, mod, _), r in res.items():
         out[kind][rid] = r
-    print("Context Observatory proof pass (v1 rows O1..O16, v2 privacy rows P1..P6, shrink rows T1..T4 + TA); %s" % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    print("Context Observatory proof pass (v1 rows O1..O16, v2 privacy rows P1..P6, shrink rows T1..T4 + TA, Kept rows K1..K6, Pinned/Filters rows PF1..PF8); %s" % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     print()
     for rid, mod, claim in rows:
         r = out["row"][rid]
