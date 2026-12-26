@@ -2282,7 +2282,7 @@ CARRY_FRAME_LIMIT = 0.75
 CARRY_FRAME_CLEAR = 0.72        # the alarm ends below this, so that it does not flicker at the limit
 if _ferry_curation and (os.environ.get("FERRY_CARRY_INSTRUCTIONS") or "").strip() == "1":
     _carry = lead_head.Heads(_ferry_data, endpoints.config_dir())
-    _carry_state["enabled"] = True
+    _carry_state["enabled"] = lead_context.CARRYING = True
 
 
 def _carry_head(stream, messages, lead_at):

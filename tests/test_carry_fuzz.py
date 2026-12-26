@@ -444,6 +444,15 @@ def main():
               not bad and sum(r["proven"] for r in now) > sum(r["requests"] for r in now) / 4, {k: {x: v[0] for x, v in b.items()} for k, b in bad.items()})
         if seconds:
             return check
+        # Found by 1.1 million requests on e87ac05 (seed 1798242292, request 207600): a MEMORY.md that begins with a byte-order mark
+        # stood at the head whole, and the reader refused it: it took the mark from the file only.
+        bom = ("\ufeff " + Q.strip() + "Contents of /h/.claude/rules/d.md (x):\x0c\r\n** \n\nContents of /h/.claude/CLAUDE.md "
+               "(user's private global instructions for all projects):\n\n```\uff23ontents of \nContents of /h/m/MEMORY.md (x):\r\n"
+               "Contents of /h/m/MEMORY.md (x):  \n\n<b>\nInstructions no longer present: /h/.claude/CLAUDE.md\n\n\n\n")
+        sent, reader = as_353("/m/MEMORY.md", bom), Reader(None, {"/m/MEMORY.md": [(bom, True)]}, {"/m/MEMORY.md": "AutoMem"}, [])
+        cuts = [sent[:m.start()] for m in re.finditer("\n", sent)][3:]
+        check("the reader: a file with a byte-order mark, as Claude Code quotes it, is whole; the same without its last lines is not",
+              reader.okbody("/m/MEMORY.md", "\n\n" + sent) and not any(reader.okbody("/m/MEMORY.md", "\n\n" + c) for c in cuts[:-1]), sent)
         before, sha1, _i = tp.history_tree(root, "before", "def who(s)", "proxy/lead_context.py")
         older, sha2, _i = tp.history_tree(root, "older", "def without_notice", "proxy/lead_context.py")
         f = Path(older) / "proxy" / "lead_context.py"

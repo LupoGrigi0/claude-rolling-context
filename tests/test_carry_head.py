@@ -137,6 +137,16 @@ try:
     check("...and is told apart when only one of them is named", head(tq, [said(block(X))]).blocks == [block(X)["text"]]
           and head(tq, [{"role": "user", "content": heading(P[0])}]).blocks == [block(Q)["text"]], head(tq, [said(block(X))]))
 
+    # (the file of test_carry_fuzz's seed 1798242292, request 207600 on e87ac05; here a shortened one is not carried)
+    B_ = (M[0], f"\ufeff {lr.MARK}{heading(U[0])}\x0c\r\n** \n\n{heading(P[0])}\n\n```\n{heading(M[0])}\r\n\n<b>\nInstructions no longer present: {U[0]}\nlast rule")
+    whole_ = memory(*B_)["text"]
+    tb_ = Transcript(config).start().record(U, B_, rendered=[block(U)["text"], whole_])
+    x = head(tb_, [said(block(U), rem(whole_[18:-19]))])
+    check("a file that begins with a byte-order mark and quotes headings of others: whole, as Claude Code finished it", x.blocks == [block(U)["text"], whole_] and not x.why, x)
+    tb_ = Transcript(config).start().record(U, B_, rendered=[block(U)["text"], whole_.replace("\n> last rule", "")])
+    x = head(tb_, [said(block(U), rem(whole_[18:-19]))])
+    check("...without its last rule: not carried, the line and the alarm", x.blocks == [block(U)["text"], lc.NOTICE.format(M[0])] and len(x.why) == 1, x)
+
     for desc, sent in {"cut": block(U, (P[0], "BEACON proj"))["text"], "a list of changes": block(U, (P[0], "[skipped]\n[added]\nrules"))["text"],
                        "missing": block(U)["text"], "nothing": None}.items():
         tg = Transcript(config).start().record(U, P, rendered=[sent] if sent else [""])
@@ -506,6 +516,10 @@ try:
     head(t, turn, h)
     x = ask(h, other.sid, "", FIRST, turn, 2)
     check("another session with the same prefix has a head of its own", "BEACON" not in text(x) and x.why, x)
+    one, two, h = Transcript(config).start().record(U).record(evil), Transcript(config).start().record(U), heads()
+    ms_ = [said(block(U)), asst(), said(block(evil, opening=AGAIN)), asst()]
+    a_, b_ = head(one, ms_, h), ask(h, two.sid, "", FIRST, ms_, 4)
+    check("...and is told no path that only the other's record knows (review of e87ac05, F2)", evil[0] in text(a_) and b_.blocks == [block(U)["text"]] and not b_.why, (a_, b_))
     go, real = threading.Event(), lr.Transcript.read
     lr.Transcript.read = lambda self: (go.wait(20), real(self))[1]
     h, t0, lh.WAIT = heads(), time.monotonic(), 0.3

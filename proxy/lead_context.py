@@ -14,6 +14,7 @@ import logging
 import re
 
 log = logging.getLogger("rolling-context")
+CARRYING = False              # server.py says so when the carry is on: only then are these files part of the frame
 
 NOTICE = "[Ferry: instructions from {} were in the turns left out here; that text is not carried. Read the file if you need it.]"
 _SECTION = re.compile(r"\n\n(?:This replaces any earlier copy of the file\.\n)?Contents of (.+?) \([^()\n]*\):\n")
