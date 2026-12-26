@@ -640,16 +640,36 @@ def segment(messages):
     return groups
 
 
+# SYSTEM PAGES INSIDE A TURN (2026-12-26). Claude Code puts `role: system` messages into turns itself: task reminders,
+# hooks that add text, notes about the budget or the environment. In one mind's archive 603 of 917 turns had one, and
+# none of those could be tagged: the roles were taken to alternate strictly. Counted there, 1,464 system pages:
+#   after a tool_result, before the next assistant page  1,353     OBSERVED
+#   after the opening user page                            111     OBSERVED
+#   at the very end of a request, as the newest page               OBSERVED (recorded requests, 2.1.285 and 2.1.353)
+#   after the last assistant page (REPLY, system, USER)      0     the API refuses one with content there; one that only
+#                                                                  sets the effort (empty content) may stand anywhere
+#   between a tool_use and its tool_result                   0     the API refuses it
+#   two in a row                                             0     the API takes it
+# All are accepted. One after the last reply belongs to THAT turn: a turn ends at the next user message (segment).
+
+
 def is_closed(messages, s, e):
-    """A closed group: roles alternate, the last page is an assistant turn with no
-    tool_use, every tool_use has its tool_result inside the group."""
-    if e - s < 2 or messages[e - 1].get("role") != "assistant" or _has(messages[e - 1], "tool_use"):
+    """A closed group: user and assistant pages alternate, the last of them is an assistant turn with no tool_use,
+    every tool_use has its tool_result inside the group. `system` pages may stand anywhere behind the first page and
+    are part of it: they are pinned, private, hidden and put back with it, where they stood."""
+    last = e - 1
+    while last > s and messages[last].get("role") == "system":
+        last -= 1
+    if last <= s or messages[last].get("role") != "assistant" or _has(messages[last], "tool_use"):
         return False
-    uses, results = set(), set()
-    for i in range(s, e):
+    uses, results, turn = set(), set(), "user"
+    for i in range(s, last + 1):
         m = messages[i]
-        if m.get("role") != ("user" if (i - s) % 2 == 0 else "assistant"):
+        if m.get("role") == "system" and i > s:
+            continue
+        if m.get("role") != turn:
             return False
+        turn = "assistant" if turn == "user" else "user"
         for b in _blocks(m):
             if b.get("type") == "tool_use":
                 uses.add(b.get("id"))
@@ -662,21 +682,42 @@ def pairs_adjacent(messages):
     """Every tool_result answers a tool_use of the IMMEDIATELY preceding message (what
     the API enforces). server._validate_tool_pairs only checks that the tool_use came
     EARLIER, which a re-insertion between an ack's carried tool_use and its result
-    would pass; this is the check that catches it (card T14's control)."""
+    would pass; this is the check that catches it (card T14's control). A `system` page between the two is passed
+    over: an overlay moves whole groups, so it can only be there because Claude Code put it there."""
     for i, m in enumerate(messages):
         if not _has(m, "tool_result"):
             continue
         res = {b.get("tool_use_id") for b in _blocks(m) if b.get("type") == "tool_result"}
-        if i == 0:
+        k = i - 1
+        while k >= 0 and messages[k].get("role") == "system":
+            k -= 1
+        if k < 0:
             return False
-        uses = {b.get("id") for b in _blocks(messages[i - 1]) if b.get("type") == "tool_use"}
+        uses = {b.get("id") for b in _blocks(messages[k]) if b.get("type") == "tool_use"}
         if not res <= uses:
             return False
     return True
 
 
-def alternates(messages):
-    return all(messages[i].get("role") != messages[i - 1].get("role") for i in range(1, len(messages)))
+def alternates(messages, raw=None):
+    """May this body be sent as far as its roles go: user and assistant pages take turns (`system` pages between them do
+    not count) and a `system` page is not first. `raw`: the history as Claude Code sent it. Two pages of one role are no
+    fault of the overlay where they stand there, too, one right after the other: an interrupted turn and the next
+    message. Without that, one such pair in the kept tail refused every pin until a curation took it away."""
+    prev, at = None, None
+    for i, m in enumerate(messages):
+        if m.get("role") == "system":
+            if prev is None and not (raw and m is raw[i]):
+                return False
+            continue
+        if prev is not None and m.get("role") == messages[prev].get("role"):
+            if at is None:
+                at = {id(x): k for k, x in enumerate(raw or ())}
+            run = [at.get(id(messages[k])) for k in range(prev, i + 1)]
+            if None in run or run != list(range(run[0], run[0] + len(run))):
+                return False
+        prev = i
+    return True
 
 
 def archived_content(content):
@@ -810,7 +851,12 @@ class Rule:
     # -- the reply -------------------------------------------------------------
     def reply_ok(self, messages, s, e):
         """-> (True, None) when the group's reply is the kind's junk shape, else
-        (False, reason): a found-something reply, a tool, a long reply (§3.5, T32)."""
+        (False, reason): a found-something reply, a tool, a long reply (§3.5, T32). A junk group that holds a
+        `system` page is not junk whole (SYSTEM_IN_KIND): that page can say something, and a discard keeps no copy."""
+        if any(messages[i].get("role") == "system" for i in range(s, e)):
+            pages = [messages[i] for i in range(s, e) if messages[i].get("role") != "system"]
+            ok, why = self.reply_ok(pages, 0, len(pages))
+            return (False, SYSTEM_IN_KIND) if ok else (False, why)
         n = e - s
         if self.reply_tools == "none":
             if n != 2:
@@ -945,6 +991,7 @@ DEFAULT_MINIMAL_LABEL_MAX = 200           # produced-on:minimal labels kept per 
 OFF_WIRE_NOTE = ("these pins are not (or not wholly) in your context for the reason given with each. Nothing is lost: `ferry_tag.py "
                  "ls` shows the pointer, ferry-fetch brings the page. A group the cut fell into rides again after the next "
                  "curation; one whose pages were reworded must be pinned again")
+SYSTEM_IN_KIND = "a system message stands in the turn"
 RETURNED_NOTE = "their text is not the archived text any more (another reminder or command output in them)"
 WS_OVERSIZE_ALARM_AFTER = 3               # consecutive ws_oversize fall-backs before the alarm (§8)
 
@@ -1093,7 +1140,7 @@ class Decision:
     `hashes` is always present (computed by the caller outside any try)."""
     __slots__ = ("hashes", "live", "reason", "shape", "owner", "f3", "session", "agent", "n",
                  "head", "reset", "rewrite", "last_full_n", "new_idx", "matches", "counted",
-                 "kept", "would_match", "messages", "keys", "removed", "ts", "path",
+                 "kept", "noted", "would_match", "messages", "keys", "removed", "ts", "path",
                  "withheld_est", "mapped_in_est", "retained_est", "evicted", "thunked_est",
                  "main", "minimal", "breakout", "raw_bytes", "segs", "pos", "older_keys")
 
@@ -1111,6 +1158,7 @@ class Decision:
         self.matches = []        # [{kind, start, end, copies, key}] over closed HISTORY groups
         self.counted = []        # [(counter, key)] unrecognised / unsourced, never removed
         self.kept = []           # [(kind, key, reason)] found-something exclusions
+        self.noted = []          # starts of groups of a declared kind that stay only for a system page in them
         self.would_match = False
         self.messages = None
         self.keys = None
@@ -2153,7 +2201,9 @@ class Tags:
                 else:
                     ok, why = rule.reply_ok(messages, s, e)
                     if not ok:
-                        if rule.name == "chassis-launch":
+                        if why == SYSTEM_IN_KIND:         # kept on the wire, but no work of the mind's: --last passes it
+                            d.noted.append(s)
+                        if rule.name == "chassis-launch" and why != SYSTEM_IN_KIND:
                             d.counted.append((CHASSIS_UNRECOGNISED, key))
                         else:
                             d.kept.append((rule.name, key, why))
@@ -2246,10 +2296,15 @@ class Tags:
 
     @staticmethod
     def _legal_at(wire, i):
-        """compressor's legal(i) on the wire: a user page with no tool_result whose
-        predecessor carries no tool_use (compressor.py _safe_cut)."""
-        return (0 < i < len(wire) and wire[i].get("role") == "user"
-                and not _has(wire[i], "tool_result") and not _has(wire[i - 1], "tool_use"))
+        """May whole groups be put in front of wire[i]? It is a user page with no tool_result, and what stands before
+        it, `system` pages passed over, is an assistant page with no tool_use. (compressor.py's legal(i) asks less:
+        behind an unanswered user page a group's own first page would be the second user page in a row.)"""
+        if not (0 < i < len(wire)) or wire[i].get("role") != "user" or _has(wire[i], "tool_result"):
+            return False
+        k = i - 1
+        while k > 0 and wire[k].get("role") == "system":
+            k -= 1
+        return wire[k].get("role") == "assistant" and not _has(wire[k], "tool_use")
 
     def _reinsert_pins(self, d, base, current_messages, validate):
         """-> a new wire with every pinned group that curation evicted placed back,
@@ -2330,7 +2385,7 @@ class Tags:
         uses = [b.get("id") for m in wire for b in _blocks(m) if b.get("type") == "tool_use"]
         if len(validate(wire)) != len(wire) or not pairs_adjacent(wire):
             why = "orphaned tool_result"
-        elif not alternates(wire):
+        elif not alternates(wire, d.messages):
             why = "roles would not alternate"
         elif wire[-1] is not current_messages[-1]:
             why = "the final turn would change"
@@ -2359,14 +2414,16 @@ class Tags:
         models. Two pages in their places are proof; ONE may be anybody's (`ok`), so then the page after the
         group must be the one that stood there when it was pinned (`next`, a hash; pins from before have none)."""
         have = [(i, at) for i, at in enumerate(found) if at is not None]
-        if not have or len(have) == len(found):
+        notes = set(p.get("sys") or [])                   # a note of Claude Code's is no proof: it repeats them
+        proof = [i for i, _at in have if p["keys"][i] not in notes]
+        if not proof or len(have) == len(found):
             return None
         s = have[0][1] - have[0][0]
         e = s + len(found)
         if s < 0 or any(at - i != s for i, at in have) or closed.get(s) != e:
             return None
         follows = e < len(d.keys) and p.get("next") == d.keys[e].partition(".")[0]
-        return s if len(have) > 1 or follows else None
+        return s if len(proof) > 1 or follows else None
 
     @staticmethod
     def _prefix_of(base):
@@ -2719,7 +2776,7 @@ class Tags:
             why = f"{len(wire)} messages would remain"
         elif len(validate(wire)) != len(wire):
             why = "orphaned tool_result"
-        elif not alternates(wire):
+        elif not alternates(wire, d.messages):
             why = "roles would not alternate"
         elif wire[-1] is not current_messages[-1]:
             why = "the final turn would change"
@@ -2821,6 +2878,11 @@ class Tags:
                     self._break_out(d, op_, "a waiting op")
                     return None
                 return self._minimal_continue(d, op_, gs, ge, current_messages, validate)
+            if ge - gs != 1 and gs in set(d.new_idx) and all(raw[i].get("role") == "system" for i in range(gs + 1, ge)):
+                # That page can say anything, a human's words too: never on small context.
+                rule, _why = self._classify_event(raw[gs])
+                if rule is not None:
+                    self._min_row(d, rule.name, "not minimal: Claude Code put a system message after the event; FULL")
             if ge - gs != 1 or gs not in set(d.new_idx):
                 return None
             rule, why = self._classify_event(raw[gs])
@@ -2897,14 +2959,12 @@ class Tags:
 
     @staticmethod
     def _closes_before(raw, segs):
-        """-> True when raw[gs-1] (gs: the event's index, the last group's start) is an
-        assistant page that closes a CLOSED group ending exactly at gs (review M2)."""
+        """-> True when a CLOSED group ends exactly at gs, the event's index and the last group's start (review M2)."""
         if len(segs) < 2:
             return False
         ps, pe = segs[-2]
         gs = segs[-1][0]
-        return (pe == gs and gs > 0 and raw[gs - 1].get("role") == "assistant"
-                and is_closed(raw, ps, pe))
+        return pe == gs and is_closed(raw, ps, pe)
 
     def _classify_event(self, msg):
         """-> (rule, None) when the page is exactly a minimal rule's event: EVERY block is a
@@ -2941,6 +3001,9 @@ class Tags:
             self._break_out(d, op_, "rule-removed")
             return None
         raw = d.messages
+        if any(raw[i].get("role") == "system" for i in range(gs, ge)):
+            self._break_out(d, op_, "system-message")     # as above
+            return None
         if ge - gs != int(op_.get("sent_n") or 0) + 2:
             # Not the direct continuation of the last minimal 200 (a delta, the kill switch,
             # an off path or a failed request answered part of the loop): never re-enter
@@ -3047,7 +3110,7 @@ class Tags:
             bad = "the body would not start with a user turn"
         elif len(validate(wire)) != len(wire) or not pairs_adjacent(wire):
             bad = "orphaned tool_result"
-        elif not alternates(wire):
+        elif not alternates(wire, raw):
             bad = "roles would not alternate"
         elif not current_messages or wire[-1] is not current_messages[-1]:
             bad = "the final turn would change"
@@ -3892,6 +3955,8 @@ class Tags:
     def _decided(self, d, results, consuming):
         """The state is on disk: receipts and rows, THEN remove `consuming`. Caller holds the lock."""
         written = self._append_receipts(results)
+        if written:                                       # (else: decided again, and that has an alarm of its own)
+            self._say_undone(results)
         for r in results:
             if r["outcome"] != "applied" and not written:
                 continue                                  # not decided for the record: re-decided next time
@@ -3916,6 +3981,21 @@ class Tags:
             self._log("info", f"[TAGS] spool: {len(results)} op(s) decided: "
                               + ", ".join(f"{r['op_id']}={r['outcome']}" for r in results))
         return len(results)
+
+    def _say_undone(self, results):
+        """NEVER SILENT: an `add private` or a pin that was not applied is an alarm, naming the op and why, no text. The
+        mind that typed it saw `queued`, and may believe that a page is private when it is not. (A pin refused for the
+        budget has its own alarm.)"""
+        bad = [r for r in results if str(r["outcome"]).startswith(("failed", "refused")) and r["outcome"] != "refused:budget"
+               and (r.get("op") == "pin" or r.get("op") == "add" and r.get("tag") in ("private", "pinned"))]
+        if not bad:
+            return
+        private = any(r.get("tag") == "private" for r in bad)
+        self._alarm("tags: a page is NOT private: `add private` was not applied" if private else
+                    "tags: a page is NOT pinned: the pin was not applied", kind="tags-op-undone",
+                    ops="; ".join(f"{r['op_id']} {'add private' if r.get('tag') == 'private' else 'pin'}: "
+                                  f"{str(r['outcome']).split(' ')[0]}" for r in bad)[:400],
+                    step="`ferry_tag.py status <op id>` says why; ask for it again")
 
     def _reject_lines(self, lines, d):
         """Append unparseable spool lines to tags.ops.rejected (0600, O_APPEND, never
@@ -4118,7 +4198,7 @@ class Tags:
         bad = [k for k, v in (("proposed_by", who), ("agreed_with", agreed_with), ("via", via))
                if v is not None and not (isinstance(v, str) and TAG_NAME_RE.match(v))]
         if bad:
-            return {"ts": _now(), "op_id": oid, "op": verb if isinstance(verb, str) else None,
+            return {"ts": _now(), "op_id": oid, "op": verb if isinstance(verb, str) else None, "tag": op.get("tag"),
                     "by": "declared:mind", "agreed": None, "via": None, "provenance": "declared:invalid",
                     "owner": d.owner, "target": target,
                     "outcome": f"failed:bad-provenance ({', '.join(bad)}: one token of [A-Za-z0-9:._@+-], "
@@ -4369,6 +4449,7 @@ class Tags:
             pins[gid] = {"keys": list(d.keys[s:e]), "chars": sum(page_chars(raw[i]) for i in range(s, e)),
                          "tokens_est": est[(s, e)], "pointer": None, "op_id": r["op_id"], "pinned_ts": d.ts,
                          "by": r["by"], "agreed": r["agreed"], "via": r["via"], "pin_reason": None,
+                         "sys": [d.keys[i] for i in range(s, e) if raw[i].get("role") == "system"],
                          "next": d.keys[e].partition(".")[0] if e < len(d.keys) else None,   # _reworded_at
                          "tool_use_ids": [b.get("id") for i in range(s, e) for b in _blocks(raw[i])
                                           if b.get("type") == "tool_use"]}
@@ -4459,6 +4540,7 @@ class Tags:
             cands = []
         n_new, gisted, cache, op_tids = 0, [], {}, set()
         for (s, e) in groups:
+            lines = self._lines_of(cands, raw, range(s, e), cache)
             for i in range(s, e):
                 b = self._binding(d.keys[i])
                 if not b.get("private"):
@@ -4473,7 +4555,7 @@ class Tags:
                 if tids:                                  # a curation's ack may carry these verbatim
                     b["tool_use_ids"] = sorted(set(b.get("tool_use_ids") or []) | set(tids))
                     op_tids.update(tids)
-                ptrs = self._archive_matches(cands, raw[i], cache)
+                ptrs = lines[i]
                 b["pointers"] = sorted(set(b.get("pointers") or []) | set(ptrs))
                 b["match"] = PRIVATE_MATCH
                 gisted.extend(ptrs)
@@ -4588,7 +4670,8 @@ class Tags:
             if not todo:
                 return
             cands, cache = self._gist_slugs(self._prefix_text()), {}
-            found = [(i, op, self._archive_matches(cands, d.messages[i], cache)) for i, op in todo]
+            lines = self._lines_of(cands, d.messages, [i for i, _op in todo], cache)
+            found = [(i, op, lines[i]) for i, op in todo]
             n = 0
             with self.lock:
                 bindings = self.state.setdefault("bindings", {})
@@ -4617,6 +4700,17 @@ class Tags:
                                   f"their gists go at the next curation")
         except Exception as e:
             self._log("error", f"[TAGS] private pages marked earlier not looked for: {type(e).__name__}: {e}")
+
+    def _lines_of(self, cands, raw, idxs, cache):
+        """{i: its archive lines} for pages of whole groups. The lines of a `system` page are those that stand beside its
+        own group's: Claude Code repeats its notes, and every turn with one lost its line to a turn it has nothing to do
+        with. When no other page of the group has a line, all of them: too much is the safe side here."""
+        out = {i: self._archive_matches(cands, raw[i], cache) for i in idxs}
+        mine = [i for i in out if raw[i].get("role") != "system"]
+        for i in [i for i in out if raw[i].get("role") == "system" and len(out[i]) > 1]:
+            beside = {f"{f}#L{int(n) + i - j}" for j in mine if abs(i - j) < 200 for f, n in (p.split("#L") for p in out[j])}
+            out[i] = [p for p in out[i] if p in beside] or out[i]
+        return out
 
     def _archive_matches(self, cands, page, cache):
         """-> every 'archive_X.jsonl#Ln' among `cands` whose record is `page`: the same page hash,
@@ -4672,7 +4766,8 @@ class Tags:
         if not priv or not d.keys or not d.messages or len(d.keys) != len(d.messages):
             return priv
         hit = private_indices(self.state.get("bindings") or {}, d.messages, d.key_lists(), self._segs(d))
-        return priv | {d.keys[i] for i in hit}
+        alone = lone_system(d.messages, hit, self._segs(d))
+        return (priv - {d.keys[i] for i in alone}) | {d.keys[i] for i in hit - alone}
 
     def _private_ptrs_locked(self):
         out = {}
@@ -5253,8 +5348,8 @@ class Tags:
                 off = self._not_for_agents(d, private_keys)
                 # never a kind's `discard` (no archive record, a receipt with its key): it rides, or it is private
                 keep = self._pinned_keys() | private_keys
-                keys = self._pinned_keys()
                 pos = self._pos(d)
+                keys = self._pinned_keys(pos)
                 prio = self.state.get("priority") or {}
                 for gid in self._priority_kept(d, pos):
                     keys.update(prio[gid]["keys"])
@@ -5392,8 +5487,15 @@ class Tags:
         """Every pin in the store, across sessions (/health.tags.pinned_total)."""
         return sum(int(p.get("tokens_est") or 0) for p in (self.state.get("pins") or {}).values())
 
-    def _pinned_keys(self):
-        return {k for p in (self.state.get("pins") or {}).values() for k in p.get("keys", [])}
+    def _pinned_keys(self, pos=None):
+        """The keys that say "this group is pinned". Not those of its `system` pages (`sys`): Claude Code repeats its
+        notes, and one of a pin from another conversation has the key of a page in some other turn here. With `pos` (a
+        request's positions) the pages themselves are asked for: a pin that stands there counts whole."""
+        out = set()
+        for p in (self.state.get("pins") or {}).values():
+            keys = p.get("keys") or []
+            out.update(keys if pos is not None and self._locate(pos, keys) else set(keys) - set(p.get("sys") or []))
+        return out
 
     def _quota(self):
         q = self.state.setdefault("quota", {})
@@ -5483,7 +5585,7 @@ class Tags:
         return n_raw - shared if shared else 0
 
     def _kind_starts(self, d):
-        return {m["start"] for m in (d.matches or [])}
+        return {m["start"] for m in (d.matches or [])} | set(d.noted)
 
     def _producer_(self):
         if self._producer is None:
@@ -5550,7 +5652,7 @@ class Tags:
             why = f"{len(wire)} messages would remain"
         elif len(validate(wire)) != len(wire) or not pairs_adjacent(wire):
             why = "orphaned tool_result"
-        elif not alternates(wire):
+        elif not alternates(wire, d.messages):
             why = "roles would not alternate"
         elif wire[-1] is not current_messages[-1]:
             why = "the final turn would change"
@@ -5799,6 +5901,8 @@ class Tags:
                     self._restore(snapshot)
                     return
                 written = self._append_receipts([r for r in results if r["outcome"] != "queued"])
+                if written:
+                    self._say_undone(results)
                 if self._terminal is None:
                     self._terminal = self._load_terminal()
                 for r in results:
@@ -6450,6 +6554,7 @@ class Tags:
                              "tokens_est": sum(page_chars(raw[i]) for i in range(s, e)) // 4, "pointer": None,
                              "op_id": r["op_id"], "pinned_ts": d.ts, "by": r["by"], "agreed": r["agreed"],
                              "via": r["via"], "pin_reason": "synopsis", "tool_use_ids": [],
+                             "sys": [d.keys[i] for i in range(s, e) if raw[i].get("role") == "system"],
                              "next": d.keys[e].partition(".")[0] if e < len(d.keys) else None}
                 for i in range(s, e):
                     b = self._binding(d.keys[i])
@@ -6695,10 +6800,21 @@ def private_indices(bindings, raw, lists, segs=None):
     hit = {i for ks in lists for i, k in enumerate(ks) if k in own}
     if hit:
         lost = not own <= {k for ks in lists for k in ks}
-        for (s, e) in (segment(raw) if segs is None else segs):
-            if not hit.isdisjoint(range(s, e)) and (lost or is_closed(raw, s, e)):
+        segs = segment(raw) if segs is None else segs
+        alone = lone_system(raw, hit, segs)
+        for (s, e) in segs:
+            if not hit.isdisjoint(range(s, e)) and alone.isdisjoint(range(s, e)) and (lost or is_closed(raw, s, e)):
                 hit.update(range(s, e))
     return hit
+
+
+def lone_system(raw, hit, segs):
+    """Those of `hit` that are `system` pages in a group with no other page in `hit`. Claude Code repeats its notes word
+    for word (one stood 255 times in one archive), and a key is the text and how often it came before: in another
+    conversation the 40th copy stands in another turn. It is the same text, so the page itself keeps its mark (a line
+    by size), but it says nothing about the turn it stands in."""
+    return {i for (s, e) in segs for here in [hit.intersection(range(s, e))]
+            if here and all(raw[i].get("role") == "system" for i in here) for i in here}
 
 
 def private_decision(bindings, raw, hashes, current_messages):

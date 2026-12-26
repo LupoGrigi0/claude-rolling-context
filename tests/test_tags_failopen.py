@@ -155,7 +155,7 @@ try:
     # alternation
     t3, _, rows3, alarms3 = make(root, "ip-alternate")
     saved = ft.alternates
-    ft.alternates = lambda w: False
+    ft.alternates = lambda *_w: False
     try:
         d3, wire3 = turn(t3, HIST)
     finally:

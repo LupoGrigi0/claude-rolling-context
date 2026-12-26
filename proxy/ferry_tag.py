@@ -4,7 +4,7 @@
 Run it from the Bash tool, as the mind's own user. It APPENDS one JSON line per op
 to $FERRY_DATA/tags.ops.jsonl (0600, O_APPEND, flock, fsync) and prints
 
-    queued <op_id>: applies at your next full-history request; ferry_tag.py status <op_id> to confirm
+    queued <op_id>: NOT applied yet. ...           and the exact command that says whether it was
 
 THE CLI DECIDES NOTHING. A budget refusal, an unknown name or a --grep with no hit
 is the proxy's call when it consumes the spool at the next full-history request.
@@ -90,6 +90,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import stat
 import sys
 import time
@@ -507,10 +508,10 @@ def status(ddir, op_id):
         print(json.dumps(r, ensure_ascii=False))
         if out == "applied":
             sys.exit(ST_APPLIED)
-        if out.startswith("refused"):
-            sys.exit(ST_REFUSED)
-        if out.startswith("failed"):
-            sys.exit(ST_FAILED)
+        if out.startswith(("refused", "failed")):
+            print(f"NOT applied: {'the page is NOT private. Ask' if is_private_op(r) else 'nothing changed. Ask'} for it again "
+                  f"once the reason above is gone.")
+            sys.exit(ST_REFUSED if out.startswith("refused") else ST_FAILED)
         sys.exit(ST_QUEUED)                         # queued / pending-*: not decided yet
     for sp in spool_paths(ddir):                    # the spool, and one being decided right now
         try:
@@ -767,13 +768,27 @@ def reset(ddir, args):
     sys.exit(0)
 
 
+def is_private_op(op):
+    return op.get("op") == "add" and op.get("tag") == "private"
+
+
+def say_queued(op_id, op, given):
+    """`queued` is not `applied`, and a mind that does not ask never hears of a failure: say so, with the command to ask."""
+    print(f"queued {op_id}: NOT applied yet. Ferry decides it at your next message, and it can fail. In your next turn run:")
+    print(f"    python3 {shlex.quote(os.path.abspath(__file__))} {f'--data {shlex.quote(given)} ' if given else ''}status {op_id}")
+    if is_private_op(op):
+        print('Until that says "applied", the page is NOT private.')
+
+
 def main(argv):
     try:
         sys.stdout.reconfigure(errors="backslashreplace")  # a receipt can hold what this terminal cannot print
     except (AttributeError, ValueError):
         pass
     argv = list(argv)
+    given = "--data" in argv
     ddir = data_dir(argv)
+    given = ddir if given else None
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
         return 0
@@ -787,8 +802,7 @@ def main(argv):
     if verb in ("set-open", "set-close", "ka-thunk", "re-thunk"):
         op = parse_set_op(verb, args)
         op.setdefault("via", "cli")
-        op_id = queue(ddir, op)
-        print(f"queued {op_id}: applies at your next full-history request; ferry_tag.py status {op_id} to confirm")
+        say_queued(queue(ddir, op), op, given)
         return EXIT_QUEUED
     if verb in OP_VERBS:
         owner = None
@@ -800,8 +814,7 @@ def main(argv):
             del args[i:i + 2]
         op = parse_op(verb, args)
         op.setdefault("via", "cli")
-        op_id = queue(ddir, op, owner)
-        print(f"queued {op_id}: applies at your next full-history request; ferry_tag.py status {op_id} to confirm")
+        say_queued(queue(ddir, op, owner), op, given)
         for n in NOTES:
             print(n)
         return EXIT_QUEUED
