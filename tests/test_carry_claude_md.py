@@ -971,7 +971,9 @@ try:
         oid = m.queue("pin", "--grep", "KEEPIT")[0]
         hist += [asst("q"), user("go on", 300)]
         ship(m, hist)
-        out = [w for w in bodies(drive(m, hist, 16, tag="p")) if prefixed(w) and copies([w[0]], "BEACON-OLD") == 0]
+        # (from the curation on that takes the turn away, so that it is there as a pin: "go" does not follow it any more. Before it, while it
+        # is among the kept turns, a head chosen then holds the text as well, until the next curation: known, and not of this case)
+        out = [w for w in bodies(drive(m, hist, 24, tag="p")) if prefixed(w) and "KEEPIT" in json.dumps(w[2]) and not json.dumps(w[4]["content"]).startswith('"go ')]
         got = m.status(oid)[0], out, alarm(m)
         m.stop()
         return got

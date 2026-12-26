@@ -92,7 +92,10 @@ def log_of(m):
     return (m.root / m.name / "debug.log").read_text(encoding="utf-8", errors="replace")
 
 
-def settle(m):
+def settle(m, row=None):
+    """The curation this request may have started is over. It starts after the request's own row is written, which is after the answer."""
+    if row is not None:
+        tp.wait_until(lambda: T.nrows(m) > row, timeout=10)
     time.sleep(0.12)
     tp.wait_until(lambda: (t := log_of(m)).count("[BG] Starting compression") <= t.count("[BG] Compression ready") + t.count("Not enough old messages")
                   + t.count("[BG] Compression failed"), timeout=30)
@@ -106,14 +109,14 @@ class Tally:
         self.longest = 0.0
 
     def send(self, m, hist, sid, agent=""):
-        n, t0, self.sent = len(rec.got), time.monotonic(), self.sent + 1
+        n, row, t0, self.sent = len(rec.got), T.nrows(m), time.monotonic(), self.sent + 1
         try:
             tp.send(m.px.port, fx.payload(hist, model="claude-opus-5-5"), session=sid, extra_headers={"x-claude-code-agent-id": agent} if agent else None)
         except Exception as e:
             self.lost += 1
             self.why = f"{type(e).__name__}: {e}"
         self.longest = max(self.longest, time.monotonic() - t0)
-        settle(m)
+        settle(m, row)
         body = rec.got[-1]["messages"] if len(rec.got) > n else None
         self.lost += body is None
         self.curated += body is not None and "[ROLLING_CONTEXT_SUMMARY]" in json.dumps(body[0])
