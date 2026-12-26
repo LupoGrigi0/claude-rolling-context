@@ -206,13 +206,13 @@ def main():
                            f"non-Anthropic upstream -- pin the model aliases or declare "
                            f"ferry.allow_claude_models (RUNBOOK section 6)")
     # An instruction file (CLAUDE.md) that is missing after a curation. A WARNING, never a FAIL.
-    if isinstance(_al, dict) and _al.get("kind") == "carry":
-        warn("carry", f"{_al.get('alarm')}: {'; '.join(_al.get('files') or [])} "
+    if isinstance(_al, dict) and _al.get("kind") in ("carry", "carry-agent"):
+        warn(_al["kind"], f"{_al.get('alarm')}: {'; '.join(_al.get('files') or [])} "
                                f"(RUNBOOK section 4b)")
     _cy = health.get("carry") if isinstance(health.get("carry"), dict) else {}
     if _cy.get("not_carried"):
         warn("carry-not-carried", f"left the wire with the last curation and the mind is without: {', '.join(_cy['not_carried'])} "
-                                  f"-- a small edit to it and a resume brings it back (RUNBOOK section 4b)")
+                                  f"-- the alarm says why and what helps (RUNBOOK section 4b)")
     _fr = _cy.get("frame")
     frame = (f"; system + tools + instruction files ~{_fr.get('tokens')} tokens = {_fr.get('share')} of target "
              f"{_fr.get('target')} (carry {'on' if _cy.get('enabled') else 'off'}; safe up to {_fr.get('limit')})"

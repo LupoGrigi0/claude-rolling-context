@@ -69,32 +69,37 @@ the turns that left the wire? A forged yes brings a mind its own file. A block o
 ## What was built
 1. The transcript of the request's own agent. No transcript: that agent gets nothing. A "fork" agent (353) has no record of its
    own; its file names the place in its parent's transcript it goes on from, and that is followed.
-2. Folded along the branch, by the parent links. Of a record only its place, uuid and paths are kept, no text.
+2. Folded along the branch, by the parent links from the last line of the file; no clock is asked. Of a record only its place,
+   uuid and paths are kept, no text.
 3. Chosen in the curation's own background run, and kept; a request only looks it up.
 4. A head remembers the record that was the newest when it was chosen. A rewind behind that one chooses again; a restart
-   repeats the same choice with it (the only thing stored).
+   repeats the same choice with it (stored: that uuid, and the paths point 8 added).
 5. **Cut out of `rendered`**, not composed: unedited files give Claude Code's own block byte for byte, but for a newline
-   it sends after a re-read's block. That is also the guard of section 3: a text that is not whole there is not carried.
-6. No record: the disk, for the four exact places, as the client renders a file. MEASURED on 37 shapes, equal on both versions:
-   BOM and front matter removed, and HTML comments that are a block of their own. Two shapes are other here: an
-   indented comment stays, one inside a `<div>` goes.
+   it sends after a re-read's block. That is also the guard of section 3: a text that is not whole there is not carried,
+   nor what stands before the first file but the opening line.
+6. The disk only for a main session whose transcript is not to be found, for three exact places, as the client renders a file.
+   MEASURED on 37 shapes, equal on both versions: BOM and front matter removed, and HTML comments that are a block of their own.
+   Two shapes are other here: an indented comment stays, one inside a `<div>` goes. MEASURED: a resume without any edit writes a full
+   record, so a transcript without one is rare; it gets the line and the alarm. Subagents never get a text from the disk.
 7. The question is asked of every text of every user and system message, at any position: a mind that lives on queued messages had
    Claude Code's block as the 5th of 20 blocks of one message (observed on a live 2.1.285 session). In the lab, sessions with
    queued, unanswered and killed turns, resumed before and after a `/compact`, gave other shapes; all were carried.
-8. After each response the files the session has are looked for on the wire. One that is nowhere is an alarm; one on a page that
-   ferry-tags took off the wire goes to the head.
-9. An older page pinned back on the wire: the head goes behind it. It never replaces the head.
+8. After each response the TEXT of each file the session has is looked for on the wire (that a message names it says nothing). One that
+   is nowhere is an alarm; one on a page that ferry-tags took off the wire goes to the head.
+9. An older page pinned back on the wire: the head goes behind it, or is left out if the last that page says is the head word for word.
+10. Everything the proxy asks of the carry goes through one function (`_carry_do`): a fault costs the carry, never a request.
+11. Not carried: files of subfolders and rules with `paths:` (`nested_memory` records). MEASURED: they have path and text, so it could be built.
 
 ## Go or no-go
 | Case | Verdict | Fallback |
 |---|---|---|
-| Subagents, worktree, Explore, Plan | go, with the agent's own transcript | no transcript: nothing is added |
+| Subagents, worktree, Explore, Plan | go, with the agent's own transcript | no transcript: the line, and the alarm `carry-agent` |
 | Rewind, fork, /compact, /clear, interactive | go, along the branch | branch not readable: keep the head there is |
 | Forged records by prompt, queue, MCP, hook, SDK, import | go | none needed for these; new channels must be tried |
-| MEMORY.md and the other three places from the disk | go | over the limit and unsure: the line |
+| Three places from the disk, without a transcript | go | the line |
 | Cut or changes-only files on 353 | **open**: go only with the guard of section 3 | guard fails: the line, and an alarm |
 | Session resumed from a foreign file | no-go for its project files | disk rule, line, alarm |
-| Sessions older than the records | go for the four places | project files: small edit and resume, as today |
+| Sessions older than the records | the line and the alarm | a resume, without any edit, writes a full record |
 | Windows, macOS, other client versions, cloud sessions | not measured | the switch `carry_instructions: false` |
 
 **Still open:** one look at section 3 on a mind with real feature flags.

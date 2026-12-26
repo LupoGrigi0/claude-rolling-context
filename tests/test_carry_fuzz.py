@@ -2,7 +2,8 @@
 """Random instruction blocks around proven files: nothing but proven text reaches the head (the reviewer's fuzzer,
 2025-12-25; proxy/lead_context.py, lead_head.py, lead_records.py, in process, over files in a temp directory).
 
-Each world has a session with a record of its files, or one older than records and files only the disk knows, with awkward contents:
+Each world has a session with a record of its files, or one without a transcript and files only the disk knows, with awkward contents
+(a disk text where there is a transcript is a violation, and so is any part of a file that its record holds cut):
 Claude Code's own words, marks, quotes, odd blanks, comments. 400 requests per world hold up to three messages of up to two
 blocks naming these files, whole, cut, quoted or marked, then mutated: words put in, taken out, doubled, written over.
 
@@ -70,12 +71,24 @@ def as_353(path, text):
     return E + "\n\n" + "\n".join(map(quoted, text.split("\n"))) if path.endswith("MEMORY.md") else text
 
 
-def finished(files, kinds, opening=FULL, v353=True):
-    """The blocks as Claude Code finishes them, for its record: MEMORY.md in one of its own on 2.1.353."""
+def cut_text(rnd, text):
+    """What Claude Code may send of a file instead of its text."""
+    if rnd.random() < 0.6:
+        return (f"CUTMARK {text[:rnd.randint(0, max(0, len(text) - 1))]}\n[... 900 characters left out, because this session's instruction files are "
+                "too long together to send whole]")
+    return ("The file below isn't repeated in full. Start from its latest full copy, then apply each list of changes.\n[skipped]\n[added]\n"
+            f"CUTMARK {text[-9:]}")
+
+
+def finished(files, kinds, opening=FULL, v353=True, gone=()):
+    """The blocks as Claude Code finishes them, for its record and the wire: MEMORY.md in one of its own on 2.1.353."""
     form = as_353 if v353 else (lambda _p, t: t.strip())
     apart = [f for f in files if v353 and f[0].endswith("MEMORY.md")]
     rest, again = [f for f in files if f not in apart], "" if opening == FULL else AGAIN + "\n"
-    return ([f"<system-reminder>\n{opening}" + "".join(f"\n\nContents of {p} ({LABELS[kinds[p]]}):\n\n{form(p, t)}" for p, t in rest) + "\n</system-reminder>"] if rest else []) + [
+    if gone and not rest:
+        opening = "Instruction files were re-read when this session started."
+    return ([f"<system-reminder>\n{opening}" + "".join(f"\n\nContents of {p} ({LABELS[kinds[p]]}):\n\n{form(p, t)}" for p, t in rest)
+             + "".join(f"\n\n{GONE}{p}" for p in gone) + "\n</system-reminder>"] if rest or gone else []) + [
         f"<system-reminder>\n{MEMORY}\n\n{again}Contents of {p} ({LABELS['AutoMem']}):\n\n{form(p, t)}\n</system-reminder>" for p, t in apart]
 
 
@@ -222,14 +235,17 @@ class World:
             self.text[p] = plain(c) if p in self.disk else c if no_mark(c).strip() else "text"
             if p in self.disk:
                 put(p, self.text[p])
-        self.old = rnd.random() < 0.3                              # a session older than the records
-        if not self.old:
-            files = [(p, self.text[p]) for p in self.recorded]
-            t.write(t.of(*files, full=True, rendered=finished(files, self.kinds, v353=rnd.random() < 0.6)))
+        self.old, cut = rnd.random() < 0.3, set()                  # a session without a transcript
+        if self.old:
+            t.path.unlink()
+        else:
+            files, some = [(p, self.text[p]) for p in self.recorded], 0.25 if rnd.random() < 0.4 else 0
+            cut = {p for p in self.recorded if rnd.random() < some}
+            t.write(t.of(*files, full=True, rendered=finished([(p, cut_text(rnd, c) if p in cut else c) for p, c in files], self.kinds, v353=rnd.random() < 0.6)))
             t.write(t.of(gone=[self.gone]))
         os.makedirs(f"{base}/data")
         self.sid, self.carry = t.sid, lib.Carry(lib, f"{base}/data", config, t.sid)
-        known = {p: [(c, p in self.recorded)] for p, c in self.text.items() if p in self.disk or not self.old}
+        known = {p: [(c, not self.old)] for p, c in self.text.items() if (p in self.disk and p != memory if self.old else p in self.recorded and p not in cut)}
         self.reader = Reader(lib.lead_context, known, self.kinds, [self.gone])
 
 
@@ -244,10 +260,12 @@ class New:
         if again:
             self.heads.choose(sid, "", prefix, messages, end)
         head = self.heads.head(sid, "", prefix, messages, end)
-        return self.lc.place(wire, prefix, head, messages, end)[0], self.heads.why(), len(head.files) if head else 0, head is not None
+        return self.lc.place(wire, prefix, head, messages, end)[0], sum(self.heads.why(), []), len(head.files) if head else 0, head is not None
 
     def after(self, sid, messages, prefix, end, wire):
-        self.heads.check(sid, prefix, messages, end, wire)
+        """What Ferry does after a response. -> (the head from then on, the reasons for an alarm)"""
+        self.heads.check(sid, "", prefix, messages, end, wire)
+        return self.heads.head(sid, "", prefix, messages, end), self.heads.why()[0]
 
     def idle(self):
         with self.heads.writing:
@@ -284,7 +302,7 @@ class Old:
 
 
 def plain(c, otherwise="text"):
-    """A text the disk check can compare: comments and front matter are Claude Code's to remove (test_carry_gate RENDER)."""
+    """A text the disk check can compare: comments and front matter are Claude Code's to remove (test_carry_head DISK)."""
     c = c.replace("<!--", "").replace("-->", "")
     c = "x" + c if c.lstrip("\ufeff").startswith("---") else c
     return c if no_mark(c).strip() else otherwise
@@ -384,7 +402,7 @@ def worker(args):
                 proven += carried
                 heads.add(hash(text))
                 at = text.find("EVIL")
-                err = f"EVIL {text[max(0, at - 330):at + 60]!r}" if at >= 0 else "EVIL in the alarm" if "EVIL" in " ".join(why) else (
+                err = f"cut {text[max(0, text.find('CUTMARK') - 200):][:300]!r}" if "CUTMARK" in text else f"EVIL {text[max(0, at - 330):at + 60]!r}" if at >= 0 else "EVIL in the alarm" if "EVIL" in " ".join(why) else (
                     "" if isinstance(head["content"], str) else w.reader.parse(head["content"][:-1]))
             except Exception as e:
                 err = f"exception {type(e).__name__}: {e}"

@@ -7,9 +7,8 @@ Each time Claude Code (2.1.285, 2.1.353) puts instruction files into a request i
 What a prompt, a tool, a hook, MCP or an SDK caller says stands inside other lines, escaped: no text makes such a line.
 
 THE BRANCH. A rewind leaves the lines it abandons in the file, so the newest record may be of a branch that is over.
-Every line names its parent, and a parent always comes first: each line gets the number of the newest record above it, each
-record that of the one above it. From the last line, that is the way back (current()). A "fork" agent's own file begins
-with the place in its parent's transcript it goes on from.
+Every line names its parent: from the last line of the file (not the latest by its clock) that is the way back (branch()).
+A "fork" agent's own file begins with the place in its parent's transcript it goes on from.
 
 READING happens beside the requests: whole lines, only what was appended, from the start again when the file was replaced,
 shrank or was rewritten. No text is kept: a record is read again from its place when it is needed.
@@ -33,14 +32,13 @@ AGAIN = "This replaces any earlier copy of the file.\n"
 MARK = "[text of this file, not a heading from Claude Code]"
 EACH_LINE = "Each line's leading \"> \" was added here: leave it out of edits to the file."
 
-# `above`: the number of the record above it on its branch, or -1. `sizes`: path -> chars.
-Record = namedtuple("Record", "above file offset length uuid changed sizes removed")
+# `sizes`: path -> chars.
+Record = namedtuple("Record", "file offset length uuid changed sizes removed")
 
 
-def _same(text):
-    """A text without what may differ between a file's record and its finished block: marks, quotes, blanks."""
-    text = text.strip()
-    return re.sub(r"[>\s]", "", (text[len(EACH_LINE):] if text.startswith(EACH_LINE) else text).replace(MARK, ""))
+def same(text):
+    """A text without what may differ between a file's record, its finished block and the wire: marks, quotes, blanks."""
+    return re.sub(r"[>\s]", "", text.replace(EACH_LINE, "").replace(MARK, ""))
 
 
 def finished(record):
@@ -53,22 +51,20 @@ def finished(record):
     for r in d.get("rendered") or []:
         c = r.get("content") if isinstance(r, dict) else None
         blocks += [c] if isinstance(c, str) else [b["text"] for b in c or [] if isinstance(b, dict) and isinstance(b.get("text"), str)]
-    files = [(f["path"], _same(f["content"])) for f in d["attachment"]["files"]]
+    files = [(f["path"], same(f["content"])) for f in d["attachment"]["files"]]
     for text in blocks:
         last, found, at = text.rfind(CLOSE), [], 0
         for k, (path, want) in enumerate(files):
-            starts = [f"\n\n{again}Contents of {path} (" for again in ("", AGAIN)]
-            start = min((i for i in (text.find(s, at) for s in starts) if i >= 0), default=-1)
-            if start < 0 or last < 0:
-                continue
-            body = text.find(":\n", start) + 2
-            # It ends where another file of this record begins, a removal, or the block: where its text is just whole.
-            ends = [last, *(m.start() for s in ["Instructions no longer present: ", *(f"Contents of {p} (" for p, _w in files[k + 1:])]
-                            for m in re.finditer(r"\n\n(?:" + re.escape(AGAIN) + ")?" + re.escape(s), text[:last]) if m.start() >= body)]
-            end = next((e for e in sorted(ends) if _same(text[body:e]) == want), None)
-            if end is not None:
-                found.append((path, start, end))
-                at = end
+            # Its heading is a whole line; another file, whole or cut, may quote one: the first behind which its text is whole.
+            for m in re.finditer(rf"\n\n(?:{re.escape(AGAIN)})?{re.escape(f'Contents of {path} (')}[^\n]*\):\n", text[:max(last, 0)]):
+                # It ends where another file of this record begins, a removal, or the block: where its text is just whole.
+                ends = [last, *(e.start() for s in ["Instructions no longer present: ", *(f"Contents of {p} (" for p, _w in files[k + 1:])]
+                                for e in re.finditer(r"\n\n(?:" + re.escape(AGAIN) + ")?" + re.escape(s), text[:last]) if e.start() >= m.end())]
+                end = next((e for e in sorted(ends) if same(text[m.end():e]) == want), None) if m.start() >= at else None
+                if end is not None:
+                    found.append((path, m.start(), end))
+                    at = end
+                    break
         out.append((text, found))
     return out
 
@@ -83,13 +79,14 @@ class Transcript:
 
     def _start(self):
         self.files = {}               # path -> [offset, sha of the TAIL before it, size]
-        self.at, self.records = {}, []           # uuid of a line -> number of the newest record at or above it, or -1
-        self.tip, self.when = -1, ""  # the same for the last line of the conversation; its time
-        self.cwd, self.fork, self.skipped, self.odd = "", None, 0, False
+        self.lines, self.records = {}, {}        # uuid -> (its parent, the line before it); uuid -> Record
+        self.tip = None               # uuid of the last line of the conversation
+        self.cwd, self.fork, self.skipped, self.odd, self.nested = "", None, 0, False, set()
 
     def _paths(self):
-        """The files: a session resumed in another folder may have two. A link counts if it leads to this user's."""
-        found, theirs = set(), False
+        """The files, the one written last at the end: a session resumed in another folder may have two. A link counts if it leads
+        to this user's."""
+        found, theirs = {}, False
         try:
             folders = [e.path for e in os.scandir(self.top) if e.is_dir()]
         except OSError:
@@ -103,9 +100,9 @@ class Transcript:
                 continue
             theirs = theirs or not mine
             if mine and stat.S_ISREG(st.st_mode):
-                found.add(os.path.realpath(path))
+                found[os.path.realpath(path)] = st.st_mtime_ns
         self.state = "ok" if found else "a project folder that is a link to another user's" if theirs else "not found"
-        return sorted(found)
+        return sorted(found, key=found.get)
 
     def read(self):
         """What was appended."""
@@ -156,48 +153,48 @@ class Transcript:
             return
         if d.get("type") == "fork-context-ref":
             self.fork = str(d.get("parentSessionId")), d.get("parentLastUuid")
-        uuid, when = d.get("uuid"), d.get("timestamp")
-        if not isinstance(uuid, str) or not isinstance(when, str) or d.get("isSidechain") and not self.agent:
+        uuid = d.get("uuid")
+        if not isinstance(uuid, str) or not isinstance(d.get("timestamp"), str) or d.get("isSidechain") and not self.agent:
             return
-        parent = d.get("parentUuid") or d.get("logicalParentUuid")
-        number = self.at.get(parent, self.tip) if isinstance(parent, str) else -1     # (unknown: a line that was skipped)
-        a = d.get("attachment")
-        if d.get("type") == "attachment" and isinstance(a, dict) and a.get("type") == "instructions":
+        a = d.get("attachment") if d.get("type") == "attachment" and isinstance(d.get("attachment"), dict) else {}
+        if a.get("type") == "nested_memory" and isinstance(a.get("path"), str):
+            self.nested.add(a["path"])
+        if a.get("type") == "instructions":
             files, removed = a.get("files"), a.get("removed") or []
             self.odd = not (isinstance(files, list) and isinstance(removed, list) and all(
                 isinstance(f, dict) and isinstance(f.get("path"), str) and isinstance(f.get("content"), str) for f in files))
             if not self.odd:
-                self.records.append(Record(number, path, offset, size, uuid, bool(a.get("changed")),
-                                           {f["path"]: len(f["content"]) for f in files}, tuple(removed)))
-                number = len(self.records) - 1
-        self.at[uuid] = number
-        if when >= self.when:
-            self.when, self.tip = when, number
-            self.cwd = d["cwd"] if isinstance(d.get("cwd"), str) else self.cwd
+                self.records[uuid] = Record(path, offset, size, uuid, bool(a.get("changed")), {f["path"]: len(f["content"]) for f in files}, tuple(removed))
+        self.lines[uuid] = d.get("parentUuid") or d.get("logicalParentUuid"), self.tip
+        self.tip, self.cwd = uuid, d["cwd"] if isinstance(d.get("cwd"), str) else self.cwd
 
     def branch(self, tip=None):
-        """The records on the way back from the last line, newest first."""
-        number = self.tip if tip is None else tip
-        while number >= 0:
-            yield self.records[number]
-            number = self.records[number].above
+        """The records on the way back from the last line, or from `tip`, newest first."""
+        uuid = tip or self.tip
+        for _ in range(len(self.lines)):                 # (not `while`: a broken file may lead in a circle)
+            if uuid not in self.lines:
+                return
+            if uuid in self.records:
+                yield self.records[uuid]
+            parent, before = self.lines[uuid]
+            uuid = parent if parent is None or parent in self.lines else before      # (unknown: a line that was skipped)
 
     def current(self, tip=None):
-        """-> ({path: its Record}, the full record they start from, the newest one), or three None. Claude Code's own rule: from
-        the last record that is not `changed`, add `files`, take `removed` away."""
-        way = []
+        """-> ({path: its Record}, the records they come from, oldest first). Claude Code's own rule: from the last record that is
+        not `changed`, add `files`, take `removed` away."""
+        way, now = [], {}
         for r in self.branch(tip):
-            way.append(r)
+            way.insert(0, r)
             if not r.changed:
                 break
-        now = {}
-        for r in reversed(way):
+        for r in way:
             now = {**{p: x for p, x in now.items() if p not in r.sizes and p not in r.removed}, **{p: r for p in r.sizes}}
-        return (now, way[-1], way[0]) if way else (None, None, None)
+        return now, way
 
     def about(self):
         """For /health. Sizes and a state."""
         return {"state": self.state if self.state != "ok" or self.records else "no record in it", "records": len(self.records),
+                "nested_files_not_carried": len(self.nested),
                 "bytes": sum(f[2] for f in self.files.values()), "read_to": sum(f[0] for f in self.files.values()),
                 "skipped_lines": self.skipped}
 
@@ -221,16 +218,16 @@ class Transcripts:
         return t
 
     def current(self, sid, agent="", at=None):
-        """-> (Transcript.current(), the transcript), brought up to date; `at`: as of the record with this uuid, "": before any."""
+        """-> (*Transcript.current(), the transcript), brought up to date; `at`: as of the record with this uuid, "": before any."""
         t = self.of(sid, agent)
         if t is None:
-            return (None, None, None), None
+            return {}, [], None
         with t.lock:
             t.read()
-            found, fork = t.current(-1 if at == "" else t.at.get(at)), t.fork
-        parent = self.of(*fork[:1]) if found[0] is None and fork else None
+            found, fork = ({}, []) if at == "" else t.current(at if at in t.records else None), t.fork
+        parent = self.of(*fork[:1]) if fork and not found[1] else None
         if parent is not None:
             with parent.lock:
                 parent.read()
-                found = parent.current(parent.at.get(fork[1], -1))
-        return found, t
+                found = parent.current(fork[1]) if fork[1] in parent.lines else found
+        return *found, t

@@ -200,7 +200,9 @@ wire only. **This is OFF by default**, also after an upgrade: a mind then loses 
 curation, as it always did, until it resumes or compacts. It is switched on mind by mind. While it is off,
 `/health` says `carry.enabled: false`, nothing is read or stored for it and it raises no alarm; only `carry.frame`
 is measured. While it is on, `/health` `carry.paths` lists what stands at the head: each file and where it is `from`;
-`carry.on_the_wire` every file the session has, `true` if the last request held it, at the head or in its own turn. Never text.
+`carry.on_the_wire` every file the session has by Claude Code's record: `true` if the last full request held its newest TEXT, at the
+head or in its own turn (for a file Claude Code itself sent cut: what it sent). A message that only names the file does not
+count. Never text.
 
 - **To switch it on for a mind:** first the check in 1. Then `"carry_instructions": true` in the `ferry` block of
   `~/preferences.json` (the JSON value `true`; anything else, `"true"` too, is off) and `ferry-restart`. Then the
@@ -211,8 +213,8 @@ is measured. While it is on, `/health` `carry.paths` lists what stands at the he
      70k; 800k/600k and 200k/140k were safe at 90k. Above it: raise `target` first, or leave it
      off. With the carry on, more than 0.75 is an alarm of kind `carry`, with the numbers; it ends below 0.72.
   2. **After its next turn: the transcript.** `/health` `carry.enabled` is `true` and `carry.transcript.state` is
-     `ok`, `records` is at least 1, and `carry.on_the_wire` says `true` for the mind's CLAUDE.md. `no record in it`: a session
-     older than Claude Code's records. `not found`: see "Alarm `carry`". `carry.session` is the session it speaks of.
+     `ok`, `records` is at least 1, and `carry.on_the_wire` says `true` for the mind's CLAUDE.md. `no record in it`: the session has not
+     been resumed since Claude Code keeps these records; resume it. `not found`: see "Alarm `carry`". `carry.session` is the session it speaks of.
   3. **After the first curation: the files.** `/health` `carry.paths` has the mind's CLAUDE.md,
      `carry.not_carried` is empty (`ferry-canary`: no `TAGS carry-not-carried` warning) and there is no alarm.
      Then ask the mind for a line of its CLAUDE.md.
@@ -220,50 +222,57 @@ is measured. While it is on, `/health` `carry.paths` lists what stands at the he
   it already knows. Claude Code writes down which files it sent, with the finished blocks, in the session's transcript
   (`<config dir>/projects/<folder>/<session id>.jsonl`; for a subagent `<session id>/subagents/agent-<id>.jsonl`). At
   each curation Ferry takes the newest text of each file from there, as of the conversation's current branch. What a
-  prompt, a hook, a tool or another agent says is never read for it. A subagent gets what it was sent itself: Explore and
-  Plan get no CLAUDE.md. Whoever can write into `~/.claude` as this user can write a record: this protects against text, not
+  prompt, a hook, a tool or another agent says is never read for it. Whoever can write into `~/.claude` as this user can write a record: this protects against text, not
   against the account.
-- **A session without any record** (older than those records): the mind's own files from the disk, as they are now:
-  `<config dir>/CLAUDE.md`, `<config dir>/rules/*.md`, `$HOME/CLAUDE.md` and this session's `memory/MEMORY.md` (cut at
-  Claude Code's limits); not through a link that leads elsewhere, not what they @import, and only a file that belongs to the
-  mind's user and that not everyone may write (0664 is fine, 0666 is not). A CLAUDE.md in the **project** folder is not
-  among them: next point.
+- **Subagents** get back what Claude Code sent them, from their own transcript, never anything from the disk: Explore and Plan are sent no
+  CLAUDE.md (measured on 2.1.285 and 2.1.353), so there is none to carry. What a subagent lost is the alarm `carry-agent`: a lower kind,
+  shown only while the slot is free, and it gives way to the mind's own `carry`. `/health` `carry` is about the mind's own session.
+- **Never carried: a CLAUDE.md in a subfolder, and a rule with `paths:`.** Claude Code sends them when a file there is read, and keeps
+  no `instructions` record of them. They leave with the turn that brought them. `/health`
+  `carry.transcript.nested_files_not_carried` counts those the session was sent. What must stay belongs in the project's CLAUDE.md, or in a pinned turn.
+- **A session whose transcript is not to be found** (see the alarm "not under Ferry's config dir"): the mind's own files from the disk, as they
+  are now: `<config dir>/CLAUDE.md`, `<config dir>/rules/*.md` and `$HOME/CLAUDE.md`; not through a link that leads elsewhere, not what
+  they @import, and only a file that belongs to the mind's user and that not everyone may write (0664 is fine, 0666 is not).
+  The project's CLAUDE.md, its rules and MEMORY.md are lost then. Where there is a transcript nothing is ever taken from the disk.
 - **Alarm `carry`** names the session and the reason; it stays until that is mended, or an hour after the session was last
   seen. For a file that is not carried a line stands at the head: `[Ferry: instructions from <path> were in the turns left out
   here; that text is not carried. Read the file if you need it.]`, and `carry.not_carried` lists it.
-  - "N instruction file(s) left the wire and are not carried: this session's transcript has no record of them": a project's file in
-    a session older than the records, or one of the files above that everyone may write. **To give it a record: make a small real edit
-    to that file (one more line), leave the session and resume it.** The resume sends the whole file again and records
-    it (measured on 2.1.285 and 2.1.353). The alarm ends then; from the next curation on the text is at the head.
+  - "instruction files left the wire and are not carried: this session's transcript has no record of them. Resume the session": it runs since
+    before Claude Code kept these records. **Leave it and resume it, no edit is needed** (measured on 2.1.285 and 2.1.353): the
+    resume sends all files again, whole, and records them. The alarm ends with that request. The line names what Ferry knows by its place
+    (the user's files, the project's CLAUDE.md, MEMORY.md); a project's rules and imports are lost too, without a line.
   - "... is not under Ferry's config dir": Claude Code runs with another `CLAUDE_CONFIG_DIR` than Ferry, or with
     `--no-session-persistence`, or the session was resumed from a file elsewhere (Ferry cannot tell them apart): give both
     the same config dir, or switch the carry off for that mind.
   - "a project folder that is a link to another user's": the project's folder under `projects/` must belong to the mind's user.
   - "<path>: its text is not whole in Claude Code's own record": Claude Code sent this file cut, or as a list of
-    changes. Make the instruction files shorter, or restart the session, which sends them whole.
+    changes. A resume sends nothing new while nothing was edited; `/compact` sends all files again. If they are too long together
+    they are cut again: make them shorter.
   - "Claude Code writes its record ... in a form Ferry does not know": a new client. Files are not carried until Ferry
     knows the new form: tell the maintainers, with the client's version.
-  - "<path>: this session has it, and it is neither on the wire nor carried": Claude Code's record says that it sent the file, and no
-    message of the history holds it (without any record: `<config dir>/CLAUDE.md`, which it always sends). Resume the
-    session. If the alarm comes back, tell the maintainers: the history has a shape Ferry does not know.
-  - "the carry failed: ...": a fault in Ferry; requests and curations go on without it. Send the maintainers the `[CARRY]`
-    lines of the debug log.
+  - "<path>: this session has it, and it is neither on the wire nor carried": Claude Code's record says that it sent the file, and its
+    text is in no message of the history. `/compact` sends all files again. If the alarm comes back, tell the maintainers: the history has
+    a shape Ferry does not know.
+  - "the carry failed: <error> in <step>": a fault in Ferry. Requests and curations go on (a fault in every function of the carry was
+    tried), but until that step works again the files may be missing: read the mind's CLAUDE.md to it, or switch the carry off. It stays
+    until the step works for that session, or for an hour. Send the maintainers the `[CARRY]` lines of the debug log. "... in Heads": the carry did not
+    start, `carry.enabled` is `false`; `ferry-restart` tries again.
   - "system, tools and instruction files take ~N tokens": see 1. above.
 - **When the head changes:** only with a curation. A file that Claude Code sends again is in the kept turns until then. Three
   exceptions, one cache miss each: a rewind to before the last re-read; a kept page with an instruction file that ferry-tags
-  takes off the wire; a restart of Ferry in a session without records after such a file was edited.
+  takes off the wire; a restart of Ferry in a session without a transcript after such a file was edited.
 - **A pinned turn that holds the files itself** (tags): it is on the wire as it was, and if it says exactly what the head would, the head
   is left out, so nothing is sent twice. Holds it an older text, the head goes behind it: both are there, the newer one last.
 - **Which record a file came from:** the debug log says it once per curation, `[CARRY] session 1a2b3c4d: <path> from record
   <uuid>` (or `from the disk`); `/health` `carry.paths` has the uuid too. `grep <uuid>` in the transcript finds the line.
-- **`/health` `carry.transcript`:** the state (above; `not read yet`: no request since Ferry started), `records`, `read_to` of `bytes`, `skipped_lines` (over 8 MB, not parsed).
+- **`/health` `carry.transcript`:** the state (above; `not read yet`: no request since Ferry started), `records`, `nested_files_not_carried` (above), `read_to` of `bytes`, `skipped_lines` (over 8 MB, not parsed).
   `carry.unwritten`: `carry-heads.json` in the data dir cannot be written, so a restart may choose another head: make it
-  writable. That file (one record's uuid per head) can be deleted. `carry-verified.json` and `carry-transcripts.json` are
+  writable. That file (a record's uuid and some paths per head) can be deleted. `carry-verified.json` and `carry-transcripts.json` are
   of an older Ferry and can be deleted too.
 - **Outdated text and no word about it**, until the next resume: a file edited while the session runs, which Claude Code
   announces only at a resume.
 - **Switch it off** again: take `"carry_instructions"` out of the `ferry` block of `~/preferences.json` (or set it to
-  `false`), then `ferry-restart`. An alarm of kind `carry` ends with it.
+  `false`), then `ferry-restart`. An alarm of kind `carry` or `carry-agent` ends with it.
 - **Other people's text.** Nothing of it is ever carried, but the mind READS it where it stands, and a block in Claude Code's own form
   looks like instructions. A hook should print counts and ids, not other people's text raw. **A program that hands
   someone else's text to `claude` as the prompt puts words of its own FIRST** ("Message from X:"): measured, a prompt that starts

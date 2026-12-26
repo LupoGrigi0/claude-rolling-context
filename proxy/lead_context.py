@@ -45,6 +45,11 @@ def names(message, path):
     return any(f"Contents of {path} (" in t for t in _texts(message))
 
 
+def shows_files(messages):
+    """Do these messages hold a file as Claude Code sends one, whichever?"""
+    return any(_SECTION.search(t) for m in messages for t in _texts(m))
+
+
 def newest_chars(messages):
     """About the size of one copy of every instruction file in `messages`: for the plan and the frame, nothing else."""
     size = {}

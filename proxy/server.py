@@ -1314,7 +1314,7 @@ _curation_failures = 0   # consecutive failed curations (an alarm at 2)
 # private tool_use; a 200 changes nothing, a clean curation landing clears it.
 _PERSISTENT_ALARMS = ("off-over-trigger", "curation-failing", "thrash", "raw-size", "pin-starvation", "pin-starvation-suspended",
                       "private-discard-starvation", "private-recurate-impossible",
-                      "model-leak", "carry")
+                      "model-leak", "carry", "carry-agent")
 _last_session = None   # the main session last seen (not subagents)
 # An alarm written while this proxy was NOT running (ferry_config's DEAF, a
 # previous process's F13) is adopted at start, so the next successful turn
@@ -1597,7 +1597,7 @@ def _check_model_leak(model, agent_id, n_tools, streaming, session_id):
                          note=f"model-leak request: model={model}; stream={stream}")
         # One alarm slot: never overwrite another kind; raised at the next leak once free. Except
         # the carry's: those can stand for good, and the next main request raises them again.
-        if _alarm is None or _alarm.get("kind") == "carry":
+        if _alarm is None or _alarm.get("kind") in ("carry", "carry-agent"):
             _raise_alarm("model-leak", kind="model-leak", model=model, stream=stream,
                          step="pin ANTHROPIC_DEFAULT_HAIKU_MODEL / _SONNET_MODEL / _OPUS_MODEL and "
                               "CLAUDE_CODE_SUBAGENT_MODEL, or declare ferry.allow_claude_models "
@@ -2144,7 +2144,7 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         _ckw = {"pinned": pinned} if pinned else {}
         if private:
             _ckw["private"] = private
-        if carry and (_lead := _carry.do(_carry.plan, *carry[0], messages, carry[2])):
+        if carry and (_lead := _carry_do(_carry.plan, *carry[0], messages, carry[2])):
             _ckw["lead"] = _lead
         compressed = compressor.compress(messages, auth_headers,
                                          real_token_count=real_token_count,
@@ -2195,7 +2195,7 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         key_hashes = _legacy_hashes(summarized[start:], v3_hashes)
         lineages = ([_lineage(hs, len(hs) - recent_count) for hs in raw_hashes] if raw_hashes else [None, None])
         if carry:                                 # before the prefix can be promoted
-            _carry.do(_carry.choose, *carry[0], prefix[0], carry[1], len(carry[1]) - recent_count)
+            _carry_do(_carry.choose, *carry[0], prefix[0], carry[1], len(carry[1]) - recent_count)
 
         def _land(ptrs):
             """Set the entry's pending prefix (it can be promoted from here on), first
@@ -2277,36 +2277,67 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
 # CARRIED INSTRUCTION FILES (lead_context.py, lead_head.py, lead_records.py). Ferry mode only, and OFF unless
 # ferry.carry_instructions is true (env FERRY_CARRY_INSTRUCTIONS=1): switched on mind by mind (RUNBOOK 4b).
 # Off: no Heads, so no block is placed, no transcript is read, no store, no alarm; only the frame is measured.
-_carry = None
+_carry_on = _ferry_curation and (os.environ.get("FERRY_CARRY_INSTRUCTIONS") or "").strip() == "1"
+_carry = None                                 # the lead_head.Heads
 _carry_state = {"enabled": False, "paths": [], "not_carried": [], "chars": 0, "transcript": None, "frame": None}
-_carry_why = {"files": [], "frame": []}       # the parts of the one alarm of kind "carry"
+_carry_why = {"files": [], "frame": [], "agents": []}     # the parts of the alarm "carry"; of the lower one, "carry-agent"
+_carry_broken = {}                            # (step, session, agent) -> (when, what failed in it), while it fails
 # system + tools + one copy of each instruction file, as a share of `target`. Measured (review of
 # 591cc75): above it curation has too little room and ends in the thrash lockout. RUNBOOK 4b.
 CARRY_FRAME_LIMIT = 0.75
 CARRY_FRAME_CLEAR = 0.72        # the alarm ends below this, so that it does not flicker at the limit
-if _ferry_curation and (os.environ.get("FERRY_CARRY_INSTRUCTIONS") or "").strip() == "1":
-    _carry = lead_head.Heads(_ferry_data, endpoints.config_dir())
-    _carry_state["enabled"] = lead_context.CARRYING = True
 
 
-def _carry_head(stream, messages, lead_at):
-    """The lead_head.Head for a body that starts with an injected prefix, or None. `stream`: (session id, agent id);
+def _carry_do(what, *args, instead=None):
+    """THE way into the carry, for everything a request, a curation or a thread asks of it, its report and its threads too: a fault
+    costs the carry, and is an alarm, never the request or the curation. -> what(*args), or `instead`."""
+    who = args[0] if args and isinstance(args[0], tuple) else args[:2]
+    step = (what.__name__, *(a for a in who if isinstance(a, str)))         # (session and agent: one's success does not end another's)
+    try:
+        result = what(*args)
+        _carry_broken.pop(step, None)
+        return result
+    except Exception as e:
+        log.error(f"[CARRY] {step[0]}: {upstream_errors.trace(e)}")
+        if _carry_on:
+            while len(_carry_broken) > 256:
+                _carry_broken.pop(next(iter(_carry_broken)), None)
+            _carry_broken[step] = time.monotonic(), f"the carry failed: {type(e).__name__} in {step[0]}"
+            _carry_alarm()
+        return instead
+
+
+def _carry_head(who, messages, lead_at):
+    """The lead_head.Head for a body that starts with an injected prefix, or None. `who`: (session id, agent id);
     `lead_at`: (the prefix's first message, how many raw messages it replaced)."""
-    return None if _carry is None or lead_at is None else _carry.do(_carry.head, *stream, lead_at[0], messages, lead_at[1])
+    return None if _carry is None or lead_at is None else _carry_do(_carry.head, *who, lead_at[0], messages, lead_at[1])
 
 
-def _carry_report(session_id, head):
-    """/health "carry" and the alarm, for a MAIN session. Never text."""
-    _carry_state.update(_carry.about(session_id, head))
-    _carry_why["files"] = _carry.why()
+def _carry_place(wire, head, messages, lead_at):
+    """-> (the wire with the head on it, chars added)."""
+    if head is None or lead_at is None:
+        return wire, 0
+    return _carry_do(lead_context.place, wire, lead_at[0], head, messages, lead_at[1], instead=(wire, 0))
+
+
+def _carry_report(who, main, head):
+    """/health "carry" (from a MAIN session) and the alarm. Never text."""
+    if main:
+        _carry_state.update(_carry.about(who[0], head))
+    _carry_why["files"], _carry_why["agents"] = _carry.why()
     _carry_alarm()
 
 
-def _carry_check(session_id, head, messages, lead_at, wire):
-    """What takes time, beside the request; then the report is true."""
+def _carry_look(who, main, head, messages, lead_at, wire):
+    """After a body is built: the report, and beside the request what takes time; then the report is true."""
     first, end = lead_at if head is not None else (None, 0)
-    _carry.do(_carry.check, session_id, first, messages, end, wire)
-    _carry_report(session_id, _carry.do(_carry.head, session_id, "", first, messages, end) if first is not None else None)
+
+    def rest():
+        _carry_do(_carry.check, *who, first, messages, end, wire)
+        _carry_do(_carry_report, who, main, _carry_do(_carry.head, *who, first, messages, end) if first is not None else None)
+    if main:
+        _carry_do(_carry_report, who, main, head)
+    threading.Thread(target=rest, daemon=True).start()
 
 
 def _carry_frame(payload, messages, total_input, sent_chars):
@@ -2327,12 +2358,22 @@ def _carry_frame(payload, messages, total_input, sent_chars):
 
 
 def _carry_alarm():
-    why, kind = _carry_why["files"] + _carry_why["frame"], (_alarm or {}).get("kind")
-    if why and (_alarm is None or kind == "carry") and (_alarm or {}).get("files") != why:
-        _raise_alarm("carry: the instruction files need a look", kind="carry", files=why,
-                     step="look at /health carry (RUNBOOK section 4b)")
-    elif not why and kind == "carry":
+    """One slot for all alarms. The carry takes it when it is free, or its own; what an agent lost never from the mind's own."""
+    now = time.monotonic()
+    broken = sorted({x[1] for x in list(_carry_broken.values()) if now - x[0] < 3600 or _carry is None})
+    why, kind, is_ = broken + _carry_why["files"] + _carry_why["frame"], "carry", (_alarm or {}).get("kind")
+    if not why:
+        why, kind = _carry_why["agents"], "carry-agent"
+    if why and (_alarm is None or is_ in ("carry", "carry-agent")) and (is_, (_alarm or {}).get("files")) != (kind, why):
+        _raise_alarm("carry: the instruction files need a look" if kind == "carry" else "carry: the instruction files of a subagent need a look",
+                     kind=kind, files=why, step="look at /health carry (RUNBOOK section 4b)")
+    elif not why and is_ in ("carry", "carry-agent"):
         _clear_alarm()
+
+
+if _carry_on:
+    _carry = _carry_do(lead_head.Heads, _ferry_data, endpoints.config_dir(), _carry_do)
+    _carry_state["enabled"] = lead_context.CARRYING = _carry is not None
 
 
 def _carry_lead(payload, messages, lead_at, head):
@@ -2341,7 +2382,7 @@ def _carry_lead(payload, messages, lead_at, head):
     BEFORE the non-Anthropic strip so that covers the carried blocks too. WIRE ONLY:
     current_messages (the curation key, where the stored index is read back from a STRING
     messages[0]) never holds them. -> chars added."""
-    payload["messages"], n = lead_context.place(payload.get("messages"), lead_at and lead_at[0], head, messages, lead_at[1] if lead_at else 0)
+    payload["messages"], n = _carry_place(payload.get("messages"), head, messages, lead_at)
     if n:
         log.info(f"[CARRY] {n:,} chars of instruction files ahead of the prefix")
     return n
@@ -2938,7 +2979,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
             _at = (merged[0], match_end) if merged and merged[0] is match["prefix"][0] else None
             _head = _carry_head(_lead_who, messages, _at)
-            merged_chars = compressor._count_chars(merged) + lead_context.place(merged, merged and merged[0], _head, messages, match_end)[1]
+            merged_chars = compressor._count_chars(merged) + _carry_place(merged, _head, messages, _at)[1]
             if merged_chars < msg_chars:
                 log.info(
                     f"[MSG] Injecting: {msg_chars:,} -> {merged_chars:,} chars "
@@ -2991,9 +3032,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # A minimal body does not start with the prefix, so nothing is placed on it.
         _plan_wire = payload.get("messages")
         _lead_placed = _carry_lead(payload, messages, None if _is_min else _lead_at, _head)
-        if _carry_main and _carry is not None and not disabled and not _is_min:
-            _carry_report(session_id, _head if _lead_at else None)
-            threading.Thread(target=_carry_check, args=(session_id, _head if _lead_at else None, messages, _lead_at, payload["messages"]), daemon=True).start()
+        if _carry is not None and (_carry_main or _lead_who[1]) and not disabled and not _is_min:
+            _carry_do(_carry_look, _lead_who, _carry_main, _head if _lead_at else None, messages, _lead_at, payload["messages"])
         if wire_chars is not None:
             wire_chars += _lead_placed
 
@@ -3123,7 +3163,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     _at0 = (_r0[0], _end0) if _r0 and _r0[0] is _m0["prefix"][0] else None
                     _h0 = _carry_head(_lead_who, messages, _at0)
                     if (compressor._count_chars(_r0)
-                            + lead_context.place(_r0, _r0 and _r0[0], _h0, messages, _end0)[1]) < msg_chars:
+                            + _carry_place(_r0, _h0, messages, _at0)[1]) < msg_chars:
                         retry, _lead_at, _head = _r0, _at0, _h0
                         _convergence["awaiting"] = True   # a landing is now expected
                         _hysteresis_note_cycle(est, time.monotonic())
@@ -3160,7 +3200,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                             _at2 = (retry[0], end2) if retry and retry[0] is m2["prefix"][0] else None
                             _h2 = _carry_head(_lead_who, messages, _at2)
                             if (compressor._count_chars(retry)
-                                    + lead_context.place(retry, retry and retry[0], _h2, messages, end2)[1]) >= msg_chars:
+                                    + _carry_place(retry, _h2, messages, _at2)[1]) >= msg_chars:
                                 retry = None   # nothing evicted: not a size problem,
                                                # and an identical resend helps nobody
                             else:
@@ -3387,10 +3427,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 )
 
             if _carry_main and _ferry_curation and not estimated and not _is_min and total_input > 0:
-                try:
-                    _carry_frame(payload, messages, total_input, _sent_chars)
-                except Exception as e:
-                    log.error(f"[CARRY] the frame was not measured: {upstream_errors.safe(e)}")
+                _carry_do(_carry_frame, payload, messages, total_input, _sent_chars)
 
             # Ferry metrics: the REAL input tokens, as reported upstream. Note
             # says how we know them — an estimated row and a measured row must

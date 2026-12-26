@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""A fault anywhere in the carry of instruction files costs the carry, never a request or a curation (review of 516e995, F1).
+
+A copy of the tree in which EVERY function of proxy/lead_context.py, lead_head.py and lead_records.py begins with a switch
+(found with ast, so a new function is in at once). For each of them a REAL proxy runs on it, against a recording stub; the switch
+raises, while a session with a record, one without a transcript and a subagent each send a history over the
+trigger, then go on. Expected each time: every request answered and its body upstream, every curation done, and the
+alarm "the carry failed", with the class of the error and never its text. Then:
+
+  START    the store or the transcripts cannot be set up: Ferry runs, /health says enabled: false, the alarm stands
+  THREAD   no thread can be started
+  SLOW     a transcript that takes long to read: a request waits a second at most
+  AFTER    the faults gone: the file is at the head, no alarm
+Control: the tree before this suite loses requests with a fault in about() and in place().
+
+Private temp root, removed unless a check failed. Hark, 2025-12-26.
+"""
+import ast
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tests"))
+import _tags_min as T  # noqa: E402
+from _tags_min import tp, fx, Mind, Checker, honest  # noqa: E402
+from _carry import AGAIN, Project, Transcript, asst, block, said  # noqa: E402
+
+check = Checker()
+root = Path(tempfile.mkdtemp(prefix="ferry-carry-faults-")).resolve()
+PROCS, FAULT, HIT = [], root / "fault", root / "hit"
+rec = tp.Recorder(tokens_for_body=honest)
+proj = Project(root / "work" / "proj")
+MODULES = ("lead_context.py", "lead_head.py", "lead_records.py")
+SWITCH = f'''import os, time
+def at(name):
+    try:
+        with open({str(FAULT)!r}) as f:
+            how, _, who = f.read().partition(" ")
+    except OSError:
+        return
+    if who == name:
+        with open({str(HIT)!r}, "a") as f:
+            f.write("x")
+        if how == "sleep":
+            return time.sleep(6)
+        raise ValueError("PLAN" + "TED words of somebody")          # (put together: a traceback holds the line of the source)
+'''
+
+
+def plant(tree):
+    """The switch at the start of every function. -> their names."""
+    (tree / "proxy" / "carry_fault.py").write_text(SWITCH, encoding="utf-8")
+    names = []
+    for m in MODULES:
+        p = tree / "proxy" / m
+        mod = ast.parse(p.read_text(encoding="utf-8"))
+        for holder, prefix in [(mod, ""), *((c, c.name + ".") for c in mod.body if isinstance(c, ast.ClassDef))]:
+            for f in holder.body:
+                if isinstance(f, ast.FunctionDef):
+                    doc = isinstance(f.body[0], ast.Expr) and isinstance(f.body[0].value, ast.Constant)
+                    f.body.insert(int(doc), ast.parse(f"__import__('carry_fault').at({prefix + f.name!r})").body[0])
+                    names.append(prefix + f.name)
+        p.write_text(ast.unparse(ast.fix_missing_locations(mod)), encoding="utf-8")
+    return names
+
+
+def fault(name="", how="raise"):
+    HIT.unlink(missing_ok=True)
+    FAULT.write_text(f"{how} {name}", encoding="utf-8") if name else FAULT.unlink(missing_ok=True)
+
+
+def mind(name, tree, **kw):
+    return Mind(root, name, {"enabled": True, "kill_switch": str(root / "no" / "switch"), "pin_budget_tokens": 4000, "capacity_margin_tokens": 1000}, rec, PROCS,
+                tree=tree, trigger=20000, target=12000, env={"FERRY_CARRY_INSTRUCTIONS": "1", **kw})
+
+
+def log_of(m):
+    return (m.root / m.name / "debug.log").read_text(encoding="utf-8", errors="replace")
+
+
+def settle(m):
+    time.sleep(0.12)
+    tp.wait_until(lambda: (t := log_of(m)).count("[BG] Starting compression") <= t.count("[BG] Compression ready") + t.count("Not enough old messages")
+                  + t.count("[BG] Compression failed"), timeout=30)
+
+
+class Tally:
+    """What became of the requests."""
+
+    def __init__(self):
+        self.sent = self.lost = self.curated = 0
+        self.longest = 0.0
+
+    def send(self, m, hist, sid, agent=""):
+        n, t0, self.sent = len(rec.got), time.monotonic(), self.sent + 1
+        try:
+            tp.send(m.px.port, fx.payload(hist, model="claude-opus-5-5"), session=sid, extra_headers={"x-claude-code-agent-id": agent} if agent else None)
+        except Exception as e:
+            self.lost += 1
+            self.why = f"{type(e).__name__}: {e}"
+        self.longest = max(self.longest, time.monotonic() - t0)
+        settle(m)
+        body = rec.got[-1]["messages"] if len(rec.got) > n else None
+        self.lost += body is None
+        self.curated += body is not None and "[ROLLING_CONTEXT_SUMMARY]" in json.dumps(body[0])
+        return body
+
+
+def user(tag, chars=6000):
+    return {"role": "user", "content": f"{tag} " + "w" * chars}
+
+
+count = 0
+
+
+def streams(m, tally, pinned=False):
+    """Three sessions of their own (or one with its first turn pinned): over the trigger, then two requests more. -> the last bodies."""
+    global count
+    count += 1
+    cfg, out = m.root / m.name / "home" / ".claude", []
+    own = Project(cfg).write("CLAUDE.md", "BEACON user rules")
+    for kind in ("pinned",) if pinned else ("record", "lost", "agent"):
+        f = proj.write("CLAUDE.md", f"BEACON of {kind}")
+        t, agent = Transcript(cfg, cwd=str(proj.dir)), "a1b2c3" if kind == "agent" else ""
+        if kind != "lost":
+            t.start().record(own, f)
+        if agent:
+            Transcript(cfg, sid=t.sid, agent=agent, cwd=str(proj.dir)).start().record(own, f, full=True)
+        hist = [said(proj.env(), block(own, f), words=f"WORDS{count} {kind}"), asst("ok")]
+        if pinned:
+            tally.send(m, [*hist, user("small", 100)], t.sid)
+            m.session = t.sid
+            m.queue("pin", "--grep", f"WORDS{count}")
+            f2 = proj.write("CLAUDE.md", "BEACON the newer one")
+            t.record(f2)
+            hist += [user("small", 100), asst(), said(block(f2, opening=AGAIN), words="resumed"), asst()]
+        for i in range(16):
+            hist += [user(f"{kind}{count} {i}"), asst(f"ok {i}")]
+        tally.send(m, [*hist, user("one", 50)], t.sid, agent)
+        for i in range(2):
+            hist += [user(f"more {i}", 50), asst("ok")]
+            body = tally.send(m, [*hist, user("and", 50)], t.sid, agent)
+        out.append(body)
+    return out
+
+
+def carry_alarm(m):
+    a = tp.health(m.px.port).get("alarm") or {}
+    return [x for x in a.get("files") or [] if x.startswith("the carry failed")], a
+
+
+try:
+    tree, _p = tp.plant_tree(root, "planted")
+    names = plant(tree)
+    fault()
+    m = mind("run", tree)
+    t = Tally()
+    bodies = streams(m, t)
+    check(f"setup: with no fault all three are curated and carry their file; {len(names)} functions have the switch", t.lost == 0 and t.curated == 6 and len(names) > 30
+          and all("BEACON" in json.dumps(b[0]["content"][:-1]) for b in bodies), (t.lost, t.curated, len(names)))
+    m.stop()
+    never = []
+    for k, name in enumerate(names):
+        if name.endswith("__init__"):
+            continue
+        fault(name)
+        for pinned in (False, True):
+            m, t = mind(f"f{k}{'p' * pinned}", tree), Tally()
+            streams(m, t, pinned)
+            time.sleep(0.25)
+            said_, al = carry_alarm(m)
+            m.stop()
+            if HIT.exists():
+                break
+        else:
+            never.append(name)
+            continue
+        fault()
+        lg, all_ = log_of(m), json.dumps(al) + log_of(m)
+        check(f"{name}: {t.sent} requests, all answered and upstream, {t.curated} on a curated prefix; the alarm says that the carry failed", t.lost == 0
+              and t.curated == (2 if pinned else 6) and "Compression failed" not in lg and al.get("kind") == "carry" and said_ and "ValueError in" in said_[0]
+              and "PLANTED" not in all_, (t.lost, getattr(t, "why", ""), t.curated, t.sent, al, "PLANTED" in all_))
+    check("every function was reached", not never, never)
+    fault("Heads.choose")
+    m, t = mind("after", tree), Tally()
+    streams(m, t)
+    was = carry_alarm(m)[0]
+    fault()
+    h = tp.health(m.px.port)
+    sid = Transcript(m.root / m.name / "home" / ".claude", cwd=str(proj.dir)).start().record(proj.write("CLAUDE.md", "BEACON after")).sid
+    hist = [said(proj.env(), block(proj.write("CLAUDE.md", "BEACON after")), words="after"), asst()]
+    for i in range(16):
+        hist += [user(f"after {i}"), asst()]
+    t.send(m, [*hist, user("one", 50)], sid)
+    body = t.send(m, [*hist, user("one", 50), asst(), user("two", 50)], sid)
+    check("AFTER: another session, the fault gone: its file is at the head; what failed stays said until that step of its session works, or for an hour",
+          "BEACON after" in json.dumps(body[0]["content"][:-1]) and was and carry_alarm(m)[0] == was and t.lost == 0, (was, carry_alarm(m)))
+    m.stop()
+
+    for name in ("Heads.__init__", "Transcripts.__init__"):
+        fault(name)
+        m = mind("start-" + name[:4], tree)
+        t = Tally()
+        streams(m, t)
+        h = tp.health(m.px.port)
+        said_, al = carry_alarm(m)
+        check(f"START: {name}: Ferry runs, {t.curated} of {t.sent} requests curated, /health says off, the alarm stands", t.lost == 0 and t.curated == 6
+              and h["carry"]["enabled"] is False and al.get("kind") == "carry" and said_ == ["the carry failed: ValueError in Heads"], (t.lost, t.curated, al, h["carry"]))
+        m.stop()
+        fault()
+        m = mind("start-" + name[:4], tree)
+        streams(m, t)
+        time.sleep(0.3)
+        check("...started again without the fault: it runs, that alarm is gone", tp.health(m.px.port)["carry"]["enabled"] and not carry_alarm(m)[0], carry_alarm(m))
+        m.stop()
+
+    nothread, prob = tp.plant_tree(root, "no-thread", {"proxy/server.py": [
+        ("    threading.Thread(target=rest, daemon=True).start()\n", "    raise RuntimeError(\"can't start new thread\")\n")]})
+    m = mind("no-thread", nothread)
+    t = Tally()
+    streams(m, t)
+    said_, al = carry_alarm(m)
+    check("THREAD: no thread for what is looked up beside a request: all requests go out, an alarm", not prob and t.lost == 0 and t.curated == 6 and said_ == [
+        "the carry failed: RuntimeError in _carry_look"], (prob, t.lost, al))
+    m.stop()
+
+    m, t = mind("slow", tree), Tally()
+    cfg, f = m.root / m.name / "home" / ".claude", proj.write("CLAUDE.md", "BEACON slow")
+    hist = [said(proj.env(), block(f), words="slow"), asst()]
+    for i in range(16):
+        hist += [user(f"slow {i}"), asst()]
+    one, two = Transcript(cfg).start().record(f).sid, Transcript(cfg).start().record(f).sid
+    t.send(m, [*hist, user("one", 50)], one)
+    t.send(m, [*hist, user("one", 50), asst(), user("two", 50)], one)
+    quick, t.longest = t.longest, 0.0
+    fault("Transcript.read", "sleep")                         # a fork: the same prefix, and its head is not known yet
+    body = t.send(m, [*hist, user("one", 50), asst(), user("two", 50)], two)
+    check(f"SLOW: a transcript that takes 6 s to read: the request goes on without the file after {t.longest:.1f} s ({quick:.1f} s with a known head)", t.lost == 0
+          and 0.9 < t.longest < quick + 1.6 and HIT.exists() and "BEACON slow" not in json.dumps(body[0]), t.longest)
+    fault()
+    tp.wait_until(lambda: "BEACON slow" in json.dumps(t.send(m, [*hist, user("one", 50), asst(), user("two", 50)], two)[0]), timeout=15)
+    check("...and has it once it was read", "BEACON slow" in json.dumps(rec.got[-1]["messages"][0]) and t.lost == 0)
+    m.stop()
+
+    before, sha = tp.history_tree_before(root, "before", "def _carry_do(", "proxy/server.py")
+    plant(before)
+    for name in ("Heads.about", "place"):
+        fault(name)
+        m = mind("ctl-" + name[-5:], before)
+        t = Tally()
+        streams(m, t)
+        check(f"CONTROL (must FAIL it): the tree before ({str(sha)[:7]}) loses requests with a fault in {name}", t.lost > 0 and not carry_alarm(m)[0], (t.lost, carry_alarm(m)))
+        m.stop()
+    fault()
+finally:
+    tp.stop_all(PROCS)
+    if check.failed:
+        print(f"(kept {root} for inspection: {check.failed} failed)")
+    else:
+        shutil.rmtree(root, ignore_errors=True)
+
+print(f"\n{check.passed} passed, {check.failed} failed")
+sys.exit(1 if check.failed else 0)

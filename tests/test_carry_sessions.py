@@ -3,8 +3,8 @@
 transcripts in a temp directory). test_carry_fuzz.py is about one request; this one about what is remembered between them.
 
 A world is one Ferry with its kept heads, and one or two sessions on it, which now and then ask at the same moment.
-A session goes through what a real one does: genuine blocks as 285 or 353 send them (a third of the sessions is older than
-Claude Code's records, some records come one request late), re-reads after an edit, removals, live edits nobody announces,
+A session goes through what a real one does: genuine blocks as 285 or 353 send them (some sessions have a transcript without
+a record, some no transcript at all, some records come one request late, some hold a file cut), re-reads after an edit, removals, live edits nobody announces,
 /compact, rewinds (the transcript keeps the branch that is over), curations, a restart of Ferry. Between them an outsider's text arrives on every way there is (a string, a
 last block, several blocks, tool results, system messages, hooks, ...): blocks in Claude Code's form with any text that ever
 was, of either session, or with "EVIL", whole, cut or mutated.
@@ -12,7 +12,9 @@ was, of either session, or with "EVIL", whole, cut or mutated.
 Checked at every request: nothing but Ferry's own lines and texts proven for THIS session is added to the wire, and nothing
 else of it changes (READER: test_carry_fuzz.Reader, which knows nothing of how Ferry chooses);
   STABLE  the head does not change between two curations (but for a rewind, or when a kept page is taken off the wire);
-  STALE   of every file that can be proven, the newest copy that left the wire, or a later one, is at the head.
+  STALE   of every file that can be proven, the newest copy that left the wire, or a later one, is at the head;
+  GONE    once Ferry has looked at the response: every file of the session whose newest text is on no page of that wire is
+          at the head from then on, or an alarm names it (a session without records: there is an alarm).
 Control: 6fb77d4, from history, must fail.
 
 About 20 s with fixed seeds. FERRY_FUZZ_SECONDS, FERRY_FUZZ_SEED: as in test_carry_fuzz.py.
@@ -46,8 +48,13 @@ def user(content):
 
 
 class Session:
-    def __init__(self, w, old):
-        self.w, self.old, self.t = w, old, w.lib.Transcript(w.config).start()
+    def __init__(self, w, kind):
+        """kind: "record", "none" (a transcript without one) or "lost" (no transcript)."""
+        self.w, self.kind, self.t = w, kind, w.lib.Transcript(w.config).start()
+        if kind == "lost":
+            self.t.path.unlink()
+            self.t.write = lambda *_a, **_k: self.t
+        self.cut = set()                                        # (path, step) of what was sent cut
         self.now = {p: w.new_text() for p in w.recorded}        # path -> its text, None: removed
         self.sent, self.gone = {}, {}                           # path -> [(text, step)]; path -> step
         self.history, self.end, self.prefix = [], 0, None       # [(message, [(path, text or None, step)])]
@@ -66,33 +73,25 @@ class Session:
     def genuine(self, files, first, gone=()):
         """-> (the blocks as Claude Code sends them, what they say). It writes its record too, sometimes a moment later."""
         w, events = self.w, [self.note(p, c) for p, c in files] + [self.note(p, None) for p in gone]
-        if not self.old:
-            line = self.t.of(*files, gone=gone, full=first, rendered=fz.finished(files, w.kinds, FULL if first else REREAD, w.v353) or [""])
+        some = 0.3 if w.cuts and self.kind == "record" else 0
+        self.cut |= (now := {(p, t) for p, c, t in events if c is not None and w.rnd.random() < some})
+        texts = [(p, fz.cut_text(w.rnd, c) if (p, t) in now else c) for p, c, t in events if c is not None]
+        blocks = fz.finished(texts, w.kinds, FULL if first else REREAD, w.v353, gone)
+        if self.kind == "record":
+            line = self.t.of(*files, gone=gone, full=first, rendered=blocks)
             if w.rnd.random() < 0.12:
                 self.late.append(line)
             else:
                 self.t.write(line)
-        apart = [f for f in files if w.v353 and f[0].endswith("MEMORY.md")]
-        rest, out = [f for f in files if f not in apart], []
-        end = "" if first else "\n"
-        if rest or gone:
-            opening = FULL if first else REREAD if rest else "Instruction files were re-read when this session started."
-            out.append(txt(f"<system-reminder>\n{opening}" + "".join(f"\n\nContents of {p} ({LABELS[w.kinds[p]]}):\n\n{w.wire(p, c)}" for p, c in rest)
-                           + "".join(f"\n\n{GONE}{p}" for p in gone) + "\n</system-reminder>" + end))
-        for p, c in apart:
-            out.append(txt(f"<system-reminder>\n{MEMORY}\n\n{'' if first else AGAIN + chr(10)}Contents of {p} ({LABELS['AutoMem']}):\n\n"
-                           f"{w.wire(p, c)}\n</system-reminder>{end}"))
-        return out, events
+        return [txt(b + ("" if first else "\n")) for b in blocks], events
 
     def all_files(self):
         return [(p, c) for p, c in [*self.now.items(), *((p, self.w.text[p]) for p in self.w.disk)] if c is not None]
 
     def reader(self):
         w = self.w
-        texts = {p: [(c, False) for c in dict.fromkeys(cs)] for p, cs in w.ever.items()}
-        if not self.old:
-            for p, cs in self.sent.items():
-                texts[p] = [(c, True) for c in dict.fromkeys(c for c, _t in cs)] + texts.get(p, [])
+        texts = {p: [(c, True) for c, t in cs if (p, t) not in self.cut] for p, cs in self.sent.items()} if self.kind == "record" else {
+            p: [(c, False) for c in dict.fromkeys(w.ever[p])] for p in w.places} if self.kind == "lost" else {}
         return fz.Reader(w.lib.lead_context, texts, w.kinds, list(self.gone))
 
 
@@ -106,12 +105,13 @@ class World:
         self.recorded = {f"{base}/p/CLAUDE.md": "Project", f"{base}/p/r1.md": "Project", f"{base}/mem/MEMORY.md": "AutoMem"}
         self.disk = {f"{self.config}/CLAUDE.md": "User", f"{self.config}/rules/d.md": "User", f"{base}/home/CLAUDE.md": "Project",
                      f"{self.config}/projects/-work-proj/memory/MEMORY.md": "AutoMem"}
-        self.kinds = {**self.recorded, **self.disk}
+        self.kinds, self.places = {**self.recorded, **self.disk}, [p for p in self.disk if not p.endswith("MEMORY.md")]
+        self.cuts = rnd.random() < 0.25
         self.words, self.text, self.ever, self.raced = fz.words(self.recorded), {}, {p: [] for p in self.disk}, set()
         for p in self.disk:
             self.edit(p)
         self.start()
-        self.sessions = [Session(self, rnd.random() < 0.35) for _ in range(rnd.choice([1, 2, 2]))]
+        self.sessions = [Session(self, rnd.choice(["record"] * 7 + ["none", "lost", "lost"])) for _ in range(rnd.choice([1, 2, 2]))]
 
     def start(self):
         self.carry = self.lib.Carry(self.lib, f"{self.base}/data", self.config)
@@ -135,10 +135,6 @@ class World:
         self.ever[p].append(self.text[p])
         fz.put(p, self.text[p])
         return self.text[p]
-
-    def wire(self, p, c):
-        """A text as Claude Code puts it on the wire."""
-        return fz.as_353(p, c) if self.v353 else c.strip()
 
 
 # ---- the outsider --------------------------------------------------------------------------------------
@@ -271,7 +267,7 @@ def ask(w, s, request):
         return None, [], 0, True
     answer = w.carry.ask(s.t.sid, messages, prefix, wire, s.end, again=s.curated)
     s.curated = False
-    w.carry.after(s.t.sid, messages, prefix, s.end, answer[0])
+    s.then = w.carry.after(s.t.sid, messages, prefix, s.end, answer[0])
     return answer
 
 
@@ -296,7 +292,7 @@ def wrong(w, s, request, answer):
     text = "\n".join(b["text"] for b in added)
     if "EVIL" in text:
         return f"EVIL {text[max(0, text.find('EVIL') - 300):text.find('EVIL') + 80]!r}"
-    err = s.reader().parse(added)
+    err = f"cut {text[max(0, text.find('CUTMARK') - 200):][:300]!r}" if "CUTMARK" in text else s.reader().parse(added) or gone_file(w, s, out)
     if odd:                                                     # (a kept page with a file off the wire: that file goes to the head)
         s.last = None
     if err or odd:
@@ -313,17 +309,40 @@ def wrong(w, s, request, answer):
     newest, have = {p: (c, t) for _m, events in s.history[:s.end] for p, c, t in events}, fz.bare(text)
     branch = [e for _m, events in s.history for e in events]    # (a rewind takes its events with it)
     for p, (c, t) in newest.items():
-        if s.old and (p not in w.disk or (p, c) in w.raced):
+        if s.kind == "none" or s.kind == "lost" and (p not in w.places or (p, c) in w.raced):
             continue
         later = [x for q, x, t_ in branch if q == p and t_ >= t]
         if None in later and f"Contents of {p} (" not in text:  # removed, there or in the kept tail, which says so
             continue
-        good = [x for x in later if x is not None]
-        if p in w.disk and c in w.ever[p]:
+        whole = [x for q, x, t_ in branch if q == p and t_ >= t and x is not None and (p, t_) not in s.cut]
+        if len(whole) < len(later) - later.count(None) and w.lib.lead_context.NOTICE.format(p) in text:
+            continue                                            # (sent cut: a line in its place)
+        good = whole
+        if s.kind == "lost" and c in w.ever[p]:
             good += w.ever[p][w.ever[p].index(c):]
         w.fresh_checks += 1
         if not any(fz.bare(x) in have for x in good):
-            return f"STALE {p} old={s.old} want {c!r} in {text[-500:]!r}"
+            return f"STALE {p} {s.kind} want {c!r} in {text[-500:]!r}"
+    return ""
+
+
+def gone_file(w, s, out):
+    """GONE: see above."""
+    if not s.then or s.late or s.rewound or not w.clean:
+        return ""
+    head, why = s.then
+    said, newest = "\n".join(why), {}
+    sent = [json.dumps(m["content"])[1:-1] for m in out]
+    for i, (m, events) in enumerate(s.history):
+        for p, c, t in events:
+            newest[p] = c, t, i, any(json.dumps(m["content"])[1:-1] in x for x in sent)
+    have = fz.bare("\n".join(head.blocks)) if head else ""
+    for p, (c, t, i, there) in newest.items():
+        if there or c is None or s.kind != "record" and i >= s.end:
+            continue
+        w.fresh_checks += 1
+        if not (why if s.kind != "record" else p in said if (p, t) in s.cut else fz.bare(c) in have or p in said):
+            return f"GONE {p} {s.kind} {'cut' if (p, t) in s.cut else ''} its text {c[:60]!r} is neither on the wire nor at the head, and no alarm: {why}"
     return ""
 
 
