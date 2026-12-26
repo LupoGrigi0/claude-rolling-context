@@ -21,6 +21,7 @@ Crossing-2d23 <crossing-2d23@smoothcurves.nexus>, 2026-08-11. Stdlib only.
 """
 
 import base64
+import copy
 import hashlib
 import json
 import logging
@@ -255,6 +256,16 @@ class FerryCurationProducer:
         # this cycle's reason lands in the metrics curation row's note.
         self.carry_failures = 0
         self.carry_error = None
+        self._shared = None
+
+    def for_one_curation(self):
+        """A copy for one curation (compressor.for_one_curation): last_batch, last_dedupe and carry_error are
+        its own. Shared: the archive, under ARCHIVE_LOCK, and the running totals, which have a lock."""
+        if self._archive_totals is None and ArchiveTotals is not None:
+            self._archive_totals = ArchiveTotals(self.archive_dir)      # (reads nothing yet)
+        one = copy.copy(self)
+        one._shared = self
+        return one
 
     # ── blob store (§15.1a: blobs are NEVER inline) ────────────────────
     def _store_blob(self, b64_data):
@@ -643,6 +654,8 @@ class FerryCurationProducer:
         """Record + log a carry that did not render. Never raises: a dead
         proxy fails closed, which is worse than a crossing without carry."""
         self.carry_failures += 1
+        if self._shared is not None:
+            self._shared.carry_failures = max(self._shared.carry_failures, self.carry_failures)
         self.carry_error = why
         log.error(f"[FERRY] CARRY NOT RENDERED: {why} -- the identity block "
                   f"is MISSING from this crossing "

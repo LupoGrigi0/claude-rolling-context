@@ -214,8 +214,8 @@ def reset(trigger=150000, interval=10.0, maxcycles=4, window=300.0):
     srv.MIN_CYCLE_INTERVAL = interval
     srv.MAX_CYCLES_PER_WINDOW = maxcycles
     srv.CYCLE_WINDOW_SECONDS = window
-    srv._hysteresis.update(last_cycle_at=0.0, recent=[], last_trigger_ctx=None)
-    srv._convergence.update(awaiting=False, strikes=0, locked_out=False,
+    srv._hysteresis.update(awaiting=False, last_cycle_at=0.0, recent=[], last_trigger_ctx=None)
+    srv._convergence.update(strikes=0, locked_out=False,
                             last_landing=None, floor_at_lockout=None)
 
 
@@ -224,7 +224,7 @@ reasons = set()
 # decline: the previous cycle has not landed
 reset()
 srv._hysteresis_note_cycle(160000, 100.0)
-srv._convergence["awaiting"] = True
+srv._hysteresis["awaiting"] = True
 ok, why_landing = srv._hysteresis_gate(160000, 101.0, log)
 check("landing check declines", ok, False)
 reasons.add(why_landing)

@@ -203,7 +203,7 @@ TARGET_TOKENS = int(os.environ.get("ROLLING_CONTEXT_TARGET") or "40000")
 # the pre-curation context and evicts a handful of turns for nothing. Observed
 # repeatedly: cycles evicting 851 / 1,182 / 1,291 / 2,320 tokens back to back.
 #
-# THE FIX is not a timer. `_convergence["awaiting"]` is already set when a cycle
+# THE FIX is not a timer. A lane's `awaiting` is already set when a cycle
 # starts and cleared when its curated prefix is OBSERVED in an incoming request
 # (see _note_injected). That is exactly the question "has the last cycle
 # landed yet?" -- an OBSERVATION, not a guess about how long compression takes.
@@ -241,30 +241,59 @@ MIN_CYCLE_INTERVAL = float(os.environ.get("ROLLING_CONTEXT_MIN_INTERVAL") or "10
 MAX_CYCLES_PER_WINDOW = int(os.environ.get("ROLLING_CONTEXT_MAX_CYCLES") or "4")
 CYCLE_WINDOW_SECONDS = float(os.environ.get("ROLLING_CONTEXT_CYCLE_WINDOW") or "300")
 
-_hysteresis = {
-    "awaiting_since": 0.0,
-    "last_cycle_at": 0.0,
-    "recent": [],          # monotonic timestamps of recent cycle starts
-    "last_trigger_ctx": None,
-}
+# TWO LANES (Crossing, 2026-12-26). One proxy serves a mind's main loop and its subagents. With one gate
+# for all, a helper that used up the slots, waited for its landing or kept failing held back the mind's own
+# curation, for up to 300 s a time and without a bound when there were several, and the mind could grow
+# over its window meanwhile. A slot per conversation would be no bound at all on a shared machine. So:
+#   the MAIN lane: main loops. It never waits for a helper;
+#   the HELPER lane: all subagents together.
+# Each has the whole gate for itself: one curation at a time, one landing awaited, the interval, the cap
+# per window, the cooldown after a failure. So at most two curations run at once, and a main loop that
+# thrashes is held by its own cap as ever. Two main sessions on one proxy share the main lane.
+def _new_lane(name):
+    return {
+        "name": name,
+        "awaiting": False,     # a curation of this lane has not been seen to land yet (or LANDING_TIMEOUT)
+        "awaiting_since": 0.0,
+        "last_cycle_at": 0.0,
+        "recent": [],          # monotonic timestamps of recent cycle starts
+        "last_trigger_ctx": None,
+        "failed_at": 0.0,      # when its last curation failed (FAILURE_COOLDOWN), and how many did in a row
+        "failures": 0,
+        "overlay_at_plan": None, "landing_deferrals": 0,      # _tags_landing_deferred
+    }
 
 
-def _hysteresis_gate(total_input, now, log):
+_hysteresis = _new_lane("main")
+_helpers = _new_lane("helper")
+
+
+def _lane(who):
+    """The lane of a conversation (session, agent)."""
+    return _helpers if who and who[1] else _hysteresis
+
+
+def _lane_of(entry):
+    """The lane a store entry's curation runs in."""
+    return _helpers if entry.get("lane") == "helper" else _hysteresis
+
+
+def _hysteresis_gate(total_input, now, log, lane=_hysteresis):
     """Return (allowed: bool, reason: str). Pure decision, no side effects."""
-    prev_ctx = _hysteresis["last_trigger_ctx"]
+    prev_ctx = lane["last_trigger_ctx"]
     falling = prev_ctx is not None and total_input < prev_ctx
     recovery = falling and total_input > TRIGGER_TOKENS
 
     # 1. THE LANDING CHECK — never suspended by recovery, but it MUST time out.
-    if _convergence["awaiting"]:
-        waited = now - _hysteresis["awaiting_since"]
+    if lane["awaiting"]:
+        waited = now - lane["awaiting_since"]
         if waited < LANDING_TIMEOUT:
             return False, (f"previous cycle has not landed yet ({waited:.0f}s; "
                            f"no request has carried its curated prefix); firing "
                            f"now would evict a handful of turns for nothing")
         # Never observed. The compression may have failed, or the client may
         # simply not echo the prefix. Proceed rather than stall forever.
-        _convergence["awaiting"] = False
+        lane["awaiting"] = False
         return True, (f"previous cycle never observed landing after "
                       f"{waited:.0f}s — proceeding rather than stalling")
 
@@ -279,13 +308,13 @@ def _hysteresis_gate(total_input, now, log):
         return True, (f"recovery mode: {_was} -> {total_input:,} and still "
                       f"above trigger")
 
-    since = now - _hysteresis["last_cycle_at"]
-    if _hysteresis["last_cycle_at"] and since < MIN_CYCLE_INTERVAL:
+    since = now - lane["last_cycle_at"]
+    if lane["last_cycle_at"] and since < MIN_CYCLE_INTERVAL:
         return False, (f"only {since:.1f}s since the last cycle "
                        f"(minimum {MIN_CYCLE_INTERVAL:.0f}s)")
 
-    recent = [t for t in _hysteresis["recent"] if now - t < CYCLE_WINDOW_SECONDS]
-    _hysteresis["recent"] = recent
+    recent = [t for t in lane["recent"] if now - t < CYCLE_WINDOW_SECONDS]
+    lane["recent"] = recent
     if len(recent) >= MAX_CYCLES_PER_WINDOW:
         return False, (f"{len(recent)} cycles in the last "
                        f"{CYCLE_WINDOW_SECONDS:.0f}s (max {MAX_CYCLES_PER_WINDOW}) "
@@ -293,11 +322,11 @@ def _hysteresis_gate(total_input, now, log):
     return True, "ok"
 
 
-def _hysteresis_note_cycle(total_input, now):
-    _hysteresis["awaiting_since"] = now
-    _hysteresis["last_cycle_at"] = now
-    _hysteresis["recent"].append(now)
-    _hysteresis["last_trigger_ctx"] = total_input
+def _hysteresis_note_cycle(total_input, now, lane=_hysteresis):
+    lane["awaiting_since"] = now
+    lane["last_cycle_at"] = now
+    lane["recent"].append(now)
+    lane["last_trigger_ctx"] = total_input
 
 
 THRASH_TOLERANCE = float(os.environ.get("ROLLING_CONTEXT_THRASH_TOLERANCE") or "1.25")
@@ -387,7 +416,7 @@ def _params_note():
 # replaced each other's watch before it was judged (400 curations, no strike), a healthy one wiped
 # the strikes of one that thrashes, and one that thrashes locked the others out: a helper could stop
 # the curation of the mind itself. So the watch, the strikes and the lockout belong to a conversation:
-# (session, agent). What stays common is the hysteresis gate: `awaiting` and the cycle limits.
+# (session, agent). The hysteresis gate is common to a lane: main loops, and all helpers (_new_lane).
 def _record(who):
     return {
         "who": who,
@@ -404,11 +433,8 @@ def _record(who):
     }
 
 
-# The gate's own state, and at the same time the record of "no conversation" (who = None): only calls
-# that name none use it, never a request.
-_convergence = dict(
-    _record(None),
-    awaiting=False)            # the hysteresis gate: hold the next curation until this one landed (or LANDING_TIMEOUT)
+# The record of "no conversation" (who = None): only calls that name none use it, never a request.
+_convergence = _record(None)
 _conversations = collections.OrderedDict()   # (session, agent) -> its record; only of those that were curated
 CONVERSATIONS_MAX = 64         # the one not seen for longest goes first
 CONVERSATION_GONE = 3600.0     # seconds unseen: its alarm and its lockout are no longer reported (the record stays)
@@ -440,10 +466,10 @@ def _watch_landing(entry, msg_hashes, who):
     conversation. Remembered: the store entry it produces, how many messages the client's history
     had, and its first message. -> the watch.
 
-    `awaiting` and `watch` are two things. `awaiting` only holds the NEXT curation back and keeps its
-    own exits (any injected request, a discard, LANDING_TIMEOUT). `watch` never holds anything back,
+    `awaiting` and `watch` are two things. `awaiting` only holds the lane's NEXT curation back and keeps
+    its own exits (any injected request of the lane, a discard, LANDING_TIMEOUT). `watch` never holds anything back,
     so one that is never answered stops nothing: the conversation's next curation replaces it."""
-    _convergence["awaiting"] = True
+    _lane(who)["awaiting"] = True
     r = _conv(who, True)
     r.update(head=msg_hashes[0] if msg_hashes else None, count=len(msg_hashes), seen=time.monotonic())
     if who is not None:
@@ -576,8 +602,9 @@ def _note_injected(total_input, entry, seen, messages, msg_hashes, who, payload,
     read; a side call with the whole history goes out without the tools, so it reads too small: a
     landing over the ceiling passed for a good one, and its strikes were gone. `plan_wire`:
     _late_tokens; None: nothing was carried."""
-    if _convergence["awaiting"] and not _tags_landing_deferred(tdec, total_input):
-        _convergence["awaiting"] = False
+    lane = _lane(who)
+    if lane["awaiting"] and not _tags_landing_deferred(tdec, total_input, lane=lane):
+        lane["awaiting"] = False
     if turn:
         _prefix_used(who)
     w = _watch_of(who, entry)
@@ -752,14 +779,14 @@ def _thrash_note_landing(total_input, log, metrics, model=None, window=None, lat
     return marks
 
 
-def _tags_landing_deferred(tdec, total_input, model=None, watch=None):
+def _tags_landing_deferred(tdec, total_input, model=None, watch=None, lane=_hysteresis):
     """H6 (ferry-tags §4): a landing measured on a request whose overlay changed by more
     than tags.thrash_overlay_tolerance since the plan is NOT judged (a gate row says so;
     `awaiting` stays set); after 3 deferrals it is judged on the measured number. Runs
     under the kill switch and `disabled` too (then the overlay is 0): the switch must
     never falsify the thrash state. Tags off (no module) -> never deferred.
-    `watch`: the judgement (it writes the rows). Without it: the gate's own hold, counted apart."""
-    st = _convergence if watch is None else watch
+    `watch`: the judgement (it writes the rows). Without it: the hold of the lane's gate, counted apart."""
+    st = lane if watch is None else watch
     if _tagger is None or st.get("overlay_at_plan") is None:
         return False
     now = _tagger.overlay_est(tdec) if tdec is not None and tdec.live else 0
@@ -1460,8 +1487,9 @@ class CompressionStore:
                      f"compression(s); {len(self._compressions)} kept (max {self.max_entries})")
         return len(gone)
 
-    def add(self) -> dict:
+    def add(self, lane="main") -> dict:
         entry = {
+            "lane": lane,            # which gate its curation runs under (_new_lane)
             "original_hashes": [],   # hashes of original messages we replaced (thinking included)
             "match_hashes": None,    # the same messages' version 2 hashes (thinking left out)
             "v3_hashes": None,       # ... version 3: what a request matches
@@ -1498,12 +1526,13 @@ class CompressionStore:
         with self._lock:
             return any(e.get("prefix") is None and e.get("pending") is None for e in self._compressions)
 
-    def any_alive(self):
-        """True while any entry's curation thread is alive, read UNDER the store's lock
+    def any_alive(self, lane=None):
+        """True while any entry's curation thread (of that lane) is alive, read UNDER the store's lock
         (review F7: H8's curation_busy iterated the list bare while curation and the
         request threads add and remove entries)."""
         with self._lock:
-            return any(e["thread"] is not None and e["thread"].is_alive() for e in self._compressions)
+            return any(e["thread"] is not None and e["thread"].is_alive() for e in self._compressions
+                       if lane is None or e.get("lane", "main") == lane)
 
     def any_unlanded(self):
         """any_alive, or a finished result not promoted yet: the tags layer's curation_busy (review M2).
@@ -1612,7 +1641,6 @@ DEBUG_ENDPOINTS = os.environ.get("FERRY_DEBUG_ENDPOINTS") == "1"
 # /health "alarm", and an "alarm" metrics row -- not HACS, which may be dead.
 _alarm = None
 _off_over_trigger = 0   # consecutive over-trigger requests while Ferry is off
-_curation_failures = 0   # consecutive failed curations (an alarm at 2)
 # Alarm kinds a 200 turn does NOT clear: their cause outlives one good response
 # and each has its own clearing rule (thrash: the lockout ends, _thrash_maybe_clear;
 # raw-size: a request under the limit, _check_raw_size).
@@ -2131,7 +2159,7 @@ def _promote_pending(entry):
             else:
                 # It will never land: the landing check must not hold the next cycle for it
                 # (nor the thrash detector measure a landing that did not happen).
-                _convergence["awaiting"] = False
+                _lane_of(entry)["awaiting"] = False
                 _forget_landing(entry)
             return False
     with store._lock:
@@ -2299,6 +2327,27 @@ def _is_loop_request(path, who, n_tools, streaming):
     showed a tool cannot be told from a side call: streaming decides."""
     owner = f"agent:{who[1]}" if who[1] else who[0]
     return _is_turn_path(path) and bool(streaming) and n_tools >= _session_tools.get(owner, 0)
+
+
+# MAY A SIDE CALL START A CURATION? It goes out without the tools, so its plan does not know what they weigh,
+# and the loop's landing is then over the target by just that. The loop's next turn plans on the real size, so
+# a side call leaves it to that. But not for ever: a loop that lost a tool (an MCP server is down) looks like
+# a side call, and it must not grow over its window. After SIDE_CALLS_HELD in a row without a turn of the
+# loop between them the next one starts it. A count_tokens probe never does.
+SIDE_CALLS_HELD = 3
+_side_held = collections.OrderedDict()       # (session, agent) -> how many were held since the loop's last turn
+
+
+def _side_call_waits(who, turn_path):
+    if not turn_path:
+        return True
+    n = _side_held.pop(who, 0)
+    if n >= SIDE_CALLS_HELD:
+        return False
+    _side_held[who] = n + 1
+    while len(_side_held) > CONVERSATIONS_MAX:
+        _side_held.popitem(last=False)
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -2478,7 +2527,6 @@ def _validate_tool_pairs(messages: list) -> list:
     return messages[valid_from:]
 
 
-_compression_failed_at = 0.0
 
 # Wall-clock time of the last compression injection — the moment old messages
 # actually left the model's context. Exposed at /lean/status so companion
@@ -2500,7 +2548,7 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
     (which may start with an injected prefix): what the chain's lineage is taken from.
     `carry` (the carry on): (stream, the client's whole history, chars of carried files on the wire now). The files are
     frame in the plan, and what stands at the head of the new prefix is chosen here."""
-    global _compression_failed_at, _curation_failures
+    lane = _lane_of(entry)
     if os.environ.get("FERRY_TEST_HOOKS") == "1":
         # review F7's instrument: is this thread already the entry's thread (so H8's
         # curation_busy sees it alive from its first instruction)?
@@ -2515,16 +2563,17 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
             _ckw["private"] = private
         if carry and (_lead := _carry_do(_carry.aside, CARRY_WAIT, _carry.plan, *carry[0], messages, carry[2])):
             _ckw["lead"] = _lead
-        compressed = compressor.compress(messages, auth_headers,
-                                         real_token_count=real_token_count,
-                                         observed_floor=_observed["floor"],
-                                         payload=payload, **_ckw)
+        one = compressor.for_one_curation()       # what it leaves for us to read is this curation's alone
+        compressed = one.compress(messages, auth_headers,
+                                  real_token_count=real_token_count,
+                                  observed_floor=_observed["floor"],
+                                  payload=payload, **_ckw)
         if compressed is None:
             # Nothing worth compressing — don't leave an empty entry behind
             entry["nothing"] = True              # over the trigger all the same: _landing_over
             store.remove(entry)
             if entry.get("recurate") and _tagger is not None:
-                _imp = bool(getattr(compressor, "recurate_impossible", False))
+                _imp = bool(getattr(one, "recurate_impossible", False))
                 _tagger.recurate_failed(_imp, "no legal cut above the floor carries no private tool_use" if _imp
                                         else "the forced re-curation found nothing to curate")
             return
@@ -2534,18 +2583,18 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         # an overlay over (`pinned`); never raises.
         if pinned and _tagger is not None:
             _tagger.after_curation(
-                pinned, released=getattr(compressor, "released_map_in", None),
-                dedupe=getattr(getattr(compressor, "_curation_producer", None), "last_dedupe", None))
+                pinned, released=getattr(one, "released_map_in", None),
+                dedupe=getattr(getattr(one, "_curation_producer", None), "last_dedupe", None))
         # F2: the PLANNED landing, as a metrics row (the UI reads metrics.csv,
         # never the debug log, which can hold content -- Zara, 2026-11-26). The
         # ACTUAL landing is the next injected request's context_tokens.
-        _plan = getattr(compressor, "planned_landing", None)
+        _plan = getattr(one, "planned_landing", None)
         if _metrics and _plan:
-            _pin_note = (f"; pinned_est={getattr(compressor, 'planned_pinned', 0)}"
+            _pin_note = (f"; pinned_est={getattr(one, 'planned_pinned', 0)}"
                          if pinned else "")
             _metrics.row("plan", context_tokens=real_token_count,
                          note=f"planned_landing={_plan}; target={TARGET_TOKENS}; "
-                              f"index_est={getattr(compressor, 'planned_index', 0)}{_pin_note}")
+                              f"index_est={getattr(one, 'planned_index', 0)}{_pin_note}")
         # compressed = [summary, ack] + recent_verbatim
         # Prefix = ONLY [summary, ack] — verbatim messages come from the
         # original request during injection, so including them in the prefix
@@ -2600,7 +2649,7 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         # decision, review F1/F2): the decision's pointers, no receipt. No decision and no
         # tagger: exactly the old landing.
         if _tagger is not None and page_keys is not None:
-            _batch = getattr(compressor, "last_batch", None)
+            _batch = getattr(one, "last_batch", None)
             _btoks = []
             if _batch:
                 from curation import _page_tokens
@@ -2612,9 +2661,10 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
                                        ack_ids=_ack_tool_ids(prefix), raw=messages)
         else:
             _land(private.get("ptrs") if private else None)
-        if _curation_failures and (_alarm or {}).get("kind") == "curation-failing":
+        if (lane["failures"] and (_alarm or {}).get("kind") == "curation-failing"
+                and _alarm.get("lane", "main") == lane["name"]):
             _clear_alarm()
-        _curation_failures = 0
+        lane["failures"] = 0
         log.info(
             f"[BG] Compression ready: "
             f"{compressor._count_chars(prefix):,} chars "
@@ -2622,7 +2672,7 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
             f"summarized {len(summarized) - start} messages)"
         )
     except Exception as e:
-        _compression_failed_at = time.time()
+        lane["failed_at"] = time.time()
         _forget_landing(entry)
         log.error(
             f"[BG] Compression failed (cooling down {FAILURE_COOLDOWN}s): {upstream_errors.safe(e)}\n"
@@ -2635,11 +2685,13 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         # A mind that cannot curate must SAY so (tags review, 2026-12-25: a store
         # fault gave 'cooling down' forever and no alarm). Persistent until a
         # curation succeeds; raised again after each failure.
-        _curation_failures += 1
-        if _curation_failures >= 2:
-            _raise_alarm(f"curation failing repeatedly ({_curation_failures}x): "
+        # A helper's does not take the slot from the mind's own.
+        lane["failures"] += 1
+        if lane["failures"] >= 2 and not (lane is _helpers and (_alarm or {}).get("kind") == "curation-failing"
+                                          and _alarm.get("lane", "main") == "main"):
+            _raise_alarm(f"curation{' of subagents' if lane is _helpers else ''} failing repeatedly ({lane['failures']}x): "
                          f"{upstream_errors.safe(e)[:200]}",
-                         kind="curation-failing", failures=_curation_failures)
+                         kind="curation-failing", failures=lane["failures"], lane=lane["name"])
         entry["pending"] = None
         if entry.get("recurate") and _tagger is not None:
             _tagger.recurate_failed(False, f"the forced re-curation failed: {type(e).__name__}")
@@ -3306,6 +3358,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
         _carry_main = _is_main_request(self.path, _who[1], len(payload.get("tools") or []), is_streaming, session_id)
         _loop = _is_loop_request(self.path, _who, len(payload.get("tools") or []), is_streaming)
         _conversation_seen(_who, msg_hashes, _loop)
+        if _loop:
+            _side_held.pop(_who, None)
+        _gate = _lane(_who)
         _landing_seen = _landing_over(_who)  # before the match (thrash detector)
         _on_wire = None                      # the store entry whose prefix this request carries
 
@@ -3529,15 +3584,17 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     _sc = _tc = 0
                 est, est_src = _estimate_tokens_from_400(first_body, msg_chars + _sc + _tc)
                 # Never race a curation already in flight for this chain (Forge):
-                # let it finish, and use it if it now matches.
-                for _e in list(store.compressions):
-                    _t = _e.get("thread")
-                    if _t is not None and _t.is_alive():
-                        log.info("[FERRY] waiting for the in-flight curation before the emergency one")
-                        _t.join(timeout=60)
-                        if _t.is_alive():
-                            log.warning("[FERRY] in-flight curation still running after 60 s; "
-                                        "curating anyway")
+                # let it finish, and use it if it now matches. This chain's runs in this lane; a
+                # main loop does not wait for a helper's.
+                if store.any_alive(_gate["name"]):
+                    log.info("[FERRY] waiting for the in-flight curation before the emergency one")
+                    for _ in range(1200):
+                        time.sleep(0.05)
+                        if not store.any_alive(_gate["name"]):
+                            break
+                    else:
+                        log.warning("[FERRY] in-flight curation still running after 60 s; "
+                                    "curating anyway")
                 log.warning(f"[FERRY] upstream 400 on a full-history turn ({len(messages)} "
                             f"messages, ~{est:,} tokens {est_src}); curating NOW and retrying once; "
                             f"{upstream_errors.describe(resp.status, first_body, req_headers, model)}")
@@ -3574,12 +3631,12 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         # A landing is now expected. The curation that was in flight keeps the
                         # count it started with; any other prefix is measured from here.
                         if (_watch_of(_who, _m0) or {}).get("entry") is _m0:
-                            _convergence["awaiting"] = True
+                            _gate["awaiting"] = True
                         else:
                             _watch_landing(_m0, msg_hashes, _who)
-                        _hysteresis_note_cycle(est, time.monotonic())
+                        _hysteresis_note_cycle(est, time.monotonic(), _gate)
                 try:
-                    entry = store.add() if retry is None else None
+                    entry = store.add(_gate["name"]) if retry is None else None
                     if entry is None:
                         raise StopIteration
                     _f13_priv = _curation_private(messages, msg_hashes, messages)
@@ -3587,14 +3644,19 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                if _tagger is not None else {})
                     if _carry is not None:
                         _f13_kw["carry"] = (_lead_who, messages, 0)
-                    _do_background_compression(entry, messages, auth_headers,
-                                               real_token_count=est, payload=payload,
-                                               private=_f13_priv,
-                                               raw_hashes=(_v2_hashes(messages, msg_hashes), msg_hashes), **_f13_kw)
+                    # It fills its lane like any other: no second one is started beside it.
+                    entry["thread"] = threading.current_thread()
+                    try:
+                        _do_background_compression(entry, messages, auth_headers,
+                                                   real_token_count=est, payload=payload,
+                                                   private=_f13_priv,
+                                                   raw_hashes=(_v2_hashes(messages, msg_hashes), msg_hashes), **_f13_kw)
+                    finally:
+                        entry["thread"] = None        # (this thread lives on: it relays the answer)
                     if entry.get("pending") is not None and _promote_pending(entry):
                         store.persist()
                         _watch_landing(entry, msg_hashes, _who)
-                        _hysteresis_note_cycle(est, time.monotonic())
+                        _hysteresis_note_cycle(est, time.monotonic(), _gate)
                         m2, end2 = store.find_match(msg_hashes, messages)
                         if m2 is not None and end2 > 0 and _private_ack_ids(m2.get("prefix")):
                             log.warning("[TAGS] private-recurate: F13's match after the emergency "
@@ -4010,17 +4072,15 @@ class ProxyHandler(BaseHTTPRequestHandler):
                            + (f" (floor ~{_floor})" if _floor else ""),
                            total_input, model=model, window=_window)
             elif total_input > 0 and total_input > TRIGGER_TOKENS and len(current_messages) >= 6:
-                already_compressing = any(
-                    e["thread"] is not None and e["thread"].is_alive()
-                    for e in store.compressions
-                )
-                cooldown_left = FAILURE_COOLDOWN - (time.time() - _compression_failed_at)
+                already_compressing = store.any_alive(_gate["name"])
+                cooldown_left = FAILURE_COOLDOWN - (time.time() - _gate["failed_at"])
                 _now = time.monotonic()
-                _gate_ok, _gate_why = _hysteresis_gate(total_input, _now, log)
+                _gate_ok, _gate_why = _hysteresis_gate(total_input, _now, log, _gate)
+                _whose = " [subagents]" if _gate is _helpers else ""
                 if already_compressing:
                     log.info(f"[MSG] {total_input:,} over trigger but HOLDING -- "
                              f"a compression is already running")
-                    _note_gate("held: compression already running", total_input,
+                    _note_gate(f"held: compression already running{_whose}", total_input,
                                model=model, window=_window)
                 elif not _gate_ok:
                     # Not an error and not a defect — this is the system
@@ -4028,7 +4088,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     # "Ferry did nothing" was invisible at INFO once already
                     # (§20) and cost a whole run.
                     log.info(f"[MSG] {total_input:,} over trigger but HOLDING — {_gate_why}")
-                    _note_gate(f"held: {_gate_why}", total_input,
+                    _note_gate(f"held: {_gate_why}{_whose}", total_input,
                                model=model, window=_window)
                 elif cooldown_left > 0:
                     log.info(
@@ -4036,8 +4096,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         f"cooling down another {cooldown_left:.0f}s"
                     )
                     _note_gate(f"cooldown: last compression failed, "
-                               f"{cooldown_left:.0f}s left",
+                               f"{cooldown_left:.0f}s left{_whose}",
                                total_input, model=model, window=_window)
+                elif not _loop and _side_call_waits(_who, _is_turn_path(self.path)):
+                    log.info(f"[MSG] {total_input:,} over trigger but HOLDING — a side call: the "
+                             f"conversation's own next turn starts the curation")
+                    _note_gate(f"held: a side call; the conversation's own next turn starts it{_whose}", total_input,
+                               model=model, window=_window)
                 else:
                     log.info(
                         f"[MSG] API reported {total_input:,} tokens (trigger: {TRIGGER_TOKENS:,}). "
@@ -4071,14 +4136,14 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         _bg_kw["carry"] = (_lead_who, messages, _lead_placed)
                     if _tagger is not None:
                         _bg_kw["page_keys"] = _tagger.keys_for(messages, msg_hashes, current_messages)
-                    entry = store.add()
+                    entry = store.add(_gate["name"])
                     _watched = _watch_landing(entry, msg_hashes, _who)
                     if _tagger is not None:          # H7: the overlay this plan saw (H6 compares)
-                        for _st in (_convergence, _watched):
+                        for _st in (_gate, _watched):
                             _st["overlay_at_plan"] = (_tagger.overlay_est(_tdec)
                                                       if _tdec is not None and _tdec.live else 0)
                             _st["landing_deferrals"] = 0
-                    _hysteresis_note_cycle(total_input, _now)
+                    _hysteresis_note_cycle(total_input, _now, _gate)
                     t = threading.Thread(
                         target=_do_background_compression,
                         args=(entry, current_messages, auth_headers),
@@ -4095,21 +4160,21 @@ class ProxyHandler(BaseHTTPRequestHandler):
             # re-curation of the RAW history (the client's own `messages`, as F13's emergency one;
             # compressor `private["recurate"]`: normal planning walked back by the private cut).
             # Not gated on the trigger, the hysteresis gate or the lockout (it is not a convergence
-            # cycle); it is gated on no curation alive, the failure cooldown, and
+            # cycle); it is gated on no curation alive in the main lane, that lane's failure cooldown, and
             # ferry_tags.recurate_due (none in flight, not found impossible, the starvation counter
             # below its strikes). Review F4: it starts ONLY on the stream that carries the private
             # ids -- a MAIN turn-path request (not count_tokens, not a subagent) whose matched
             # prefix carries them -- never on another history (a subagent's curation would land
             # nothing for main, and its promotion would remove main's prefix).
             if (_tagger is not None and not disabled and not _is_min and total_input > 0
-                    and len(messages) >= 6 and _tagger.recurate_due() and not store.any_alive()):
+                    and len(messages) >= 6 and _tagger.recurate_due() and not store.any_alive("main")):
                 _rc_main = (_is_turn_path(self.path)
                             and not (self.headers.get("x-claude-code-agent-id") or ""))
                 if not (_rc_main and _rc_carry):
                     log.info(f"[TAGS] private-recurate: not started on this request "
                              f"({'not a main turn-path request' if not _rc_main else 'its matched prefix carries no private tool_use'}"
                              f"): it waits for the stream that carries it")
-                elif time.time() - _compression_failed_at < FAILURE_COOLDOWN:
+                elif time.time() - _hysteresis["failed_at"] < FAILURE_COOLDOWN:
                     log.info("[TAGS] private-recurate: held by the failure cooldown")
                 else:
                     _start_recurate(messages, msg_hashes, payload, auth_headers, total_input,

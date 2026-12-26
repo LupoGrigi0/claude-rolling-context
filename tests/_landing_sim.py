@@ -3,7 +3,8 @@ the curation thread, and a stub upstream that knows the true tokens of every mes
 the truth is known: how large the request that carries its prefix is without what arrived after it started.
 
 From the adversarial review of the rule (2026-12-26), rewritten for the suite. Run by test_fair_landing_sim.py
-once per tree:  python3 tests/_landing_sim.py <tree> <work dir>   -> one JSON object on the last line.
+once per tree:  python3 tests/_landing_sim.py <tree> <work dir> [lanes | two]   -> one JSON object on the last
+line. `lanes` and `two` are the stories of test_two_lanes.py.
 
 Message sizes are declared, not counted: each message starts with a mark <stream.number>, and TOK says how
 many tokens it really has. That is how images, thinking and dense text get a size no character shows.
@@ -21,6 +22,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TREE, WORK = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
+STORIES = sys.argv[3] if len(sys.argv) > 3 else "landing"
 TRIGGER, TARGET = 40000, 30000
 CEILING = TARGET * 1.25
 TOK = {}                                  # mark -> true tokens
@@ -74,6 +76,8 @@ os.environ.update(HOME=WORK + "/home", USERPROFILE=WORK + "/home", CLAUDE_CONFIG
                   ROLLING_CONTEXT_CURATION="ferry", ROLLING_CONTEXT_PORT="1", ROLLING_CONTEXT_HOME=WORK,
                   ROLLING_CONTEXT_UPSTREAM=f"http://127.0.0.1:{stub.server_port}", ROLLING_CONTEXT_LOG=WORK + "/debug.log",
                   ROLLING_CONTEXT_TRIGGER=str(TRIGGER), ROLLING_CONTEXT_TARGET=str(TARGET), FERRY_ALLOW_CLAUDE_MODELS="1")
+if STORIES == "two":
+    os.environ["FERRY_TAGS_JSON"] = json.dumps({"enabled": True, "kill_switch": WORK + "/no-switch", "capacity_margin_tokens": 1000})
 sys.dont_write_bytecode = True
 sys.path.insert(0, TREE + "/proxy")
 spec = importlib.util.spec_from_file_location("srv", TREE + "/proxy/server.py")
@@ -150,10 +154,12 @@ def fresh(seed):
     else:
         srv._not_landed.clear()
         srv._convergence.update(watch=None, strikes=0, locked_out=False, floor_at_lockout=None, raw_at_lockout=None, lockout_note=None)
-    srv._convergence["awaiting"] = False
-    srv._hysteresis.update(awaiting_since=0.0, last_cycle_at=0.0, recent=[], last_trigger_ctx=None)
+    for lane in (srv._hysteresis, getattr(srv, "_helpers", None), srv._convergence):
+        if lane is not None:
+            lane.update(awaiting=False, awaiting_since=0.0, last_cycle_at=0.0, recent=[], last_trigger_ctx=None, failed_at=0.0, failures=0)
+    srv._compression_failed_at = srv._curation_failures = 0           # (before there were lanes)
+    getattr(srv, "_side_held", {}).clear()
     srv._standing = srv._alarm = None
-    srv._compression_failed_at = srv._curation_failures = 0
     srv._session_tools.clear()
     Clock.now += 1e5
     return random.Random(seed)
@@ -422,7 +428,213 @@ def worlds(seeds):
     return out
 
 
-if __name__ == "__main__":
+# ---- two lanes: a main loop and its helpers -------------------------------------------------------------
+def size(s):
+    return int(FRAME.match(s.system)[1]) + sum(map(tokens_of, s.hist))
+
+
+def brink(s, room=1500):
+    """A history just under the trigger, sent once."""
+    while size(s) < TRIGGER - room:
+        s.grow()
+    send(s, 1)
+
+
+def push(s, tokens):
+    """One large turn: over the trigger now."""
+    s.hist += [s.message("assistant", 100), s.message("user", tokens)]
+
+
+def started():
+    time.sleep(0.05)                                      # (a new thread's first instruction)
+    return len(CURATIONS)
+
+
+def wait_of(s, seconds=5):
+    """This main loop goes over the trigger. -> how long until its curation starts, and what it was told meanwhile."""
+    n, at, waited = started(), len(LOG), 0
+    push(s, 12000)
+    send(s, seconds)
+    while started() == n and waited < 600:
+        s.grow()
+        send(s, 20)
+        waited += 20
+    return {"waited": waited, "size": size(s), "held": sorted({x.split("HOLDING", 1)[1][3:45] for x in LOG[at:] if "HOLDING" in x})}
+
+
+def cast(seed, helpers=1):
+    """-> (a main loop just under the trigger, helpers whose frame alone is almost the trigger)."""
+    R = fresh(seed)
+    mind = Stream(R, "main", turn=(300, 900))
+    out = [Stream(R, "main", f"agent-{k}", frame=39000, turn=(300, 900)) for k in range(helpers)]
+    for h in out:
+        for _ in range(8):
+            h.grow()
+    brink(mind)
+    return mind, out
+
+
+def helper_in_the_way():
+    out = {}
+    mind, (a, b) = cast(1, 2)                             # the slots are used up
+    for _ in range(8):
+        step(a, 11)
+        step(b, 11)
+    out["slots"] = dict(wait_of(mind), helpers=len(CURATIONS) - 1)
+    mind, (a,) = cast(2)                                  # it curated and is silent since: no landing
+    step(a, 11)
+    n = started()
+    out["landing"] = dict(wait_of(mind), helpers=n)
+    mind, (a,) = cast(3)                                  # its curation is still running
+    GATE.clear()
+    a.grow()
+    send(a, 11)
+    n = started()
+    push(mind, 12000)
+    send(mind, 5)
+    out["running"] = {"helpers": n, "both": started() - n == 1}
+    GATE.set()
+    settle()
+    mind, (a,) = cast(4)                                  # its curations fail
+    kind = type(srv.compressor)
+    real = kind.compress
+
+    def fails(self, messages, *args, **kw):
+        if f"<{a.id}." in json.dumps(messages):
+            raise RuntimeError("simulated curation fault")
+        return real(self, messages, *args, **kw)
+    kind.compress = fails
+    try:
+        step(a, 11)
+        out["failing"] = dict(wait_of(mind), failed=sum("[BG] Compression failed" in x for x in LOG))
+    finally:
+        kind.compress = real
+    return out
+
+
+def side_starts():
+    """A whole history over the trigger, without the tools: how many such calls in a row until one starts a curation."""
+    mind, _none = cast(5, 0)
+    push(mind, 12000)
+    trail = []
+    for _ in range(5):
+        post(mind, 1, "<frame 3000>" + "S" * 9000, [], mind.hist)
+        trail.append(started())
+    mind, _none = cast(6, 0)
+    push(mind, 12000)
+    post(mind, 1, "<frame 3000>" + "S" * 9000, [], mind.hist)
+    n = started()
+    send(mind, 1)
+    return {"side_calls": trail, "then_the_loop": [n, started()]}
+
+
+def index_of(wire):
+    first = wire["messages"][0]["content"]
+    return first if isinstance(first, str) else "".join(b.get("text", "") for b in first)
+
+
+def true_lines(wire, s):
+    """Every line of the injected index against the archive. -> (lines, what is wrong)."""
+    lines, wrong, archive = 0, [], {}
+    for ln in index_of(wire).splitlines():
+        m = re.match(r"- \[(private, \d+ tokens|\w+)\] (?:(.*) )?→ (archive_\d+\.jsonl)#L(\d+)$", ln)
+        if not m:
+            continue
+        lines += 1
+        if m[3] not in archive:
+            with open(f"{WORK}/data/archive/{m[3]}", encoding="utf-8") as f:
+                archive[m[3]] = [json.loads(x) for x in f]
+        rec = archive[m[3]][int(m[4]) - 1]
+        text = next(b["text"] for b in rec["content"] if b["type"] == "text")
+        if not text.startswith(f"<{s.id}.") or (not m[1].startswith("private") and (
+                m[1] != rec["role"] or " ".join(text.split())[:80].rstrip() != (m[2] or "").rstrip())):
+            wrong.append(ln[:120])
+    return lines, wrong
+
+
+def two_at_once():
+    """A main loop's curation and a helper's, both running; a page of the main loop's is made private meanwhile. The
+    main loop's compress() is done first, and the helper's before anything of the first result is read."""
+    import subprocess
+    R = fresh(7)
+    mind, helper = Stream(R, "main", turn=(300, 900)), Stream(R, "main", "agent-1", turn=(300, 900))
+    others = [Stream(R, "main", "agent-2", turn=(300, 900)), Stream(R, "other", turn=(300, 900))]
+    for s in (mind, helper, *others):
+        s.grow()
+        s.grow()
+        s.hist[2]["content"][0]["text"] = s.hist[2]["content"][0]["text"].replace("word", "SECRETWORD" if s is mind else "PLAINWORD", 1)
+        brink(s)
+    kind = type(srv.compressor)
+    real, done = kind.compress, {True: threading.Event(), False: threading.Event()}
+
+    def ordered(self, messages, *args, **kw):
+        mine = f"<{mind.id}." in json.dumps(messages)
+        if not mine:
+            done[True].wait(20)
+        result = real(self, messages, *args, **kw)
+        done[mine].set()
+        done[not mine].wait(20)
+        return result
+    kind.compress = ordered
+    try:
+        GATE.clear()
+        for s in (mind, helper, *others):
+            push(s, 12000)
+            send(s, 5)
+        together = started()
+        lanes = sorted(str(e.get("lane")) for e in srv.store.compressions if e["thread"] is not None and e["thread"].is_alive())
+        r = subprocess.run([sys.executable, TREE + "/proxy/ferry_tag.py", "--data", WORK + "/data", "add", "private", "--grep", "SECRETWORD"],
+                           capture_output=True, text=True, timeout=60)
+        mind.grow()
+        send(mind, 5)                                     # the op is applied, both still running
+        GATE.set()
+        settle()
+    finally:
+        kind.compress = real
+        GATE.set()
+    out = {"together": together, "lanes": lanes, "queued": (r.stdout + r.stderr)[:200]}
+    wires = {}
+    for name, s in (("mind", mind), ("helper", helper)):
+        s.grow()
+        send(s, 5)
+        wires[name] = BODIES[-1][1]
+        lines, wrong = true_lines(wires[name], s)
+        out[name] = {"lines": lines, "wrong": wrong[:3], "secret": "SECRETWORD" in index_of(wires[name]),
+                     "private": index_of(wires[name]).count("- [private, ")}
+    with open(WORK + "/data/tags.receipts.jsonl", encoding="utf-8") as f:
+        out["receipts"] = [json.loads(x).get("outcome") for x in f if '"private"' in x][:3]
+    # the archive: every line in exactly one batch, nobody inside while another writes
+    adir = WORK + "/data/archive"
+    out["ledger"] = []
+    for name in sorted(os.listdir(adir)):
+        if name.endswith(".jsonl"):
+            with open(f"{adir}/{name}", encoding="utf-8") as f:
+                n = sum(1 for x in f if json.loads(x))
+            with open(f"{adir}/{name}.batches", encoding="utf-8") as f:
+                spans = sorted((x["first"], x["last"]) for x in map(json.loads, f))
+            out["ledger"].append(bool(spans) and spans[0][0] == 1 and spans[-1][1] == n
+                                 and all(a[1] + 1 == b[0] for a, b in zip(spans, spans[1:])))
+    out["inside"] = sys.modules["curation"].ARCHIVE_LOCK_STATS["max_inside"]
+    # the state file, as the next proxy reads it
+    with open(WORK + "/data/proxy-state.json", encoding="utf-8") as f:
+        saved = f.read()
+    again = srv.CompressionStore(persist_path=WORK + "/data/proxy-state.json")
+    out["state"] = {"entries": len(json.loads(saved)), "secret": "SECRETWORD" in saved,
+                    "found": [again.find_match(srv._hash_messages(s.hist), s.hist)[1] > 0 for s in (mind, helper)]}
+    import csv
+    with open(WORK + "/data/metrics.csv", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    out["cycles"] = [x["cycle"] for x in rows if x["event"] == "curation"]
+    out["plans"] = len({x["note"] for x in rows if x["event"] == "plan"})
+    out["count"] = srv.compressor.compression_count
+    return out
+
+
+if __name__ == "__main__" and STORIES == "lanes":
+    print(json.dumps({"in_the_way": helper_in_the_way(), "side": side_starts()}))
+elif __name__ == "__main__" and STORIES == "two":
+    print(json.dumps(two_at_once()))
+elif __name__ == "__main__":
     print(json.dumps({
         "two_minds": turns(False, (0, 1)), "mind_and_helper": turns(True, (0, 1)),
         "helper_thrashes": turns(True, (1,)), "mind_thrashes": turns(True, (0,)),

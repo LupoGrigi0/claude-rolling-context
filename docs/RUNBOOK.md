@@ -204,6 +204,14 @@ and with it `ferry-canary`'s FAIL, is about main loops; for a subagent it prints
 after a conversation was last seen its lockout is no longer reported; if it comes back, so does the
 lockout.
 
+**Two lanes.** The mind's main loop has its own lane for curations and all its subagents share a second
+one. Each lane: one curation at a time, one landing awaited, at most 4 in 300 s and 10 s apart, 300 s
+of cooldown after a failure. So a subagent that uses up its slots or keeps failing never delays the
+mind's own curation, and at most two curations run at once. Two main sessions on one proxy (a fork)
+share the main lane. Gate rows of the helpers' lane end in `[subagents]`. `held: a side call`: a call
+without the tools is over the trigger; the conversation's next own turn starts the curation, or the
+fourth such call in a row.
+
 What was judged: the request row a curation landed on has `landing=<net>, late=<tokens>` in its
 note, and `context_tokens` is the whole request; the debug log gives the same two sizes. `late`
 is what arrived after the curation started and is not held against it. `landing=unused` is a

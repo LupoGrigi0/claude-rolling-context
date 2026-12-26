@@ -7,17 +7,20 @@ side, each in its own thread at its own speed, with side calls in between. All a
 text alone is 1.4 x the target, over the thrash ceiling (1.25 x), so no curation can ever land it.
 
 The fake upstream is honest: input_tokens = characters of the body it received (system, tools, messages) // 4.
-Ferry keeps its real limits (4 curations in 300 s for the whole proxy, 10 s apart); the speeds are chosen so
-that the demand is --load of that. A client /compacts at --max-history-chars; a healthy subagent is finished
+Ferry keeps its real limits (4 curations in 300 s, 10 s apart, for main sessions and as much for subagents); the
+speeds are chosen so that the demand is --load of that in the busier lane. A client /compacts at --max-history-chars; a healthy subagent is finished
 after --agent-life turns and a new one takes its place. Nothing here touches a mind.
 
-   python3 thrash-rig-multi.py --hours 8                          # six conversations, one sick subagent
+   python3 thrash-rig-multi.py --hours 8                          # one mind and five subagents, one of them sick
    python3 thrash-rig-multi.py --hours 8 --sick main              # the sick one is a main session
+   python3 thrash-rig-multi.py --hours 8 --mains 3                # three main sessions that share the main lane
    python3 thrash-rig-multi.py --turns 1500 --max-cycles 100000   # a quick look, Ferry's cap lifted
 
 PREDICTED END STATE, per conversation:
   - a healthy one is never locked out; it is curated at least 0.6 x as often as its growth asks for; it never
     reaches --window tokens, and is never over the trigger for longer than --max-hold seconds at a stretch;
+  - a healthy main session that has the main lane to itself is never over the trigger for longer than its own
+    curation takes: the turn that crosses it, the curation, the turn it lands on. Whatever its subagents do;
   - the sick one is locked out within --sick-within of its own curations, and again within as many each time
     its growth ends the lockout (server.py _thrash_maybe_clear, exit 2);
   - no body holds a word of another conversation;
@@ -47,7 +50,8 @@ from pathlib import Path
 
 REPO = Path(os.environ.get("FERRY_REPO") or Path(__file__).resolve().parent.parent)
 ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-ap.add_argument("--conversations", type=int, default=6, help="how many at once: main sessions and subagents in turn (3 to 90)")
+ap.add_argument("--conversations", type=int, default=6, help="how many at once, main sessions and subagents (3 to 90)")
+ap.add_argument("--mains", type=int, default=0, help="how many of them are main sessions (default 1; 2 with --sick main)")
 ap.add_argument("--sick", choices=("agent", "main"), default="agent", help="which kind the one over the ceiling is")
 ap.add_argument("--sick-within", type=int, default=5, help="curations of its own within which the sick one must be locked out")
 ap.add_argument("--hours", type=float, default=0, help="stop after this many hours")
@@ -69,6 +73,9 @@ ap.add_argument("--keep", action="store_true")
 a = ap.parse_args()
 if not 3 <= a.conversations <= 90 or a.trigger <= a.target:
     ap.error("3 to 90 conversations, and a trigger above the target")
+a.mains = a.mains or (1 if a.sick == "agent" else 2)
+if a.mains > (a.conversations + 1) // 2:
+    ap.error("at most every second conversation is a main session")
 if not a.hours and not a.turns:
     a.turns = 2000
 GAP = a.trigger - a.target
@@ -92,8 +99,9 @@ class Conversation:
     SPEEDS = (1.0, 0.2, 0.5, 0.33, 0.5, 0.25)
 
     def __init__(self, i):
-        self.i, self.agent = i, i % 2 == 1
-        self.session = f"s{i - self.agent:02d}-rig0-multi"            # the first 8 characters are what Ferry names
+        self.i, self.agent = i, i % 2 == 1 or i // 2 >= a.mains
+        parent = i - i % 2 if i // 2 < a.mains else 0                 # a subagent is of the session before it, or of the first
+        self.session = f"s{parent:02d}-rig0-multi"                    # the first 8 characters are what Ferry names
         self.sick = i == (1 if a.sick == "agent" else 0)
         self.speed = 0.2 if self.sick else self.SPEEDS[i % 6] if i != 1 else 0.33
         self.R = random.Random(a.seed * 1000 + i)
@@ -156,8 +164,15 @@ people = [Conversation(i) for i in range(a.conversations)]
 by_header = lambda session, agent: next(c for c in people if c.session == session and c.agent == bool(agent)) if not agent else people[int(agent[1:3])]  # noqa: E731
 # Curations wanted per turn: a healthy one grows through trigger - target; the sick one is let go after half of
 # that and takes three to be locked out again.
-want = sum(c.speed * (6 if c.sick else 1) * a.step / GAP for c in people)
+want = max(sum(c.speed * (6 if c.sick else 1) * a.step / GAP for c in people if c.agent == lane) for lane in (False, True))
 RATE = min(5.0, a.load * a.max_cycles / 300 / want)          # turns per second of a conversation with speed 1
+
+
+def hold_limit(c):
+    """The longest stretch over the trigger a healthy conversation may show, in seconds."""
+    if c.agent or a.mains > 1:
+        return a.max_hold                                             # it shares its lane, and the lane's slots
+    return 2 * 1.5 / (RATE * c.speed) + a.slow_curation + 5           # two of the longest pauses between its turns, and the curation
 
 
 # ---- the upstream ------------------------------------------------------------------------------------------------
@@ -423,8 +438,8 @@ for c in people:
         line += f"; locked out {len(c.locks)} time(s), (hours, curations each): {c.locks[:6]}{' ...' if len(c.locks) > 6 else ''}"
     else:
         c.wrong = ([f"LOCKED OUT {c.locks}"] if c.locks else []) + ([f"curated {c.curations} times, {c.due} were due"] if c.curations < int(0.6 * c.due) else []) \
-            + ([f"reached {a.window:,} tokens"] if c.most >= a.window else []) + ([f"over the trigger for more than {a.max_hold:.0f} s"] if c.longest_over > a.max_hold else [])
-        line += f" ({c.due} due)"
+            + ([f"reached {a.window:,} tokens"] if c.most >= a.window else []) + ([f"over the trigger for more than {hold_limit(c):.0f} s"] if c.longest_over > hold_limit(c) else [])
+        line += f" (limit {hold_limit(c):.0f} s; {c.due} curations due)"
     checks.append((line + (f"  <-- {'; '.join(c.wrong)}" if c.wrong else ""), not c.wrong and c.turns > 0))
 wrong_rows = [n for n in lockout_rows if f"[session {sick.session[:8]}{' agent ' + sick.agent_id[:8] if sick.agent else ''}]" not in n]
 checks += [

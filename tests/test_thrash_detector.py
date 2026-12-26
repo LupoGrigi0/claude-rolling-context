@@ -48,7 +48,7 @@ def reset(target, tolerance=1.25, strikes=3):
     srv.TARGET_TOKENS = target
     srv.THRASH_TOLERANCE = tolerance
     srv.THRASH_STRIKES = strikes
-    srv._convergence.update(awaiting=False, watch=None, strikes=0, locked_out=False, last_landing=None)
+    srv._convergence.update(watch=None, strikes=0, locked_out=False, last_landing=None)
 
 def land(value):
     """Simulate a curation that landed at `value` tokens."""

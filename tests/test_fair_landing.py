@@ -74,7 +74,7 @@ def detector():
     srv.TRIGGER_TOKENS, srv.TARGET_TOKENS = 100000, 75000
     srv.THRASH_TOLERANCE, srv.THRASH_STRIKES = 1.25, 3
     ME = ("sess", "")
-    C, GATE = srv._conv(ME, True), srv._convergence     # this conversation's record; the gate all share
+    C, GATE = srv._conv(ME, True), srv._hysteresis      # this conversation's record; the gate of the main lane
 
     def msg(i, chars):
         return {"role": "user" if i % 2 == 0 else "assistant", "content": f"{i:06d}" + "x" * (chars - 6)}

@@ -28,6 +28,7 @@ import gzip
 import json
 import os
 import ssl
+import threading
 import logging
 import http.client
 from urllib.parse import urlparse
@@ -317,6 +318,32 @@ class RollingCompressor:
         self.summarizer_model = summarizer_model
         self.compression_count = 0
         self.total_tokens_saved = 0
+        self._counting, self._shared = threading.Lock(), None
+
+    def for_one_curation(self):
+        """A copy for ONE curation. compress() leaves what it found on the object (last_batch, the plan's
+        numbers, released_map_in, recurate_impossible; its producer's last_dedupe), and the caller reads
+        it after the call. Two curations may run at once (server.py, the two lanes): on a shared object
+        the first would read the second's. The dangerous one is last_batch, which says at which archive
+        line each evicted page stands: a page made private meanwhile would get the other conversation's
+        pointer, and its own line would keep its words. The counters stay the shared object's."""
+        with self._counting:
+            if CURATION_MODE == "ferry" and not hasattr(self, "_curation_producer"):
+                from curation import FerryCurationProducer
+                self._curation_producer = FerryCurationProducer()
+            one = copy.copy(self)
+            one._shared = self
+            if hasattr(self, "_curation_producer"):
+                one._curation_producer = self._curation_producer.for_one_curation()
+        return one
+
+    def _count_one(self, saved=0):
+        """-> the number of this curation, counted on the shared object."""
+        at = self._shared or self
+        with at._counting:
+            at.compression_count += 1
+            at.total_tokens_saved += saved
+            return at.compression_count
 
     def _count_chars(self, messages: list) -> int:
         """Count total characters across all messages."""
@@ -1240,9 +1267,8 @@ class RollingCompressor:
                 log.info(f"[PLAN] + the new prefix (index and carry) ~{self.planned_index:,}: planned "
                          f"landing ~{self.planned_landing:,}")
             compressed = [summary_message, ack_message] + recent_messages
-            self.compression_count += 1
             log.info(
-                f"Curation #{self.compression_count}: "
+                f"Curation #{self._count_one()}: "
                 f"{self._count_chars(messages):,} -> "
                 f"{self._count_chars(compressed):,} chars (deterministic)")
             return compressed
@@ -1337,21 +1363,20 @@ class RollingCompressor:
         compressed_chars = self._count_chars(compressed)
         summary_chars = len(new_summary)
         recent_chars = self._count_chars(recent_messages)
-        self.compression_count += 1
         if real_token_count:
             reduction = compressed_chars / original_chars if original_chars > 0 else 0
             estimated_output_tokens = int(real_token_count * reduction)
-            self.total_tokens_saved += real_token_count - estimated_output_tokens
+            number = self._count_one(real_token_count - estimated_output_tokens)
             log.info(
-                f"Compression #{self.compression_count}: "
+                f"Compression #{number}: "
                 f"~{real_token_count:,} -> ~{estimated_output_tokens:,} real tokens "
                 f"({reduction:.0%} of original, "
                 f"summary={summary_chars:,} chars, recent={recent_chars:,} chars)"
             )
         else:
-            self.total_tokens_saved += (original_chars - compressed_chars) // 2
+            number = self._count_one((original_chars - compressed_chars) // 2)
             log.info(
-                f"Compression #{self.compression_count}: "
+                f"Compression #{number}: "
                 f"{original_chars:,} -> {compressed_chars:,} chars "
                 f"(summary={summary_chars:,}, recent={recent_chars:,})"
             )
