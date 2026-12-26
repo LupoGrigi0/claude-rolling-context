@@ -56,7 +56,7 @@ def render(text, memory=False):
     MEMORY.md cut at its limits. MEASURED on 37 shapes, 2 are other: a comment that is indented stays, one in a <div> goes."""
     text = re.sub(r"^\ufeff", "", text).replace("\r\n", "\n")
     text = re.sub(r"\A---[ \t]*\n(?:.*?\n)??---[ \t]*(?:\n|\Z)", "", text, flags=re.S)
-    text = _COMMENT.sub(lambda m: m["fence"] or "", text).strip()
+    text = re.sub(r"\A[\s\ufeff]+|[\s\ufeff]+\Z", "", _COMMENT.sub(lambda m: m["fence"] or "", text))      # (as JavaScript's trim())
     if memory:
         units = lambda t: len(t.encode("utf-16-le", "surrogatepass")) // 2
         whole, text = text, "\n".join(text.split("\n")[:MAX_LINES])

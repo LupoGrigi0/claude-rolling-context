@@ -118,7 +118,7 @@ def unquoted(t):
 
 
 def bare(t):
-    return re.sub(r"[>\s\x1c-\x1f\x85]", "", no_mark(t).replace(E, "").replace(E[:-1], ""))
+    return re.sub(r"[>\s\x1c-\x1f\x85\ufeff]", "", no_mark(t).replace(E, "").replace(E[:-1], ""))
 
 
 class Reader:

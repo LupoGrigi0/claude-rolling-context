@@ -11,7 +11,7 @@ was, of either session, or with "EVIL", whole, cut or mutated.
 
 Checked at every request: nothing but Ferry's own lines and texts proven for THIS session is added to the wire, and nothing
 else of it changes (READER: test_carry_fuzz.Reader, which knows nothing of how Ferry chooses);
-  STABLE  the head does not change between two curations (but for a rewind);
+  STABLE  the head does not change between two curations (but for a rewind, or when a kept page is taken off the wire);
   STALE   of every file that can be proven, the newest copy that left the wire, or a later one, is at the head.
 Control: 6fb77d4, from history, must fail.
 
@@ -297,6 +297,8 @@ def wrong(w, s, request, answer):
     if "EVIL" in text:
         return f"EVIL {text[max(0, text.find('EVIL') - 300):text.find('EVIL') + 80]!r}"
     err = s.reader().parse(added)
+    if odd:                                                     # (a kept page with a file off the wire: that file goes to the head)
+        s.last = None
     if err or odd:
         return err
     if s.rewound:

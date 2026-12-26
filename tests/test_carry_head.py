@@ -320,6 +320,8 @@ try:
     wrong = [n for n, (raw, shown) in data.items() if lh.render(raw) != shown]
     check(f"a file as Claude Code renders it: {len(data)} shapes measured on 2.1.285 and 2.1.353, two of them other, by a comment only", len(data) == 37
           and wrong == ["indent 3", "in a div"], wrong)
+    check("...what JavaScript's trim() takes away: a second byte-order mark too", lh.render("\ufeff\ufeff\n\u00a0a \ufeff b\u3000\ufeff\n") == "a \ufeff b",
+          lh.render("\ufeff\ufeff\n\u00a0a \ufeff b\u3000\ufeff\n"))
     units = {"200 lines": ("\n".join(["- x"] * 200), None), "201 lines": ("\n".join(["- x"] * 201), 200), "24,999 units": ("\n".join(["x" * 499] * 50), None),
              "25,002 units": ("\n".join(["x" * 499] * 50) + "\nyy", 50), "one line of 30,000": ("z" * 30000, 1), "emoji: 49,849 bytes, 25,000 units at most": (
                  "\n".join(["\U0001f642" * 249] * 50), None), "200 lines and a comment": ("- a\n<!-- x -->\n" + "\n".join(["- x"] * 199), None)}
