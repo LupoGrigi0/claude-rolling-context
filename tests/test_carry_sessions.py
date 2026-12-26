@@ -13,7 +13,7 @@ Checked at every request: nothing but Ferry's own lines and texts proven for THI
 else of it changes (READER: test_carry_fuzz.Reader, which knows nothing of how Ferry chooses);
   STABLE  the head does not change between two curations (but for a rewind, or when a kept page is taken off the wire);
   STALE   of every file that can be proven, the newest copy that left the wire, or a later one, is at the head;
-  GONE    once Ferry has looked at the response: every file of the session whose newest text is on no page of that wire is
+  GONE    once Ferry has looked at the response: every file of the session whose newest text is nowhere on that wire is
           at the head from then on, or an alarm names it (a session without records: there is an alarm).
 Control: 6fb77d4, from history, must fail.
 
@@ -333,11 +333,14 @@ def gone_file(w, s, out):
     head, why = s.then
     said, newest = "\n".join(why), {}
     sent = [json.dumps(m["content"])[1:-1] for m in out]
+    said_there = [fz.bare(b["text"]) for m in out for b in ([txt(m["content"])] if isinstance(m["content"], str) else m["content"]) if b["type"] == "text"]
     for i, (m, events) in enumerate(s.history):
         for p, c, t in events:
             newest[p] = c, t, i, any(json.dumps(m["content"])[1:-1] in x for x in sent)
     have = fz.bare("\n".join(head.blocks)) if head else ""
     for p, (c, t, i, there) in newest.items():
+        # (an outsider may repeat a file word for word, heading and all: then its text is on the wire. Seed 60002 of 2025-12-26)
+        there = there or c is not None and (p, t) not in s.cut and any(fz.bare(f"Contents of {p} ({LABELS[w.kinds[p]]}):{c}") in x for x in said_there)
         if there or c is None or s.kind != "record" and i >= s.end:
             continue
         w.fresh_checks += 1
