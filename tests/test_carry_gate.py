@@ -1231,6 +1231,7 @@ try:
         def match(self, *x):
             return real_cut.match(*x)
     lc._CUT = Counting()
+    lc._cuts.clear()      # its bound (4,096 texts) could be reached in the middle of this count, after what the checks above put in
     lr.normal = lambda x: (calls.__setitem__(0, calls[0] + 1), real_normal(x))[1]
     del SAID[:]
     got = carried(g, big)
