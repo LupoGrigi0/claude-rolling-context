@@ -171,8 +171,8 @@ The first six fields are frozen since 2026-12-25; fields and states may be added
 `by`/`via` text. `private` is true when ANY page of the group is. `pointer` and `sent_to` can be null: not known yet.
 - `sent_to`: the host that this mind's Ferry sends to. `sent_to_changed`: true while the alarm stands that a private pin goes to another
   provider than the mind was told of. That alarm lasts about one turn; the receipt `private-pin-provider` stays.
-- `state`: what the last FULL request of the mind's main stream carried, and `state_ts` when that was. `riding` is seen, not concluded: every
-  page of the turn was on the wire, put back by Ferry or never moved out. Anything else means: not there, or not whole.
+- `state`: what the LAST request of the mind's own carried, and `state_ts` when that was. `riding` is seen, not concluded: every page of the
+  turn was on the wire, put back by Ferry or never moved out. Anything else means: not there, or not whole, or not looked at.
 
 | state | why not |
 |---|---|
@@ -181,12 +181,23 @@ The first six fields are frozen since 2026-12-25; fields and states may be added
 | `reworded` | some pages of the turn are other ones now, or gone |
 | `retry-without-pins` | the provider refused the request, and it went out again without the pin |
 | `overlay-refused` | the body with the pins in it would have been broken (alarm `tags-overlay`) |
-| `not-in-this-history` | the last full request was of a history without this turn: another session of the mind, or it is gone from this one |
-| `kill-switch`, `tags-off` | looked up now: the switch file is there; tags are off, or Ferry was off for that request |
-| `unknown` | no full request since this Ferry started, or none is running. `state_ts` is when a state was last known, or null |
+| `not-in-this-history` | the last request was of a history without this turn: another session of the mind, also its very first messages, or it is gone from this one |
+| `kill-switch`, `tags-off` | the last request went out while the switch or Ferry itself was off, or it is so now (looked up). A turn that was never moved out may be there all the same |
+| `unknown` | no request since this Ferry started, or none is running; the last one went out while the tag store was unusable. `state_ts` is when a state was last known, or null |
 
-A viewer must treat a state that it does not know like `unknown`. A heartbeat on small context says nothing here: it carries no pins, by
-design. The receipt `pin-off-wire` has the same word as `state`, beside its sentence. The states stand in `tags.pins.json` (0600: keys and
+A viewer must treat a state that it does not know like `unknown`.
+
+**One state, of the last request, not one per session.** A mind can have several sessions, and only one of them may hold the turn. The newest
+state is then the answer whichever way they are kept, and an older `riding` beside it would be read as "kept". When the session with the turn
+speaks again, it is `riding` again. **Every request of the mind's own counts:** the main stream, however short, and any request with 6 messages or more
+that is no subagent's. Ferry writes the state down right before each of the three places where it sends such a request (the request, the raw
+one after a refused heartbeat, the one retry after a 400 or 413), whatever was done to it or left undone. Not counted:
+- a heartbeat on small context: it carries no pins, by design;
+- subagents, `count_tokens`, and short side calls (a title, a web search): they are not the mind's context;
+- what never reaches this Ferry (Claude Code pointed elsewhere). Then `state_ts` stands still: a viewer should show it.
+
+If the file cannot be written, it is removed or emptied (`unknown`); only where even that is impossible (a read-only disk) the last state stays, and
+the log says so. The receipt `pin-off-wire` has the same word as `state`, beside its sentence. The states stand in `tags.pins.json` (0600: keys and
 these words); a proxy that stopped cannot leave a `riding` behind, for the file names the process that wrote it.
 - `name`: absent unless the mind gave one: `ferry_tag.py name <key> "core"`, or `--grep LABEL`; `--clear` removes it. It is the mind's own
   label for people who look; Ferry never makes or suggests one. At most 40 characters on one line, without `< > & " ' \`` or a backslash; what does not

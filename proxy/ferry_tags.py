@@ -135,12 +135,12 @@ RECEIPTS_NAME = "tags.receipts.jsonl"    # one line per op state change, appende
 # which was therefore rewritten whole on every request that grew the history. Same rules as
 # tags.json: written by the proxy only, atomic replace, 0600, page keys and counts, no content.
 VIEW_NAME = "tags.view.json"
-# What became of each pin on the last full request of this mind's main stream (`_note_pin_states`), for `ferry_tag.py ls`.
-# Any state but "riding" means: not, or not wholly, on the wire. The CLI adds "kill-switch", "tags-off" and "unknown".
+# What became of each pin on the last request of this mind's main stream (`note_wire`), for `ferry_tag.py ls`.
+# Any state but "riding" means: not, or not wholly, on the wire. The CLI looks "kill-switch" and "tags-off" up itself, too.
 PINS_NAME, PINS_SCHEMA = "tags.pins.json", "ferry-tags-pins/1"
-PIN_RIDING, PIN_CUT, PIN_WAITS, PIN_NOT_HERE, PIN_RETRY, PIN_OFF, PIN_REWORDED, PIN_REFUSED, PIN_UNKNOWN = (
+PIN_RIDING, PIN_CUT, PIN_WAITS, PIN_NOT_HERE, PIN_RETRY, PIN_OFF, PIN_REWORDED, PIN_REFUSED, PIN_SWITCH, PIN_UNKNOWN = (
     "riding", "cut-inside-group", "waiting-for-place", "not-in-this-history", "retry-without-pins", "tags-off", "reworded",
-    "overlay-refused", "unknown")
+    "overlay-refused", "kill-switch", "unknown")
 VIEW_SCHEMA = "ferry-tags-view/1"
 APPLIED_OPS_MAX = 2000
 FP_MAX = 64                              # per-group fingerprints in one receipt (the rest counted)
@@ -2338,66 +2338,68 @@ class Tags:
             self._note_overlay(d, current_messages, final if final is not None else current_messages)
         except Exception as e:
             self._log("error", f"[TAGS] overlay accounting failed: {type(e).__name__}: {e}")
-        self._note_pin_states(d, final if final is not None else current_messages)
         return final
 
     # -- where each pin is (docs/PRIVATE-PINS.md §7) ---------------------------------------------------
-    def _note_pin_states(self, d, wire):
-        """Write down, for `ferry_tag.py ls`, what this full request of the mind's main stream carries of each pin. "riding" is
-        SEEN, never concluded: every page of it is on `wire`. A minimal request says nothing of the pins (it carries a
-        small context by design) and does not come here. Never raises."""
+    def note_wire(self, d, wire):
+        """server.py, right before EVERY body of the mind's own that goes to the provider (`_note_pins`: the one list of them): write
+        down for `ferry_tag.py ls` what it carries of each pin. "riding" is SEEN, never concluded: every page of the pin is on `wire`. A
+        request that Ferry left alone (kill switch, Ferry off, no usable store, an error in here) carries none of its doing, so none
+        may go on reading "riding" from the request before. Never raises."""
         try:
-            if not d.live or d.agent or not d.main or d.shape != "FULL" or not d.keys:
-                return
-            on, pos = {id(m) for m in wire}, self._pos(d)
             with self.lock:
-                states = {}
-                for gid, p in (self.state.get("pins") or {}).items():
+                all_pins = self.state.get("pins") or {}
+                if d is None or not d.live:
+                    why = {"off:kill-switch": PIN_SWITCH, "disabled": PIN_OFF}.get(getattr(d, "reason", None))
+                    self._write_pin_states(dict.fromkeys(all_pins, why) if why else None)
+                    return
+                on, pos, states = {id(m) for m in wire}, self._pos(d), {}
+                for gid, p in all_pins.items():
                     loc = self._locate(pos, p.get("keys"), p.get("sys") or [])
                     if loc and all(id(d.messages[i]) in on for i in range(*loc)):
                         states[gid] = PIN_RIDING
                     else:
                         states[gid] = d.pin_why.get(gid) or (PIN_UNKNOWN if loc else PIN_NOT_HERE)
-                self._write_pin_states(states, d.ts)
+                self._write_pin_states(states)
         except Exception as e:
             self._log("error", f"[TAGS] pin states not noted: {type(e).__name__}: {e}")
             self._forget_pin_states()
 
-    def pins_off(self, d):
-        """server.py: Ferry is switched off for this request, so no pin is put on it. Never raises."""
-        try:
-            if d.live and not d.agent and d.main and d.shape == "FULL":
-                with self.lock:
-                    self._write_pin_states(dict.fromkeys(self.state.get("pins") or {}, PIN_OFF), d.ts)
-        except Exception as e:
-            self._log("error", f"[TAGS] pin states not noted: {type(e).__name__}: {e}")
-            self._forget_pin_states()
-
-    def _write_pin_states(self, states, at):
-        """tags.pins.json (0600, atomic). `pid`, `proc`: a state counts only while the proxy that wrote it runs. Caller
-        holds the lock."""
-        if self.store_bad or not states and not os.path.lexists(self.pins_path):
+    def _write_pin_states(self, states):
+        """tags.pins.json (0600, atomic). `states` None: nothing is known, and `at` stays the time when something last was. `pid`, `proc`: a
+        state counts only while the proxy that wrote it runs. Written with an unusable tags.json too: this is no store, and what it
+        said before is not so any more. Caller holds the lock."""
+        if not states and not os.path.lexists(self.pins_path):
             return
+        at = self._pins_at if states is None else _now()
         tmp = f"{self.pins_path}.tmp.{os.getpid()}"
         with self._open_tmp(tmp) as f:
             f.write(json_text({"schema": PINS_SCHEMA, "pid": os.getpid(), "proc": tmpfiles.process_id(os.getpid()), "at": at, "upstream": self.upstream,
-                               "switch": self.kill_switch, "pins": states}) + "\n")
+                               "switch": self.kill_switch, "pins": states or {}}) + "\n")
         os.replace(tmp, self.pins_path)
+        self._pins_at = at
 
     def _forget_pin_states(self):
-        """A file that could not be written anew must not go on saying "riding"."""
-        for p in (self.pins_path, f"{self.pins_path}.tmp.{os.getpid()}"):
+        """A file that could not be written anew must not go on saying "riding": it goes, or at least what it says."""
+        for p in (f"{self.pins_path}.tmp.{os.getpid()}", self.pins_path):
             try:
                 os.unlink(p)
-            except OSError:
+            except FileNotFoundError:
                 pass
+            except OSError:
+                try:
+                    os.truncate(p, 0)
+                except OSError as e:
+                    self._log("error", f"[TAGS] {os.path.basename(p)} is out of date and could not be removed: {e}")
 
     def _start_pin_states(self):
         """A new process has seen nothing yet: the states of the last one go, their time stays."""
+        self._pins_at = None
         try:
             with open(self.pins_path, encoding="utf-8") as f:
                 at = json.load(f).get("at")
-            self._write_pin_states({}, at)
+            self._pins_at = at if isinstance(at, str) else None
+            self._write_pin_states(None)
         except FileNotFoundError:
             pass
         except Exception:
@@ -2612,7 +2614,6 @@ class Tags:
                                      f"this one reply was written without them", "partly" if n else "wholly", PIN_RETRY))
             d.pin_why.update({x[0]: PIN_RETRY for x in off})
             self._note_off_wire(d, sent, off, once=False)
-            self._note_pin_states(d, sent)
         except Exception as e:
             self._log("error", f"[TAGS] a retry without pins, not said: {type(e).__name__}: {e}")
 
