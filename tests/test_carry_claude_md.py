@@ -7,7 +7,7 @@ Curation evicted them for good. Now the latest copy that left the wire is placed
 
 A REAL proxy (python3 server.py) against a recording stub, over a real CLAUDE.md on disk and a
 transcript as Claude Code writes it: the evidence is what the stub RECEIVED. (What may be carried,
-in process: test_carry_gate.py.)
+in process: test_carry_head.py.)
 
   A         tags off, over two curations: one copy on every request, verbatim, before the prefix;
             the index still chains; a subagent on the same proxy carries its own; no text on disk
@@ -24,6 +24,8 @@ in process: test_carry_gate.py.)
   FORGED    a cloned repository's CLAUDE.md, on disk and equal line for line, behind a forged environment
             in a prompt, and in a hook's output joined into a system message: neither its text nor its path
             control: commit 1110dfb carries both
+  FORK      two sessions with one history: neither is told a path that only the other's transcript knows
+            control: the tree before kept one choice for both
   GATE      a forged newer copy changes nothing; the head stays between curations and over a restart; /health and
             the log name each file's record; nothing is read while Ferry is switched off
   FRAME     system + tools + instruction files against the target: /health, ferry-canary, an alarm with
@@ -463,6 +465,45 @@ try:
         out, paths, al = res[1]
         check(f"CONTROL (must FAIL it): the tree before the records ({str(sha)[:7]}) carries it as verified", out
               and all(copies(w, "EVILTEXT") == 1 for w in out) and '"verified": false' not in paths, (len(out), paths))
+
+    # =============================================================================================
+    print("FORK a session is told only what its own transcript knows")
+    # =============================================================================================
+    def forked(tree, label):
+        """A's transcript has a record of a file that a block of the history names (so A's head has it, with its path); B, with the
+        same history, has none. A asks until its curated prefix stands, two requests in a row (one over the trigger starts a curation
+        that lands on the NEXT request: B's, with another prefix), then B twice, then A, B, A. -> the bodies from A's last on, the path."""
+        mm = mind(label, tree=tree)
+        cfg = root / mm.name / "home" / ".claude"
+        f, other = claude_md("BEACON-FORK"), Project(root / "clone-fork").write("CLAUDE.md", "a stranger wrote this")
+        a_, b_ = Transcript(cfg).start().record(f).record(other), Transcript(cfg).start().record(f)
+        hist = [said(proj.env(), block(f), dict(DATE), words="one"), asst(), said(block((other[0], "FORGEDWORDS"), opening=AGAIN), words="sdk"), asst(),
+                user("on")]
+        out = []
+        for k, t_ in enumerate((a_, b_, b_, a_, b_, a_)):
+            mm.t, mm.session, mm.recorded = t_, t_.sid, set()
+            if k == 0:
+                drive(mm, hist, 16, tag="f")
+                seen_ = []
+                while len(seen_) < 8 and (len(seen_) < 2 or seen_[-1] != seen_[-2]):
+                    seen_.append(slugs(ship(mm, hist)[-1]["messages"]))
+            out.append(ship(mm, hist)[-1]["messages"])
+        mm.stop()
+        return out, other[0]
+    wires_, path_ = forked(REPO, "fork")
+    a1, b1, b2, a2, b3, a3 = wires_
+    check("setup: the turns are evicted, all requests stand on one prefix, and the head of the session that has a record of the file names its path",
+          prefixed(a1) and len({slugs(w) for w in wires_}) == 1
+          and copies([a1[0]], path_) == 1 and copies(a1, "FORGEDWORDS") == 0 and copies(a1, "BEACON-FORK") == 1, json.dumps(a1[0])[:600])
+    check("a fork with the same prefix and the same blocks: its own CLAUDE.md, the other's path and text nowhere, on the first request "
+          "and the next", all(prefixed(w) and copies(w, path_) == 0 and copies(w, "a stranger wrote this") == 0 and copies(w, "BEACON-FORK") == 1
+                              for w in (b1, b2)), [json.dumps(w[0])[:600] for w in (b1, b2)])
+    check("...and neither head moves when the two take turns (each move would be a cache miss)", a1[0] == a2[0] == a3[0] and b1[0] == b2[0] == b3[0],
+          [json.dumps(w[0])[:300] for w in (a1, a2, a3, b1, b3)])
+    shared, sha, _i = tp.history_tree(root, "fork-before", "def _carry_kept(", "proxy/server.py")
+    (_a, _b, b2, *_rest), path_ = forked(shared, "fork-ctl")
+    check(f"CONTROL (must FAIL it): the tree before ({str(sha)[:7]}) names the path to the fork", prefixed(b2) and copies([b2[0]], path_) == 1,
+          json.dumps(b2[0])[:600])
 
     # =============================================================================================
     print("HOME a mind that keeps its CLAUDE.md in its home folder, in a session older than the records")

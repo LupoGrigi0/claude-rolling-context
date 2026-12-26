@@ -161,8 +161,8 @@ class Mind:
     def status(self, oid):
         rc, out = self.cli("status", oid)
         try:
-            rec = json.loads(out.strip().splitlines()[0])
-        except (ValueError, IndexError):
+            rec = json.loads(next(x for x in out.splitlines() if x.startswith("{")))
+        except (ValueError, IndexError, StopIteration):
             rec = {"raw": out}
         return rc, rec
 

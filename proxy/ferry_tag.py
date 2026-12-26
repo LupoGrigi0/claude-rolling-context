@@ -4,7 +4,7 @@
 Run it from the Bash tool, as the mind's own user. It APPENDS one JSON line per op
 to $FERRY_DATA/tags.ops.jsonl (0600, O_APPEND, flock, fsync) and prints
 
-    queued <op_id>: applies at your next full-history request; ferry_tag.py status <op_id> to confirm
+    queued <op_id>: NOT applied yet. ...           and the exact command that says whether it was
 
 THE CLI DECIDES NOTHING. A budget refusal, an unknown name or a --grep with no hit
 is the proxy's call when it consumes the spool at the next full-history request.
@@ -15,8 +15,9 @@ only writer of both -- with ONE exception, the operator's `reset --confirm` belo
     ferry_tag.py add TAG <selector> | rm TAG <selector>  a tag is a set (D-15); kind groups skipped
     ferry_tag.py add private <selector> [--now]          no gist anywhere; late private: the gist
                                                          leaves at the next curation, or (--now) at
-                                                         the next request (§6.6). Refuses nothing;
-                                                         a pin on those pages is released
+                                                         the next request (§6.6). A page may be private
+                                                         AND pinned (docs/PRIVATE-PINS.md): the pin rides
+                                                         your own wire, and nothing Ferry writes says a word
     ferry_tag.py add priority <selector>                retained after the ack within its budget (§6.3)
     ferry_tag.py add synopsis-of:NAME <selector>        the mind's own synopsis page: a member, auto-pinned
     ferry_tag.py yeet <selector>                        archive now, withhold from the wire (§6.1)
@@ -78,8 +79,8 @@ to the most recent MAIN owner's view and SAYS SO, on stdout and in the receipt
 tags.view.json `views`). Every applied receipt lists the groups it landed on
 (`fp`: page key, role, pages, chars). --grep is resolved by content and needs no stamp.
 
-Stage 2a shipped pin / unpin / add / rm; stage 2b `add private` / `rm private` (a pin
-of a private page is refused: status 3); stage 3 adds yeet, the named sets (set open /
+Stage 2a shipped pin / unpin / add / rm; stage 2b `add private` / `rm private` (a
+private page can be pinned: its receipt says where it is sent); stage 3 adds yeet, the named sets (set open /
 close, ka-thunk, re-thunk), priority, the synopsis and the --last and --set selectors.
 --line and --from-find are queued and then failed by the proxy
 (`failed:unsupported-selector`) until the Observatory's line map and find exist.
@@ -89,9 +90,12 @@ import json
 import os
 import re
 import secrets
+import shlex
 import stat
 import sys
 import time
+
+import tagnames
 
 SCHEMA = "ferry-tags/1"                 # proxy/ferry_tags.SCHEMA (tests assert they agree)
 SPOOL_NAME = "tags.ops.jsonl"
@@ -147,6 +151,12 @@ def die(code, msg):
 
 
 # -- op commands ---------------------------------------------------------------------
+def check_name(name):
+    word = tagnames.meant(name)
+    if word:
+        die(EXIT_MALFORMED, "NOT queued: " + tagnames.refusal(name, word))
+
+
 def parse_op(verb, args):
     """-> the spool line (without op_id/ts), or exit 2. Visible malformations only."""
     op = {"op": verb}
@@ -156,6 +166,8 @@ def parse_op(verb, args):
         tag = args.pop(0)
         if "/" in tag or not TAG_RE.match(tag):
             die(EXIT_MALFORMED, f"malformed tag name {tag!r}")
+        if verb == "add":                                 # (`rm`: the proxy knows whether such a set exists)
+            check_name(tag)
         op["tag"] = tag
     sel = {}
     while args:
@@ -218,6 +230,8 @@ def parse_set_op(verb, args):
     if "/" in name or not TAG_RE.match(name) or name in ("pinned", "private", "priority") \
             or name.startswith("synopsis-of:"):
         die(EXIT_MALFORMED, f"malformed set name {name!r}")
+    if verb == "set-open":
+        check_name(name)
     op = {"op": verb, "set": name}
     while args:
         a = args.pop(0)
@@ -440,9 +454,80 @@ def read_receipts(ddir):
     return out
 
 
+def private_keys(st):
+    return {k for k, b in (st.get("bindings") or {}).items() if isinstance(b, dict) and b.get("private")}
+
+
+def size_only(r, keys):
+    """A receipt as it may be PRINTED. One written before its page was made private carries the page's key, role
+    and position; the file is append-only, so they are left out here."""
+    fp = r.get("fp") if isinstance(r.get("fp"), list) else []
+    if isinstance(r.get("pins"), list):                   # `pin-off-wire`
+        r = dict(r, pins=[{**{k: v for k, v in g.items() if k != "key"}, "private": True}
+                          if isinstance(g, dict) and g.get("key") in keys else g for g in r["pins"]])
+    if r.get("key") not in keys and not any(isinstance(g, dict) and g.get("key") in keys for g in fp):
+        return r
+    r = dict(r, fp=[{"private": True, "pages": g.get("pages"), "chars": g.get("chars")} if g.get("key") in keys else g
+                    for g in fp if isinstance(g, dict)])
+    if r.get("key") in keys:
+        r["key"] = "private"
+    r["target"] = re.sub(r"\b(ords|last|line):[0-9][0-9-]*", r"\1:(private)", str(r.get("target")))
+    return r
+
+
 def spool_paths(ddir):
     sp = os.path.join(ddir, SPOOL_NAME)
     return [sp + CONSUMING_SUFFIX, sp]
+
+
+def so_far(rows):
+    """An op's receipts as ONE: what was decided, completed by what was written later about it. The newest line alone
+    hides the rest: seconds after `add private` a line about the removed gist followed, and `status` said no word of
+    the dropped prefix, nor of the provider a pinned page is sent to. A later line wins field by field, except in
+    who asked; lines from while it was queued do not count once it is decided."""
+    last = rows[-1]
+    if not str(last.get("outcome", "")).startswith("applied"):
+        return last
+    out = {}
+    for r in rows:
+        if not str(r.get("outcome", "")).startswith("applied"):
+            continue
+        if "recurate" in r and "prefix_kept" not in r:
+            out.pop("prefix_kept", None)                  # belongs to the wording it came with
+        if "gist_removed_at" in r and "discarded" not in r:
+            out.pop("discarded", None)                    # so does this one: a later curation did land
+        out.update({k: v for k, v in r.items()
+                    if k not in out or (v is not None and k not in ("by", "agreed", "via", "provenance", "owner", "target"))})
+    return out
+
+
+def still_pinned(st, op_id):
+    """Is a page this op pinned, or made private while pinned, still pinned? Its receipt says where it is SENT, and
+    `unpin` is another op with a receipt of its own. (`told_ops`: the ops whose receipt said so of a pin.)"""
+    return any(op_id in (p.get("told_ops") or []) for p in (st.get("pins") or {}).values())
+
+
+def plainly(r, st, op_id):
+    """The first line of `status`: what became of the op, in words. The receipt follows."""
+    out = str(r.get("outcome", ""))
+    if out.startswith(("refused", "failed")):
+        what = "the page is NOT private" if is_private_op(r) else "the page is NOT pinned" if r.get("op") == "pin" else "nothing changed"
+        return f"NOT applied: {what}. The reason: {out.partition(' ')[0]}. Ask for it again once that is gone."
+    if out != "applied":
+        return "queued: not decided yet" + (", the page is NOT private" if is_private_op(r) else "")
+    fp = [g for g in r.get("fp") or [] if isinstance(g, dict)]
+    if r.get("op") not in ("pin", "unpin", "add", "rm") or not fp:
+        return f"applied: {r.get('op')} {r.get('set') or r.get('tag') or ''}".rstrip()
+    n = len(fp) + int(r.get("fp_more") or 0)
+    size = f"applied: {n} turn{'s' if n != 1 else ''}, {'at least ' if r.get('fp_more') else ''}{sum(int(g.get('chars') or 0) for g in fp):,} characters"
+    if r["op"] != "pin" and not is_private_op(r):
+        return f"{size}, {r['op']} {r.get('tag') or ''}".rstrip()
+    is_ = [w for w, yes in (("private", all(g.get("private") for g in fp)), ("pinned", r["op"] == "pin" or r.get("pinned_kept"))) if yes]
+    mine = [p for p in (st.get("pins") or {}).values() if p.get("op_id") == op_id or op_id in (p.get("told_ops") or [])]
+    gone = (["pinned"] if "pinned" in is_ and not mine and (r.get("groups") or r.get("pinned_kept")) else []) + (
+        ["private"] if is_private_op(r) and r.get("private_n") and not any(b.get("private") and b.get("private_op") == op_id
+                                                                         for b in (st.get("bindings") or {}).values()) else [])
+    return f"{size}, {' and '.join(is_)}" + (f"; no longer {' and '.join(gone)} now" if gone else "")
 
 
 def status(ddir, op_id):
@@ -451,15 +536,16 @@ def status(ddir, op_id):
     if not rows:                                   # the sidecar ring (if the file append failed)
         rows = [r for r in st.get("receipts", []) if r.get("op_id") == op_id]
     if rows:
-        r = rows[-1]
+        r = size_only(so_far(rows), private_keys(st))
+        if r.get("sent_to") and not still_pinned(st, op_id):
+            r["sent_to"] = "nobody any more: what this op was about is not pinned now"
         out = str(r.get("outcome", ""))
+        print(plainly(r, st, op_id))
         print(json.dumps(r, ensure_ascii=False))
         if out == "applied":
             sys.exit(ST_APPLIED)
-        if out.startswith("refused"):
-            sys.exit(ST_REFUSED)
-        if out.startswith("failed"):
-            sys.exit(ST_FAILED)
+        if out.startswith(("refused", "failed")):
+            sys.exit(ST_REFUSED if out.startswith("refused") else ST_FAILED)
         sys.exit(ST_QUEUED)                         # queued / pending-*: not decided yet
     for sp in spool_paths(ddir):                    # the spool, and one being decided right now
         try:
@@ -484,10 +570,13 @@ def quota(ddir):
     pinned = q.get("pinned_est", 0)
     budget = q.get("pin_budget_tokens")
     total = q.get("pinned_total", pinned)
+    keys = private_keys(st)
+    quiet = sum(1 for p in (st.get("pins") or {}).values() if not keys.isdisjoint(p.get("keys") or []))
     # pinned counts the pins resolving in the live session's history (they spend its cap);
     # the total is every pin in the store, across sessions (pin-rollout fix 2).
     print(f"pinned {pinned:,} / cap {budget if budget is None else format(budget, ',')} (est, this session); "
-          f"pinned_total {total:,} across sessions; pins {len(st.get('pins') or {})}; "
+          f"pinned_total {total:,} across sessions; pins {len(st.get('pins') or {})}"
+          f"{f' ({quiet} private)' if quiet else ''}; "
           f"set by: {q.get('set_by') or 'not yet written by the proxy'}")
     sys.exit(0)
 
@@ -531,7 +620,12 @@ def ls(ddir, set_name=None):
     if set_name is not None:
         set_show(ddir, set_name)
     st = read_store(ddir)
+    keys = private_keys(st)
     for gid, p in sorted((st.get("pins") or {}).items(), key=lambda kv: kv[1].get("pinned_ts") or ""):
+        if not keys.isdisjoint(p.get("keys") or []):      # what /tags/view may say of one (docs/PRIVATE-PINS.md §7)
+            print(f"pinned  group={gid} private=true pages={len(p.get('keys', []))} est={p.get('tokens_est')} "
+                  f"pinned_ts={p.get('pinned_ts')} pointer={p.get('pointer')}")
+            continue
         print(f"pinned  group={gid} pages={len(p.get('keys', []))} est={p.get('tokens_est')} "
               f"pointer={p.get('pointer')} by={p.get('by')}")
     for k, b in sorted((st.get("bindings") or {}).items()):
@@ -708,13 +802,27 @@ def reset(ddir, args):
     sys.exit(0)
 
 
+def is_private_op(op):
+    return op.get("op") == "add" and op.get("tag") == "private"
+
+
+def say_queued(op_id, op, given):
+    """`queued` is not `applied`, and a mind that does not ask never hears of a failure: say so, with the command to ask."""
+    print(f"queued {op_id}: NOT applied yet. Ferry decides it at your next message, and it can fail. In your next turn run:")
+    print(f"    python3 {shlex.quote(os.path.abspath(__file__))} {f'--data {shlex.quote(given)} ' if given else ''}status {op_id}")
+    if is_private_op(op):
+        print('Until that says "applied", the page is NOT private.')
+
+
 def main(argv):
     try:
         sys.stdout.reconfigure(errors="backslashreplace")  # a receipt can hold what this terminal cannot print
     except (AttributeError, ValueError):
         pass
     argv = list(argv)
+    given = "--data" in argv
     ddir = data_dir(argv)
+    given = ddir if given else None
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
         return 0
@@ -728,8 +836,7 @@ def main(argv):
     if verb in ("set-open", "set-close", "ka-thunk", "re-thunk"):
         op = parse_set_op(verb, args)
         op.setdefault("via", "cli")
-        op_id = queue(ddir, op)
-        print(f"queued {op_id}: applies at your next full-history request; ferry_tag.py status {op_id} to confirm")
+        say_queued(queue(ddir, op), op, given)
         return EXIT_QUEUED
     if verb in OP_VERBS:
         owner = None
@@ -741,8 +848,7 @@ def main(argv):
             del args[i:i + 2]
         op = parse_op(verb, args)
         op.setdefault("via", "cli")
-        op_id = queue(ddir, op, owner)
-        print(f"queued {op_id}: applies at your next full-history request; ferry_tag.py status {op_id} to confirm")
+        say_queued(queue(ddir, op, owner), op, given)
         for n in NOTES:
             print(n)
         return EXIT_QUEUED
@@ -752,9 +858,9 @@ def main(argv):
         status(ddir, args[0])
     if verb == "receipts":
         n = int(args[0]) if args and args[0].isdigit() else 20
-        read_store(ddir)
+        keys = private_keys(read_store(ddir))
         for r in read_receipts(ddir)[-n:]:
-            print(json.dumps(r, ensure_ascii=False))
+            print(json.dumps(size_only(r, keys), ensure_ascii=False))
         return 0
     if verb == "quota":
         quota(ddir)

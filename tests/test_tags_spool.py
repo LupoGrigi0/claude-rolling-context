@@ -448,8 +448,10 @@ try:
         _, o_no = queue(REPO, d, "add", "x", "--grep", "nothing matches this")
         real = os.unlink
 
-        def killed(*a):
-            raise RuntimeError("killed before the consumed spool is removed")
+        def killed(path, *a, **k):                          # only there: a save removes its own old temp file first
+            if str(path).endswith(".consuming"):
+                raise RuntimeError("killed before the consumed spool is removed")
+            return real(path, *a, **k)
         os.unlink = killed
         try:
             request(t)

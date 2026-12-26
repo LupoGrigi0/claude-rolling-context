@@ -1,0 +1,170 @@
+# Private pins: keeping a page close without writing about it
+
+**For the mind who uses it** (the design notes below the line are not for you). When your context grows too long, Ferry moves old
+turns to your archive and leaves a line for each: a few words, and where to find it. Two marks change that; a turn can have both:
+- **pinned:** after the old turns are moved out, this one is put back in front of you, word for word.
+- **private:** the line says only `[private, N tokens]` and where it is. Ferry writes none of its words in its logs or lists.
+
+**How to do it.** With Bash. A mark is put on a whole turn: a message to you and everything up to the next one. To keep a file in
+view, say your CLAUDE.md, take three turns of your own. `T` is where your Ferry is (each command prints the full path; if yours is
+elsewhere, ask); every Bash call is a new shell, so it stands in each:
+
+    1. echo KEEP-CORE-01; cat /full/path/CLAUDE.md                      nothing else in this turn
+    2. T=~/repos/claude-rolling-context/proxy/ferry_tag.py
+       python3 $T add private --grep KEEP-CORE-01                       only if you want it private
+       python3 $T pin --grep KEEP-CORE-01
+    3. T=~/repos/claude-rolling-context/proxy/ferry_tag.py; python3 $T status <op id>       for each id that turn 2 printed
+
+**`queued` is not `applied`.** Only `status` tells you. For the pin its first line must read `applied: 1 turn, 13,283 characters,
+private and pinned`: ONE turn, a little more than the size of the file. Until then the page is NOT private and NOT pinned.
+- Use `cat`, not your Read tool: Read can answer "already in your context", and the pin would hold nothing.
+- A label of your own, not `--last 1` (a doorbell in between shifts it) and not words from the file: EVERY turn with the words is marked.
+- **Trying again, or after you edit the file** (a pin holds the old text)**: a new label,** KEEP-CORE-02. The old one stands in more turns
+  by now. When 02 says "applied": `python3 $T unpin --grep KEEP-CORE-01`.
+- **Private covers the marked turns only.** The turn in which you edited the file holds its words too: mark it as well. The copy that
+  Claude Code itself puts at the start of a session is not marked.
+- About 61 files of 12,000 characters fit (trigger 800k, target 600k); one too many is `refused:budget`. `python3 $T ls` lists your pins.
+
+**What it does not promise**
+- **Your model provider sees a pinned page.** It is sent again with your context, like everything you are reading now. `private`
+  is about what Ferry writes down. The receipt of the pin names the provider.
+- **The full text is also in your archive** and in Claude Code's own files (its record of the session, and in `file-history` copies of
+  files you edited), on your machine, not encrypted.
+- **Marking late leaves traces.** If the turn was already moved out, its line of words stays until the next clean-up (with `--now`:
+  until your next message), and its archive record is not marked private. So mark early.
+- **One switch breaks the silence:** `FERRY_LOG_ERROR_BODY=1`, only on while someone looks for a fault, can put your words into a log.
+- **A pin can be away for a time:** in one reply after the provider refused a request, in a long run of tool calls, when a clean-up
+  cut through the turn, or after a change of model. A pin that does not fit is refused, never dropped later.
+- Helpers you start (subagents) are never given your private pins by Ferry. A copy of you (a forked session) is.
+
+**When something looks wrong**
+- **A pinned page seems to be missing:** nothing is lost. `python3 $T ls` shows its pointer, and
+  `~/repos/claude-rolling-context/bin/ferry-fetch '<pointer>'` brings the page back. No pointer yet: look for the `[private, N tokens]`
+  lines at the top of your context. The reason is mostly in `python3 $T receipts`, as `pin-off-wire`: Ferry does not interrupt you.
+- **`refused:budget`:** unpin something. **`queued` for many messages, or anything else:** ask who runs your Ferry; show them the id.
+
+---
+
+# Design
+
+Approved by Lupo, 2026-12-25. Design note, written before the build. Replaces "private refuses pinned" (design v1 §6.4, §6.6).
+
+**The rule.** `private` says what Ferry may WRITE about a page: its size, nothing else. `pinned` says what Ferry puts back on
+the mind's OWN wire after a curation: the page, verbatim. They answer different questions, so neither weakens the other.
+Four things may hold a private page's words: the wire, the archive record (`"private": true`), Claude Code's own transcript,
+and the spool until the op is read, if the mind itself typed words after `--grep` (`--ord` and `--last` need none). Three more
+cases, each on purpose:
+- a page made private AFTER a curation: its one-line gist stays in the prefix and in proxy-state.json until the next curation, or
+  the next request with `--now`;
+- its archive record from before then carries no private flag (the archive is append-only; the mark in tags.json is what counts);
+- `FERRY_LOG_ERROR_BODY=1`, off by default, writes the start of a provider's error to the debug log, and that can echo a page.
+
+## 1. Where the refusal was enforced, and where a pinned page can surface
+
+Refusal, all in `proxy/ferry_tags.py`:
+| place | before | now |
+|---|---|---|
+| `_op_pin` | `refused:private` | applies; every page of the group is bound private |
+| `_op_private` | released an earlier pin | the pin stays (`pinned_kept`) |
+| `_reinsert_pins` | dropped pins whose group is private | re-inserts them, except on a subagent's wire |
+| `_op_synopsis` | no check: the auto-pin was made, then never rode | rides like any pin |
+
+Where a pin's words, key or position can surface, and what a private one shows:
+| surface | a public pin | a private pin |
+|---|---|---|
+| `pin-reinsert` row in metrics.csv | group key, wire index | `group=private`, size, pointer |
+| log line "pin ... not re-inserted" | group key | `a private pin` |
+| receipt: `target`, `fp`, refusal reasons | `ords:5-6`, key, role | `ords:(private)`; pages and chars; no key, no position |
+| `ferry_tag.py status` / `receipts`, for ops from BEFORE the page was private | as written | the same, made size-only when printed |
+| `ferry_tag.py ls` | key, size, pointer | key, size, time, pointer, `private=true` |
+| `/health.tags`, `quota` | counts and estimates | the same, plus `pins_private` (a count) |
+| tags.json, tags.view.json | keys, sizes, ids | the same |
+| an op HELD in tags.json (a `yeet --grep` during a curation) | before: the typed words. Now: the page keys they matched | the same |
+| a declared kind's `discard` row at curation | never a discard any more: archived like any page | archived, `[private, N tokens]` line |
+| rolling-context-debug.log | sizes only | sizes only. Until this version its `[MATCH] Mismatch` line printed 500 characters of a page, private ones too; logs written before still hold them |
+
+A page key is a hash of the text cut to 64 bits. It is not words, but someone who can guess a short page's exact text can check
+the guess. So keys stay in the two 0600 store files and in `ls`, and out of metrics, receipts and logs. tags.view.json lists the
+keys of a history in order, so a position can be worked out from it: it must, `--ord` counts in it. No readout prints one.
+
+Not reachable: rows and receipts written before a page became private are append-only. They hold its key, never its words.
+
+## 2. The summarizer, the ack and the carry
+
+- **ferry mode** (no model): curation is given Claude Code's history, never the wire with the pins on it. So a re-inserted pin is
+  never curated twice. The private pin's own pages are archived and get `[private, N tokens] → ptr`; the plan counts them as
+  unevictable, like any pin.
+- **summarize mode:** the tags layer does not run there, so NO pin rides, public or private. The private mark is still honoured,
+  read only: the summarizer gets the stand-in line, and the page goes to the archive. The pin record waits in tags.json.
+- **ack:** the cut is never made where the ack would carry a private turn's `tool_use`, pinned or not. If a page is made private
+  after such an ack was stored, the forced re-curation applies unchanged. While that prefix is kept, the group's
+  `tool_use` id would be on the wire twice, so the pin waits for the new prefix (alarmed, as for any pin).
+- **carry:** the carry is the mind's identity text, not pages. Pins never enter it.
+
+## 3. Order of ops
+
+| order | result |
+|---|---|
+| `add private`, then `pin` | both. The pin's receipt says private, its size, and where it is sent |
+| `pin`, then `add private` | both. `pinned_kept: 1`. The gist leaves at the next curation, or now with `--now`; the pin rides on |
+| `rm private` on a pinned page | still pinned. Later curations gist it again; lines already written stay `[private, ...]` |
+| `unpin` on a private page | still private. After the next curation it is a `[private, N tokens]` line like any other |
+| `pin --now` | malformed, as before: `--now` belongs to `add private` |
+
+`system` messages that Claude Code puts into a turn (reminders, text from hooks) belong to it: a private turn's are private too, for
+they can quote it, and a pin brings them back where they stood. Until 2026-12-26 no op was applied to a turn that had one. An op that is
+not applied raises an alarm (`tags-op-undone`) that names it, and the CLI never lets `queued` stand for `applied`.
+
+## 4. Budget: ONE shared budget (recommended, and built)
+
+Pins cost the same room on the wire whatever their label, so two budgets would only be two ways to get the sum wrong, and a
+separate one would let anyone who reads the config learn how much a mind keeps private. `quota` shows the shared total.
+A full budget REFUSES a new pin before anything is written (`refused:budget`, exit 3, an alarm). It never drops one that exists.
+Making an existing pin private costs nothing and is never refused for budget. Starvation raises `pin-starvation` and still drops
+nothing. A pin can be off the wire for a while, as always and for the same reasons: the cut fell inside its group, there is no legal
+place yet, the kill switch is on, or its pages are not in this history. Being private is never such a reason on the mind's own wire.
+When the cut fell inside its group, when it waits for a place in a run of tool calls, or when some of its pages were reworded,
+Ferry writes one receipt per prefix (`pin-off-wire`); when a refused request (400/413) is sent again without pins, one each time.
+Public pins too; a private one is named by its size only. The receipt goes into a FILE: nothing appears in the mind's context,
+`ferry_tag.py receipts` shows it. The turn is found by its user and assistant pages; its `system` messages may
+change or go. One case gets no receipt, because Ferry cannot tell it from "this pin belongs to another conversation": half or more of the
+turn's own pages were reworded or are gone, and the message after it is another one too.
+
+## 5. The provider sees it
+
+A pin re-sends the page to whatever provider this mind uses, on every full request but the ones §4 names (the retry after a 400
+goes out without it, and it can be off the wire for a while). `private` binds Ferry's records, not the
+provider, Anthropic included. The mind is told:
+- in the receipt of the `pin`, or of the `add private` on a pinned page: `sent_to: "<host>: verbatim, on every full request, as any
+  pin. private covers what Ferry writes, not what the provider sees"`;
+- when a private pin first rides to ANOTHER host than the one it was told: a receipt and the alarm `tags: private pins go to
+  another provider` (`a private pin now rides to <host>` where none was recorded). The pin still rides. Holding pages back from
+  a provider is the routing card (`private_upstreams`), not this one;
+- after `unpin`, `status` of the old op says that the page is not sent any more.
+
+## 6. Model change, rollback, forks, subagents
+
+- **Model change:** opus-5-5 <-> opus-5-6 keeps the page keys, so the pin rides on both. To another model Claude Code rewrites old
+  pages: a pin whose pages changed does not ride there, as any pin. The mark holds for the whole group while one page is recognised.
+- **Rollback to an older Ferry:** it neither un-privates nor un-pins what is stored. It does not re-insert a private pin (its
+  `_reinsert_pins` drops them) and it refuses new ones, so after a curation there the page is a pointer until the next upgrade, when
+  the pin rides again. One exception: `add private` run UNDER the old Ferry releases a pin on those pages, by its own rule. Run
+  `pin` again after upgrading.
+- **A forked session** (`--fork-session`) is the mind itself: the pin rides.
+- **A subagent:** Ferry never puts a private pin on a subagent's wire, not even for one that was started with the parent's whole
+  history. The same holds for a private page kept by `priority` or mapped in by a re-thunk. What Claude Code itself sends in that
+  subagent's request goes out as sent; Ferry adds nothing and cannot take it back.
+- **Minimal requests:** private pages are left out of every minimal body, pinned or not, as before.
+
+## 7. What /tags/view shows
+
+That endpoint does not exist on this branch or on master, so this is its contract, and `ferry_tag.py ls` follows it now. One record:
+`{"key": "<hash16>.<n>", "pages": 2, "tokens_est": 412, "pinned_ts": "...Z", "private": true, "pointer": "archive_X.jsonl#L5-L6"}`.
+No gist, role, position, tool name or `by`/`via` text. `private` is true when ANY page of the group is; `unknown` counts as true.
+
+## 8. Proof
+
+One test drives a real proxy through a pin on a private page (both orders), a curation, a model change, a restart, a rollback and
+the way forward, then greps every file under the proxy's directory and every CLI output for the beacon. It may appear only on the
+wire and in private archive records. The claims have controls that must fail, but one: a private pin cannot reach a history that
+does not hold its page, because pages are taken from the request itself.
