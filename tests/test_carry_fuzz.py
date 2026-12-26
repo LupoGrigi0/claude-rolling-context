@@ -24,6 +24,7 @@ import os
 import random
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -473,8 +474,22 @@ def worker(args):
 
 
 # ---- the suite ---------------------------------------------------------------------------------------
+def ended(seed, code, err):
+    """In one plain line, how a worker ended that gave no result."""
+    if code < 0:
+        try:
+            name = f" ({signal.Signals(-code).name})"
+        except ValueError:
+            name = ""
+        return f"worker for seed {seed} died: signal {-code}{name}"
+    last = next((ln.strip() for ln in reversed(err.splitlines()) if ln.strip()), "it said nothing")
+    return f"worker for seed {seed} ended without a result: exit {code}, {last[:300]}"
+
+
 def run(trees, where, script=__file__):
-    """[(tree, seed, requests, seconds)] -> their results, in parallel."""
+    """[(tree, seed, requests, seconds)] -> their results, in parallel. One that gave none is no verdict on Ferry: `died` says how it ended."""
+    if None in [t[0] for t in trees]:
+        print("  a tree from history is not there: git or tar failed")
     procs = [subprocess.Popen([sys.executable, script, "--tree", str(t), "--seed", str(s), "--requests", str(n), "--seconds", str(sec),
                                "--dir", str(where / f"w{k}")], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
              for k, (t, s, n, sec) in enumerate(trees)]
@@ -484,8 +499,16 @@ def run(trees, where, script=__file__):
         try:
             out.append(json.loads(o))
         except ValueError:
-            out.append({"seed": seed, "requests": 0, "proven": 0, "heads": 0, "bad": {"worker": [1, f"exit {p.returncode}: {e[-600:]}", []]}})
+            line = ended(seed, p.returncode, e)
+            print(f"  {line}")
+            out.append({"seed": seed, "requests": 0, "proven": 0, "heads": 0, "died": line, "bad": {"died": [1, line, []]}})
     return out
+
+
+def in_short(results):
+    """What was wrong, for the line of a check: each kind and how often; of a worker that died, how."""
+    return "; ".join([r["died"] if "died" in r else f"seed {r['seed']}: " + ", ".join(f"{v[0]} x {k}" for k, v in r["bad"].items()) + f" in {r['requests']:,} requests"
+                      for r in results if r["bad"]]) or f"nothing in {sum(r['requests'] for r in results):,} requests"
 
 
 def says(rs):
@@ -496,7 +519,7 @@ def says(rs):
 def tell(results):
     """Print the shortest violation of each kind and seed. -> {seed: them}"""
     bad = {f"seed {r.get('seed')}": r["bad"] for r in results if r["bad"]}
-    for name, kinds in bad.items():
+    for name, kinds in [(f"seed {r.get('seed')}", r["bad"]) for r in results if r["bad"] and "died" not in r]:       # (run() has told of those)
         for kind, (n, err, blocks) in kinds.items():
             print(f"  {name}: {n} x {err[:900]}\n    from: " + "\n          ".join(repr(b)[:900] for b in blocks))
     return bad
@@ -513,7 +536,7 @@ def main():
         now = run(jobs, root)
         bad = tell(now)
         check(f"nothing but Ferry's own lines and proven text at the head ({says(now)}; seeds from {jobs[0][1]})",
-              not bad and sum(r["proven"] for r in now) > sum(r["requests"] for r in now) / 4, {k: {x: v[0] for x, v in b.items()} for k, b in bad.items()})
+              not bad and sum(r["proven"] for r in now) > sum(r["requests"] for r in now) / 4, in_short(now))
         if seconds:
             return check
         # Found by 1.1 million requests on e87ac05 (seed 1798242292, request 207600): a MEMORY.md that begins with a byte-order mark
@@ -536,9 +559,14 @@ def main():
         f.write_text(src, encoding="utf-8")
         was, old = run([(before, 1, CONTROL_REQUESTS, 0), (older, 1, CONTROL_REQUESTS, 0)], root)
         check(f"CONTROL (must FAIL it): the tree before ({sha1[:7]}): a forged block beside a proven one", before is not None
-              and was["requests"] and "EVIL" in was["bad"], {k: v[:2] for k, v in was["bad"].items()})
+              and was["requests"] and "EVIL" in was["bad"], in_short([was]))
         check(f"CONTROL (must FAIL it): {sha2[:7]} with only that mended: the words behind a cut's notice, and cuts of files that are never cut",
-              not missing and old["requests"] and "EVIL" in old["bad"] and "body" in old["bad"], (missing, {k: v[:2] for k, v in old["bad"].items()}))
+              not missing and old["requests"] and "EVIL" in old["bad"] and "body" in old["bad"], (missing, in_short([old])))
+        gone = root / "gone.py"                                 # (a worker that dies is told of in one line, and is no result)
+        gone.write_text("import os, signal, sys\nif sys.argv[4] == '1':\n    os.kill(os.getpid(), signal.SIGKILL)\nraise ValueError('planted')\n", encoding="utf-8")
+        dead = run([(REPO, 1, 1, 0), (REPO, 2, 1, 0)], root, str(gone))
+        check("a worker that died says so in one line, by its signal or its last word", [r["died"] for r in dead] == [
+            "worker for seed 1 died: signal 9 (SIGKILL)" if os.name != "nt" else dead[0]["died"], "worker for seed 2 ended without a result: exit 1, ValueError: planted"], in_short(dead))
         return check
     finally:
         shutil.rmtree(root, ignore_errors=True)

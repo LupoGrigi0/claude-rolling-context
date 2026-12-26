@@ -423,12 +423,12 @@ def main():
         now = fz.run(jobs, root, __file__)
         bad = fz.tell(now)
         check(f"whole sessions: only proven text is added, the head stays between curations, the newest genuine copy is in it ({fz.says(now)}, "
-              f"{sum(r.get('checks', 0) for r in now):,} looks at the newest copy; seeds from {jobs[0][1]})", not bad, {k: {x: v[0] for x, v in b.items()} for k, b in bad.items()})
+              f"{sum(r.get('checks', 0) for r in now):,} looks at the newest copy; seeds from {jobs[0][1]})", not bad, fz.in_short(now))
         if not seconds:
             before, sha, _i = tp.history_tree(root, "before", "def who(s)", "proxy/lead_context.py")
             was = fz.run([(before, 1, CONTROL_REQUESTS, 0)], root, __file__)[0]
             check(f"CONTROL (must FAIL it): the tree before ({sha[:7]}) puts text at the head that nothing proves for this session", before is not None and was["requests"] and {"EVIL", "body"} & set(was["bad"]),
-                  {k: v[:2] for k, v in was["bad"].items()})
+                  fz.in_short([was]))
         return check
     finally:
         shutil.rmtree(root, ignore_errors=True)
