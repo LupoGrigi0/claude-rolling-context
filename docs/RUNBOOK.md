@@ -192,6 +192,28 @@ changes enough. Not an emergency. `grep -n "CURATION DISABLED" <debug log>`
 names the floor. Fix: raise `target` in the `ferry` block above it, then
 `ferry-restart`.
 
+**Small windows:** before the version whose request rows carry `landing=` marks (2026-12-25), large
+turns arriving during a curation could lead to a FALSE lockout on a mind that converged. Upgrade
+before raising `target`.
+
+What was judged: the request row a curation landed on has `landing=<net>, late=<tokens>` in its
+note, and `context_tokens` is the whole request; the debug log gives the same two sizes. `late`
+is what arrived after the curation started and is not held against it. `landing=unused` is a
+strike of the other kind: the curation finished, and the same history still goes out with an
+older prefix.
+
+**`curation-not-landing`** (an alarm, not a lockout): two curations in a row were not used by their
+own conversation, which goes out raw. Ferry keeps curating, since the next one may land. Look at
+the reason in `curation_1` / `curation_2`. `no match`: the old messages change between requests
+(the model was changed: §3 "Changing models"; or something rewrites them). `match refused`: the
+stored turns are too few or too repetitive to say which conversation they are from. Watch the raw
+size meanwhile; if it nears the window, a boundary (`tools/ferry-boundary`). It clears at the first
+turn that carries a prefix. `prefix ... no smaller than what it replaces`: with the carry on (4b) the
+instruction files count in it: they are too large for this history.
+
+What no curation can evict counts in `landing` as ever: system, tools, the carried instruction
+files (4b) and the pinned pages. If those are over the target, the lockout is right.
+
 ## 4b. Instruction files (CLAUDE.md) after a curation
 
 Claude Code sends CLAUDE.md, rules, imports and MEMORY.md at the head of user turns, which a

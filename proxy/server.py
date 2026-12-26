@@ -204,7 +204,7 @@ TARGET_TOKENS = int(os.environ.get("ROLLING_CONTEXT_TARGET") or "40000")
 #
 # THE FIX is not a timer. `_convergence["awaiting"]` is already set when a cycle
 # starts and cleared when its curated prefix is OBSERVED in an incoming request
-# (see _thrash_note_landing). That is exactly the question "has the last cycle
+# (see _note_injected). That is exactly the question "has the last cycle
 # landed yet?" -- an OBSERVATION, not a guess about how long compression takes.
 # Do not fire again until it has.
 #
@@ -382,56 +382,195 @@ def _params_note():
             f"tags={_tags['state']}")
 
 _convergence = {
-    "awaiting": False,     # a curation is in flight; watch where it lands
+    "awaiting": False,     # the hysteresis gate: hold the next curation until this one landed (or LANDING_TIMEOUT)
+    "watch": None,         # the thrash detector: the curation whose landing is judged next (_watch_landing)
     "strikes": 0,          # consecutive landings that missed target
     "locked_out": False,   # stop curating: we are provably not converging
     "last_landing": None,
     "floor_at_lockout": None,
+    "raw_at_lockout": None,   # the whole request that landing was measured on: what exit 2 compares with
     "lockout_note": None,  # why, for /health -> ferry-canary (ship item S7)
 }
 
 
-def _thrash_note_landing(total_input, log, metrics, model=None, window=None):
-    """Called on the first request carrying a freshly injected prefix.
+def _watch_landing(entry, msg_hashes, who):
+    """A curation started (or F13 made one): its landing is the next thing to judge. Remembered: the
+    store entry it produces, how many messages the client's history had, and whose history it is.
 
-    That request's token count IS the landing point of the curation that
-    produced it -- the one number that says whether the cycle accomplished
-    anything. Everything else (turns evicted, bytes archived) can look healthy
-    while the resident set does not move.
-    """
-    if not _convergence["awaiting"]:
+    `awaiting` and `watch` are two things. `awaiting` only holds the NEXT curation back and keeps its
+    own exits (any injected request, a discard, LANDING_TIMEOUT). `watch` never holds anything back,
+    so one that is never answered stops nothing: the next curation replaces it."""
+    _convergence["awaiting"] = True
+    _convergence["watch"] = {"entry": entry, "count": len(msg_hashes), "who": who,
+                             "head": msg_hashes[0] if msg_hashes else None,
+                             "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "missed": False,
+                             "overlay_at_plan": None, "landing_deferrals": 0}
+
+
+def _same_history(w, who, msg_hashes):
+    """The conversation the watched curation was made for, no shorter than it was then. Not a
+    subagent, a fork, another session, a /compact (another first message) or a rewind."""
+    return who == w["who"] and len(msg_hashes) >= w["count"] and msg_hashes[:1] == [w["head"]]
+
+
+def _forget_landing(entry):
+    """`entry` will never land, for a reason that says nothing about convergence (it failed, or the
+    tags layer discarded it; both have their own alarm): there is nothing to judge."""
+    w = _convergence["watch"]
+    if w is not None and w["entry"] is entry:
+        _convergence["watch"] = None
+
+
+def _landing_over():
+    """-> (the watched curation, True when it is finished: promoted, or it found nothing to evict).
+    Read BEFORE the request is matched: a request matched earlier could not carry its prefix."""
+    w = _convergence["watch"]
+    return w, bool(w and (w["entry"].get("prefix") is not None or w["entry"].get("nothing")))
+
+
+def _late_tokens(total_input, messages, count, payload, plan_wire):
+    """Tokens of the messages that joined the history after its first `count` (the curation could
+    not evict them), by THIS request's own tokens per character: system and tools count in the
+    size, and only messages that are on the wire are subtracted. `plan_wire`: that wire before the
+    carry put the instruction files on it (it copies the message it puts them in). The carried
+    files, like system and tools, and the pages the tags layer pins are what NO curation evicts:
+    they count in the size and stay in the landing. A mind whose frame and pins are over the
+    target is not converging, and this is how that is seen. Images and thinking have no
+    characters here (compressor._count_chars): in a late message they stay in the landing; in the
+    rest of the request they raise the tokens per character, so `late` comes out somewhat high.
+    A history no longer than `count` (a rewind) has none."""
+    from compressor import scaffolding_chars
+    on = {id(m) for m in plan_wire}
+    late = compressor._count_chars([m for m in messages[count:] if id(m) in on])
+    system, tools, _n = scaffolding_chars(payload)
+    size = compressor._count_chars(payload.get("messages") or []) + system + tools
+    return round(total_input * late / size) if size else 0
+
+
+def _note_injected(total_input, entry, seen, messages, msg_hashes, who, payload, turn,
+                   tdec, log, metrics, model=None, window=None, plan_wire=None):
+    """A request went out with `entry`'s prefix. Releases the gate as ever; judges the watched
+    curation only when this request is evidence about it. -> marks for its metrics row.
+    `seen`: _landing_over() as it was before this request was matched. `turn`: a conversation turn
+    the upstream answered (a count_tokens probe or a 429 has no landing to read). `plan_wire`:
+    _late_tokens; None: nothing was carried."""
+    if _convergence["awaiting"] and not _tags_landing_deferred(tdec, total_input):
+        _convergence["awaiting"] = False
+    if turn:
+        _prefix_used(who)
+    w = _convergence["watch"]
+    if w is None or not turn:
+        return []
+    # Finished, and this same history, no shorter than it was, still goes out with an OLDER prefix.
+    unused = (entry is not w["entry"] and seen[0] is w and seen[1] and not entry.get("recurate")
+              and _same_history(w, who, msg_hashes))
+    if entry is not w["entry"] and not unused:
+        return []                 # it ran while this request was sent, or this is another conversation
+    if _tags_landing_deferred(tdec, total_input, model, w):
+        return []
+    late = _late_tokens(total_input, messages, w["count"], payload,
+                        payload.get("messages") or [] if plan_wire is None else plan_wire)
+    return _thrash_note_landing(total_input, log, metrics, model=model, window=window, late=late, unused=unused)
+
+
+# CURATIONS THAT NEVER LAND (Crossing, 2026-12-25). When no stored prefix fits a history at all it goes
+# out raw and is curated again and again. That is no strike (a lockout would stop the very curation
+# that might still land) but an ALARM: two curations in a row that their own conversation did not
+# use. A curation counts once, on evidence: it was promoted, and a later answered turn of the SAME
+# conversation went out raw. No such turn (the mind went quiet, the session ended, a /compact, only
+# subagents since) is no evidence. Nor is a curation that failed, that the tags layer discarded
+# (_forget_landing: both have their own alarm), or whose prefix was held back for a private page.
+NOT_LANDING = "curation-not-landing"
+_not_landed = collections.OrderedDict()   # (session, agent) -> {"head", "curations": [the last two]}
+
+
+def _note_raw(seen, who, msg_hashes, total_input, turn, why):
+    """A request went out with no prefix although Ferry is on and looked for one."""
+    w = _convergence["watch"]
+    if (not turn or w is None or seen[0] is not w or not seen[1] or w["missed"]
+            or w["entry"].get("prefix") is None or not _same_history(w, who, msg_hashes)):
         return
-    _convergence["awaiting"] = False
-    _convergence["last_landing"] = total_input
+    w["missed"] = True
+    e = w["entry"]
+    if why == "no match" and w["head"] in e.get("_refused_for", ()):
+        why = "match refused: too short or too repetitive to identify"
+    elif why == "no match" and not any(x is e for x in store.compressions):
+        why = "evicted from the store"
+    n = _not_landed.pop(who, None)
+    if n is None or n["head"] != w["head"]:
+        n = {"head": w["head"], "curations": []}
+    n["curations"] = (n["curations"] + [f"started {w['at']} on {w['count']} messages, replaces "
+                                        f"{len(e.get('original_hashes') or [])}: {why}"])[-2:]
+    _not_landed[who] = n
+    while len(_not_landed) > 16:
+        _not_landed.popitem(last=False)
+    log.warning(f"[FERRY] a finished curation is not used by its own conversation: {n['curations'][-1]}")
+    if len(n["curations"]) == 2:
+        _raise_not_landing(session=who[0][:8], agent=who[1][:8], messages=len(msg_hashes), tokens=total_input,
+                           curation_1=n["curations"][0], curation_2=n["curations"][1])
+
+
+def _prefix_used(who):
+    """An answered turn carried a prefix: that conversation's count is over; the alarm is too, if it
+    is that conversation or any main one (a subagent's own prefix says nothing about its parent)."""
+    _not_landed.pop(who, None)
+    if _standing is not None and (not who[1] or (_standing["session"], _standing["agent"]) == (who[0][:8], who[1][:8])):
+        _clear_not_landing()
+
+
+def _thrash_note_landing(total_input, log, metrics, model=None, window=None, late=0, unused=False):
+    """Judge the watched curation by the request that carries its prefix.
+
+    That request's token count IS the landing point of the curation that produced it -- the one
+    number that says whether the cycle accomplished anything -- once `late` is taken off: the
+    tokens of messages that arrived after it started, which it never saw (T27, 2026-12-25: a 12k
+    turn during a curation made 89k read as 101,914, the third strike). Everything else (turns
+    evicted, bytes archived) can look healthy while the resident set does not move.
+    `unused`: the curation is over and the history still goes out with an older prefix. That can
+    only be a strike, never a good landing. -> marks for the request's metrics row, whose
+    context_tokens is the whole size.
+    """
+    if _convergence["watch"] is None:
+        return []
+    net = max(0, total_input - late)
     ceiling = TARGET_TOKENS * THRASH_TOLERANCE
-    if total_input <= ceiling:
+    if unused and net <= ceiling:
+        return []
+    _convergence["watch"] = None
+    _convergence["last_landing"] = net
+    size = f"{net:,} (request {total_input:,}, ~{late:,} of it arrived after the curation started)"
+    marks = ["landing=unused" if unused else f"landing={net}", f"late={late}"]
+    if net <= ceiling:
+        log.info(f"[FERRY] landing: {size}, target {TARGET_TOKENS:,} (ceiling {ceiling:,.0f})")
         if _convergence["strikes"]:
-            log.info(f"[FERRY] convergence restored: landed at {total_input:,} "
+            log.info(f"[FERRY] convergence restored: landed at {net:,} "
                      f"(target {TARGET_TOKENS:,}) -- strike count reset")
         _convergence["strikes"] = 0
-        return
+        return marks
     _convergence["strikes"] += 1
     log.warning(
-        f"[FERRY] curation landed at {total_input:,}, target {TARGET_TOKENS:,} "
+        ("[FERRY] the last curation is not in use on this history, still at " if unused else
+         "[FERRY] curation landed at ")
+        + f"{size}, target {TARGET_TOKENS:,} "
         f"(ceiling {ceiling:,.0f}) -- strike {_convergence['strikes']}/{THRASH_STRIKES}")
     if _convergence["strikes"] >= THRASH_STRIKES and not _convergence["locked_out"]:
         # Announce ONCE, on the transition. A warning that repeats every cycle
         # is a warning people learn to scroll past -- and this one has to still
         # be findable in a log six hours later.
         _convergence["locked_out"] = True
-        _convergence["floor_at_lockout"] = total_input
+        _convergence["floor_at_lockout"] = net
+        _convergence["raw_at_lockout"] = total_input
         _convergence["lockout_note"] = (
             f"{THRASH_STRIKES} cycles landed above {ceiling:,.0f}; "
-            f"floor >= {total_input:,}; target={TARGET_TOKENS}")
+            f"floor >= {net:,}; target={TARGET_TOKENS}")
         # ERROR, not WARNING (S7): from here the mind is on native compaction
         # with nothing curating it. /health reports it too, so ferry-canary
         # exits non-zero -- a log line alone is a failure with no audience.
         log.error(
             f"[FERRY] *** NOT CONVERGING -- CURATION DISABLED *** {THRASH_STRIKES} "
             f"consecutive cycles failed to reach target. The unevictable floor is "
-            f"at least {total_input:,} tokens (system prompt + tool definitions, "
-            f"which are not conversation turns, and CLAUDE.md, which Ferry carries on "
-            f"every request). "
+            f"at least {net:,} tokens (system prompt + tool definitions, which are not "
+            f"conversation turns{', and the instruction files Ferry carries on every request' if _carry_state['enabled'] else ''}). "
             f"Raise ROLLING_CONTEXT_TARGET above that floor and restart. "
             f"Serving requests untouched until then -- a Ferry that declines to "
             f"curate costs nothing; one that curates uselessly bills by the token "
@@ -441,37 +580,42 @@ def _thrash_note_landing(total_input, log, metrics, model=None, window=None):
         # the next successful turn (a locked-out proxy still serves fine); only
         # the lockout ending clears it.
         _raise_alarm("NOT CONVERGING -- curation disabled (thrash lockout)",
-                     kind="thrash", floor=total_input, target=TARGET_TOKENS)
+                     kind="thrash", floor=net, target=TARGET_TOKENS)
         if metrics:
             metrics.row("error", model=model, window=window,
                         note=f"thrash lockout: {THRASH_STRIKES} cycles landed above "
-                             f"{ceiling:,.0f}; floor >= {total_input:,}; "
+                             f"{ceiling:,.0f}; floor >= {net:,}; "
                              f"target={TARGET_TOKENS}")
+    return marks
 
 
-def _tags_landing_deferred(tdec, total_input, model=None):
+def _tags_landing_deferred(tdec, total_input, model=None, watch=None):
     """H6 (ferry-tags §4): a landing measured on a request whose overlay changed by more
     than tags.thrash_overlay_tolerance since the plan is NOT judged (a gate row says so;
     `awaiting` stays set); after 3 deferrals it is judged on the measured number. Runs
     under the kill switch and `disabled` too (then the overlay is 0): the switch must
-    never falsify the thrash state. Tags off (no module) -> never deferred."""
-    if _tagger is None or _convergence.get("overlay_at_plan") is None:
+    never falsify the thrash state. Tags off (no module) -> never deferred.
+    `watch`: the judgement (it writes the rows). Without it: the gate's own hold, counted apart."""
+    st = _convergence if watch is None else watch
+    if _tagger is None or st.get("overlay_at_plan") is None:
         return False
     now = _tagger.overlay_est(tdec) if tdec is not None and tdec.live else 0
-    delta = now - _convergence["overlay_at_plan"]
+    delta = now - st["overlay_at_plan"]
     if abs(delta) <= _tagger.overlay_tolerance:
-        _convergence["overlay_at_plan"] = None
+        st["overlay_at_plan"] = None
         return False
-    n = _convergence.get("landing_deferrals", 0)
+    n = st.get("landing_deferrals", 0)
     if n >= 3:
-        _note_gate(f"landing judged after {n} deferrals on the measured number "
-                   f"(overlay changed {delta:+,} est)", total_input, model=model, window=_window)
-        _convergence["overlay_at_plan"] = None
+        if watch is not None:
+            _note_gate(f"landing judged after {n} deferrals on the measured number "
+                       f"(overlay changed {delta:+,} est)", total_input, model=model, window=_window)
+        st["overlay_at_plan"] = None
         return False
-    _convergence["landing_deferrals"] = n + 1
-    _note_gate(f"landing deferred: overlay changed {delta:+,} est"
-               + ("" if tdec is not None and tdec.live else " (off path)"),
-               total_input, model=model, window=_window)
+    st["landing_deferrals"] = n + 1
+    if watch is not None:
+        _note_gate(f"landing deferred: overlay changed {delta:+,} est"
+                   + ("" if tdec is not None and tdec.live else " (off path)"),
+                   total_input, model=model, window=_window)
     return True
 
 
@@ -515,6 +659,7 @@ def _thrash_maybe_clear(total_input, log, withheld_est=0):
     floor = _convergence.get("floor_at_lockout")
     if floor is None:
         return
+    floor = _convergence.get("raw_at_lockout") or floor   # the wire as is, like total_input here
     retry_at = max(TRIGGER_TOKENS, floor + max(1, (TRIGGER_TOKENS - TARGET_TOKENS) // 2))
     if total_input >= retry_at:
         log.info(f"[FERRY] context {total_input:,} is well above the "
@@ -1314,7 +1459,12 @@ _curation_failures = 0   # consecutive failed curations (an alarm at 2)
 # private tool_use; a 200 changes nothing, a clean curation landing clears it.
 _PERSISTENT_ALARMS = ("off-over-trigger", "curation-failing", "thrash", "raw-size", "pin-starvation", "pin-starvation-suspended",
                       "private-discard-starvation", "private-recurate-impossible",
-                      "model-leak", "carry", "carry-agent")
+                      "model-leak", "carry", "carry-agent", "curation-not-landing")
+# "curation-not-landing" (_note_raw): a 200 is what a raw request gets too; an injected prefix clears it.
+# It never displaces another alarm: while one holds the slot that one says `also: curation-not-landing`
+# with the numbers, and when it clears this one takes the slot. So every other kind may take the slot
+# FROM it (nothing is hidden), but for the one below it: carry-agent (_carry_alarm).
+_standing = None       # the curation-not-landing alarm while it holds, wherever it is shown
 _last_session = None   # the main session last seen (not subagents)
 # An alarm written while this proxy was NOT running (ferry_config's DEAF, a
 # previous process's F13) is adopted at start, so the next successful turn
@@ -1374,6 +1524,8 @@ def _write_status(state):
 def _raise_alarm(why, **detail):
     global _alarm
     _alarm = dict(alarm=why, at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **detail)
+    if _standing is not None and detail.get("kind") != NOT_LANDING:
+        _alarm.update(also=NOT_LANDING, also_detail=_standing)
     log.error(f"[FERRY] ALARM: {why} {detail}")
     _write_status({"ok": False, **_alarm})
     if _metrics:
@@ -1393,6 +1545,40 @@ def _clear_alarm():
         if was.get("kind") != "thrash" and _convergence.get("locked_out"):
             _raise_alarm("NOT CONVERGING -- curation disabled (thrash lockout)", kind="thrash",
                          floor=_convergence.get("floor_at_lockout"), target=TARGET_TOKENS)
+        elif _standing is not None:
+            _raise_alarm(_NOT_LANDING_WHY, kind=NOT_LANDING, **_standing)
+
+
+_NOT_LANDING_WHY = "curations are not landing: two in a row were not used by the conversation they were made for"
+
+
+def _raise_not_landing(session, agent="", **detail):
+    """Raised once while it holds. Sizes, counts and ids only."""
+    global _standing
+    if _standing is not None:
+        return
+    _standing = dict(detail, session=session, agent=agent,
+                     step="the history goes out raw and is curated again and again: docs/RUNBOOK.md section 4")
+    if _alarm is None:
+        _raise_alarm(_NOT_LANDING_WHY, kind=NOT_LANDING, **_standing)
+        return
+    _alarm.update(also=NOT_LANDING, also_detail=_standing)
+    log.error(f"[FERRY] ALARM: {_NOT_LANDING_WHY} {_standing} (shown beside {_alarm.get('kind')})")
+    _write_status({"ok": False, **_alarm})
+    if _metrics:
+        _metrics.row("alarm", note=f"{_NOT_LANDING_WHY}; kind={NOT_LANDING}; "
+                                   + "; ".join(f"{k}={v}" for k, v in _standing.items()))
+
+
+def _clear_not_landing():
+    global _standing
+    _standing = None
+    if (_alarm or {}).get("kind") == NOT_LANDING:
+        _clear_alarm()
+    elif _alarm is not None and _alarm.pop("also", None):
+        _alarm.pop("also_detail", None)
+        log.info(f"[FERRY] alarm cleared (was: {_NOT_LANDING_WHY})")
+        _write_status({"ok": False, **_alarm})
 
 
 # ---------------------------------------------------------------------------
@@ -1596,8 +1782,9 @@ def _check_model_leak(model, agent_id, n_tools, streaming, session_id):
             _metrics.row("alarm", session=session_id, model=model, window=_window,
                          note=f"model-leak request: model={model}; stream={stream}")
         # One alarm slot: never overwrite another kind; raised at the next leak once free. Except
-        # the carry's: those can stand for good, and the next main request raises them again.
-        if _alarm is None or _alarm.get("kind") in ("carry", "carry-agent"):
+        # the carry's: those can stand for good, and the next main request raises them again. And
+        # curation-not-landing, which is then shown beside this one.
+        if _alarm is None or _alarm.get("kind") in ("carry", "carry-agent", NOT_LANDING):
             _raise_alarm("model-leak", kind="model-leak", model=model, stream=stream,
                          step="pin ANTHROPIC_DEFAULT_HAIKU_MODEL / _SONNET_MODEL / _OPUS_MODEL and "
                               "CLAUDE_CODE_SUBAGENT_MODEL, or declare ferry.allow_claude_models "
@@ -1730,6 +1917,7 @@ def _recurate_after_promotion(entry):
                 for e in store._compressions:
                     if e is not entry and set(_ack_tool_ids(e.get("prefix"))) & priv:
                         removed += 1
+                        _forget_landing(e)
                     else:
                         keep.append(e)
                 store._compressions = keep
@@ -1773,6 +1961,7 @@ def _promote_pending(entry):
                 # It will never land: the landing check must not hold the next cycle for it
                 # (nor the thrash detector measure a landing that did not happen).
                 _convergence["awaiting"] = False
+                _forget_landing(entry)
             return False
     with store._lock:
         if entry.get("pending") is not pre:
@@ -2152,6 +2341,7 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
                                          payload=payload, **_ckw)
         if compressed is None:
             # Nothing worth compressing — don't leave an empty entry behind
+            entry["nothing"] = True              # over the trigger all the same: _landing_over
             store.remove(entry)
             if entry.get("recurate") and _tagger is not None:
                 _imp = bool(getattr(compressor, "recurate_impossible", False))
@@ -2253,6 +2443,7 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         )
     except Exception as e:
         _compression_failed_at = time.time()
+        _forget_landing(entry)
         log.error(
             f"[BG] Compression failed (cooling down {FAILURE_COOLDOWN}s): {upstream_errors.safe(e)}\n"
             f"{upstream_errors.trace(e)}"
@@ -2364,13 +2555,14 @@ def _carry_frame(payload, messages, total_input, sent_chars):
 
 
 def _carry_alarm():
-    """One slot for all alarms. The carry takes it when it is free, or its own; what an agent lost never from the mind's own."""
+    """One slot for all alarms. The carry takes it when it is free, or its own, or curation-not-landing's (which is then
+    shown beside it); what an agent lost only when it is free, never from the mind's own or from curation-not-landing."""
     now = time.monotonic()
     broken = sorted({x[1] for x in list(_carry_broken.values()) if now - x[0] < 3600 or _carry is None})
     why, kind, is_ = broken + _carry_why["files"] + _carry_why["frame"], "carry", (_alarm or {}).get("kind")
     if not why:
-        why, kind = _carry_why["agents"], "carry-agent"
-    if why and (_alarm is None or is_ in ("carry", "carry-agent")) and (is_, (_alarm or {}).get("files")) != (kind, why):
+        why, kind = [] if _standing is not None else _carry_why["agents"], "carry-agent"
+    if why and (_alarm is None or is_ in ("carry", "carry-agent", NOT_LANDING)) and (is_, (_alarm or {}).get("files")) != (kind, why):
         _raise_alarm("carry: the instruction files need a look" if kind == "carry" else "carry: the instruction files of a subagent need a look",
                      kind=kind, files=why, step="look at /health carry (RUNBOOK section 4b)")
     elif not why and is_ in ("carry", "carry-agent"):
@@ -2925,6 +3117,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
         if promoted:
             store.persist()  # Ferry: durable across restart (no-op off-mode)
 
+        _landing_seen = _landing_over()      # before the match (thrash detector)
+        _who = (session_id, self.headers.get("x-claude-code-agent-id") or "")
+        _on_wire = None                      # the store entry whose prefix this request carries
+
         # Scan: do any stored compressions match this request's messages?
         # Skipped entirely while off — find_match is also the only caller that
         # prunes no-longer-helpful entries, so not running it keeps the store
@@ -2933,10 +3129,12 @@ class ProxyHandler(BaseHTTPRequestHandler):
         injected = False
         # CLAUDE.md lives at the head of user messages, which curation evicts (lead_context.py).
         # What stands there instead is chosen by a curation, from Claude Code's own records (lead_head.py).
-        _carry_main = _is_main_request(self.path, self.headers.get("x-claude-code-agent-id") or "",
-                                       len(payload.get("tools") or []), is_streaming, session_id)
-        _lead_who = (session_id or "", self.headers.get("x-claude-code-agent-id") or "")
+        _carry_main = _is_main_request(self.path, _who[1], len(payload.get("tools") or []), is_streaming, session_id)
+        _lead_who = _who               # one identity for the carry and the landing: (session, agent)
         _lead_at = _head = None        # (the injected prefix's first message, messages it replaced); its Head
+        # Why it goes out raw, when that says something about the watched curation (_note_raw). A
+        # prefix held back below for a private page, or a minimal body, does not.
+        _raw_why = "no match" if match is None and not disabled else None
 
         # PRIVATE-RECURATE (Forge's stricter window, Hark's guard): the matched prefix's ack carries
         # a private page's tool_use verbatim (made private after that curation was promoted; a
@@ -2997,6 +3195,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 msg_chars = merged_chars
                 injected = True
                 _lead_at = _at
+                _on_wire = match
                 global _last_injection_ts
                 _last_injection_ts = time.time()
             else:
@@ -3005,6 +3204,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     f"merged={merged_chars:,} >= current={msg_chars:,} chars, removing"
                 )
                 store.remove(match)
+                _raw_why = ("its prefix, instruction files included, is no smaller than what it replaces" if match is (_landing_seen[0] or {}).get("entry")
+                            else "no match")
                 match = None
 
         # Save current state for post-response compression trigger
@@ -3153,7 +3354,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 log.warning(f"[FERRY] upstream 400 on a full-history turn ({len(messages)} "
                             f"messages, ~{est:,} tokens {est_src}); curating NOW and retrying once; "
                             f"{upstream_errors.describe(resp.status, first_body, req_headers, model)}")
-                retry = None
+                retry = _retry_entry = None
                 # An in-flight curation that has now finished: promote and try it first.
                 _promoted = False
                 for _e in list(store.compressions):
@@ -3182,8 +3383,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     _h0 = _carry_head(_lead_who, messages, _at0)
                     if (compressor._count_chars(_r0)
                             + _carry_place(_r0, _h0, messages, _at0)[1]) < msg_chars:
-                        retry, _lead_at, _head = _r0, _at0, _h0
-                        _convergence["awaiting"] = True   # a landing is now expected
+                        retry, _lead_at, _head, _retry_entry = _r0, _at0, _h0, _m0
+                        # A landing is now expected. The curation that was in flight keeps the
+                        # count it started with; any other prefix is measured from here.
+                        if (_convergence["watch"] or {}).get("entry") is _m0:
+                            _convergence["awaiting"] = True
+                        else:
+                            _watch_landing(_m0, msg_hashes, _who)
                         _hysteresis_note_cycle(est, time.monotonic())
                 try:
                     entry = store.add() if retry is None else None
@@ -3200,7 +3406,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                                raw_hashes=(_v2_hashes(messages, msg_hashes), msg_hashes), **_f13_kw)
                     if entry.get("pending") is not None and _promote_pending(entry):
                         store.persist()
-                        _convergence["awaiting"] = True
+                        _watch_landing(entry, msg_hashes, _who)
                         _hysteresis_note_cycle(est, time.monotonic())
                         m2, end2 = store.find_match(msg_hashes, messages)
                         if m2 is not None and end2 > 0 and _private_ack_ids(m2.get("prefix")):
@@ -3214,7 +3420,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                     for b in c:
                                         if isinstance(b, dict):
                                             b.pop("cache_control", None)
-                            retry = _validate_tool_pairs(m2["prefix"] + messages[end2:])
+                            retry, _retry_entry = _validate_tool_pairs(m2["prefix"] + messages[end2:]), m2
                             _at2 = (retry[0], end2) if retry and retry[0] is m2["prefix"][0] else None
                             _h2 = _carry_head(_lead_who, messages, _at2)
                             if (compressor._count_chars(retry)
@@ -3262,6 +3468,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 wire_chars = compressor._count_chars(retry) + _lead_placed   # the retry is what ships now
                 if not _raw_fallback:
                     injected = True        # a curated prefix (the raw fallback is not one)
+                    _on_wire = _retry_entry
                 if not endpoints.is_anthropic(UPSTREAM_URL):
                     # Review S1: the strip ran on the body that 400'd; the retry's pages (the raw
                     # body, or the curated retry's verbatim tail) are not all ones it saw.
@@ -3488,18 +3695,22 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 _note_observed_floor(total_input)
 
             if _metrics:
-                marks = []
+                marks, _landed = [], []
                 if estimated:
                     marks.append("estimate:chars/4")
                 if injected:
                     marks.append("injected")
-                    # THIS request carries a freshly curated prefix, so its
-                    # token count is where the last curation actually LANDED.
-                    # It is the only number that says whether the cycle
-                    # accomplished anything (see THRASH DETECTOR above).
-                    if total_input and not _tags_landing_deferred(_tdec, total_input, model):
-                        _thrash_note_landing(total_input, log, _metrics,
-                                             model=model, window=_window)
+                    # When the prefix is the last curation's own, this request's size
+                    # is where that curation LANDED: the only number that says whether
+                    # the cycle accomplished anything (see THRASH DETECTOR above).
+                    if total_input and _on_wire is not None:
+                        _landed = _note_injected(
+                            total_input, _on_wire, _landing_seen, messages, msg_hashes, _who, payload,
+                            _is_turn_path(self.path) and locals().get("_upstream_status") == 200,
+                            _tdec, log, _metrics, model=model, window=_window, plan_wire=_plan_wire)
+                elif _raw_why and not _is_min:
+                    _note_raw(_landing_seen, _who, msg_hashes, total_input,
+                              _is_turn_path(self.path) and locals().get("_upstream_status") == 200, _raw_why)
                 if disabled:
                     marks.append("off")
                 if locals().get("_gen_id"):
@@ -3507,6 +3718,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 # Stage 0 of ferry-tags (card T38 marks, T40): the two numbers
                 # every request row carries from now on. Appended, so every
                 # reader that splits the note on "," keeps working.
+                marks.extend(_landed)
                 marks.extend(_stage0_marks(locals().get("cache_read"), raw_chars))
                 # A REJECTED REQUEST IS NOT A TURN. On 2026-08-25 three
                 # instances hit an OpenRouter free-tier wall five seconds
@@ -3673,11 +3885,12 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     if _tagger is not None:
                         _bg_kw["page_keys"] = _tagger.keys_for(messages, msg_hashes, current_messages)
                     entry = store.add()
-                    _convergence["awaiting"] = True
+                    _watch_landing(entry, msg_hashes, _who)
                     if _tagger is not None:          # H7: the overlay this plan saw (H6 compares)
-                        _convergence["overlay_at_plan"] = (_tagger.overlay_est(_tdec)
-                                                           if _tdec is not None and _tdec.live else 0)
-                        _convergence["landing_deferrals"] = 0
+                        for _st in (_convergence, _convergence["watch"]):
+                            _st["overlay_at_plan"] = (_tagger.overlay_est(_tdec)
+                                                      if _tdec is not None and _tdec.live else 0)
+                            _st["landing_deferrals"] = 0
                     _hysteresis_note_cycle(total_input, _now)
                     t = threading.Thread(
                         target=_do_background_compression,
