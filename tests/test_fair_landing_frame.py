@@ -64,12 +64,12 @@ def late_unit(srv):
     sent = [dict(plan[0], content=[{"type": "text", "text": files}, {"type": "text", "text": "[prefix]"}])] + plan[1:-1] \
         + [dict(plan[-1], content=[{"type": "text", "text": plan[-1]["content"]}])]
     chars = srv.compressor._count_chars
-    want = 50000 * chars(late) / chars(sent)
-    got = srv._late_tokens(50000, old + late, 10, {"messages": sent}, plan)
-    check(f"the late turn is taken off whole ({got} of 50,000), the {len(files):,} chars of files are not", abs(got - want) <= 1, (got, want))
-    blind = srv._late_tokens(50000, old + late, 10, {"messages": sent}, sent)
+    want = 2000 * chars(late) / chars(sent)
+    got = srv._late_tokens(2000, old + late, 10, {"messages": sent}, plan)
+    check(f"the late turn is taken off whole ({got} of 2,000), the {len(files):,} chars of files are not", abs(got - want) <= 1, (got, want))
+    blind = srv._late_tokens(2000, old + late, 10, {"messages": sent}, sent)
     check("CONTROL: read from the body as it went out, the copied turn is not found", blind < 0.1 * want, blind)
-    more = srv._late_tokens(50000, old + late, 10, {"messages": plan}, plan)
+    more = srv._late_tokens(2000, old + late, 10, {"messages": plan}, plan)
     check("the files count in the size: without them the same turn is a larger share", more > 1.5 * got, (more, got))
 
 
@@ -280,9 +280,11 @@ def canary():
     detail = {"session": "sess", "messages": 412, "tokens": 173000, "curation_1": "CURATION-ONE", "curation_2": "CURATION-TWO"}
     carry = {"enabled": True, "not_carried": [], "frame": {"tokens": 9, "target": 10, "share": 0.9, "limit": 0.75}}
 
+    say_locked = []
+
     def ask(alarm, locked=False):
         say.clear()
-        say.update(curation_locked_out=locked, lockout_note="floor", curation_mode="ferry", alarm=alarm, carry=carry)
+        say.update(locked_conversations=say_locked, curation_locked_out=locked, lockout_note="floor", curation_mode="ferry", alarm=alarm, carry=carry)
         r = subprocess.run([sys.executable, str(REPO / "tools" / "ferry-canary"), "--port", str(server.server_port), "--data", data],
                            capture_output=True, text=True, timeout=60)
         return r.returncode, r.stdout.strip().splitlines()
@@ -295,6 +297,10 @@ def canary():
               and out[-1].startswith("ferry-canary: OK") and "(carry on;" in out[-1], (rc, out))
     rc, out = ask(beside, locked=True)
     check("a lockout is exit 1 whatever stands beside", rc == 1 and "thrash lockout" in "\n".join(out), (rc, out))
+    say_locked.append({"session": "sess", "agent": "agent-1", "floor": 131000})
+    rc, out = ask(None)
+    check("a helper locked out alone: exit 0 and a warning that names it", rc == 0 and any("agent-1" in ln and "131000" in ln for ln in out[:-1])
+          and out[-1].startswith("ferry-canary: OK"), (rc, out))
     server.shutdown()
 
 

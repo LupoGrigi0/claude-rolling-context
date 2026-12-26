@@ -196,6 +196,13 @@ names the floor. Fix: raise `target` in the `ferry` block above it, then
 turns arriving during a curation could lead to a FALSE lockout on a mind that converged. Upgrade
 before raising `target`.
 
+**Whose lockout.** Every conversation (session and agent) has its own strikes and its own lockout: a
+subagent that thrashes does not stop the mind's curation, nor the reverse, and a healthy one does
+not wipe the other's strikes. `/health` `locked_conversations` lists them. `curation_locked_out`,
+and with it `ferry-canary`'s FAIL, is about main loops; for a subagent it prints a WARNING. An hour
+after a conversation was last seen its lockout is no longer reported; if it comes back, so does the
+lockout.
+
 What was judged: the request row a curation landed on has `landing=<net>, late=<tokens>` in its
 note, and `context_tokens` is the whole request; the debug log gives the same two sizes. `late`
 is what arrived after the curation started and is not held against it. `landing=unused` is a
@@ -208,11 +215,17 @@ the reason in `curation_1` / `curation_2`. `no match`: the old messages change b
 (the model was changed: §3 "Changing models"; or something rewrites them). `match refused`: the
 stored turns are too few or too repetitive to say which conversation they are from. Watch the raw
 size meanwhile; if it nears the window, a boundary (`tools/ferry-boundary`). It clears at the first
-turn that carries a prefix. `prefix ... no smaller than what it replaces`: with the carry on (4b) the
+turn that carries a prefix, when that conversation starts anew (a `/compact`), or an hour after it
+was last seen. `the first message ... is another one`: something rewrites the first message with
+every request, so no stored prefix can fit. `prefix ... no smaller than what it replaces`: with the carry on (4b) the
 instruction files count in it: they are too large for this history.
 
 What no curation can evict counts in `landing` as ever: system, tools, the carried instruction
-files (4b) and the pinned pages. If those are over the target, the lockout is right.
+files (4b) and the pinned pages. If those are over the target, the lockout is right. A page pinned
+WHILE a curation runs counts too, though that curation could not know it: one false strike at most.
+
+`late` is an estimate from characters. An image counts as 1,500 tokens; thinking has no fair
+estimate, so late text is never taken for more than one token per 2.5 bytes.
 
 ## 4b. Instruction files (CLAUDE.md) after a curation
 

@@ -1,0 +1,386 @@
+"""A world for the landing rule: one tree's REAL request handler in this process, a virtual clock, a gate on
+the curation thread, and a stub upstream that knows the true tokens of every message. After every curation
+the truth is known: how large the request that carries its prefix is without what arrived after it started.
+
+From the adversarial review of the rule (2026-12-26), rewritten for the suite. Run by test_fair_landing_sim.py
+once per tree:  python3 tests/_landing_sim.py <tree> <work dir>   -> one JSON object on the last line.
+
+Message sizes are declared, not counted: each message starts with a mark <stream.number>, and TOK says how
+many tokens it really has. That is how images, thinking and dense text get a size no character shows.
+"""
+import http.client
+import importlib.util
+import json
+import logging
+import os
+import random
+import re
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+TREE, WORK = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
+TRIGGER, TARGET = 40000, 30000
+CEILING = TARGET * 1.25
+TOK, FRAME = {}, {}                       # mark -> true tokens; (session, agent) -> tokens of system and tools
+BODIES = []                               # ((session, agent), body) as the upstream received them
+MARK = re.compile(r"<\d+\.\d+>")
+
+
+def tokens_of(msg):
+    c = msg["content"]
+    text = c if isinstance(c, str) else next((b["text"] for b in c if b.get("type") == "text"), "")
+    m = MARK.match(text)
+    return TOK[m[0]] if m else len(text) // 3
+
+
+def total_of(who, body):
+    return FRAME[who] + sum(map(tokens_of, body["messages"]))
+
+
+class Quiet(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+
+class Stub(Quiet):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        who = (self.headers.get("X-Claude-Code-Session-Id", ""), self.headers.get("x-claude-code-agent-id", ""))
+        BODIES.append((who, body))
+        events = [{"type": "message_start", "message": {"id": "m", "type": "message", "role": "assistant", "model": "m", "content": [],
+                   "usage": {"input_tokens": total_of(who, body), "output_tokens": 1}}},
+                  {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 2}}, {"type": "message_stop"}]
+        out = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.send_header("content-length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+
+stub = ThreadingHTTPServer(("127.0.0.1", 0), Stub)
+threading.Thread(target=stub.serve_forever, daemon=True).start()
+for key in list(os.environ):
+    if key.startswith(("ROLLING", "FERRY", "ANTHROPIC", "CLAUDE")):
+        del os.environ[key]
+os.makedirs(WORK + "/home/.claude")
+os.makedirs(WORK + "/data")
+os.environ.update(HOME=WORK + "/home", USERPROFILE=WORK + "/home", CLAUDE_CONFIG_DIR=WORK + "/home/.claude", FERRY_DATA=WORK + "/data",
+                  ROLLING_CONTEXT_CURATION="ferry", ROLLING_CONTEXT_PORT="1", ROLLING_CONTEXT_HOME=WORK,
+                  ROLLING_CONTEXT_UPSTREAM=f"http://127.0.0.1:{stub.server_port}", ROLLING_CONTEXT_LOG=WORK + "/debug.log",
+                  ROLLING_CONTEXT_TRIGGER=str(TRIGGER), ROLLING_CONTEXT_TARGET=str(TARGET), FERRY_ALLOW_CLAUDE_MODELS="1")
+sys.dont_write_bytecode = True
+sys.path.insert(0, TREE + "/proxy")
+spec = importlib.util.spec_from_file_location("srv", TREE + "/proxy/server.py")
+srv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(srv)
+LOG = []
+
+
+class Clock:
+    now = 1e6
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def monotonic(self):
+        return Clock.now
+
+    def time(self):
+        return Clock.now
+
+
+class Keep(logging.Handler):
+    def emit(self, rec):
+        if rec.levelno >= logging.INFO:
+            LOG.append(rec.getMessage())
+
+
+srv.time = Clock()
+srv.log.handlers, srv.log.propagate = [Keep()], False
+srv.log.setLevel(logging.INFO)
+BUSY, IDLE = [0], threading.Condition()    # requests whose handler is still at work after the client has its answer
+_post = srv.ProxyHandler.do_POST
+
+
+def do_post(self):
+    try:
+        _post(self)
+    finally:
+        with IDLE:
+            BUSY[0] -= 1
+            IDLE.notify_all()
+
+
+srv.ProxyHandler.do_POST = do_post
+srv.ProxyHandler.log_message = lambda *a: None
+proxy = srv.ThreadedHTTPServer(("127.0.0.1", 0), srv.ProxyHandler)
+threading.Thread(target=proxy.serve_forever, daemon=True).start()
+GATE = threading.Event()                  # closed: a curation has started and does not finish
+CURATIONS = []                            # {"count", "prefix", "judged", "net", "stream"}
+_background = srv._do_background_compression
+
+
+def background(entry, messages, auth, **kw):
+    c = {"count": len(kw["raw_hashes"][1]), "prefix": None, "judged": False}
+    CURATIONS.append(c)
+    GATE.wait(30)
+    _background(entry, messages, auth, **kw)
+    done = entry.get("pending") or entry.get("prefix")
+    c["prefix"] = done[0]["content"] if done else None
+
+
+srv._do_background_compression = background
+
+
+def fresh(seed):
+    """Another world: nothing stored, no strike, no alarm, 28 hours later."""
+    GATE.set()
+    settle()
+    srv.store._compressions = []
+    for x in (CURATIONS, LOG, BODIES):
+        x.clear()
+    if hasattr(srv, "_conversations"):
+        srv._conversations.clear()
+    else:
+        srv._not_landed.clear()
+        srv._convergence.update(watch=None, strikes=0, locked_out=False, floor_at_lockout=None, raw_at_lockout=None, lockout_note=None)
+    srv._convergence["awaiting"] = False
+    srv._hysteresis.update(awaiting_since=0.0, last_cycle_at=0.0, recent=[], last_trigger_ctx=None)
+    srv._standing = srv._alarm = None
+    srv._compression_failed_at = srv._curation_failures = 0
+    srv._session_tools.clear()
+    Clock.now += 1e5
+    return random.Random(seed)
+
+
+def settle():
+    for e in list(srv.store.compressions):
+        if e.get("thread") is not None and GATE.is_set():
+            e["thread"].join(20)
+
+
+class Stream:
+    """One conversation. `frame`: tokens of system and tools; `hidden`: tokens of thinking in each reply and of an
+    image in each user turn (low, high), which no character shows."""
+    number = 0
+
+    def __init__(self, R, session, agent="", frame=8000, turn=(500, 3000), hidden=(0, 0), density=3.5):
+        Stream.number += 1
+        self.id, self.R, self.who, self.turn, self.hidden, self.density = Stream.number, R, (session, agent), turn, hidden, density
+        self.n, self.hist, self.at = 0, [], None
+        self.resize(frame)
+
+    def resize(self, frame):
+        FRAME[self.who], self.system = frame, "S" * int(frame * 3.5)
+
+    def message(self, role, tokens, hidden=0):
+        self.n += 1
+        mark = f"<{self.id}.{self.n}>"
+        TOK[mark] = tokens + hidden
+        blocks = [{"type": "text", "text": mark + "word sum " * int(tokens * self.density / 9)}]
+        if hidden and role == "user":
+            blocks.append({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}})
+        elif hidden:
+            blocks.insert(0, {"type": "thinking", "thinking": "", "signature": "s"})
+        return {"role": role, "content": blocks}
+
+    def grow(self):
+        """A reply and the next user turn."""
+        low, high = self.hidden
+        if self.hist:
+            self.hist.append(self.message("assistant", self.R.randint(20, 200), self.R.randint(low, high)))
+        self.hist.append(self.message("user", self.R.randint(*self.turn), self.R.randint(low, high)))
+
+
+def send(s, seconds):
+    """One request, answered; then the truth about it."""
+    Clock.now += seconds
+    body = json.dumps({"model": "claude-opus-5-5", "stream": True, "max_tokens": 10, "system": [{"type": "text", "text": s.system}],
+                       "tools": [{"name": "Bash", "description": "d", "input_schema": {"type": "object"}}], "messages": s.hist}).encode()
+    head = {"content-type": "application/json", "x-api-key": "k", "X-Claude-Code-Session-Id": s.who[0]}
+    if s.who[1]:
+        head["x-claude-code-agent-id"] = s.who[1]
+    with IDLE:
+        BUSY[0] += 1
+    con = http.client.HTTPConnection("127.0.0.1", proxy.server_port, timeout=30)
+    con.request("POST", "/v1/messages?beta=true", body, head)
+    con.getresponse().read()
+    con.close()
+    with IDLE:
+        IDLE.wait_for(lambda: BUSY[0] == 0, 20)
+    settle()
+    who, wire = BODIES[-1]
+    first = wire["messages"][0]["content"]
+    c = next((x for x in CURATIONS if x["prefix"] is not None and x["prefix"] == first), None)
+    if c is not None and not c["judged"]:
+        late = {MARK.match(next(b["text"] for b in m["content"] if b["type"] == "text"))[0] for m in s.hist[c["count"]:]}
+        off = sum(tokens_of(m) for m in wire["messages"] if isinstance(m["content"], list)
+                  and any(b.get("type") == "text" and (MARK.match(b["text"]) or [None])[0] in late for b in m["content"]))
+        c.update(judged=True, stream=s.id, net=total_of(who, wire) - off)
+    return c
+
+
+def step(s, seconds=100, late=0):
+    """A turn; if it starts a curation, `late` more turns arrive before that is done."""
+    s.grow()
+    n = len(CURATIONS)
+    GATE.clear()
+    send(s, seconds)
+    for _ in range(late if len(CURATIONS) > n else 0):
+        s.grow()
+        send(s, 5)
+    GATE.set()
+    settle()
+
+
+def lockouts():
+    return sum("CURATION DISABLED ***" in x for x in LOG)
+
+
+def locked(s):
+    """Is THIS conversation locked out? (Before each had its own: any lockout is everybody's.)"""
+    own = getattr(srv, "_conversations", None)
+    return srv._convergence["locked_out"] if own is None else bool(own.get(s.who, {}).get("locked_out"))
+
+
+def over(s, n=3):
+    """The truth: this conversation's last n landings were all over the ceiling."""
+    mine = [c["net"] for c in CURATIONS if c["judged"] and c.get("stream") == s.id]
+    return len(mine) >= n and all(x > CEILING for x in mine[-n:])
+
+
+def alarm():
+    return (srv._alarm or {}).get("kind"), (srv._alarm or {}).get("also")
+
+
+def warm(streams):
+    """Each has a prefix of its own: a mind that has been at work for a while."""
+    for _ in range(120):
+        for s in streams:
+            step(s)
+        if all(any(c.get("stream") == s.id for c in CURATIONS) for s in streams):
+            return True
+    return False
+
+
+# ---- the scenarios ----------------------------------------------------------------------------------
+def turns(agent, thrash, n=60):
+    """Two conversations take turns, one every 100 s. `thrash`: which of them get a frame over the ceiling."""
+    out = []
+    for seed in (1, 2, 3):
+        R = fresh(seed)
+        two = [Stream(R, "main"), Stream(R, "main" if agent else "other", "agent-1" if agent else "")]
+        ok, start = warm(two), len(CURATIONS)
+        for k in thrash:
+            two[k].resize(39000)
+        for _ in range(n):
+            for s in two:
+                step(s)
+            if lockouts() and len(thrash) < 2 or lockouts() > 1:
+                break
+        well = next((s for k, s in enumerate(two) if k not in thrash), None)
+        state = [locked(s) for s in two]
+        if well is not None:                              # afterwards: is the healthy one still curated?
+            before = len(CURATIONS)
+            for _ in range(60):
+                step(well)
+        out.append({"ready": ok, "curations": len(CURATIONS) - start if well is None else before - start, "locked": state,
+                    "goes_on": None if well is None else len(CURATIONS) - before})
+    return out
+
+
+def hidden():
+    """A frame over the ceiling, thinking and screenshots in every turn, three late turns during each curation."""
+    out = []
+    for seed in (1, 2, 3, 4):
+        R = fresh(seed)
+        s = Stream(R, "main", hidden=(500, 2500), turn=(300, 1500))
+        ok = warm([s])
+        s.resize(39000)
+        start, truth = len(CURATIONS), None
+        for _ in range(150):
+            step(s, late=3)
+            if truth is None and over(s):
+                truth = len(CURATIONS) - start
+            if locked(s):
+                break
+        out.append({"ready": ok, "truth": truth, "locked_after": len(CURATIONS) - start if locked(s) else None})
+    return out
+
+
+def rewrite(s, i):
+    """Message i is another one with every request."""
+    if len(s.hist) > i:
+        m = s.hist[i]
+        s.hist[i] = dict(m, content=[dict(b, text=b["text"] + "z") if b["type"] == "text" else b for b in m["content"]])
+
+
+def unused(i, agent=""):
+    """-> (the stream, curations until the alarm or None)."""
+    R = fresh(5 + i)
+    s = Stream(R, "main", agent, turn=(1500, 3000))
+    for _ in range(80):
+        rewrite(s, i)
+        step(s)
+        if "curation-not-landing" in alarm():
+            return s, len(CURATIONS)
+    return s, None
+
+
+def never_used():
+    out = {"first_message": unused(0)[1]}
+    s, n = unused(2)
+    s.hist = []
+    s.grow()
+    send(s, 100)
+    out["old_message"], out["after_compact"] = n, alarm()[0]
+    _s, n = unused(2, "agent-1")
+    mind = Stream(random.Random(9), "main", frame=4000, turn=(100, 300))
+    kinds = []
+    for _ in range(10):                                   # the helper is finished; the mind works on, small
+        mind.grow()
+        send(mind, 600)
+        kinds.append(alarm()[0])
+    out["helper"], out["helper_gone"] = n, kinds
+    return out
+
+
+def worlds(seeds):
+    """Random worlds of one to three conversations, healthy and not. What was said against what was true."""
+    out = {"false": [], "missed": [], "locked": 0, "errors": 0}
+    for seed in seeds:
+        R = fresh(1000 + seed)
+        streams = [Stream(R, "main")]
+        streams += [Stream(R, *R.choice([("main", f"agent-{k}"), (f"other-{k}", "")])) for k in range(R.choice([0, 1, 1, 2]))]
+        for s in streams:
+            s.resize(int(TARGET * R.choice([.1, .3, .5, .5, 1.3])))
+            s.hidden, s.density = R.choice([(0, 0), (0, 0), (0, 1500)]), R.choice([3.0, 3.5, 4.0])
+        wait, late = R.choice([10, 60, 100, 200]), R.choice([0, 0, 1, 2])
+        said = {s.id: False for s in streams}
+        for _ in range(110):
+            s = R.choice(streams)
+            step(s, R.uniform(.5, 1.5) * wait, late if R.random() < .5 else 0)
+            for x in streams:
+                now = locked(x)
+                if now and not said[x.id]:
+                    out["locked"] += 1
+                    if not over(x):
+                        out["false"].append([seed, x.who, [c["net"] for c in CURATIONS if c.get("stream") == x.id][-3:]])
+                said[x.id] = now
+            if over(s, 8):
+                out["missed"].append([seed, s.who])
+                break
+        out["errors"] += sum("Traceback" in x or "Upstream error" in x for x in LOG)
+    return out
+
+
+if __name__ == "__main__":
+    print(json.dumps({
+        "two_minds": turns(False, (0, 1)), "mind_and_helper": turns(True, (0, 1)),
+        "helper_thrashes": turns(True, (1,)), "mind_thrashes": turns(True, (0,)),
+        "hidden": hidden(), "never_used": never_used(), "worlds": worlds(range(24))}))

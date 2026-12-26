@@ -12,6 +12,9 @@ The rule (Crossing, 2026-12-25): a landing counts only on a request that carries
 curation's own prefix, and the tokens of messages that joined after it started are taken off,
 by that request's own tokens per character.
 
+Every conversation (session, agent) has its own watch, strikes and lockout: tests/test_fair_landing_sim.py
+plays several of them against the tree before that.
+
 A history that no stored prefix fits at all is not a strike but the alarm `curation-not-landing`,
 after two curations its own conversation did not use (parts 1b and 3).
 
@@ -30,6 +33,7 @@ import shutil
 import signal
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -69,14 +73,14 @@ def detector():
     log.propagate = False
     srv.TRIGGER_TOKENS, srv.TARGET_TOKENS = 100000, 75000
     srv.THRASH_TOLERANCE, srv.THRASH_STRIKES = 1.25, 3
-    C = srv._convergence
     ME = ("sess", "")
+    C, GATE = srv._conv(ME, True), srv._convergence     # this conversation's record; the gate all share
 
     def msg(i, chars):
         return {"role": "user" if i % 2 == 0 else "assistant", "content": f"{i:06d}" + "x" * (chars - 6)}
 
     # 400 messages when the curation starts; its prefix replaces the first 330. ~89k tokens land.
-    base = [msg(i, 1000) for i in range(400)]
+    base = [msg(i, 4500) for i in range(400)]
     head = ["h0"] + [f"h{i}" for i in range(1, 600)]
     prefix = [msg(0, 20000), msg(1, 100)]
     tools = [{"name": "t", "description": "d" * 4000}]
@@ -91,12 +95,12 @@ def detector():
 
     def request(total, entry, hist, seen=None, who=ME, turn=True, wire=None):
         payload = {"tools": tools, "messages": prefix + hist[330:] if wire is None else wire}
-        return srv._note_injected(total, entry, seen or srv._landing_over(), hist, head[:len(hist)], who, payload, turn,
+        return srv._note_injected(total, entry, seen or srv._landing_over(who), hist, head[:len(hist)], who, payload, turn,
                                   None, log, None)
 
     old = {"prefix": prefix}
-    late = base + [msg(400, 200), msg(401, 13000)]            # the reply, and one large turn
-    share = 13200 / (20100 + 70 * 1000 + 13200 + len('{"name": "t", "description": ""}') + 4000)
+    late = base + [msg(400, 200), msg(401, 42000)]            # the reply, and one large turn
+    share = 42200 / (20100 + 70 * 4500 + 42200 + len('{"name": "t", "description": ""}') + 4000)
 
     e = start(strikes=2)
     e["prefix"] = prefix
@@ -114,17 +118,17 @@ def detector():
           C["strikes"] == 3 and C["locked_out"] and C["floor_at_lockout"] == 101914)
 
     e = start()
-    seen = srv._landing_over()
+    seen = srv._landing_over(ME)
     marks = request(150000, old, late, seen)
     check("L1: a request with the older prefix while the curation runs is no landing", C["strikes"] == 0 and marks == []
           and C["watch"]["entry"] is e)
-    check("... it still releases the gate for the next curation, as before", C["awaiting"] is False)
+    check("... it still releases the gate for the next curation, as before", GATE["awaiting"] is False)
     e["prefix"] = prefix
     request(101914, e, late)
     check("... and the curation's own request is judged after it", C["strikes"] == 0 and C["watch"] is None
           and C["last_landing"] == net)
     e = start()
-    seen = srv._landing_over()                                # matched before the promotion, answered after it
+    seen = srv._landing_over(ME)                                # matched before the promotion, answered after it
     e["prefix"] = prefix
     request(150000, old, late, seen)
     check("... nor is one that was matched before the curation was promoted", C["strikes"] == 0 and C["watch"] is not None)
@@ -141,9 +145,9 @@ def detector():
         request(130000, e, late)
     check("... three of them lock out; the floor named is the net one", C["locked_out"] and C["floor_at_lockout"] == n1
           and C["raw_at_lockout"] == 130000 and f"floor >= {n1:,}" in C["lockout_note"])
-    srv._thrash_maybe_clear(130000, log)
+    srv._thrash_maybe_clear(130000, log, who=ME)
     check("... and the request that locked it does not unlock it (exit 2 compares whole sizes)", C["locked_out"])
-    srv._thrash_maybe_clear(142500, log)
+    srv._thrash_maybe_clear(142500, log, who=ME)
     check("... growth past it does", not C["locked_out"])
 
     e = start()
@@ -177,7 +181,7 @@ def detector():
         check(f"... {what} says nothing about it", C["strikes"] == 0 and C["watch"] is not None)
     e = start()
     e["prefix"] = prefix
-    srv._note_injected(150000, old, srv._landing_over(), late, ["compacted"] + head[1:len(late)], ME,
+    srv._note_injected(150000, old, srv._landing_over(ME), late, ["compacted"] + head[1:len(late)], ME,
                        {"messages": prefix + late[330:]}, True, None, log, None)
     check("... nor does a history with another first message", C["strikes"] == 0 and C["watch"] is not None)
     e = start()
@@ -194,7 +198,7 @@ def detector():
     e["prefix"] = prefix
     request(130000, e, late, turn=False)
     check("a count_tokens probe or a refused request is no landing, and does not use it up",
-          C["strikes"] == 0 and C["watch"] is not None and C["awaiting"] is False)
+          C["strikes"] == 0 and C["watch"] is not None and GATE["awaiting"] is False)
 
     # The gate's own timeout: nothing waits on the watch, and the watch survives it.
     e = start()
@@ -209,17 +213,114 @@ def detector():
     srv._watch_landing(b, head[:N], ME)
     check("a new curation replaces one that never landed", C["watch"]["entry"] is b and C["watch"]["entry"] is not a)
 
+    # ---- every conversation for itself (review A) ----
+    def landing(who, total):
+        e = {"prefix": prefix}
+        srv._watch_landing(e, head[:N], who)
+        return lambda: request(total, e, base, who=who)
+
+    def clean():
+        srv._conversations.clear()
+        srv._alarm = srv._standing = None
+
+    MAIN, FORK, AGENT = ("sess", ""), ("fork", ""), ("sess", "agent-1")
+    for what, a, b in (("two main loops", MAIN, FORK), ("a main loop and its subagent", MAIN, AGENT)):
+        clean()
+        for _ in range(3):
+            x, y = landing(a, 130000), landing(b, 130000)     # both start before either lands
+            x(), y()
+        check(f"{what}, both over, taking turns: each is judged and locked out after its own three",
+              all(srv._conv(w)["locked_out"] and srv._conv(w)["strikes"] == 3 for w in (a, b)), dict(srv._conversations))
+    clean()
+    for _ in range(3):
+        x, y = landing(AGENT, 130000), landing(MAIN, 80000)
+        x(), y()
+    a = dict(srv._alarm or {})
+    check("a helper that thrashes beside a healthy mind: the helper is locked out, the mind is not, nor are the strikes wiped",
+          srv._conv(AGENT)["locked_out"] and not srv._conv(MAIN)["locked_out"] and srv._conv(MAIN)["strikes"] == 0
+          and (a.get("kind"), a.get("session"), a.get("agent")) == ("thrash", "sess", "agent-1"), a)
+    srv._thrash_maybe_clear(5000, log, who=MAIN)
+    check("... the mind's small context does not end the helper's lockout, its own does",
+          srv._conv(AGENT)["locked_out"] and (srv._thrash_maybe_clear(5000, log, who=AGENT), not srv._conv(AGENT)["locked_out"])[1]
+          and srv._alarm is None, srv._alarm)
+    clean()
+    for _ in range(3):
+        x, y = landing(MAIN, 130000), landing(AGENT, 80000)
+        x(), y()
+    check("the reverse: the mind is locked out, its healthy helper is not", srv._conv(MAIN)["locked_out"] and not srv._conv(AGENT)["locked_out"])
+    for _ in range(3):
+        landing(AGENT, 130000)()
+    check("both locked out: the alarm is the mind's", (srv._alarm or {}).get("agent") == "" and len(srv._locked_conversations()) == 2, srv._alarm)
+    srv._conv(MAIN)["seen"] -= srv.CONVERSATION_GONE + 1
+    srv._conversation_seen()
+    b = (srv._alarm or {}).get("agent")
+    srv._conv(AGENT)["seen"] -= srv.CONVERSATION_GONE + 1
+    srv._conversation_seen()
+    c = srv._alarm
+    srv._raise_alarm("carry: look", kind="carry", files=[])
+    srv._conversation_seen(MAIN, head[:N], True)
+    check("a lockout is reported while its conversation lives: gone for an hour, the helper's is shown, then none; back, it takes the slot again",
+          b == "agent-1" and c is None and (srv._alarm or {}).get("kind") == "thrash" and srv._conv(MAIN)["locked_out"], (b, c, srv._alarm))
+    clean()
+    e = {"prefix": prefix}
+    srv._watch_landing(e, head[:N], MAIN)
+    request(130000, e, base, who=FORK)
+    check("a fork carries the prefix first: the verdict is the conversation's that was curated", srv._conv(MAIN)["strikes"] == 1 and srv._conv(FORK) is None)
+    clean()
+    for k in range(srv.CONVERSATIONS_MAX + 5):
+        srv._watch_landing({}, head[:N], (f"s{k}", ""))
+    check("the number of records is bounded, the oldest go first", len(srv._conversations) == srv.CONVERSATIONS_MAX and ("s0", "") not in srv._conversations)
+
+    # ---- two answers at the same moment ----
+    clean()
+    e, real, gate = {"prefix": prefix}, srv._late_tokens, threading.Barrier(2, timeout=0.5)
+
+    def slow(*a, **k):                                    # both would be past the look at the watch by now
+        try:
+            gate.wait()
+        except threading.BrokenBarrierError:
+            pass
+        return real(*a, **k)
+    srv._watch_landing(e, head[:N], MAIN)
+    srv._late_tokens = slow
+    try:
+        two = [threading.Thread(target=request, args=(130000, e, base)) for _ in range(2)]
+        [t.start() for t in two], [t.join() for t in two]
+    finally:
+        srv._late_tokens = real
+    check("two requests with the landing's prefix answered at once: one strike", srv._conv(MAIN)["strikes"] == 1, srv._conv(MAIN)["strikes"])
+    clean()
+
+    # ---- what has no characters (review B) ----
+    def user_(*blocks):
+        return {"role": "user", "content": list(blocks)}
+
+    def tokens(total, old_, new_):
+        wire = old_ + new_
+        return srv._late_tokens(total, wire, len(old_), {"messages": wire}, wire)
+
+    text = lambda n, c="x": {"type": "text", "text": c * n}  # noqa: E731
+    think = {"role": "assistant", "content": [{"type": "thinking", "thinking": "", "signature": "s"}, text(100)]}
+    pic = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBOR"}}
+    n = tokens(100000, [think] * 60 + [user_(text(40000))], [user_(text(30000))])
+    check(f"a wire full of thinking: 30,000 late characters are at most 12,000 tokens, not {100000 * 30000 // 76000:,}", n == 12000, n)
+    n = tokens(20000 + 40 * 1500, [user_(text(1500), pic)] * 40 + [user_(text(10000))], [user_(text(10000))])
+    check("a wire full of screenshots: the late text at the rate of the text", abs(n - 20000 * 10000 / 80000) <= 1, n)
+    n = tokens(20000 + 2 * 1500, [user_(text(70000))], [user_(text(10000), pic), user_({"type": "tool_result", "tool_use_id": "t", "content": [pic]})])
+    check("late screenshots are late too, a tool's as well", abs(n - (20000 * 10000 / 80000 + 3000)) <= 1, n)
+    n = tokens(30000, [user_(text(40000))], [user_(text(10000, "語"))])
+    check("a script with a token per character is not cut short by the bound", n == 30000 * 10000 // 50000, n)
+
 
 def not_landing():
     print("\n1b. curations that never land: an alarm, not a strike")
     srv = sys.modules["srv_landing"]
-    C, ME, KIND = srv._convergence, ("sess-one", ""), "curation-not-landing"
+    ME, KIND = ("sess-one", ""), "curation-not-landing"
     H = [f"h{i}" for i in range(500)]
 
     def fresh():
-        srv._not_landed.clear()
-        srv._standing = srv._alarm = None
-        C.update(strikes=0, locked_out=False, watch=None)
+        srv._conversations.clear()
+        srv._standing = srv._standing_who = srv._alarm = None
 
     def miss(who=ME, hashes=H, n=400, promoted=True, stored=True, turn=True, why="no match", forget=False, **entry):
         """One curation, and the next raw request of `who`."""
@@ -228,8 +329,9 @@ def not_landing():
         srv._watch_landing(e, H[:n], ME)
         if forget:
             srv._forget_landing(e)
+        srv._conversation_seen(who, hashes, True)
         for _ in range(2):                                # two requests: a curation counts once
-            srv._note_raw(srv._landing_over(), who, hashes, 173000, turn, why)
+            srv._note_raw(srv._landing_over(who), who, hashes, 173000, turn, why)
         return e
 
     def kind():
@@ -241,7 +343,7 @@ def not_landing():
     miss()
     a = srv._alarm or {}
     check("one unused curation raises nothing, two raise the alarm; no strike, no lockout",
-          one is None and a.get("kind") == KIND and C["strikes"] == 0 and not C["locked_out"], a)
+          one is None and a.get("kind") == KIND and srv._conv(ME)["strikes"] == 0 and not srv._conv(ME)["locked_out"], a)
     check("... naming each: start, sizes, reason", all("on 400 messages, replaces 330: no match" in a.get(k, "")
                                                        for k in ("curation_1", "curation_2")) and a["tokens"] == 173000, a)
     check("... and it is persistent: a plain 200 does not clear it", KIND in srv._PERSISTENT_ALARMS)
@@ -261,7 +363,7 @@ def not_landing():
 
     for what, kw in (("a fork or another session goes on instead", {"who": ("sess-two", "")}),
                      ("only subagents speak", {"who": ("sess-one", "agent-7")}),
-                     ("a /compact (another first message)", {"hashes": ["compacted"] + H[1:]}),
+                     ("a /compact (another first message)", {"hashes": ["compacted"] + H[1:300]}),
                      ("a rewind (a shorter history)", {"hashes": H[:300]}),
                      ("tags discarded the result, or it failed", {"forget": True}),
                      ("it is still running, or found nothing to evict", {"promoted": False}),
@@ -276,9 +378,44 @@ def not_landing():
     check("no alarm: the mind goes quiet, or the session ends", kind() is None)
     fresh()
     miss()
+    srv._conversation_seen(ME, ["compacted"] + H[1:100], True)
     srv._watch_landing({"prefix": [{}]}, ["compacted"] + H[1:100], ME)
-    srv._note_raw(srv._landing_over(), ME, ["compacted"] + H[1:120], 50000, True, "no match")
+    srv._note_raw(srv._landing_over(ME), ME, ["compacted"] + H[1:120], 50000, True, "no match")
     check("no alarm: one before a /compact and one after it are not two in a row", kind() is None)
+
+    # The first message changes with every request (review D).
+    fresh()
+    for k in range(2):
+        miss(hashes=[f"first-{k}"] + H[1:])
+    check("a history whose first message changes with every request raises it, and the reason says so", kind() == KIND
+          and "the first message of the history is another one" in srv._alarm["curation_2"], srv._alarm)
+    # Its end (review C).
+    small = ["compacted"] + H[1:50]
+    srv._conversation_seen(ME, small, False)
+    a = kind()
+    srv._conversation_seen(ME, small, True)
+    check("it ends when the conversation starts anew (a /compact), not at a side call of the same session", a == KIND and kind() is None, (a, kind()))
+    for what, who in (("a main loop", ME), ("a subagent", ("sess-one", "agent-7"))):
+        fresh()
+        for _ in range(2):
+            e = srv.store.add()
+            e.update(prefix=[{}], original_hashes=["x"])
+            srv._watch_landing(e, H[:400], who)
+            srv._note_raw(srv._landing_over(who), who, H, 173000, True, "no match")
+        a = kind()
+        srv._conversation_seen(("another", ""), H, True)
+        b = kind()
+        srv._conv(who)["seen"] -= srv.CONVERSATION_GONE + 1
+        srv._conversation_seen(("another", ""), H, True)
+        check(f"it ends an hour after {what} was last seen, whoever speaks", (a, b, kind()) == (KIND, KIND, None), (a, b, kind()))
+    # A stored prefix the tags layer removes at op time (private-recurate) is not a landing that failed.
+    fresh()
+    e = srv.store.add()
+    e.update(prefix=[{"role": "user", "content": "p"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_P", "name": "x", "input": {}}]}],
+             original_hashes=["x"])
+    srv._watch_landing(e, H[:400], ME)
+    srv._recurate_prune([], [], {"toolu_P"})
+    check("_recurate_prune forgets the landing of what it removes", not any(x is e for x in srv.store.compressions) and srv._conv(ME)["watch"] is None)
 
     # The one slot.
     fresh()

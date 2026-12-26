@@ -217,6 +217,11 @@ def main():
     frame = (f"; system + tools + instruction files ~{_fr.get('tokens')} tokens = {_fr.get('share')} of target "
              f"{_fr.get('target')} (carry {'on' if _cy.get('enabled') else 'off'}; safe up to {_fr.get('limit')})"
              ) if isinstance(_fr, dict) else ""
+    # A helper that does not converge is locked out alone: the mind itself is still curated.
+    for _lc in health.get("locked_conversations") or []:
+        if isinstance(_lc, dict) and _lc.get("agent"):
+            print(f"ferry-canary: WARNING a subagent is locked out (thrash lockout): session {_lc.get('session')} "
+                  f"agent {_lc['agent']}, floor ~{_lc.get('floor')} -- see RUNBOOK §4")
     # curation-not-landing: the mind is served, but raw, and curated again and again. A restart cannot
     # make a stored prefix fit. It may stand beside another alarm (`also`). A WARNING, never a FAIL.
     if isinstance(_al, dict) and "curation-not-landing" in (_al.get("kind"), _al.get("also")):
