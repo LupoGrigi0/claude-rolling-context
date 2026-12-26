@@ -2144,7 +2144,7 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         _ckw = {"pinned": pinned} if pinned else {}
         if private:
             _ckw["private"] = private
-        if carry and (_lead := _carry_do(_carry.plan, *carry[0], messages, carry[2])):
+        if carry and (_lead := _carry_do(_carry.aside, CARRY_WAIT, _carry.plan, *carry[0], messages, carry[2])):
             _ckw["lead"] = _lead
         compressed = compressor.compress(messages, auth_headers,
                                          real_token_count=real_token_count,
@@ -2195,7 +2195,7 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         key_hashes = _legacy_hashes(summarized[start:], v3_hashes)
         lineages = ([_lineage(hs, len(hs) - recent_count) for hs in raw_hashes] if raw_hashes else [None, None])
         if carry:                                 # before the prefix can be promoted
-            _carry_do(_carry.choose, *carry[0], prefix[0], carry[1], len(carry[1]) - recent_count)
+            _carry_do(_carry.aside, CARRY_WAIT, _carry.choose, *carry[0], prefix[0], carry[1], len(carry[1]) - recent_count)
 
         def _land(ptrs):
             """Set the entry's pending prefix (it can be promoted from here on), first
@@ -2286,6 +2286,7 @@ _carry_broken = {}                            # (step, session, agent) -> (when,
 # 591cc75): above it curation has too little room and ends in the thrash lockout. RUNBOOK 4b.
 CARRY_FRAME_LIMIT = 0.75
 CARRY_FRAME_CLEAR = 0.72        # the alarm ends below this, so that it does not flicker at the limit
+CARRY_WAIT, CARRY_LOOK_AGAIN = 5.0, 1.5     # seconds a curation waits for the carry; between two looks at what seems amiss
 
 
 def _carry_do(what, *args, instead=None):
@@ -2298,12 +2299,15 @@ def _carry_do(what, *args, instead=None):
         _carry_broken.pop(step, None)
         return result
     except Exception as e:
-        log.error(f"[CARRY] {step[0]}: {upstream_errors.trace(e)}")
-        if _carry_on:
-            while len(_carry_broken) > 256:
-                _carry_broken.pop(next(iter(_carry_broken)), None)
-            _carry_broken[step] = time.monotonic(), f"the carry failed: {type(e).__name__} in {step[0]}"
-            _carry_alarm()
+        try:
+            log.error(f"[CARRY] {step[0]}: {upstream_errors.trace(e)}")
+            if _carry_on:
+                while len(_carry_broken) > 256:
+                    _carry_broken.pop(next(iter(_carry_broken)), None)
+                _carry_broken[step] = time.monotonic(), f"the carry failed: {type(e).__name__} in {step[0]}"
+                _carry_alarm()
+        except Exception as e2:                       # the alarm cannot be written either: a full disk
+            log.error(f"[CARRY] no alarm: {type(e2).__name__}")
         return instead
 
 
@@ -2333,11 +2337,13 @@ def _carry_look(who, main, head, messages, lead_at, wire):
     first, end = lead_at if head is not None else (None, 0)
 
     def rest():
-        _carry_do(_carry.check, *who, first, messages, end, wire)
+        if _carry_do(_carry.check, *who, first, messages, end, wire, False):
+            time.sleep(CARRY_LOOK_AGAIN)
+            _carry_do(_carry.check, *who, first, messages, end, wire)
         _carry_do(_carry_report, who, main, _carry_do(_carry.head, *who, first, messages, end) if first is not None else None)
     if main:
         _carry_do(_carry_report, who, main, head)
-    threading.Thread(target=rest, daemon=True).start()
+    _carry.aside(0, rest)
 
 
 def _carry_frame(payload, messages, total_input, sent_chars):

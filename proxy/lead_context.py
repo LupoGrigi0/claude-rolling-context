@@ -62,27 +62,26 @@ def newest_chars(messages):
     return sum(size.values())
 
 
-def _plain_user(message):
-    c = message.get("content")
-    return message.get("role") == "user" and not any(
-        isinstance(b, dict) and b.get("type") == "tool_result" for b in (c if isinstance(c, list) else []))
-
-
 def place(wire, first, head, messages, end):
     """-> (wire, chars added). `first`: the injected prefix's own first message, which replaced messages[:end]; only a wire
     that starts with that very object is touched, and what changes is COPIED (stored prefixes are shared between threads).
     The blocks go in front of it. Where an older message that names one of these files is on the wire again (a pinned page,
-    re-inserted after the ack), they go to the first plain user message behind that one: the newer text is read later. If the
-    last it says of them is these very blocks, they are not sent twice."""
+    re-inserted after the ack), they go to the first user message of the kept turns, behind its tool results: later than the older
+    text, before anything newer. If the last it says of them is these very blocks, they are not sent twice."""
     if first is None or not wire or wire[0] is not first or not head or not head.blocks:
         return wire, 0
     early = {id(m) for m in messages[:end]}
     said = [(i, t.strip()) for i, m in enumerate(wire) if id(m) in early for t in _texts(m) if any(f"Contents of {p} (" in t for p, _of in head.files)]
     if said and [t for _i, t in said[-len(head.blocks):]] == [t.strip() for t in head.blocks]:
         return wire, 0
-    at = next((i for i in range(said[-1][0] + 1, len(wire)) if _plain_user(wire[i])), 0) if said else 0
+    at = 0
+    for i in range(said[-1][0] + 1, len(wire)) if said else ():
+        if id(wire[i]) not in early and (wire[i].get("role") == "user" or any(names(wire[i], p) for p, _of in head.files)):
+            at = i if wire[i].get("role") == "user" else 0          # (a newer text in a system message comes first: in front of all)
+            break
     content = wire[at].get("content")
-    blocks = [{"type": "text", "text": t} for t in head.blocks]
+    content = content if isinstance(content, list) else [{"type": "text", "text": content}]
+    behind = max((k + 1 for k, b in enumerate(content) if isinstance(b, dict) and b.get("type") == "tool_result"), default=0)
     out = list(wire)
-    out[at] = dict(wire[at], content=[*blocks, *(content if isinstance(content, list) else [{"type": "text", "text": content}])])
+    out[at] = dict(wire[at], content=[*content[:behind], *({"type": "text", "text": t} for t in head.blocks), *content[behind:]])
     return out, sum(map(len, head.blocks))

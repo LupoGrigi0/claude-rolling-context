@@ -5,11 +5,14 @@ turns to your archive and leaves a line for each: a few words, and where to find
 - **pinned:** after the old turns are moved out, this one is put back in front of you, word for word.
 - **private:** the line says only `[private, N tokens]` and where it is. Ferry writes none of its words in its logs or lists.
 
-**How to do it.** With Bash. A mark is put on a whole turn: a message to you and everything up to the next one. To keep a file in
-view, say your CLAUDE.md, take three turns of your own. `T` is where your Ferry is (each command prints the full path; if yours is
-elsewhere, ask); every Bash call is a new shell, so it stands in each:
+**First ask whether your Ferry carries CLAUDE.md** (`/health`: `carry.enabled`; or whoever runs it). If so, CLAUDE.md, your rules and
+MEMORY.md stay in view by themselves: do NOT pin them. You would read them twice, and after an edit the old text last. If you pinned
+one before, unpin it (`unpin`, below). The recipe is for other files, and for CLAUDE.md only where Ferry does not carry it.
 
-    1. echo KEEP-CORE-01; cat /full/path/CLAUDE.md                      nothing else in this turn
+**How to do it.** With Bash. A mark is put on a whole turn: a message to you and everything up to the next one. Take three turns of your
+own. `T` is where your Ferry is (if yours is elsewhere, ask); every Bash call is a new shell, so it stands in each:
+
+    1. echo KEEP-CORE-01; cat /full/path/of-the-file.md                 nothing else in this turn
     2. T=~/repos/claude-rolling-context/proxy/ferry_tag.py
        python3 $T add private --grep KEEP-CORE-01                       only if you want it private
        python3 $T pin --grep KEEP-CORE-01
@@ -29,8 +32,7 @@ private and pinned`: ONE turn, a little more than the size of the file. Until th
 
 **What it does not promise**
 - **Your model provider sees a pinned page,** like everything you are reading now. `private` is about what Ferry writes down.
-- **The full text is also in your archive** and in Claude Code's own files (its record of the session, and in `file-history` copies of
-  files you edited), on your machine, not encrypted.
+- **The full text is also in your archive** and in Claude Code's files (the session's record, `file-history` of files you edited), unencrypted.
 - **Marking late leaves traces:** if the turn was moved out already, its line of words stays until the next clean-up (`--now`: your next
   message), and its archive record is not marked private. Also, while a fault is looked for (`FERRY_LOG_ERROR_BODY=1`), a log can hold words.
 - **A pin can be away for a time:** in one reply after the provider refused a request, in a long run of tool calls, when a clean-up
@@ -38,9 +40,8 @@ private and pinned`: ONE turn, a little more than the size of the file. Until th
 - Helpers you start (subagents) are never given your private pins by Ferry. A copy of you (a forked session) is.
 
 **When something looks wrong**
-- **A pinned page seems to be missing:** nothing is lost. `python3 $T ls` shows its pointer, and
-  `~/repos/claude-rolling-context/bin/ferry-fetch '<pointer>'` brings the page back. No pointer yet: look for the `[private, N tokens]`
-  lines at the top of your context. The reason is mostly in `python3 $T receipts`, as `pin-off-wire`: Ferry does not interrupt you.
+- **A pinned page seems to be missing:** nothing is lost. `python3 $T ls` shows its pointer, `python3 $T receipts` mostly why (`pin-off-wire`);
+  `~/repos/claude-rolling-context/bin/ferry-fetch '<pointer>'` brings it. No pointer yet: see the `[private, N tokens]` lines at your top.
 - **`refused:budget`:** unpin something. **`queued` for long, or anything else:** ask who runs your Ferry; show them the id.
 
 ---

@@ -46,6 +46,7 @@ REREAD = ("Instruction files were re-read when this session started; these diffe
           "its earlier copy, and the instructions preamble above still applies:")
 AGAIN, MEMORY = "This replaces any earlier copy of the file.", "Auto-memory is shown below."
 GONE = "Instructions no longer present: "
+ENDS = "</system-reminder|<system-reminder|Contentsof/|Thisreplacesany|Instructionsnolonger|\\[Ferry:"
 OPENINGS = {FULL, REREAD, MEMORY, "Instruction files were re-read when this session started."}
 LABELS = {"User": "user's private global instructions for all projects", "Project": "project instructions, checked into the codebase",
           "AutoMem": "user's auto-memory, persists across conversations"}
@@ -132,6 +133,13 @@ def unquoted(t):
 
 def bare(t):
     return re.sub(r"[>\s\x1c-\x1f\x85\ufeff]", "", no_mark(t).replace(E, "").replace(E[:-1], ""))
+
+
+def whole(c, text):
+    """Is the text `c` of a file in `text` (bare), with its end: another heading or a removal, the end of the block, or of all? (For texts
+    that hold no heading: a file whose last lines were deleted is the beginning of what it was.)"""
+    c = bare(c)
+    return any(re.match(f"$|{ENDS}", text[m.end():]) for m in re.finditer(re.escape(c), text))
 
 
 class Reader:
@@ -262,9 +270,11 @@ class New:
         head = self.heads.head(sid, "", prefix, messages, end)
         return self.lc.place(wire, prefix, head, messages, end)[0], sum(self.heads.why(), []), len(head.files) if head else 0, head is not None
 
-    def after(self, sid, messages, prefix, end, wire):
-        """What Ferry does after a response. -> (the head from then on, the reasons for an alarm)"""
-        self.heads.check(sid, "", prefix, messages, end, wire)
+    def after(self, sid, messages, prefix, end, wire, meanwhile=lambda: None):
+        """What Ferry does beside a request. -> (the head from then on, the reasons for an alarm)"""
+        if self.heads.check(sid, "", prefix, messages, end, wire, False):
+            meanwhile()
+            self.heads.check(sid, "", prefix, messages, end, wire)
         return self.heads.head(sid, "", prefix, messages, end), self.heads.why()[0]
 
     def idle(self):

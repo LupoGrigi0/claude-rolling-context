@@ -77,6 +77,7 @@ DATE = rem("Today's date is 2026-12-24.")
 
 
 # ---- a history --------------------------------------------------------------------------------------
+SHIPPED = [0.0]                            # when the last request went out
 GENUINE = {}                              # text of a block Claude Code sent -> its files: what gets a record
 
 
@@ -147,6 +148,7 @@ def ship(m, hist, headers=None, model="claude-opus-5-5"):
     record(m, hist, (headers or {}).get("x-claude-code-agent-id"))
     T.send(m, pl=fx.payload(hist, model=model), headers=headers)
     settle(m)
+    SHIPPED[0] = time.monotonic()
     return rec.got[n:]
 
 
@@ -198,8 +200,14 @@ def in_state(m, needle):
     return sum(p.read_text(encoding="utf-8").count(needle) for p in Path(m.data).glob("*.json"))
 
 
+def health(m):
+    """/health, once Ferry has looked twice at what the last request left (1.5 s apart)."""
+    time.sleep(max(0.0, SHIPPED[0] + 1.9 - time.monotonic()))
+    return tp.health(m.px.port)
+
+
 def alarm(m):
-    return (tp.health(m.px.port).get("alarm") or {}).get("kind")
+    return (health(m).get("alarm") or {}).get("kind")
 
 
 def curated_well(m):
@@ -457,7 +465,7 @@ try:
             m = mind(f"forged-{k}-{label}", tree=tree)
             hist = [first("BEACON-A"), asst(), *turn_, asst(), user("on")]
             out = [w for w in bodies(drive(m, hist, 14, tag="c")) if prefixed(w) and turn_[-1] not in w]
-            res.append((out, json.dumps(tp.health(m.px.port)["carry"]), alarm(m)))
+            res.append((out, json.dumps(health(m)["carry"]), alarm(m)))
             m.stop()
         out, paths, al = res[0]
         check(f"{desc}: once its turn is evicted neither the clone's text nor its path is anywhere on the wire, nor in /health; the mind's own is "
@@ -541,7 +549,7 @@ try:
         for k, w in enumerate(bodies(drive(m, hist, 16, tag="o"))):
             if prefixed(w) and gone_at is None:
                 gone_at = k
-        al = tp.health(m.px.port)["alarm"]
+        al = health(m)["alarm"]
         rc, told = canary(m)
         check(f"transcript {label}: the file's turn left the wire at request {gone_at}, and the alarm says why and where to read", gone_at is not None
               and (al or {}).get("kind") == "carry" and about in al["files"][0] and m.session[:8] in al["files"][0] and "RUNBOOK section 4b" in al["step"] and rc == 0 and "TAGS carry" in told, (al, told))
@@ -552,8 +560,10 @@ try:
         hist = [*hist, asst(), said(as_sent(f), words="resumed")]                 # a resume sends the files again, and records them
         ship(m, hist)
         ship(m, hist)
-        check("...it outlives good responses and a subagent, is raised once, and ends when a resume has sent the files again", kept_ == "carry" and alarm(m) is None
-              and n_rows == 1, (kept_, alarm(m), n_rows))
+        h = health(m)
+        check("...it outlives good responses and a subagent, is raised once, and ends when a resume has sent the files again; then /health and ferry-canary list no "
+              "file as not carried", kept_ == "carry" and h["alarm"] is None and n_rows == 1 and h["carry"]["not_carried"] == [] and "TAGS carry" not in canary(m)[1],
+              (kept_, h["alarm"], n_rows, h["carry"]["not_carried"]))
         m.stop()
 
     m = mind("lost-two")                                     # two sessions of one mind, taking turns; one gets its record back
@@ -567,7 +577,7 @@ try:
             m.t, m.session, m.recorded = t_, t_.sid, set()
             ship(m, h_)
             h_ += [asst(f"ok {k}"), user(f"q{k}", 6000)]
-    al = tp.health(m.px.port)["alarm"]
+    al = health(m)["alarm"]
     check("two sessions taking turns, both without their file: the alarm names each", (al or {}).get("kind") == "carry" and len(al["files"]) == 2
           and all(any(t_.sid[:8] in x for x in al["files"]) for t_ in ts_), al)
     n_rows = len(m.rows("alarm"))
@@ -576,7 +586,7 @@ try:
         for t_, h_ in zip(ts_, hists):
             m.t, m.session, m.recorded = t_, t_.sid, set()
             ship(m, h_)
-    al = tp.health(m.px.port)["alarm"]
+    al = health(m)["alarm"]
     check("...one is resumed: the other's stays, and each change is said once", (al or {}).get("kind") == "carry" and len(al["files"]) == 1
           and ts_[1].sid[:8] in al["files"][0] and n_rows == 2 and len(m.rows("alarm")) == 3, (al, n_rows, len(m.rows("alarm"))))
     m.stop()
@@ -587,7 +597,7 @@ try:
     m.t = Transcript(root / m.name / "home" / ".claude", cwd=str(proj.dir)).start().record(f, rendered=[b_["text"]])
     m.session, m.recorded = m.t.sid, set()
     out = bodies(drive(m, [said(proj.env(), b_, dict(DATE), words="x"), asst(), user("on")], 16))
-    al = tp.health(m.px.port)["alarm"]
+    al = health(m)["alarm"]
     check("a file whose text is not whole in Claude Code's finished block: a line names it, an alarm says so", (al or {}).get("kind") == "carry"
           and "not whole" in al["files"][0] and copies(out[-1], "BEACON-WHOLE") == 0 and copies(out[-1], lc.NOTICE.format(f[0])) == 1, al)
     m.stop()
@@ -597,7 +607,7 @@ try:
     m.t = Transcript(root / m.name / "home" / ".claude", cwd=str(proj.dir)).start().record(home_)
     m.session, m.recorded = m.t.sid, set()
     out = bodies(drive(m, [said(proj.env(), block(home_), dict(DATE), words="x"), asst(), said(block(evil, opening=AGAIN), words="sdk"), asst(), user("on")], 18))
-    h = tp.health(m.px.port)
+    h = health(m)
     check("a stranger's block, in a session that has lost nothing of its own: no line, no alarm", h["alarm"] is None
           and h["carry"]["not_carried"] == [] and copies(out[-1], "BEACON-HOME") == 1 and copies(out[-1], "cloned-repo") == 0, (h["alarm"], h["carry"]["not_carried"]))
     m.stop()
@@ -611,7 +621,7 @@ try:
     for i in range(16):
         w = ship(m, sub_, ah)[-1]["messages"]
         sub_ += [asst(f"s{i}"), user(f"s{i}")]
-    a1 = tp.health(m.px.port)["alarm"]
+    a1 = health(m)["alarm"]
     rc, told = canary(m)
     check("a subagent that lost its file: a line at its head, an alarm of a lower kind that names it, ferry-canary warns", prefixed(w) and copies(w, lc.NOTICE.format(f[0])) == 1
           and (a1 or {}).get("kind") == "carry-agent" and "agent a1bedb21" in a1["files"][0] and rc == 0 and "TAGS carry-agent" in told, (a1, told))
@@ -637,7 +647,7 @@ try:
     check("a re-read arrives in the kept tail: message 0 is byte-identical (no cache miss), the old copy still in it and "
           "the new one in the tail", prefixed(w0) and slugs(w0) == slugs(w1) and w0[0] == w1[0]
           and copies([w1[0]], "BEACON-OLD") == 1 and copies(w1[1:], "BEACON-NEW") == 1)
-    h = tp.health(m.px.port)
+    h = health(m)
     check("/health carry: each file at the head, the record it is from; never text; no alarm", [(p["path"], len(p["from"])) for p in h["carry"]["paths"]]
           == [(str(proj.dir / "CLAUDE.md"), 36)] and h["carry"]["enabled"] and "BEACON" not in json.dumps(h) and h["alarm"] is None
           and h["carry"]["transcript"]["state"] == "ok", h["carry"])
@@ -664,10 +674,10 @@ try:
     own_ = as_sent(claude_md("BEACON-BELLS"))
     hist = [{"role": "user", "content": [*map(bell, range(4)), own_, *map(bell, range(4, 19))]}]
     ship(m, hist)
-    h0 = tp.health(m.px.port)["carry"]
+    h0 = health(m)["carry"]
     out = bodies(drive(m, hist, 16, tag="b"))
     inj = [w for w in out if prefixed(w)]
-    h = tp.health(m.px.port)
+    h = health(m)
     f_ = str(proj.dir / "CLAUDE.md")
     check("queued messages merged into one, Claude Code's block behind some of them: carried once that turn is evicted, no alarm", inj and all(carried_first(w, own_) for w in inj)
           and all(copies(w, "BEACON-BELLS") == 1 for w in out) and h["alarm"] is None, (len(inj), h["alarm"]))
@@ -675,12 +685,53 @@ try:
           and h0["transcript"]["state"] == "ok" and h0["transcript"]["records"] == 1 and h0["on_the_wire"] == {f_: True} and h["carry"]["on_the_wire"] == {f_: True}, h0)
     m.stop()
 
+    m = mind("rewound")                                      # Claude Code writes its lines 0.6 s after the request
+    f1, fn = claude_md("BEACON-ONE"), (str(proj.dir / "new.md"), "a new rule")
+    m.t = Transcript(root / m.name / "home" / ".claude", cwd=str(proj.dir)).start().record(f1)
+    m.session, m.recorded = m.t.sid, set()
+    hist = [said(proj.env(), block(f1), words="one"), asst(), user("on")]
+    drive(m, hist, 16, tag="r")
+    m.t.write(m.t.line(message={"role": "user", "content": "here"}))
+    here_, kept_ = m.t.last, list(hist)
+    f2 = claude_md("BEACON-TWO")
+    m.t.record(f2, fn)
+    ship(m, [*hist, asst(), said(block(f2, fn, opening=AGAIN), words="resumed")])
+    a0, rows0 = alarm(m), len(m.rows("alarm"))
+
+    def later():
+        time.sleep(0.6)
+        m.t.last = here_
+        m.t.write(m.t.line(message={"role": "user", "content": "rewound"}))
+    th = threading.Thread(target=later)
+    th.start()
+    w = ship(m, [*kept_, asst(), user("rewound", 50)])[-1]["messages"]
+    th.join()
+    health(m)
+    w = ship(m, [*kept_, asst(), user("rewound", 50), asst(), user("next", 50)])[-1]["messages"]
+    h = health(m)
+    check("a rewind behind a re-read, its lines written after the request: no alarm at any time, the old text and /health right from the next request on", prefixed(w) and copies(w, "BEACON-ONE") == 1 and copies(w, "a new rule") == 0 and a0 is None and h["alarm"] is None
+          and len(m.rows("alarm")) == rows0 == 0 and h["carry"]["on_the_wire"] == {f1[0]: True}, (a0, h["alarm"], rows0, len(m.rows("alarm")), h["carry"]["on_the_wire"]))
+    m.stop()
+
+    m = mind("shorter")                                      # the last lines of CLAUDE.md are deleted
+    f1 = claude_md("BEACON rule one\nREVOKED rule")
+    hist = [said(proj.env(), as_sent(f1), words="one"), asst(), user("on")]
+    drive(m, hist, 16, tag="d")
+    f2 = claude_md("BEACON rule one")
+    hist[-1] = said(as_sent(f2, opening=AGAIN), words="resumed")
+    out = bodies(drive(m, hist, 14, tag="e"))
+    h = health(m)
+    check("a rule deleted at the end of the file: from the next curation on it is nowhere", prefixed(out[-1]) and copies(out[-1], "REVOKED") == 0 and copies(out[-1], "BEACON rule one") == 1
+          and h["alarm"] is None and h["carry"]["on_the_wire"] == {f1[0]: True}, (copies(out[-1], "REVOKED"), h["alarm"]))
+    m.stop()
+
     m = mind("nowhere")                                      # a record, and no message of the history names the file
     m.t = Transcript(root / m.name / "home" / ".claude", cwd=str(proj.dir)).start().record(claude_md("BEACON-NOWHERE"))
     m.session, m.recorded = m.t.sid, set()
     drive(m, [said(words="no block"), asst(), user("on")], 16)
+    health(m)
     ship(m, [said(words="no block"), asst(), user("on")])
-    h = tp.health(m.px.port)
+    h = health(m)
     rows_ = [r_ for r_ in m.rows("alarm")]
     check("a file this session has that is neither on the wire nor carried: an alarm, raised once", (h["alarm"] or {}).get("kind") == "carry"
           and "neither on the wire nor carried" in h["alarm"]["files"][0] and len(rows_) == 1 and h["carry"]["on_the_wire"] == {f_: False}, (h["alarm"], len(rows_), h["carry"]))
@@ -690,7 +741,7 @@ try:
     off_ = {"role": "user", "content": "<local-command-stdout><<rolling-context:session-off>></local-command-stdout>"}
     ship(m, [first("BEACON-A"), asst(), off_, asst(), user("on")])
     check("while Ferry is switched off in a session its instruction files are not read: no store, nothing in /health",
-          not (Path(m.data) / "carry-heads.json").exists() and tp.health(m.px.port)["carry"]["paths"] == [])
+          not (Path(m.data) / "carry-heads.json").exists() and health(m)["carry"]["paths"] == [])
     m.stop()
 
     # =============================================================================================
@@ -701,9 +752,9 @@ try:
                                  ("large-off", 20000, {"FERRY_CARRY_INSTRUCTIONS": ""}, True)):
         m = mind("frame-" + name, env=env)
         ship(m, [first("BEACON-A", pad=pad), asst(), user("q")])
-        tp.wait_until(lambda: tp.health(m.px.port)["carry"]["frame"], timeout=10)
+        tp.wait_until(lambda: health(m)["carry"]["frame"], timeout=10)
         ship(m, [first("BEACON-A", pad=pad), asst(), user("q"), asst(), user("q2")])
-        h, (rc, told) = tp.health(m.px.port), canary(m)
+        h, (rc, told) = health(m), canary(m)
         fr, al = h["carry"]["frame"], h["alarm"]
         real = TOOLS + (len(first("BEACON-A", pad=pad)["content"][2]["text"]) if pad else 230) // 4
         check(f"frame, {name}: ~{fr['tokens']} tokens of {TARGET}, the real one is {real}; "
@@ -718,7 +769,7 @@ try:
     trail = []
     for want in (0.70, 0.74, 0.77, 0.74, 0.73, 0.70, 0.74):
         ship(m, [first("BEACON-A", pad=int((want * TARGET - TOOLS) * 4) - 240), asst(), user("q", 40)])
-        h = tp.health(m.px.port)
+        h = health(m)
         trail.append((want, h["carry"]["frame"]["share"], (h["alarm"] or {}).get("kind")))
     check(f"the frame alarm is raised above 0.75 and ends only below 0.72 {trail}",
           [k for _w, _s, k in trail] == [None, None, "carry", "carry", "carry", None, None]
@@ -733,7 +784,7 @@ try:
     ship(m, big_, model="z-ai/glm-5")
     a0 = alarm(m)
     ship(m, big_)                                           # a claude-* model through a non-Anthropic upstream
-    a1 = tp.health(m.px.port)["alarm"]
+    a1 = health(m)["alarm"]
     for _ in range(3):
         ship(m, big_, model="z-ai/glm-5")
     a2 = alarm(m)
@@ -921,9 +972,10 @@ try:
     oid = m.queue("ka-thunk", "lore")[0]
     seen_ = []
     for i in range(4):
+        health(m)
         hist += [asst(f"k{i}"), {"role": "user", "content": f"a peer: look at \"Contents of {proj.dir / 'CLAUDE.md'} (project instructions)\" {i}"}]
         w = ship(m, hist)[-1]["messages"]
-        seen_.append((copies(w, "BEACON-OLD"), copies(w, "BEACON-NEW"), copies(w, "SETME"), [*tp.health(m.px.port)["carry"]["on_the_wire"].values()]))
+        seen_.append((copies(w, "BEACON-OLD"), copies(w, "BEACON-NEW"), copies(w, "SETME"), [*health(m)["carry"]["on_the_wire"].values()]))
     check("a page with the newer text is ka-thunked, an older text at the head, others quote the heading: the newer text is at the head one request later, and /health "
           "is true all along", m.status(oid)[0] == 0 and prefixed(w0) and copies(w0, "BEACON-NEW") == 1 and seen_[0] == (1, 0, 0, [False]) and all(
               x == (0, 1, 0, [True]) for x in seen_[1:]) and alarm(m) is None, (m.status(oid), seen_, alarm(m)))

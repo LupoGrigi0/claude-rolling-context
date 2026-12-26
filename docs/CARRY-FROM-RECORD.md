@@ -84,10 +84,13 @@ the turns that left the wire? A forged yes brings a mind its own file. A block o
 7. The question is asked of every text of every user and system message, at any position: a mind that lives on queued messages had
    Claude Code's block as the 5th of 20 blocks of one message (observed on a live 2.1.285 session). In the lab, sessions with
    queued, unanswered and killed turns, resumed before and after a `/compact`, gave other shapes; all were carried.
-8. After each response the TEXT of each file the session has is looked for on the wire (that a message names it says nothing). One that
+8. After each request the TEXT of each file the session has is looked for on the wire, whole: another heading or the end follows it (that
+   a message names it says nothing, nor an older text that begins with it). OBSERVED on both clients: the record is written a moment
+   after the request; so what seems amiss is looked at again after 1.5 s before anything is done or said. One that
    is nowhere is an alarm; one on a page that ferry-tags took off the wire goes to the head.
-9. An older page pinned back on the wire: the head goes behind it, or is left out if the last that page says is the head word for word.
+9. An older page pinned back on the wire: the head goes behind it, into the first user message of the kept turns (behind its tool results), or is left out if the last that page says is the head word for word.
 10. Everything the proxy asks of the carry goes through one function (`_carry_do`): a fault costs the carry, never a request.
+    Whatever reads a file runs in a thread that is waited for a limited time.
 11. Not carried: files of subfolders and rules with `paths:` (`nested_memory` records). MEASURED: they have path and text, so it could be built.
 
 ## Go or no-go

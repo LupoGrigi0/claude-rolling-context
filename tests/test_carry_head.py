@@ -18,6 +18,7 @@ Hark, 2025-12-26.
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -84,6 +85,14 @@ def ask(h, *args):
         if x is not None:
             return x
         time.sleep(0.1)
+
+
+def look(h, *args):
+    """What Ferry does beside a request: it looks, and once more if something is amiss. -> was it?"""
+    first = h.check(*args, False)
+    if first:
+        h.check(*args)
+    return bool(first)
 
 
 try:
@@ -224,11 +233,11 @@ try:
     tb.write(tb.line(message={"role": "user", "content": "back at one"}))
     check("after a rewind the newest record in the file does not count, the one on the branch does", head(tb, turn).blocks == [block(U, P)["text"]], head(tb, turn))
     before = ask(h, tb.sid, "", FIRST, ms, 2)
-    h.check(tb.sid, "", FIRST, ms, 2, ms)
+    look(h, tb.sid, "", FIRST, ms, 2, ms)
     after = ask(h, tb.sid, "", FIRST, ms, 2)
     check("...a head made from the abandoned record is chosen anew after the next response", "BEACON v2" in text(before) and after.blocks == [block(U, P)["text"]], after)
     tb.record((P[0], "BEACON v3"))
-    h.check(tb.sid, "", FIRST, ms, 2, [*ms, said(block(U, P))])
+    look(h, tb.sid, "", FIRST, ms, 2, [*ms, said(block(U, P))])
     check("...a new record on the same branch changes nothing before the next curation", ask(h, tb.sid, "", FIRST, ms, 2) == after)
     tr_ = Transcript(config).start().record(U, P)
     tr_.write(tr_.line(message={"role": "user", "content": "one"}))
@@ -237,13 +246,13 @@ try:
     a = head(tr_, ms_, h, end=2)
     tr_.last = one
     tr_.write(tr_.line(message={"role": "user", "content": "back at one"}))
-    h.check(tr_.sid, "", FIRST, ms_, 2, ms_)
+    look(h, tr_.sid, "", FIRST, ms_, 2, ms_)
     b = ask(h, tr_.sid, "", FIRST, ms_, 2)
     trm = Transcript(config).start().record(U, P).record(gone=[P[0]])
     hr = heads()
     head(trm, ms_, hr, end=2)
     ask(hr, trm.sid, "", FIRST, ms_, 2)
-    hr.check(trm.sid, "", FIRST, ms_, 2, [FIRST, asst("ack"), said(block(U))])
+    look(hr, trm.sid, "", FIRST, ms_, 2, [FIRST, asst("ack"), said(block(U))])
     check("(a removed file is not looked for on the wire)", hr.about(trm.sid, None)["on_the_wire"] == {U[0]: True} and hr.why() == ([], []), hr.why())
     check("...a rewind to before a file was removed brings it back", a.blocks == [block(U)["text"]] and b.blocks == [block(U, P)["text"]], (a, b))
     tc = Transcript(config).start().record(U, P)
@@ -276,10 +285,12 @@ try:
     h = heads()
     x = head(t, quote, h, agent="aexplore")
     ask(h, t.sid, "aexplore", FIRST, quote, 2)
+    look(h, t.sid, "aexplore", FIRST, quote, 2, [FIRST, asst("ack")])
     check("...also when the prompt quotes a heading: a file from the disk is never an agent's", not x.blocks and h.why() == ([], []), (x, h.why()))
     h = heads()
     x = head(t, turn, h, agent="anothere")
     ask(h, t.sid, "anothere", FIRST, turn, 2)
+    look(h, t.sid, "anothere", FIRST, turn, 2, [FIRST, asst("ack")])
     check("an agent without a transcript: no text, a line for each file its session knows, a reason of the lower kind", x.blocks == [
         "\n".join(lc.NOTICE.format(f[0]) for f in (U, P))] and h.why()[0] == [] and len(h.why()[1]) == 1 and "agent anothere" in h.why()[1][0]
           and "is not to be found" in h.why()[1][0], (x, h.why()))
@@ -295,7 +306,7 @@ try:
     tc_ = Transcript(config, sid=t.sid, agent="acut").start().record(U, P, full=True, rendered=[block(U)["text"]])
     x = head(t, turn, h, agent="acut")
     ask(h, t.sid, "acut", FIRST, turn, 2)
-    h.check(t.sid, "acut", FIRST, turn, 2, [FIRST, asst("ack")])
+    look(h, t.sid, "acut", FIRST, turn, 2, [FIRST, asst("ack")])
     a_, b_ = h.why()
     check("an agent's file that is not whole, and one that is nowhere on its wire: reasons of the lower kind too", a_ == [] and len(b_) == 2 and P[0] in str(b_) and "not whole" in str(b_)
           and U[0] in str(b_) and "neither on the wire nor carried" in str(b_), (a_, b_))
@@ -374,7 +385,7 @@ try:
     for f in ("sub/CLAUDE.md", "sub/CLAUDE.md", ".claude/rules/py.md"):
         nest.write(nest.line("attachment", attachment={"type": "nested_memory", "path": str(proj.dir / f), "content": {"path": str(proj.dir / f), "content": "x"}}))
     x, h = head(nest, turn), heads()
-    h.check(nest.sid, "", None, turn, 0, turn)
+    look(h, nest.sid, "", None, turn, 0, turn)
     check("files of subfolders and rules with paths: counted in /health as not carried", h.about(nest.sid, None)["transcript"]["nested_files_not_carried"] == 2
           and x.blocks == [block(U, P)["text"]], h.about(nest.sid, None))
     h = heads()
@@ -473,11 +484,15 @@ try:
     h = heads()
     x = head(norec, turn, h)
     ask(h, norec.sid, "", FIRST, turn, 2)
+    none_ = h.why()[0]
+    look(h, norec.sid, "", FIRST, turn, 2, [FIRST, asst("ack")])
     why = h.why()[0]
     norec.record(U, P)
-    h.check(norec.sid, "", FIRST, turn, 2, [FIRST, asst("ack")])
+    look(h, norec.sid, "", FIRST, turn, 2, [FIRST, asst("ack")])
     w1 = h.why()[0]
-    h.check(norec.sid, "", FIRST, turn, 2, [FIRST, asst("ack"), said(block(U, P))])
+    look(h, norec.sid, "", FIRST, turn, 2, [FIRST, asst("ack"), said(block(U, P))])
+    check("nothing is said before Ferry has looked after the request", none_ == [], none_)
+    check("...and /health lists no file as not carried once they are back", h.about(norec.sid, h.heads[h._key(norec.sid, "", FIRST, 2)])["not_carried"] == [] and x.missing, x.missing)
     check("a session without a record: the alarm names it; a record alone does not end it, the files' text back on the wire does; the head stays", len(why) == 1 and norec.sid[:8] in why[0]
           and any("no record of them" in w for w in w1) and h.why()[0] == [] and ask(h, norec.sid, "", FIRST, turn, 2).blocks == x.blocks, (why, w1, h.why()))
     check("...also on the first request after a restart, although there is a record by now", ask(heads(h.data), norec.sid, "", FIRST, turn, 2).blocks == x.blocks)
@@ -498,18 +513,18 @@ try:
     ms = [said(), asst(), said(block(P)), asst(), said()]
     a = head(tz, ms, h, end=2)
     ask(h, tz.sid, "", FIRST, ms, 2)
-    h.check(tz.sid, "", FIRST, ms, 2, [FIRST, asst("ack"), *ms[2:]])
+    look(h, tz.sid, "", FIRST, ms, 2, [FIRST, asst("ack"), *ms[2:]])
     ab = h.about(tz.sid, h.heads[h._key(tz.sid, "", FIRST, 2)])
     check("a file of this session's record that no message names: neither carried nor on the wire, an alarm says so; the one in the kept turns is fine",
           not a.blocks and len(h.why()[0]) == 1 and U[0] in h.why()[0][0] and "neither on the wire nor carried" in h.why()[0][0] and ab["on_the_wire"] == {U[0]: False, P[0]: True}, (a, h.why()[0], ab))
     quote = said({"type": "text", "text": f'a peer writes: see "{heading(P[0])}" and "{heading(U[0])}"'})
-    h.check(tz.sid, "", FIRST, ms, 2, [FIRST, asst("ack"), quote, asst(), *ms[2:]])
+    look(h, tz.sid, "", FIRST, ms, 2, [FIRST, asst("ack"), quote, asst(), *ms[2:]])
     check("...that other messages quote its heading does not end the alarm", len(h.why()[0]) == 1 and U[0] in h.why()[0][0], h.why())
-    h.check(tz.sid, "", FIRST, ms, 2, [FIRST, asst("ack"), ms[4], asst(), quote])
+    look(h, tz.sid, "", FIRST, ms, 2, [FIRST, asst("ack"), ms[4], asst(), quote])
     b = h.heads[h._key(tz.sid, "", FIRST, 2)]
     check("...the page of the kept turns that names it taken off the wire (tags): it is at the head from the next request on", b.blocks == [block(P)["text"]], b)
     ask(h, tz.sid, "", FIRST, ms, 2)
-    h.check(tz.sid, "", FIRST, ms, 2, [FIRST, asst("ack"), said(block(U, P))])
+    look(h, tz.sid, "", FIRST, ms, 2, [FIRST, asst("ack"), said(block(U, P))])
     check("...the alarm ends when it is on the wire", h.why()[0] == [], h.why()[0])
     tv, h = Transcript(config).start().record(U, P), heads()    # v1 at the head, v2 in a kept page that is taken off the wire
     ms = [*turn, said(), asst()]
@@ -518,9 +533,9 @@ try:
     ms += [said(block(P2, opening=AGAIN)), asst(), said()]
     ask(h, tv.sid, "", FIRST, ms, 2)
     lead_ = {"role": "user", "content": [*[{"type": "text", "text": b} for b in a.blocks], {"type": "text", "text": FIRST["content"]}]}
-    h.check(tv.sid, "", FIRST, ms, 2, [lead_, asst("ack"), *ms[2:]])
+    look(h, tv.sid, "", FIRST, ms, 2, [lead_, asst("ack"), *ms[2:]])
     b, w0 = ask(h, tv.sid, "", FIRST, ms, 2), h.about(tv.sid, None)["on_the_wire"]
-    h.check(tv.sid, "", FIRST, ms, 2, [lead_, asst("ack"), *ms[2:4], *ms[5:]])
+    look(h, tv.sid, "", FIRST, ms, 2, [lead_, asst("ack"), *ms[2:4], *ms[5:]])
     w1 = h.about(tv.sid, None)["on_the_wire"]
     c = ask(h, tv.sid, "", FIRST, ms, 2)
     check("an older copy at the head, the page with the newer one taken off the wire: /health says so, and the newer one is at the head from then on", b == a and w0 == {U[0]: True, P[0]: True}
@@ -531,43 +546,140 @@ try:
     head(tn_, ms, h, end=2)
     ask(h, tn_.sid, "", FIRST, ms, 2)
     tn_.record(P)
-    h.check(tn_.sid, "", FIRST, ms, 2, [FIRST, asst("ack"), ms[4]])
+    look(h, tn_.sid, "", FIRST, ms, 2, [FIRST, asst("ack"), ms[4]])
     e = ask(h, tn_.sid, "", FIRST, ms, 2)
     check("...both after a restart too, on its first request", d == c and P[0] in dict(e.files) and ask(heads(h.data), tn_.sid, "", FIRST, ms, 2) == e, (d, e))
     v353 = said(rem(block(U, P)["text"][18:-19].replace("BEACON", lr.MARK + " BEACON")))
-    h.check(tv.sid, "", FIRST, ms, 2, [v353])
+    look(h, tv.sid, "", FIRST, ms, 2, [v353])
     check("the same text with another client version's marks and quotes is the file", h.about(tv.sid, None)["on_the_wire"][U[0]] is True)
     tz, ms = Transcript(config).start().record(U, P), [said(), asst(), said(block(P)), asst(), said()]
     h = heads()
     st0 = h.about(tz.sid, None)["transcript"]["state"]
-    h.check(tz.sid, "", None, ms, 0, ms)
+    look(h, tz.sid, "", None, ms, 0, ms)
     ab = h.about(tz.sid, None)
     check("/health before any curation: the session, its transcript read, its records, each file's block found or not; no alarm", st0 == "not read yet" and ab["session"] == tz.sid[:8]
           and ab["transcript"]["state"] == "ok" and ab["transcript"]["records"] == 1 and ab["on_the_wire"] == {U[0]: False, P[0]: True} and h.why()[0] == [], (st0, ab))
-    h.check(tz.sid, "", None, [said()], 0, [said()])
+    look(h, tz.sid, "", None, [said()], 0, [said()])
     check("...a short request within a turn does not change that", h.about(tz.sid, None)["on_the_wire"] == ab["on_the_wire"], h.about(tz.sid, None))
     idx = {"role": "user", "content": f"[ROLLING_CONTEXT_SUMMARY]\n- he said Contents of {U[0]} ("}
     ms = [said(), asst(), said(block(P))]
     head(tz, ms, h, first=idx, end=2)
     ask(h, tz.sid, "", idx, ms, 2)
-    h.check(tz.sid, "", idx, ms, 2, [idx, asst("ack"), ms[2]])
+    look(h, tz.sid, "", idx, ms, 2, [idx, asst("ack"), ms[2]])
     w1 = h.why()[0]
     ask(h, tz.sid, "", idx, ms, 2)
     check("what the index quotes is not the file on the wire; the alarm stands from one request to the next", len(w1) == 1 and U[0] in w1[0] and h.why()[0] == w1, (w1, h.why()[0]))
     tk_ = Transcript(config).start().record(U, P, rendered=[block(U, (P[0], "BEACON [too long]"))["text"]])
-    h.check(tk_.sid, "", None, turn, 0, [said(block(U, (P[0], "BEACON [too long]"))), asst()])
+    look(h, tk_.sid, "", None, turn, 0, [said(block(U, (P[0], "BEACON [too long]"))), asst()])
     check("a file Claude Code sent cut: on the wire as it sent it", h.about(tk_.sid, None)["on_the_wire"] == {U[0]: True, P[0]: True}, h.about(tk_.sid, None))
     tk_ = Transcript(config).start().record(U, P).record(P2, rendered=[block((P[0], "BEACON [too long]"), opening=AGAIN)["text"]])
-    h.check(tk_.sid, "", None, turn, 0, [said(block(U, P)), asst(), said(block((P[0], "BEACON [too long]"), opening=AGAIN))])
+    look(h, tk_.sid, "", None, turn, 0, [said(block(U, P)), asst(), said(block((P[0], "BEACON [too long]"), opening=AGAIN))])
     w1 = h.about(tk_.sid, None)["on_the_wire"][P[0]]
-    h.check(tk_.sid, "", None, turn, 0, [said(block(U, P)), asst()])
+    look(h, tk_.sid, "", None, turn, 0, [said(block(U, P)), asst()])
     check("...a re-read that was cut: what it sent then, not the whole text before it", w1 is True and h.about(tk_.sid, None)["on_the_wire"][P[0]] is False)
     check("...no session id in the request is said only then", "no session id" in h.about("", None)["transcript"]["state"])
+    for sid in ("", "no id"):
+        h = heads()
+        head(sid, turn, h, end=2)
+        ask(h, sid, "", FIRST, turn, 2)
+        look(h, sid, "", FIRST, turn, 2, [FIRST, asst("ack")])
+        check(f"a session id Ferry cannot use ({sid!r}): the alarm says so", len(h.why()[0]) == 1 and "no session id" in h.why()[0][0], h.why())
+    tk2, h = Transcript(config).start().record(U, P, rendered=[block(U, (P[0], "BEACON [too long]"))["text"]]), heads()
+    ms = [said(block(U, (P[0], "BEACON [too long]"))), asst(), said(), asst(), said()]
+    a = head(tk2, ms, h, end=2)
+    ask(h, tk2.sid, "", FIRST, ms, 2)
+    lead_ = {"role": "user", "content": [*[{"type": "text", "text": b} for b in a.blocks], {"type": "text", "text": FIRST["content"]}]}
+    got_ = []
+    for back_ in ([], ms[:2], []):                           # its old page pinned for one request
+        look(h, tk2.sid, "", FIRST, ms, 2, [lead_, asst("ack"), *back_, *ms[2:]])
+        got_.append((len(h.why()[0]), h.heads[h._key(tk2.sid, "", FIRST, 2)].blocks == a.blocks))
+    check("a file that was sent cut: the cut piece on the wire again neither ends the alarm nor moves the head", got_ == [(1, True)] * 3, (got_, h.why()))
+    tk3, h = Transcript(config).start().record(U, P), heads()
+    ms = [*turn, said(), asst()]
+    a = head(tk3, ms, h, end=2)
+    tk3.record(P2, rendered=[block((P[0], "BEACON [too long]"), opening=AGAIN)["text"]])
+    ms += [said(block((P[0], "BEACON [too long]"), opening=AGAIN)), asst(), said()]
+    ask(h, tk3.sid, "", FIRST, ms, 2)
+    look(h, tk3.sid, "", FIRST, ms, 2, [lead_, asst("ack"), *ms[2:4], *ms[5:]])
+    check("...one whose page is taken off the wire is not fetched to the head: the alarm names it", h.heads[h._key(tk3.sid, "", FIRST, 2)] == a and P[0] in str(h.why()[0]), h.why())
+    td, h = Transcript(config).start().record(U, (P[0], "BEACON one\nREVOKED")).record((P[0], "BEACON one")), heads()
+    both_ = {"role": "user", "content": block((P[0], "BEACON one\nREVOKED"))["text"] + "\n" + block(U, (P[0], "BEACON one"), opening=AGAIN)["text"]}
+    look(h, td.sid, "", None, [both_], 0, [both_])
+    check("an older, longer copy and the newest in one text: the newest is seen", h.about(td.sid, None)["on_the_wire"] == {U[0]: True, P[0]: True}, h.about(td.sid, None))
+    odd, h = Transcript(config).start().record(U, P), heads()
+    odd.write(odd.line("attachment", attachment={"type": "instructions", "files": {P[0]: "x"}}))
+    head(odd, turn, h)
+    ask(h, odd.sid, "", FIRST, turn, 2)
+    look(h, odd.sid, "", FIRST, turn, 2, [FIRST, asst("ack"), said(block(U, P))])
+    check("a record in an unknown form: its alarm does not end with the files Ferry still knows", len(h.why()[0]) == 1 and "a form Ferry does not know" in h.why()[0][0], h.why())
+    # Claude Code writes its record a moment after the request
+    tr, h = Transcript(config).start().record(U, P), heads()
+    tr.write(tr.line(message={"role": "user", "content": "one"}))
+    here_ = tr.last
+    N_ = (str(proj.dir / "new.md"), "a new rule")
+    tr.record(P2, N_)
+    ms = [*turn, said(), asst(), said(block(P2, N_, opening=AGAIN)), asst(), said()]
+    head(tr, ms, h, end=2)
+    ask(h, tr.sid, "", FIRST, ms, 2)
+    back = [*ms[:3], asst(), said(words="rewound")]
+    wire_ = [FIRST, asst("ack"), *back[2:]]
+    ask(h, tr.sid, "", FIRST, back, 2)
+    one_ = h.check(tr.sid, "", FIRST, back, 2, wire_, False)
+    w1, hd1 = h.why(), h.heads[h._key(tr.sid, "", FIRST, 2)]
+    tr.last = here_
+    tr.write(tr.line(message={"role": "user", "content": "rewound"}))
+    h.check(tr.sid, "", FIRST, back, 2, wire_)
+    ask(h, tr.sid, "", FIRST, back, 2)
+    check("a rewind whose lines come after the request: the first look only says look again, the second is right, no alarm at any time", one_ is True and w1 == h.why() == ([], []) and N_[0] not in dict(
+        h.heads[h._key(tr.sid, "", FIRST, 2)].files) and "BEACON v2" not in text(h.heads[h._key(tr.sid, "", FIRST, 2)]) and "BEACON v2" in text(hd1), (one_, w1, h.why()))
+    tr.write(tr.line(message={"role": "user", "content": "x"}))
+    gone_ = [FIRST, asst("ack"), said()]
+    tl_, h = Transcript(config).start().record(U, P), heads()
+    ms = [said(), asst(), said()]
+    head(tl_, ms, h, end=2)
+    ask(h, tl_.sid, "", FIRST, ms, 2)
+    a1 = h.check(tl_.sid, "", FIRST, ms, 2, gone_, False)
+    newer = [FIRST, asst("ack"), said(block(U, P))]
+    a2 = h.check(tl_.sid, "", FIRST, ms, 2, newer, False)
+    a3 = h.check(tl_.sid, "", FIRST, ms, 2, gone_)
+    check("a second look that a newer request has overtaken says nothing", (a1, a2, a3) == (True, False, False) and h.why() == ([], []) and all(h.where[tl_.sid].values()), (a1, a2, a3, h.why()))
+    h.check(tl_.sid, "", FIRST, ms, 2, gone_, False)
+    clock = time.monotonic
+    lh.time = type("T", (), {"monotonic": staticmethod(lambda: clock() + 11)})
+    again_ = h.check(tl_.sid, "", FIRST, ms, 2, [*gone_], False)
+    lh.time = time
+    check("...but what has been amiss for ten seconds is said at once, however fast the requests come, and looked at again", len(h.why()[0]) == 2 and again_ is True, h.why())
+    look(h, tl_.sid, "", None, [said(block(U, P))], 0, [said(block(U, P))])
+    check("...and a /compact, after which every file is there and no prefix is, ends it", h.why() == ([], []), h.why())
+    fresh, h = Transcript(config).start(), heads()
+    a1 = h.check(fresh.sid, "", None, turn, 0, turn, False)
+    fresh.record(U, P)
+    h.check(fresh.sid, "", None, turn, 0, turn)
+    check("the first request of a session, its record not written yet: looked at again, and /health is right after it", a1 is True and h.about(fresh.sid, None)["on_the_wire"] == {
+        U[0]: True, P[0]: True} and h.why() == ([], []), (a1, h.about(fresh.sid, None)))
+    # the last lines of a file were deleted: its new text is the beginning of the old one
+    L1, L2 = (P[0], "BEACON rule one\nrule two\nREVOKED rule"), (P[0], "BEACON rule one\nrule two")
+    for order, desc in (((U, L1), "last in its block"), ((L1, U), "another file behind it"), ((L1, X), "a file behind it that was removed since")):
+        td, h = Transcript(config).start().record(*order), heads()
+        ms = [said(block(*order)), asst(), said(), asst()]
+        a = head(td, ms, h, end=2)
+        if X in order:
+            td.record(gone=[X[0]])
+        td.record(L2)
+        ms += [said(block(L2, opening=AGAIN)), asst(), said()]
+        lead_ = {"role": "user", "content": [*[{"type": "text", "text": b} for b in a.blocks], {"type": "text", "text": FIRST["content"]}]}
+        ask(h, td.sid, "", FIRST, ms, 2)
+        w0 = look(h, td.sid, "", FIRST, ms, 2, [lead_, asst("ack"), *ms[2:]])
+        w1 = look(h, td.sid, "", FIRST, ms, 2, [lead_, asst("ack"), *ms[2:4], *ms[5:]])
+        b = h.heads[h._key(td.sid, "", FIRST, 2)]
+        check(f"last lines deleted ({desc}), the page with the shorter text off the wire: the old copy is not taken for it, the shorter one is at the head", w0 is False and w1 is True
+              and "REVOKED" in text(a) and "REVOKED" not in text(b) and "rule two" in text(b) and h.why() == ([], []), (w0, w1, b))
     h = heads()
     for k in range(70):
         sid = Transcript(config).sid
         head(sid, turn, h)
         ask(h, sid, "", FIRST, turn, 2)
+        look(h, sid, "", FIRST, turn, 2, [FIRST, asst("ack")])
     n, clock = len(h.why()[0]), time.monotonic
     lh.time = type("T", (), {"monotonic": staticmethod(lambda: clock() + 4000)})
     later = h.why()[0]
@@ -618,6 +730,26 @@ try:
     ms_ = [said(block(U)), asst(), said(block(evil, opening=AGAIN)), asst()]
     a_, b_ = head(one, ms_, h), ask(h, two.sid, "", FIRST, ms_, 4)
     check("...and is told no path that only the other's record knows (review of e87ac05, F2)", evil[0] in text(a_) and b_.blocks == [block(U)["text"]] and not b_.why, (a_, b_))
+    n0, h, go, real = threading.active_count(), heads(), threading.Event(), lr.Transcript.read
+    lr.Transcript.read, lh.WAIT, lh.STUCK = (lambda self: (go.wait(60), real(self))[1]), 0.05, 0.3
+    t0, refused = time.monotonic(), 0
+    for k in range(80):
+        try:
+            h.head(t.sid, "", {"role": "user", "content": f"p{k}"}, turn, 2)
+        except RuntimeError:
+            refused += 1
+    lh.WAIT, lh.THREADS, t1 = 5.0, 99, time.monotonic()
+    h.head(t.sid, "", {"role": "user", "content": "stuck"}, turn, 2)
+    lh.THREADS, short = 64, time.monotonic() - t1
+    check(f"once it is known to hang, a request waits {short:.1f} s", short < 1)
+    took, n, w = t1 - t0, threading.active_count() - n0, h.why()[0]
+    go.set()
+    tp_ = time.monotonic()
+    while h.running and time.monotonic() - tp_ < 30:
+        time.sleep(0.05)
+    lr.Transcript.read, lh.WAIT, lh.STUCK = real, 1.0, 10.0
+    check(f"a disk that hangs: {n} threads wait and no more, 80 requests took {took:.1f} s, the alarm says what it waits for, and ends with it", n == 65 and refused == 16
+          and len(w) == 1 and "does the disk answer" in w[0] and h.why()[0] == [] and not h.running, (n, refused, w, h.why()))
     go, real = threading.Event(), lr.Transcript.read
     lr.Transcript.read = lambda self: (go.wait(20), real(self))[1]
     h, t0, lh.WAIT = heads(), time.monotonic(), 0.3
@@ -664,6 +796,24 @@ try:
     check("...but any other text of one of the files there: the whole head goes behind it", all(pinned(both, m, note, asst()) == (5, end) for m in others.values()),
           {k: pinned(both, m, note, asst()) for k, m in others.items()})
     check("...also when the forged one is a system message of the same turn", pinned(both, same, {"role": "system", "content": block((P[0], "EVIL"))["text"]}, asst()) == (5, end))
+    v3 = block((P[0], "BEACON v3"), opening=AGAIN)
+    res = {"type": "tool_result", "tool_use_id": "t", "content": "interrupted"}
+    use_ = {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}]}
+    old_, hd2 = said(block((P[0], "BEACON v1"))), lh.Head([block(P2, opening=AGAIN)["text"]], [(P[0], "r")], [], [], "")
+
+    def order(*tail_):
+        early = [old_, asst(), said(), asst()]
+        out_ = lc.place([FIRST, asst("ack"), *early[:2], *tail_], FIRST, hd2, [*early, *tail_], 4)[0]
+        for m_ in out_:
+            kinds = [b_["type"] == "tool_result" for b_ in m_["content"]] if isinstance(m_["content"], list) else []
+            assert kinds == sorted(kinds, reverse=True), "a tool result behind a text"
+        return re.findall(r"BEACON (v\d)", json.dumps(out_))
+    orders = {"behind a tool result": order(use_, {"role": "user", "content": [res, v3, {"type": "text", "text": "resumed"}]}, asst(), said()), "in a plain message": order(said(v3)),
+              "in a system message": order({"role": "system", "content": v3["text"]}, said()), "later on": order(said(), asst(), said(v3)),
+              "behind a tool result, later on": order(said(), use_, {"role": "user", "content": [res, v3]})}
+    check("v1 pinned, v2 at the head, v3 in the kept turns: v3 is read last, wherever it stands", all(sorted(x) == ["v1", "v2", "v3"] and x[-1] == "v3" for x in orders.values())
+          and orders["behind a tool result"] == ["v1", "v2", "v3"], orders)
+    check("...nothing newer there, only a long run of tool calls: the head is read after the pinned v1", order(use_, {"role": "user", "content": [res]}, asst()) == ["v1", "v2"])
     check("nothing on a body that does not start with this prefix, nothing without a head", lc.place(ms, FIRST, hd, ms, 4) == (ms, 0) == lc.place(ms, ms[0], None, ms, 4))
     t = Transcript(config).start().record(U, (P[0], "B" * 4000))
     plan = heads().plan(t.sid, "", [said(block(U)), asst(), said(block((P[0], "x")))], 77)

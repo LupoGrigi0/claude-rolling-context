@@ -26,10 +26,11 @@ import time
 from collections import namedtuple
 
 from lead_context import NOTICE, _texts, log, names, sha, shown, shows_files
-from lead_records import CLOSE, Transcripts, finished, same
+from lead_records import AGAIN, CLOSE, Transcripts, finished, same
 
 VERSION = 2
 WAIT = 1.0                    # seconds a request waits for a head that is not known yet
+STUCK, THREADS = 10.0, 64     # seconds after which a thread that is still at it is said; at most so many at once
 KEPT, SEEN_FOR = 256, 3600.0  # heads; seconds a session that is not seen any more holds its alarm
 MAX_FILE = 1 << 20            # bytes
 OPENING = ("<system-reminder>\nCodebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: "
@@ -65,13 +66,41 @@ class Heads:
         self.path, self.failed = os.path.join(data_dir, "carry-heads.json"), ""
         self.lock, self.writing = threading.Lock(), threading.Lock()
         self.where = {}                                  # session -> {path of a file it has: was it on the wire of the last request}
-        self.heads, self.stored, self.seen = {}, {}, {}   # key -> Head; key -> [its `newest`, *also]; (session, agent) -> [when, key, lost]
+        self.heads, self.stored, self.seen = {}, {}, {}   # key -> Head; key -> [its `newest`, *also]; (session, agent) -> [when, reasons]
+        self.looks, self.running = {}, {}                # (session, agent) -> (id of its newest wire, amiss since or None); thread -> since
         try:
             with open(self.path, encoding="utf-8") as f:
                 st = json.load(f)
             self.stored = {k: [str(x) for x in v] for k, v in st["heads"].items()} if st["version"] == VERSION else {}
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass                                         # nothing is lost with it: the heads are chosen again
+
+    def aside(self, seconds, what, *args):
+        """THE way anything of the carry that reads a file is run: in a thread, waited for at most `seconds`; it goes on by itself.
+        -> its result, or None."""
+        if len(self.running) >= THREADS:
+            raise RuntimeError("too many threads of the carry are waiting")
+        box = []
+
+        def run():
+            try:
+                box.append(self.do(what, *args))
+            finally:
+                self.running.pop(t, None)
+        t = threading.Thread(target=run, daemon=True)
+        if self.stuck():
+            seconds = min(seconds, 0.2)
+        self.running[t] = time.monotonic()
+        try:
+            t.start()
+        except BaseException:
+            self.running.pop(t, None)
+            raise
+        t.join(seconds)
+        return box[0] if box else None
+
+    def stuck(self):
+        return any(time.monotonic() - since > STUCK for since in list(self.running.values()))
 
     # ---- the mind's own files, without a transcript ------------------------------------------------
     def _places(self):
@@ -176,49 +205,76 @@ class Heads:
         key = self._key(sid, agent, first, end)
         head = self.heads.get(key)
         if head is None:
-            t = threading.Thread(target=self.do, args=(self.choose, sid, agent, first, messages, end, False), daemon=True)
-            t.start()
-            t.join(WAIT)
+            self.aside(WAIT, self.choose, sid, agent, first, messages, end, False)
             head = self.heads.get(key)
         if head is not None:
-            self.seen[(sid, agent)] = [time.monotonic(), key, self.seen.pop((sid, agent), [0, "", []])[2]]
+            self.seen[(sid, agent)] = [time.monotonic(), self.seen.pop((sid, agent), [0, []])[1]]
         return head
 
-    def check(self, sid, agent, first, messages, end, wire):
-        """After a response; `first` None: no prefix was injected. Reads the transcript, so that /health is true, and with a prefix
+    def check(self, sid, agent, first, messages, end, wire, last=True):
+        """After a request; `first` None: no prefix was injected. Reads the transcript, so that /health is true, and with a prefix
         looks after the head: is the record that was the newest for it still on the conversation's branch, and is the TEXT of every
-        file the session has on the `wire`? (That a message names a file says nothing of it.) A record that came since for a session
-        without one ends its alarm when the files themselves are back: the resume that wrote it has sent them again."""
-        now, _way, t = self.transcripts.current(sid, agent)
-        if t is None:
-            return
-        want = {}                                        # path -> what must be there: the file, or Claude Code's block if it cut the file
+        file the session has on the `wire`? (That a message names a file says nothing of it.) The reasons for an alarm are told here only.
+        They end when the files themselves are back on the wire.
+        Claude Code writes its record a moment AFTER the request. So the first look (not `last`) that finds something amiss does nothing:
+        -> True, look again a little later. A look that a newer request of the session has overtaken says nothing."""
+        now, way, t = self.transcripts.current(sid, agent)
+        want, cut = {}, set()                            # path -> what must be there: the file, or Claude Code's block if it cut the file
         for r in {r.uuid: r for r in now.values()}.values():
             for text, found in finished(r):
                 want.update({p: same(text[a:b]) for p, a, b in found if now.get(p) is r})
-                want.update({p: same(text) for p in now if now[p] is r and p not in want and f"Contents of {p} (" in text})
+                pieces = {p: same(text) for p in now if now[p] is r and p not in want and f"Contents of {p} (" in text}
+                want.update(pieces)
+                cut |= set(pieces)
+        known = {p for r in [*way, *(t.records.values() if t else ())] for p in r.sizes}
+        ends = tuple(same(x) for x in [CLOSE, "Instructions no longer present: ", *(f"{again}Contents of {p} (" for p in known for again in ("", AGAIN))])
+
+        def holds(texts, w):
+            """Is `w` in one of them, whole: does another file, or the end, follow? (An older copy may go on: its last lines were deleted.)"""
+            for x in texts:
+                at = x.find(w)
+                while at >= 0:
+                    if w.endswith(ends[0]) or at + len(w) == len(x) or x.startswith(ends, at + len(w)):
+                        return True
+                    at = x.find(w, at + 1)
+            return False
         texts = lambda ms: [same(x) for m in ms for x in _texts(m) if "Contents of " in x]
-        sent = texts(wire)
-        there = {p: p in want and any(want[p] in x for x in sent) for p in now}
-        head = self.heads.get(self._key(sid, agent, first, end)) if first else None
-        if not agent and (head or sid not in self.where or any(there.values())):       # (else one of Claude Code's short requests within a turn)
+        sent, who, key = texts(wire), (sid, agent), self._key(sid, agent, first, end) if first else ""
+        there = {p: p in want and holds(sent, want[p]) for p in now}
+        head = self.heads.get(key)
+        if head is None and (agent or sid in self.where and not any(there.values())):
+            return False                                 # one of Claude Code's short requests within a turn
+        lost = [p for p, x in there.items() if not x and not (head and head.why and p in head.missing)]
+        abandoned = False
+        if head and t:
+            with t.lock:
+                abandoned = head.newest in t.lines and head.newest not in {r.uuid for r in t.branch()}
+        amiss, (newest, since) = bool(lost or abandoned or head and head.why or not way and not agent), self.looks.pop(who, (None, None))
+        if last and newest not in (None, id(wire)):
+            self.looks[who] = newest, since
+            return False
+        self.looks[who] = id(wire), (since or time.monotonic()) if amiss else None
+        for kept in (self.looks, self.where):
+            while len(kept) > KEPT:
+                kept.pop(next(iter(kept)))
+        if amiss and not last and time.monotonic() - self.looks[who][1] < STUCK:      # (else it stands: a busy session gets its word too)
+            return True
+        if not agent:
             self.where[sid] = there
-            while len(self.where) > KEPT:
-                self.where.pop(next(iter(self.where)))
-        if head is None:
-            return
-        lost = [p for p, x in there.items() if not x and p not in head.missing]
-        raw = texts(messages) if lost else []
-        hidden = [p for p in lost if dict(head.files).get(p) != now[p].uuid and p in want and any(want[p] in x for x in raw)]
-        with t.lock:
-            abandoned = head.newest in t.lines and head.newest not in {r.uuid for r in t.branch()}
-        if abandoned or hidden:
-            log.info("[CARRY] " + ("a rewind went behind the newest record of the head" if abandoned else "a page with instruction files is off the wire") + ": chosen again")
-            self.choose(sid, agent, first, messages, end, also=hidden)
-        elif head.why and not head.newest and there and all(there.values()):
-            self.heads[self._key(sid, agent, first, end)] = head._replace(why=[])
-        if (sid, agent) in self.seen:
-            self.seen[(sid, agent)][2] = [f"{shown(p)}: this session has it, and it is neither on the wire nor carried" for p in lost if p not in hidden]
+        reasons = []
+        if head:
+            raw = texts(messages) if lost else []
+            hidden = [p for p in lost if dict(head.files).get(p) != now[p].uuid and p in want and p not in cut and holds(raw, want[p])]
+            if abandoned or hidden:
+                log.info("[CARRY] " + ("a rewind went behind the newest record of the head" if abandoned else "a page with instruction files is off the wire") + ": chosen again")
+                head = self.choose(sid, agent, first, messages, end, also=hidden)
+                lost = [p for p in lost if dict(head.files).get(p) != now[p].uuid]
+            elif head.why and there and all(there.values()) and not t.odd and not cut & set(head.missing):
+                head = self.heads[key] = head._replace(why=[])
+            reasons = [*head.why, *(f"{shown(p)}: this session has it, and it is neither on the wire nor carried" for p in lost)]
+        if who in self.seen and (head or not amiss):
+            self.seen[who][1] = reasons
+        return amiss and not last
 
     # ---- for a curation, /health and the alarm ----------------------------------------------------------
     def plan(self, sid, agent, to_curate, placed):
@@ -236,20 +292,22 @@ class Heads:
     def why(self):
         """-> (the reasons for an alarm of the sessions seen in the last hour, those of their agents)."""
         now, out = time.monotonic(), ([], [])
+        if self.stuck():
+            out[0].append(f"the carry has been waiting for over {STUCK:.0f} s for a file to be read: does the disk answer? Files may be missing meanwhile")
         for agents in (False, True):
             of = [(k, x) for k, x in list(self.seen.items()) if bool(k[1]) == agents]
-            for k, (when, key, lost) in of:
+            for k, (when, reasons) in of:
                 if now - when > SEEN_FOR or k in [k for k, _x in of[:-64]]:
                     self.seen.pop(k, None)
                 else:
-                    out[agents].extend(f"session {k[0][:8]}{' agent ' + k[1][:8] if agents else ''}: {w}" for w in [*getattr(self.heads.get(key), "why", ()), *lost])
+                    out[agents].extend(f"session {k[0][:8]}{' agent ' + k[1][:8] if agents else ''}: {w}" for w in reasons)
         return sorted(set(out[0])), sorted(set(out[1]))
 
     def about(self, sid, head):
         """For /health: paths, sizes, where from. Never text."""
         t = self.transcripts.of(sid)
         head, found = head or Head([], [], [], [], ""), self.where.get(sid, {})
-        return {"paths": [{"path": shown(p), "from": of} for p, of in head.files], "not_carried": [shown(p) for p in head.missing],
+        return {"paths": [{"path": shown(p), "from": of} for p, of in head.files], "not_carried": [shown(p) for p in head.missing if head.why],
                 "chars": sum(map(len, head.blocks)), "unwritten": self.failed, "session": sid[:8],
                 "transcript": t.about() if t else {"state": "no session id Ferry can use"},
                 "on_the_wire": {shown(p): there for p, there in found.items()}}

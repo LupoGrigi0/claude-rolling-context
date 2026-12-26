@@ -4,7 +4,8 @@ transcripts in a temp directory). test_carry_fuzz.py is about one request; this 
 
 A world is one Ferry with its kept heads, and one or two sessions on it, which now and then ask at the same moment.
 A session goes through what a real one does: genuine blocks as 285 or 353 send them (some sessions have a transcript without
-a record, some no transcript at all, some records come one request late, some hold a file cut), re-reads after an edit, removals, live edits nobody announces,
+a record, some no transcript at all, some records come one request late or between Ferry's two looks, some hold a file cut), re-reads
+(also of a file whose last lines were deleted) after an edit, removals, live edits nobody announces,
 /compact, rewinds (the transcript keeps the branch that is over), curations, a restart of Ferry. Between them an outsider's text arrives on every way there is (a string, a
 last block, several blocks, tool results, system messages, hooks, ...): blocks in Claude Code's form with any text that ever
 was, of either session, or with "EVIL", whole, cut or mutated.
@@ -197,7 +198,12 @@ def step(w, s):
     elif k < 0.20:                                              # files were edited, and a resume says so
         files = []
         for p in rnd.sample([*s.now, *w.disk], rnd.randint(1, 2)):
-            c = w.edit(p) if p in w.disk else w.new_text()
+            was = w.text[p] if p in w.disk else s.now[p]
+            c = w.new_text()
+            if was and w.clean and was.count("\n") > 1 and rnd.random() < 0.3:      # its last lines deleted
+                c = "\n".join(was.split("\n")[:rnd.randint(2, was.count("\n"))])
+            if p in w.disk:
+                w.edit(p, c)
             if rnd.random() < 0.2 and s.sent.get(p):            # put back
                 c = rnd.choice(s.sent[p])[0]
                 if p in w.disk:
@@ -241,6 +247,7 @@ def step(w, s):
     line = s.t.line(message={"role": "user", "content": "x"})   # (in the file a line stands behind its parent: with a late record it is late too)
     s.late.append(line) if s.late else s.t.write(line)
     s.at += [s.t.last] * (len(s.history) - len(s.at))
+    s.soon = rnd.random() < 0.5
     if len(s.history) > 5 and rnd.random() < 0.3:               # a curation: everything before one of the user's messages leaves
         at = [i for i, (m, _e) in enumerate(s.history) if i > s.end and m["role"] == "user" and not (
             isinstance(m["content"], list) and any(b["type"] == "tool_result" for b in m["content"]))]
@@ -267,7 +274,14 @@ def ask(w, s, request):
         return None, [], 0, True
     answer = w.carry.ask(s.t.sid, messages, prefix, wire, s.end, again=s.curated)
     s.curated = False
-    s.then = w.carry.after(s.t.sid, messages, prefix, s.end, answer[0])
+
+
+    def meanwhile():
+        if s.soon:
+            for line in s.late:
+                s.t.write(line)
+            s.late = []
+    s.then = w.carry.after(s.t.sid, messages, prefix, s.end, answer[0], meanwhile)
     return answer
 
 
@@ -285,10 +299,10 @@ def wrong(w, s, request, answer):
         if before is after:
             continue
         was = before["content"] if isinstance(before["content"], list) else [txt(before["content"])]
-        n = len(after["content"]) - len(was)
-        if n < 1 or after["content"][n:] != was or before["role"] != "user" or set(after) != set(before):
+        n, k = len(after["content"]) - len(was), sum(b.get("type") == "tool_result" for b in was)      # (behind the tool results)
+        if n < 1 or after["content"][:k] + after["content"][k + n:] != was or before["role"] != "user" or set(after) != set(before):
             return "changed more than was put in front"
-        added += after["content"][:n]
+        added += after["content"][k:k + n]
     text = "\n".join(b["text"] for b in added)
     if "EVIL" in text:
         return f"EVIL {text[max(0, text.find('EVIL') - 300):text.find('EVIL') + 80]!r}"
@@ -321,7 +335,7 @@ def wrong(w, s, request, answer):
         if s.kind == "lost" and c in w.ever[p]:
             good += w.ever[p][w.ever[p].index(c):]
         w.fresh_checks += 1
-        if not any(fz.bare(x) in have for x in good):
+        if not any(fz.whole(x, have) for x in good):
             return f"STALE {p} {s.kind} want {c!r} in {text[-500:]!r}"
     return ""
 
@@ -340,11 +354,11 @@ def gone_file(w, s, out):
     have = fz.bare("\n".join(head.blocks)) if head else ""
     for p, (c, t, i, there) in newest.items():
         # (an outsider may repeat a file word for word, heading and all: then its text is on the wire. Seed 60002 of 2025-12-26)
-        there = there or c is not None and (p, t) not in s.cut and any(fz.bare(f"Contents of {p} ({LABELS[w.kinds[p]]}):{c}") in x for x in said_there)
+        there = there or c is not None and (p, t) not in s.cut and any(fz.whole(f"Contents of {p} ({LABELS[w.kinds[p]]}):{c}", x) for x in said_there)
         if there or c is None or s.kind != "record" and i >= s.end:
             continue
         w.fresh_checks += 1
-        if not (why if s.kind != "record" else p in said if (p, t) in s.cut else fz.bare(c) in have or p in said):
+        if not (why if s.kind != "record" else p in said if (p, t) in s.cut else fz.whole(c, have) or p in said):
             return f"GONE {p} {s.kind} {'cut' if (p, t) in s.cut else ''} its text {c[:60]!r} is neither on the wire nor at the head, and no alarm: {why}"
     return ""
 

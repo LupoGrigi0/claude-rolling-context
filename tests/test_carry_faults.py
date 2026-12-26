@@ -10,6 +10,9 @@ alarm "the carry failed", with the class of the error and never its text. Then:
   START    the store or the transcripts cannot be set up: Ferry runs, /health says enabled: false, the alarm stands
   THREAD   no thread can be started
   SLOW     a transcript that takes long to read: a request waits a second at most
+  HANG     one that hangs for good, also when the provider answers 400 and the request itself curates: everything is answered in
+           time, every curation lands, few threads wait, the alarm says so
+  FULL     the alarm cannot be written: the requests go out all the same
   AFTER    the faults gone: the file is at the head, no alarm
 Control: the tree before this suite loses requests with a fault in about() and in place().
 
@@ -46,8 +49,8 @@ def at(name):
     if who == name:
         with open({str(HIT)!r}, "a") as f:
             f.write("x")
-        if how == "sleep":
-            return time.sleep(6)
+        if how in ("sleep", "hang"):
+            return time.sleep(6 if how == "sleep" else 10 ** 6)
         raise ValueError("PLAN" + "TED words of somebody")          # (put together: a traceback holds the line of the source)
 '''
 
@@ -219,14 +222,13 @@ try:
         check("...started again without the fault: it runs, that alarm is gone", tp.health(m.px.port)["carry"]["enabled"] and not carry_alarm(m)[0], carry_alarm(m))
         m.stop()
 
-    nothread, prob = tp.plant_tree(root, "no-thread", {"proxy/server.py": [
-        ("    threading.Thread(target=rest, daemon=True).start()\n", "    raise RuntimeError(\"can't start new thread\")\n")]})
+    nothread, prob = tp.plant_tree(root, "no-thread", {"proxy/lead_head.py": [("            t.start()\n", "            raise RuntimeError(\"can't start new thread\")\n")]})
     m = mind("no-thread", nothread)
     t = Tally()
     streams(m, t)
     said_, al = carry_alarm(m)
-    check("THREAD: no thread for what is looked up beside a request: all requests go out, an alarm", not prob and t.lost == 0 and t.curated == 6 and said_ == [
-        "the carry failed: RuntimeError in _carry_look"], (prob, t.lost, al))
+    check("THREAD: no thread for the carry: all requests go out, every curation lands, an alarm", not prob and t.lost == 0 and t.curated == 6 and "the carry failed: RuntimeError in _carry_look" in said_
+          and "Compression failed" not in log_of(m), (prob, t.lost, al))
     m.stop()
 
     m, t = mind("slow", tree), Tally()
@@ -246,6 +248,51 @@ try:
     tp.wait_until(lambda: "BEACON slow" in json.dumps(t.send(m, [*hist, user("one", 50), asst(), user("two", 50)], two)[0]), timeout=15)
     check("...and has it once it was read", "BEACON slow" in json.dumps(rec.got[-1]["messages"][0]) and t.lost == 0)
     m.stop()
+
+    def hung(name, tree_):
+        """The transcripts stop answering; then a body the provider refuses. -> what became of them."""
+        m, t = mind(name, tree_), Tally()
+        cfg, f = m.root / m.name / "home" / ".claude", proj.write("CLAUDE.md", "BEACON hang")
+        tr = Transcript(cfg).start().record(f)
+        fault("Transcript.read", "hang")
+        hist = [said(proj.env(), block(f), words="hang"), asst()]
+        for i in range(6):
+            hist += [user(f"hang {i}"), asst()]
+            t.send(m, [*hist, user("q", 50)], tr.sid)
+        for i in range(12):
+            hist += [user(f"more {i}"), asst()]
+        rec.statuses.append((400, b'{"type":"error"}'))
+        n, t0 = len(rec.got), time.monotonic()
+        try:
+            tp.send(m.px.port, fx.payload([*hist, user("q", 50)], model="claude-opus-5-5"), session=tr.sid)
+        except Exception as e:
+            t.lost, t.why = t.lost + 1, f"{type(e).__name__}: {e}"
+        t.after400, t.bodies = time.monotonic() - t0, [len(b["messages"]) for b in rec.got[n:]]
+        for i in range(12):
+            t.send(m, [*hist, user("q", 50), asst(), user(f"on {i}", 50)], tr.sid)
+        time.sleep(max(0, 11 - (time.monotonic() - t0)))
+        t.send(m, [*hist, user("q", 50), asst(), user("last", 50)], tr.sid)
+        t.threads = len(os.listdir(f"/proc/{m.px.proc.pid}/task")) if os.path.isdir("/proc") else 0
+        t.alarm, t.log = tp.health(m.px.port).get("alarm") or {}, log_of(m)
+        fault()
+        m.stop()
+        return t
+    t = hung("hang", tree)
+    check(f"HANG: all {t.sent} requests answered, the longest in {t.longest:.1f} s; the one the provider refused curates and is sent again after {t.after400:.1f} s; {t.threads} threads; the alarm says it",
+          t.lost == 0 and t.after400 < 14 and len(t.bodies) == 2 and t.bodies[1] < t.bodies[0] and t.longest < 14 and "Compression failed" not in t.log and t.threads < 90
+          and any("does the disk answer" in x for x in t.alarm.get("files") or []), (t.lost, getattr(t, "why", ""), t.after400, t.bodies, t.longest, t.threads, t.alarm))
+
+    full, prob = tp.plant_tree(root, "full", {"proxy/server.py": [("def _raise_alarm(why, **detail):\n    global _alarm\n",
+                                                                  "def _raise_alarm(why, **detail):\n    global _alarm\n    raise OSError(28, 'No space left on device')\n")]})
+    plant(full)
+    for name in ("Heads.check", "Heads.head", "Heads.why"):
+        fault(name)
+        m, t = mind("full-" + name[-5:], full), Tally()
+        streams(m, t)
+        check(f"FULL: {name} fails and the alarm cannot be written: every request answered, every curation landed", not prob and t.lost == 0 and t.curated == 6
+              and "Compression failed" not in log_of(m) and "[CARRY] no alarm: OSError" in log_of(m), (prob, t.lost, t.curated))
+        m.stop()
+    fault()
 
     before, sha = tp.history_tree_before(root, "before", "def _carry_do(", "proxy/server.py")
     plant(before)

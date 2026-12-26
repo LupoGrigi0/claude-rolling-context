@@ -200,9 +200,10 @@ wire only. **This is OFF by default**, also after an upgrade: a mind then loses 
 curation, as it always did, until it resumes or compacts. It is switched on mind by mind. While it is off,
 `/health` says `carry.enabled: false`, nothing is read or stored for it and it raises no alarm; only `carry.frame`
 is measured. While it is on, `/health` `carry.paths` lists what stands at the head: each file and where it is `from`;
-`carry.on_the_wire` every file the session has by Claude Code's record: `true` if the last full request held its newest TEXT, at the
-head or in its own turn (for a file Claude Code itself sent cut: what it sent). A message that only names the file does not
-count. Never text.
+`carry.on_the_wire` every file the session has by Claude Code's record: `true` if the last full request held its newest TEXT, whole, at
+the head or in its own turn (for a file Claude Code itself sent cut: what it sent). A message that only names the file, an older text, or
+the file read with `cat` does not count. It speaks of the request that went out: what Ferry has mended since is `true` with the next one.
+Claude Code writes its record a moment after the request, so Ferry looks twice, 1.5 seconds apart. Never text.
 
 - **To switch it on for a mind:** first the check in 1. Then `"carry_instructions": true` in the `ferry` block of
   `~/preferences.json` (the JSON value `true`; anything else, `"true"` too, is off) and `ferry-restart`. Then the
@@ -217,7 +218,7 @@ count. Never text.
      been resumed since Claude Code keeps these records; resume it. `not found`: see "Alarm `carry`". `carry.session` is the session it speaks of.
   3. **After the first curation: the files.** `/health` `carry.paths` has the mind's CLAUDE.md,
      `carry.not_carried` is empty (`ferry-canary`: no `TAGS carry-not-carried` warning) and there is no alarm.
-     Then ask the mind for a line of its CLAUDE.md.
+     Then ask the mind for a line of its CLAUDE.md, and whether it has pinned that file itself (`ferry_tag.py ls`): then it unpins it.
 - **Where the text comes from.** Not from the requests: Ferry asks them one thing only, whether the turns that left name a file
   it already knows. Claude Code writes down which files it sent, with the finished blocks, in the session's transcript
   (`<config dir>/projects/<folder>/<session id>.jsonl`; for a subagent `<session id>/subagents/agent-<id>.jsonl`). At
@@ -234,12 +235,14 @@ count. Never text.
   are now: `<config dir>/CLAUDE.md`, `<config dir>/rules/*.md` and `$HOME/CLAUDE.md`; not through a link that leads elsewhere, not what
   they @import, and only a file that belongs to the mind's user and that not everyone may write (0664 is fine, 0666 is not).
   The project's CLAUDE.md, its rules and MEMORY.md are lost then. Where there is a transcript nothing is ever taken from the disk.
-- **Alarm `carry`** names the session and the reason; it stays until that is mended, or an hour after the session was last
-  seen. For a file that is not carried a line stands at the head: `[Ferry: instructions from <path> were in the turns left out
+- **Alarm `carry`** names the session and the reason. It comes only after the second look, about 1.5 seconds after a request, and after ten
+  seconds at the latest where requests follow each other faster. **It ends** with the first request that holds the newest text of every file
+  again (a new record alone does not end it), or an hour after the session was last seen. **After a rewind** send one more
+  request before you do anything else: the first may still have the text from after the place you went back to. For a file that is not carried a line stands at the head: `[Ferry: instructions from <path> were in the turns left out
   here; that text is not carried. Read the file if you need it.]`, and `carry.not_carried` lists it.
   - "instruction files left the wire and are not carried: this session's transcript has no record of them. Resume the session": it runs since
     before Claude Code kept these records. **Leave it and resume it, no edit is needed** (measured on 2.1.285 and 2.1.353): the
-    resume sends all files again, whole, and records them. The alarm ends with that request. The line names what Ferry knows by its place
+    resume sends all files again, whole, and records them. The alarm ends with that request, 1.5 seconds later. The line names what Ferry knows by its place
     (the user's files, the project's CLAUDE.md, MEMORY.md); a project's rules and imports are lost too, without a line.
   - "... is not under Ferry's config dir": Claude Code runs with another `CLAUDE_CONFIG_DIR` than Ferry, or with
     `--no-session-persistence`, or the session was resumed from a file elsewhere (Ferry cannot tell them apart): give both
@@ -257,12 +260,18 @@ count. Never text.
     tried), but until that step works again the files may be missing: read the mind's CLAUDE.md to it, or switch the carry off. It stays
     until the step works for that session, or for an hour. Send the maintainers the `[CARRY]` lines of the debug log. "... in Heads": the carry did not
     start, `carry.enabled` is `false`; `ferry-restart` tries again.
+  - "the carry has been waiting for over 10 s for a file to be read": the disk with the transcripts does not answer (a network
+    folder?). Requests and curations go on: one waits a second at most, a curation, also the one after a provider's 400, ten. Files may be missing
+    until it answers.
   - "system, tools and instruction files take ~N tokens": see 1. above.
 - **When the head changes:** only with a curation. A file that Claude Code sends again is in the kept turns until then. Three
   exceptions, one cache miss each: a rewind to before the last re-read; a kept page with an instruction file that ferry-tags
   takes off the wire; a restart of Ferry in a session without a transcript after such a file was edited.
-- **A pinned turn that holds the files itself** (tags): it is on the wire as it was, and if it says exactly what the head would, the head
-  is left out, so nothing is sent twice. Holds it an older text, the head goes behind it: both are there, the newer one last.
+- **A pinned turn with Claude Code's own block in it** (tags; the first turn of a session, say): it is on the wire as it was, and if its last word on the
+  files is exactly the head, the head is left out, so nothing is sent twice. Holds it an older text, the head goes behind it: both are
+  there, the newest one last. **Not so for a turn in which the mind read the file itself** (`cat`, the recipe of [PRIVATE-PINS.md](PRIVATE-PINS.md)):
+  Ferry does not see that this is the same file. The text is there twice, and after an edit the pinned, old one is read AFTER the new one. A mind
+  that pinned its CLAUDE.md that way unpins it when the carry is switched on.
 - **Which record a file came from:** the debug log says it once per curation, `[CARRY] session 1a2b3c4d: <path> from record
   <uuid>` (or `from the disk`); `/health` `carry.paths` has the uuid too. `grep <uuid>` in the transcript finds the line.
 - **`/health` `carry.transcript`:** the state (above; `not read yet`: no request since Ferry started), `records`, `nested_files_not_carried` (above), `read_to` of `bytes`, `skipped_lines` (over 8 MB, not parsed).
