@@ -243,6 +243,33 @@ def detector():
     check("... the mind's small context does not end the helper's lockout, its own does",
           srv._conv(AGENT)["locked_out"] and (srv._thrash_maybe_clear(5000, log, who=AGENT), not srv._conv(AGENT)["locked_out"])[1]
           and srv._alarm is None, srv._alarm)
+    # Side calls share the session (and a helper's its agent id).
+    clean()
+    srv._session_tools.update({"sess": 20, "agent:agent-1": 5})
+    for what, want, args in (("the loop", True, ("/v1/messages?beta=true", MAIN, 20, True)),
+                             ("a title: no tools", False, ("/v1/messages", MAIN, 0, True)),
+                             ("not streaming", False, ("/v1/messages", MAIN, 20, False)),
+                             ("count_tokens", False, ("/v1/messages/count_tokens", MAIN, 20, True)),
+                             ("a helper's loop, fewer tools than the mind's", True, ("/v1/messages", AGENT, 5, True)),
+                             ("a helper's side call", False, ("/v1/messages", AGENT, 1, True)),
+                             ("a loop that never showed a tool", True, ("/v1/messages", FORK, 0, True))):
+        check(f"own loop or not: {what}", srv._is_loop_request(*args) is want)
+    srv._session_tools.clear()
+    for _ in range(3):
+        landing(MAIN, 130000)()
+    srv._thrash_maybe_clear(900, log, who=MAIN, loop=False)
+    a = srv._conv(MAIN)["locked_out"]
+    srv._thrash_maybe_clear(900, log, who=MAIN, loop=True)
+    check("a small side call does not end the lockout, the loop's own small context does", a and not srv._conv(MAIN)["locked_out"])
+    clean()
+    e = {"prefix": prefix}
+    srv._watch_landing(e, head[:N], MAIN)
+    request(60000, e, base, turn=False)                   # what the handler passes for a side call
+    a = srv._conv(MAIN)["watch"] is not None and srv._conv(MAIN)["last_landing"] is None
+    request(130000, e, base)
+    check("a side call with the prefix, small without the tools, is not the landing; the loop's next turn is",
+          a and srv._conv(MAIN)["strikes"] == 1 and srv._conv(MAIN)["last_landing"] == 130000, srv._conv(MAIN))
+
     clean()
     for _ in range(3):
         x, y = landing(MAIN, 130000), landing(AGENT, 80000)

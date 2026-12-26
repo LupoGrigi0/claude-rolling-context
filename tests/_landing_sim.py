@@ -23,9 +23,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 TREE, WORK = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 TRIGGER, TARGET = 40000, 30000
 CEILING = TARGET * 1.25
-TOK, FRAME = {}, {}                       # mark -> true tokens; (session, agent) -> tokens of system and tools
+TOK = {}                                  # mark -> true tokens
 BODIES = []                               # ((session, agent), body) as the upstream received them
 MARK = re.compile(r"<\d+\.\d+>")
+FRAME = re.compile(r"<frame (\d+)>")      # the system text of every request says what it and the tools weigh
 
 
 def tokens_of(msg):
@@ -35,8 +36,8 @@ def tokens_of(msg):
     return TOK[m[0]] if m else len(text) // 3
 
 
-def total_of(who, body):
-    return FRAME[who] + sum(map(tokens_of, body["messages"]))
+def total_of(body):
+    return int(FRAME.match(body["system"][0]["text"])[1]) + sum(map(tokens_of, body["messages"]))
 
 
 class Quiet(BaseHTTPRequestHandler):
@@ -52,7 +53,7 @@ class Stub(Quiet):
         who = (self.headers.get("X-Claude-Code-Session-Id", ""), self.headers.get("x-claude-code-agent-id", ""))
         BODIES.append((who, body))
         events = [{"type": "message_start", "message": {"id": "m", "type": "message", "role": "assistant", "model": "m", "content": [],
-                   "usage": {"input_tokens": total_of(who, body), "output_tokens": 1}}},
+                   "usage": {"input_tokens": total_of(body), "output_tokens": 1}}},
                   {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 2}}, {"type": "message_stop"}]
         out = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
         self.send_response(200)
@@ -176,7 +177,7 @@ class Stream:
         self.resize(frame)
 
     def resize(self, frame):
-        FRAME[self.who], self.system = frame, "S" * int(frame * 3.5)
+        self.system = f"<frame {frame}>" + "S" * int(frame * 3.5)
 
     def message(self, role, tokens, hidden=0):
         self.n += 1
@@ -197,11 +198,14 @@ class Stream:
         self.hist.append(self.message("user", self.R.randint(*self.turn), self.R.randint(low, high)))
 
 
-def send(s, seconds):
-    """One request, answered; then the truth about it."""
+TOOLS = [{"name": n, "description": "d", "input_schema": {"type": "object"}} for n in ("Bash", "Read", "Edit")]
+
+
+def post(s, seconds, system, tools, messages):
+    """One request of this conversation, answered, and everything after the answer done."""
     Clock.now += seconds
-    body = json.dumps({"model": "claude-opus-5-5", "stream": True, "max_tokens": 10, "system": [{"type": "text", "text": s.system}],
-                       "tools": [{"name": "Bash", "description": "d", "input_schema": {"type": "object"}}], "messages": s.hist}).encode()
+    body = json.dumps({"model": "claude-opus-5-5", "stream": True, "max_tokens": 10, "system": [{"type": "text", "text": system}],
+                       "tools": tools, "messages": messages}).encode()
     head = {"content-type": "application/json", "x-api-key": "k", "X-Claude-Code-Session-Id": s.who[0]}
     if s.who[1]:
         head["x-claude-code-agent-id"] = s.who[1]
@@ -214,14 +218,26 @@ def send(s, seconds):
     with IDLE:
         IDLE.wait_for(lambda: BUSY[0] == 0, 20)
     settle()
-    who, wire = BODIES[-1]
+
+
+def side_calls(s):
+    """What Claude Code sends beside a turn, under the same session: a title over one message, and a call over the
+    whole history without the tools, which weigh most of the frame."""
+    post(s, 1, "<frame 300>title", [], [s.message("user", 100)])
+    post(s, 1, "<frame 3000>" + "S" * 9000, [], s.hist)
+
+
+def send(s, seconds):
+    """A turn of its own loop; then the truth about it."""
+    post(s, seconds, s.system, TOOLS, s.hist)
+    _who, wire = BODIES[-1]
     first = wire["messages"][0]["content"]
     c = next((x for x in CURATIONS if x["prefix"] is not None and x["prefix"] == first), None)
     if c is not None and not c["judged"]:
         late = {MARK.match(next(b["text"] for b in m["content"] if b["type"] == "text"))[0] for m in s.hist[c["count"]:]}
         off = sum(tokens_of(m) for m in wire["messages"] if isinstance(m["content"], list)
                   and any(b.get("type") == "text" and (MARK.match(b["text"]) or [None])[0] in late for b in m["content"]))
-        c.update(judged=True, stream=s.id, net=total_of(who, wire) - off)
+        c.update(judged=True, stream=s.id, net=total_of(wire) - off)
     return c
 
 
@@ -291,6 +307,33 @@ def turns(agent, thrash, n=60):
                 step(well)
         out.append({"ready": ok, "curations": len(CURATIONS) - start if well is None else before - start, "locked": state,
                     "goes_on": None if well is None else len(CURATIONS) - before})
+    return out
+
+
+def with_side_calls():
+    """A mind over the ceiling, with side calls after every turn. -> when it was locked out, and what became of that."""
+    out = []
+    for seed in (1, 2, 3):
+        R = fresh(seed)
+        s = Stream(R, "main")
+        ok = warm([s])
+        s.resize(39000)
+        start, n = len(CURATIONS), None
+        for _ in range(40):
+            GATE.clear()                                  # the side calls arrive while a curation runs, and after it
+            s.grow()
+            send(s, 100)
+            side_calls(s)
+            GATE.set()
+            settle()
+            side_calls(s)
+            if locked(s):
+                n = len(CURATIONS) - start
+                break
+        small = sum("below target" in x for x in LOG)
+        for _ in range(5):
+            side_calls(s)
+        out.append({"ready": ok, "locked_after": n, "still": locked(s), "ended_by_a_small_one": sum("below target" in x for x in LOG) - small})
     return out
 
 
@@ -383,4 +426,4 @@ if __name__ == "__main__":
     print(json.dumps({
         "two_minds": turns(False, (0, 1)), "mind_and_helper": turns(True, (0, 1)),
         "helper_thrashes": turns(True, (1,)), "mind_thrashes": turns(True, (0,)),
-        "hidden": hidden(), "never_used": never_used(), "worlds": worlds(range(24))}))
+        "side_calls": with_side_calls(), "hidden": hidden(), "never_used": never_used(), "worlds": worlds(range(24))}))

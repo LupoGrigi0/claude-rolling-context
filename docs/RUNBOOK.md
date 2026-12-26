@@ -198,7 +198,8 @@ before raising `target`.
 
 **Whose lockout.** Every conversation (session and agent) has its own strikes and its own lockout: a
 subagent that thrashes does not stop the mind's curation, nor the reverse, and a healthy one does
-not wipe the other's strikes. `/health` `locked_conversations` lists them. `curation_locked_out`,
+not wipe the other's strikes. Only a conversation's own turns count, not its side calls (titles and
+the like, which share its session): a small side call ends no lockout. `/health` `locked_conversations` lists them. `curation_locked_out`,
 and with it `ferry-canary`'s FAIL, is about main loops; for a subagent it prints a WARNING. An hour
 after a conversation was last seen its lockout is no longer reported; if it comes back, so does the
 lockout.

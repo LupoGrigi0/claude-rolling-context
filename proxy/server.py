@@ -571,8 +571,10 @@ def _note_injected(total_input, entry, seen, messages, msg_hashes, who, payload,
                    tdec, log, metrics, model=None, window=None, plan_wire=None):
     """A request went out with `entry`'s prefix. Releases the gate as ever; judges the watched
     curation only when this request is evidence about it. -> marks for its metrics row.
-    `seen`: _landing_over() as it was before this request was matched. `turn`: a conversation turn
-    the upstream answered (a count_tokens probe or a 429 has no landing to read). `plan_wire`:
+    `seen`: _landing_over() as it was before this request was matched. `turn`: a turn of the
+    conversation's own loop the upstream answered. A count_tokens probe or a 429 has no landing to
+    read; a side call with the whole history goes out without the tools, so it reads too small: a
+    landing over the ceiling passed for a good one, and its strikes were gone. `plan_wire`:
     _late_tokens; None: nothing was carried."""
     if _convergence["awaiting"] and not _tags_landing_deferred(tdec, total_input):
         _convergence["awaiting"] = False
@@ -781,7 +783,7 @@ def _tags_landing_deferred(tdec, total_input, model=None, watch=None):
 
 
 @_one_at_a_time
-def _thrash_maybe_clear(total_input, log, withheld_est=0, who=None):
+def _thrash_maybe_clear(total_input, log, withheld_est=0, who=None, loop=True):
     """End a lockout when the situation has genuinely changed.
 
     TWO exits, and the second one exists because the first DEADLOCKS.
@@ -795,7 +797,9 @@ def _thrash_maybe_clear(total_input, log, withheld_est=0, who=None):
     is not a safety mechanism. It was mine, it shipped six hours earlier, and it
     had a test suite that never asked whether the exit was reachable.
 
-    Exit 1: context below target -- a genuinely fresh, small conversation.
+    Exit 1: context below target -- a genuinely fresh, small conversation. Only in the
+            conversation's own loop (`loop`): a side call is always small and shares its
+            session, and the next title Claude Code asked for ended the lockout.
             `withheld_est` (pages a ka-thunked set keeps off the wire, ferry-tags
             §4 H6) is counted back in: a wire made small by a withheld set is not
             a small conversation.
@@ -809,7 +813,7 @@ def _thrash_maybe_clear(total_input, log, withheld_est=0, who=None):
     r = _conv(who)            # its own lockout: another conversation's small context ends nothing
     if r is None or not r["locked_out"]:
         return
-    if total_input + max(0, int(withheld_est or 0)) < TARGET_TOKENS:
+    if loop and total_input + max(0, int(withheld_est or 0)) < TARGET_TOKENS:
         log.info(f"[FERRY] context is {total_input:,}"
                  + (f" (+{int(withheld_est):,} withheld)" if withheld_est else "")
                  + f", below target {TARGET_TOKENS:,} -- clearing thrash lockout")
@@ -2288,6 +2292,15 @@ def _is_main_request(path, agent_id, n_tools, streaming, session_id):
     return bool(n_tools) and n_tools >= _session_tools.get(session_id, 0) and bool(streaming)
 
 
+def _is_loop_request(path, who, n_tools, streaming):
+    """Is this a turn of the conversation's OWN loop? Side calls (titles, post-turn calls) carry the
+    loop's session, and a subagent's carry its agent id too: the same first message or another, fewer
+    tools or none. classify_stream's rule, inside each agent as there, READ-ONLY. A loop that never
+    showed a tool cannot be told from a side call: streaming decides."""
+    owner = f"agent:{who[1]}" if who[1] else who[0]
+    return _is_turn_path(path) and bool(streaming) and n_tools >= _session_tools.get(owner, 0)
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -3291,7 +3304,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
         _who = (session_id, self.headers.get("x-claude-code-agent-id") or "")
         _carry_main = _is_main_request(self.path, _who[1], len(payload.get("tools") or []), is_streaming, session_id)
-        _conversation_seen(_who, msg_hashes, _carry_main or (bool(_who[1]) and _is_turn_path(self.path)))
+        _loop = _is_loop_request(self.path, _who, len(payload.get("tools") or []), is_streaming)
+        _conversation_seen(_who, msg_hashes, _loop)
         _landing_seen = _landing_over(_who)  # before the match (thrash detector)
         _on_wire = None                      # the store entry whose prefix this request carries
 
@@ -3876,14 +3890,14 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     # When the prefix is the last curation's own, this request's size
                     # is where that curation LANDED: the only number that says whether
                     # the cycle accomplished anything (see THRASH DETECTOR above).
+                    _turn = _loop and locals().get("_upstream_status") == 200
                     if total_input and _on_wire is not None:
                         _landed = _note_injected(
-                            total_input, _on_wire, _landing_seen, messages, msg_hashes, _who, payload,
-                            _is_turn_path(self.path) and locals().get("_upstream_status") == 200,
+                            total_input, _on_wire, _landing_seen, messages, msg_hashes, _who, payload, _turn,
                             _tdec, log, _metrics, model=model, window=_window, plan_wire=_plan_wire)
                 elif _raw_why and not _is_min:
                     _note_raw(_landing_seen, _who, msg_hashes, total_input,
-                              _is_turn_path(self.path) and locals().get("_upstream_status") == 200, _raw_why)
+                              _loop and locals().get("_upstream_status") == 200, _raw_why)
                 if disabled:
                     marks.append("off")
                 if locals().get("_gen_id"):
@@ -3950,7 +3964,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             # F1: guarding both exits on it deadlocked the lockout, 2026-08-26 again).
             if total_input and not _is_min:      # a minimal body says nothing about the main context (§4 H6)
                 _thrash_maybe_clear(total_input, log,
-                                    who=_who, withheld_est=(_tdec.withheld_est if _tdec is not None and _tdec.live
+                                    who=_who, loop=_loop, withheld_est=(_tdec.withheld_est if _tdec is not None and _tdec.live
                                                   and _tagger is not None else 0))
 
             # Trigger compression based on token count. The minimum message

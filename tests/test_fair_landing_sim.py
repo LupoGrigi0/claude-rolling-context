@@ -7,6 +7,8 @@ its control: the parent, from history, of the commit that gave every conversatio
   A  two conversations that both curate over the ceiling, taking turns: each is locked out
      (before: they replaced each other's watch, and neither ever was). One that thrashes beside a healthy
      one: only that one is, and the healthy one goes on being curated, whichever is the mind
+  S  side calls (a title, a call over the whole history without the tools) share the session: they neither end a
+     lockout nor pass for a landing
   B  thinking and images have no characters: with them in every turn a real thrash is still seen
   C  curation-not-landing ends with its conversation: at a /compact, or an hour after a helper is gone
   D  a history whose FIRST message changes with every request raises it
@@ -69,6 +71,12 @@ try:
                   all(o["ready"] and o["locked"] == want and o["goes_on"] for o in new[key]), new[key])
         check("A CONTROL: before, that never locked out the right one alone",
               not any(o["locked"] == [False, True] and o["goes_on"] for o in old["helper_thrashes"]), old["helper_thrashes"])
+
+        check("S side calls after every turn: a mind over the ceiling is locked out, within 8 curations, and stays so",
+              all(o["ready"] and o["locked_after"] and o["locked_after"] <= 8 and o["still"] and not o["ended_by_a_small_one"]
+                  for o in new["side_calls"]), new["side_calls"])
+        check("S CONTROL: before, it was never locked out, or the next title ended it",
+              not any(o["still"] for o in old["side_calls"]), old["side_calls"])
 
         lag = [None if o["locked_after"] is None or o["truth"] is None else o["locked_after"] - o["truth"] for o in new["hidden"]]
         lag0 = [999 if o["locked_after"] is None else o["locked_after"] - (o["truth"] or 0) for o in old["hidden"]]
