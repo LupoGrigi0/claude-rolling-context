@@ -2948,7 +2948,6 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 f"untouched ({len(store.compressions)} compression(s) kept for later)"
             )
             if _tdec is not None and _tdec.live:
-                _tagger.pins_off(_tdec)
                 _tdec = _tagger.null(_tdec, "disabled")     # Ferry off = tags off (§4, T28)
 
         # H1b consume the spool (ferry-tags design §3.7, §4; card T22): a WRITE under
@@ -3076,6 +3075,16 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 wire_chars = compressor._count_chars(_wire)
                 _overlaid = True
                 _is_min = bool(_tdec.minimal)
+        _mine = _carry_main or (not _is_agent_req and _is_turn_path(self.path) and len(messages) >= 6)
+
+        def _note_pins(wire):
+            """WHERE EACH PIN IS (`ferry_tag.py ls`): called right before every body that goes out below, so that no way out can be
+            forgotten (tests/test_tags_pins_view.py counts them). `wire` before the carry and the strip copy its messages. The mind's own
+            requests: the main chain, however short; and any long history that is no subagent's, for a main chain that lost a tool
+            reads as a side call. Not a minimal body: it leaves the pins out by design."""
+            if _tagger is not None and _mine and not _is_min:
+                _tagger.note_wire(_tdec, wire)
+
         _injected_raw = injected
         if _is_min:
             injected = False   # the minimal body carries no curated prefix (and lands nothing)
@@ -3108,6 +3117,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         try:
             conn = _upstream_conn()
             upstream_full_path = _join_path(UPSTREAM_PATH, self.path)
+            _note_pins(_plan_wire)
             conn.request("POST", upstream_full_path, body=body, headers=headers)
             resp = conn.getresponse()
 
@@ -3150,6 +3160,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 body = json.dumps(payload).encode()
                 headers = _forward_headers(req_headers, body, strip_encoding=True)
                 conn = _upstream_conn()
+                _note_pins(_plan_wire)
                 conn.request("POST", upstream_full_path, body=body, headers=headers)
                 resp = conn.getresponse()
                 _upstream_status = resp.status
@@ -3307,6 +3318,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 log.warning(f"[FERRY] retrying curated: {len(messages)} -> {len(retry)} messages "
                             f"({len(body):,} bytes)")
                 conn = _upstream_conn()
+                _note_pins(_plan_wire)
                 conn.request("POST", upstream_full_path, body=body, headers=headers)
                 resp = conn.getresponse()
                 _upstream_status = resp.status

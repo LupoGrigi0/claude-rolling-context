@@ -8,6 +8,7 @@
           file that could not be written, nor another process with the old one's pid. Controls planted.
   HOST    sent_to, and sent_to_changed while the alarm about another provider stands.
   NAME    `name`: only the mind's own, for one pin; refused, not changed; gone with the pin; in the pin's record and nowhere else.
+  LAST    a real proxy, one request after another, each going out another way: the state is what the LAST one carried. Control: c113981.
   PROXY   a real proxy: over a curation, a refused request, the kill switch, a stop and a restart.
 
 Control from history: the tree before has no `--json` and no `name`. Synthetic text only. Private temp root.
@@ -77,7 +78,7 @@ def make(name, mod=NOW, **kw):
     return fx.make(root, f"{name}-{seq[0]}", cls=mod.Tags, trigger=2000000, target=1500000, **{"upstream": "one.example", **kw})
 
 
-def do(t, data, msgs, *ops, cut=0, session="sess-rules", prefix=None, agent=None):
+def do(t, data, msgs, *ops, cut=0, session="sess-rules", prefix=None, agent=None, off=False):
     for x in ops:
         seq[0] += 1
         fd = os.open(data / "tags.ops.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
@@ -87,10 +88,15 @@ def do(t, data, msgs, *ops, cut=0, session="sess-rules", prefix=None, agent=None
     d = t.classify(msgs, hash_messages(msgs), "/v1/messages?beta=true", {"x-claude-code-session-id": session, **(
         {"x-claude-code-agent-id": agent} if agent else {})}, pl)
     t.consume(d, pl)
+    if off:
+        d = NOW.Tags.null(d, "disabled")
     cur = ((prefix or [fx.user("=== ARCHIVED TURNS ==="), fx.assistant("ok")]) + msgs[cut:]) if cut else msgs
     w = t.resolve(d, cur, lambda x: x)
+    w = w if w is not None else cur
+    if not agent and hasattr(t, "note_wire"):             # (as server._note_pins)
+        t.note_wire(d, w)
     t.mark_seen(d, 200)
-    return d, (w if w is not None else cur)
+    return d, w
 
 
 def receipts(data):
@@ -188,7 +194,9 @@ try:
     do(t, data, H, cut=8)
     check("the body with it in would have been broken (a result without its tool_use): overlay-refused", states(data)[0] == "overlay-refused", view(data))
     d, w = do(t, data, H, cut=10)
-    t.note_retry(d, [fx.user("=== ARCHIVED TURNS ==="), fx.assistant("ok")] + H[10:], 400)
+    again = [fx.user("=== ARCHIVED TURNS ==="), fx.assistant("ok")] + H[10:]
+    t.note_retry(d, again, 400)
+    t.note_wire(d, again)
     check("the request was refused and sent again without them: retry-without-pins, in the receipt too", states(data) == ["retry-without-pins"] * 2
           and off_states(data)[-2:] == ["retry-without-pins"] * 2, (view(data), off_states(data)))
     do(t, data, H, cut=10)
@@ -206,15 +214,14 @@ try:
     ts = view(data)["pins"][0]["state_ts"]
     do(t, data, fx.slab(6, start=60) + [fx.user("go")], session="sess-other", agent="agent-1")
     check("a subagent's request changes nothing", states(data) == ["riding"] * 2 and view(data)["pins"][0]["state_ts"] == ts, view(data))
-    d, _w = do(t, data, H, cut=10)
-    t.pins_off(d)
+    do(t, data, H, cut=10, off=True)
     check("Ferry off for this request: tags-off", states(data) == ["tags-off"] * 2, view(data))
     do(t, data, H, cut=10)
     sw = Path(t.kill_switch)
     sw.write_text("", encoding="utf-8")
     ks_ = states(data)
     sw.unlink()
-    check("the kill switch is there: kill-switch, looked up now", ks_ == ["kill-switch"] * 2 and states(data) == ["riding"] * 2, ks_)
+    check("the kill switch is there: kill-switch, looked up now; gone before any request: the last one's state again", ks_ == ["kill-switch"] * 2 and states(data) == ["riding"] * 2, ks_)
 
     ts = view(data)["pins"][0]["state_ts"]
     t2, _d, _r, _a = fx.make(root, data.name, cls=NOW.Tags, trigger=2000000, target=1500000, upstream="one.example")
@@ -233,6 +240,7 @@ try:
     check("the proxy that wrote it is gone: unknown, not riding", as_if(pid=dead.pid) == ["unknown"] * 2)
     if tmpfiles.process_id(os.getpid()):
         check("another process has its pid now: unknown", as_if(proc="another-boot:1") == ["unknown"] * 2)
+    check("(the setup: with the right pid and process it is riding)", as_if() == ["riding"] * 2)
     pf.write_text("{torn", encoding="utf-8")
     check("a torn state file: unknown", states(data) == ["unknown"] * 2, view(data))
     pf.write_text(json.dumps(good), encoding="utf-8")
@@ -245,9 +253,23 @@ try:
     NOW.os.replace = full
     try:
         do(t2, data, H[:-1] + [fx.user("work alone")], cut=8)
+        gone_ = states(data), pf.exists()
+        pf.write_text(json.dumps(good), encoding="utf-8")
+        rm = NOW.os.unlink
+
+        def held(p, *a_, **k_):
+            if str(p).endswith("tags.pins.json"):
+                raise PermissionError(13, "Permission denied")
+            return rm(p, *a_, **k_)
+        NOW.os.unlink = held
+        try:
+            do(t2, data, H[:-1] + [fx.user("work alone")], cut=8)
+        finally:
+            NOW.os.unlink = rm
     finally:
         NOW.os.replace = real
-    check("the file could not be written anew: it does not go on saying riding", states(data) == ["unknown"] * 2, view(data))
+    check("the file could not be written anew: it does not go on saying riding; nor when it cannot even be removed", gone_ == (["unknown"] * 2, False)
+          and states(data) == ["unknown"] * 2, (gone_, view(data)))
     prefs = root / "prefs-off"
     prefs.mkdir()
     (prefs / "preferences.json").write_text(json.dumps({"ferry": {"port": 5999, "data_dir": str(data), "tags": {"enabled": False}}}), encoding="utf-8")
@@ -304,7 +326,7 @@ try:
     check("two pins, no pin, an unknown key: refused, nothing named", o == ["failed:more-than-one-pin", "failed:no-such-pin", "failed:no-such-pin"]
           and [p.get("name") for p in view(data)["pins"]] == [NAME, "Zoë’s notes, 2nd"], o)
     BAD = {"too long": "x" * 41, "empty": "", "blank": "   ", "two lines": "a\nb", "a tab": "a\tb", "an escape": "a\x1b[31m", "markup": "<b>x</b>", "an ampersand": "a & b",
-           "a quote": 'a"b', "an apostrophe": "Axiom's", "a backslash": "a\\b", "a right-to-left override": "a\u202eb", "an invisible one": "a\u200bb", "a line separator": "a\u2028b",
+           "a quote": 'a"b', "an apostrophe": "Axiom's", "a backslash": "a\\b", **{f"U+{c:04X}": f"a{chr(c)}b" for c in (*range(0x202A, 0x202F), *range(0x2066, 0x206A), 0x200E, 0x200F, 0x061C)}, "an invisible one": "a\u200bb", "a line separator": "a\u2028b",
            "a space at the end": "core "}
     rcs = {k: cli(data, "name", key, x)[0] for k, x in BAD.items()}
     inproxy = refused(*[{"op": "name", "selector": {"pin": key}, "name": x} for x in (*BAD.values(), None, 7)])
@@ -328,6 +350,112 @@ try:
     rcs = [cli(data, *x)[0] for x in (("name", key), ("name", key, "a", "b"), ("name", "core"), ("name", "--grep", "x", "a", "--now"), ("name", key, "a", "--clear"))]
     check("malformed: exit 2, nothing queued", rcs == [2] * 5 and not (data / "tags.ops.jsonl").exists() or not (data / "tags.ops.jsonl").read_bytes(), rcs)
     check("CONTROL (must FAIL it): before, there was no such verb", cli(data, "name", key, NAME, tree=before)[0] == 2)
+
+    print("LAST a real proxy: whatever way the last request went out, no `riding` stays behind that was not on it")
+    import _tags_min as mn
+    import re as _re
+    stale, sha2, _i = tp.history_tree(root, "stale", "def note_wire(", "proxy/ferry_tags.py")
+    check(f"control setup: the tree before, from history ({sha2[:10]})", stale is not None, sha2)
+    src = (REPO / "proxy" / "server.py").read_text(encoding="utf-8")
+    body_ = src[src.index("    def _handle_messages("):]
+    sends = [ln.strip() for ln in body_.split("\n") if "conn.request(" in ln]
+    check("server.py: each of the places that send a /v1/messages body notes the pins on the line before", len(sends) == 3
+          and len(_re.findall(r"_note_pins\(_plan_wire\)\n +conn\.request\(", body_)) == 3, sends)
+
+    def last(name, tree):
+        """The turn is pinned and moved out by a curation. Then one request after another, each going out another way. -> {way: state}, and
+        what the wire had: {way: was the pinned turn on it}."""
+        rec = tp.Recorder(tokens_for_body=lambda ms: max(10500, len(json.dumps(ms)) // 4) if OVER["on"] else 1000)
+        OVER = {"on": False}
+        sw, S = root / f"{name}-switch", "sess-one"
+        m = Mind(root, name, mn.block(sw), rec, PROCS, tree=tree, trigger=10000, target=6000)
+        KEEP = [mn.u("KEEP-CORE-01 " + "q" * 900), mn.a("I have it.")]
+        GUIDE = mn.GUIDE
+        got, wired = {}, {}
+
+        def note(way):
+            got[way] = states(m.data)[0]
+            wired[way] = find_run(rec.last["messages"], KEEP) is not None
+
+        def step(*more, session=S):
+            m.hist += [mn.a("k"), *more, mn.u(f"turn {len(m.hist)}")]
+            m.send(session)
+        m.hist = fx.slab(2) + KEEP + GUIDE + [mn.u("mark it")]
+        m.send(S)
+        m.queue("pin", "--grep", "KEEP-CORE-01")
+        m.queue("add", "for:heartbeat", "--grep", "PILOTS-GUIDE")
+        step()
+        m.hist += [mn.a("k")] + [x for i in range(20) for x in (mn.u(f"w{i} " + "lorem ipsum " * 45), mn.a("ok"))] + [mn.u("more")]
+        OVER["on"] = True
+        m.send(S)
+        OVER["on"] = False
+        tp.wait_until(lambda: m.curations() >= 1, timeout=60)
+        time.sleep(1)
+        step()
+        note("ordinary")
+        sw.write_text("", encoding="utf-8")
+        step()
+        sw.unlink()
+        note("kill switch, gone again")
+        step()
+        note("... then an ordinary one")
+
+        def other(msgs, session, tools=None):
+            pl = fx.payload(msgs, **({} if tools is None else {"tools": tools}))
+            tp.send(m.px.port, pl, session=session)
+        other([mn.u("hello from another session")], "sess-two")
+        note("a second session's first message")
+        step()
+        other([mn.u("hello"), mn.a("hi"), mn.u("and?")], "sess-two")
+        note("... its second")
+        step()
+        other(fx.slab(4, start=70) + [mn.u("go")], "sess-two", tools=fx.TOOLS_MAIN[:5])
+        note("a long history whose tool set shrank")
+        step()
+        good = (m.data / "tags.json").read_bytes()
+        (m.data / "tags.json").write_text("{torn", encoding="utf-8")
+        step()
+        (m.data / "tags.json").write_bytes(good)
+        note("the tag store unusable, mended again")
+        step()
+        note("... then an ordinary one again")
+        ts = view(m.data)["pins"][0]["state_ts"]
+        time.sleep(1.1)
+        n = len(rec.got)
+        m.hist += [mn.a("k"), mn.u(mn.KA)]
+        m.send(S)
+        got["a heartbeat was minimal"] = len(rec.got[n]["messages"]) < 6
+        other([mn.u("a title, please")], S, tools=[])
+        tp.send(m.px.port, fx.payload([mn.u("sub")]), session=S, extra_headers={"x-claude-code-agent-id": "agent-1"})
+        got["heartbeat, side call, subagent: state and time as before"] = [(p["state"], p["state_ts"] == ts) for p in view(m.data)["pins"]]
+        step()
+        rec.statuses[:] = [(400, b'{"type":"error","error":{"type":"invalid_request_error","message":"no"}}')]
+        m.hist += [mn.a("k"), mn.u(mn.KA)]
+        m.send(S)
+        rec.statuses[:] = []
+        note("a refused heartbeat, sent again raw")
+        step()
+        m.hist += [mn.a("k"), mn.u(f"<local-command-stdout>{OFFMARK}</local-command-stdout>")]
+        m.send(S)
+        note("Ferry off by the session's marker")
+        m.stop()
+        return got, wired
+    import switch as _sw
+    OFFMARK = _sw.MARKER_OFF
+    WANT = {"ordinary": "riding", "kill switch, gone again": "kill-switch", "... then an ordinary one": "riding",
+            "a second session's first message": "not-in-this-history", "... its second": "not-in-this-history",
+            "a long history whose tool set shrank": "not-in-this-history", "the tag store unusable, mended again": "unknown",
+            "... then an ordinary one again": "riding", "a heartbeat was minimal": True,
+            "heartbeat, side call, subagent: state and time as before": [("riding", True)],
+            "a refused heartbeat, sent again raw": "retry-without-pins", "Ferry off by the session's marker": "tags-off"}
+    got, wired = last("last-now", REPO)
+    for way, want in WANT.items():
+        check(f"{way}: {want}", got.get(way) == want, (got.get(way), wired.get(way)))
+    check("wherever it says riding, the turn was on the wire of that very request", all(wired[w] for w, s_ in got.items() if s_ == "riding" and w in wired), (got, wired))
+    got, wired = last("last-before", stale)
+    lied = {w for w, s_ in got.items() if s_ == "riding" and wired.get(w) is False}
+    check("CONTROL (must FAIL it): before, five ways left a `riding` behind that was not on the wire", lied == {
+        "kill switch, gone again", "a second session's first message", "... its second", "a long history whose tool set shrank", "the tag store unusable, mended again"}, (got, wired))
 
     print("PROXY")
     OVER = {"on": False}
