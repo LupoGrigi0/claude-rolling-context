@@ -2291,15 +2291,18 @@ def _carry_head(stream, messages, lead_at):
     return None if _carry is None or lead_at is None else _carry.do(_carry.head, *stream, lead_at[0], messages, lead_at[1])
 
 
-def _carry_report(session_id, head, messages, lead_at):
-    """/health "carry" and the alarm, from a MAIN request. Never text."""
-    if _carry is None:
-        return
+def _carry_report(session_id, head):
+    """/health "carry" and the alarm, for a MAIN session. Never text."""
     _carry_state.update(_carry.about(session_id, head))
     _carry_why["files"] = _carry.why()
     _carry_alarm()
-    if head is not None:
-        threading.Thread(target=_carry.do, args=(_carry.check, session_id, lead_at[0], messages, lead_at[1]), daemon=True).start()
+
+
+def _carry_check(session_id, head, messages, lead_at, wire):
+    """What takes time, beside the request; then the report is true."""
+    first, end = lead_at if head is not None else (None, 0)
+    _carry.do(_carry.check, session_id, first, messages, end, wire)
+    _carry_report(session_id, _carry.do(_carry.head, session_id, "", first, messages, end) if first is not None else None)
 
 
 def _carry_frame(payload, messages, total_input, sent_chars):
@@ -2984,8 +2987,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # A minimal body does not start with the prefix, so nothing is placed on it.
         _plan_wire = payload.get("messages")
         _lead_placed = _carry_lead(payload, messages, None if _is_min else _lead_at, _head)
-        if _carry_main and not disabled:
-            _carry_report(session_id, _head if _lead_at else None, messages, _lead_at)
+        if _carry_main and _carry is not None and not disabled and not _is_min:
+            _carry_report(session_id, _head if _lead_at else None)
+            threading.Thread(target=_carry_check, args=(session_id, _head if _lead_at else None, messages, _lead_at, payload["messages"]), daemon=True).start()
         if wire_chars is not None:
             wire_chars += _lead_placed
 

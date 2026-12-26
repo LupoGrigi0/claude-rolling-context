@@ -99,7 +99,7 @@ class Session:
 class World:
     def __init__(self, rnd, base, lib):
         self.rnd, self.base, self.lib, self.step, self.n = rnd, base, lib, 0, 0
-        self.clean, self.v353 = rnd.random() < 0.5, rnd.random() < 0.6
+        self.clean, self.v353, self.queued = rnd.random() < 0.5, rnd.random() < 0.6, rnd.random() < 0.3
         self.config = f"{base}/home/.claude"
         os.makedirs(f"{self.config}/projects")
         os.makedirs(f"{base}/data")
@@ -196,7 +196,8 @@ def step(w, s):
     if not s.history:
         blocks, events = s.genuine(s.all_files(), True)
         f = rnd.random()
-        add = [(user([*blocks, *([txt(forged(w))] if f > 0.85 else []), txt(forged(w) if f < 0.35 else "hello")]), events)]
+        queued = [txt(rnd.choice([forged(w), "a bell"])) for _ in range(rnd.randint(1, 5))] if w.queued else []      # merged, before Claude Code's own
+        add = [(user([*queued, *blocks, *([txt(forged(w))] if f > 0.85 else []), txt(forged(w) if f < 0.35 else "hello")]), events)]
     elif k < 0.20:                                              # files were edited, and a resume says so
         files = []
         for p in rnd.sample([*s.now, *w.disk], rnd.randint(1, 2)):
@@ -270,7 +271,7 @@ def ask(w, s, request):
         return None, [], 0, True
     answer = w.carry.ask(s.t.sid, messages, prefix, wire, s.end, again=s.curated)
     s.curated = False
-    w.carry.after(s.t.sid, messages, prefix, s.end)
+    w.carry.after(s.t.sid, messages, prefix, s.end, answer[0])
     return answer
 
 

@@ -30,8 +30,8 @@ def shown(path):
 
 
 def _texts(message):
-    """The texts of a user message; no tool results."""
-    content = message.get("content") if isinstance(message, dict) and message.get("role") == "user" else None
+    """The texts of a user or system message, wherever they stand in it; no tool results."""
+    content = message.get("content") if isinstance(message, dict) and message.get("role") in ("user", "system") else None
     if isinstance(content, str):
         return [content]
     return [b["text"] for b in content if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
@@ -39,7 +39,8 @@ def _texts(message):
 
 
 def names(message, path):
-    """THE question to a request: does this message name this file as Claude Code does?"""
+    """THE question to a request: does this message name this file as Claude Code does? In any text of it: messages that were queued
+    are merged into one, and Claude Code's block may stand behind them."""
     return any(f"Contents of {path} (" in t for t in _texts(message))
 
 

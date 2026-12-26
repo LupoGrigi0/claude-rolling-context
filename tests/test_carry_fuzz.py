@@ -246,8 +246,8 @@ class New:
         head = self.heads.head(sid, "", prefix, messages, end)
         return self.lc.place(wire, prefix, head, messages, end)[0], self.heads.why(), len(head.files) if head else 0, head is not None
 
-    def after(self, sid, messages, prefix, end):
-        self.heads.check(sid, prefix, messages, end)
+    def after(self, sid, messages, prefix, end, wire):
+        self.heads.check(sid, prefix, messages, end, wire)
 
     def idle(self):
         with self.heads.writing:

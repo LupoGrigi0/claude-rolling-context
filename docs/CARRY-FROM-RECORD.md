@@ -78,7 +78,12 @@ the turns that left the wire? A forged yes brings a mind its own file. A block o
 6. No record: the disk, for the four exact places, as the client renders a file. MEASURED on 37 shapes, equal on both versions:
    BOM and front matter removed, and HTML comments that are a block of their own. Two shapes are other here: an
    indented comment stays, one inside a `<div>` goes.
-7. An older page pinned back on the wire: the head goes behind it. It never replaces the head.
+7. The question is asked of every text of every user and system message, at any position: a mind that lives on queued messages had
+   Claude Code's block as the 5th of 20 blocks of one message (observed on a live 2.1.285 session). In the lab, sessions with
+   queued, unanswered and killed turns, resumed before and after a `/compact`, gave other shapes; all were carried.
+8. After each response the files the session has are looked for on the wire. One that is nowhere is an alarm; one on a page that
+   ferry-tags took off the wire goes to the head.
+9. An older page pinned back on the wire: the head goes behind it. It never replaces the head.
 
 ## Go or no-go
 | Case | Verdict | Fallback |

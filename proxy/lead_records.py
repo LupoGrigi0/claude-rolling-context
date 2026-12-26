@@ -78,7 +78,7 @@ class Transcript:
 
     def __init__(self, top, sid, agent=""):
         self.lock, self.top, self.sid, self.agent = threading.Lock(), top, sid, agent
-        self.state = "not found"
+        self.state = "not read yet"
         self._start()
 
     def _start(self):

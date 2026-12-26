@@ -199,7 +199,8 @@ curation evicts. Ferry can put the latest text of each file back in front of its
 wire only. **This is OFF by default**, also after an upgrade: a mind then loses these files at its first
 curation, as it always did, until it resumes or compacts. It is switched on mind by mind. While it is off,
 `/health` says `carry.enabled: false`, nothing is read or stored for it and it raises no alarm; only `carry.frame`
-is measured. While it is on, `/health` `carry.paths` lists what stands at the head: each file and where it is `from`; never text.
+is measured. While it is on, `/health` `carry.paths` lists what stands at the head: each file and where it is `from`;
+`carry.on_the_wire` every file the session has, `true` if the last request held it, at the head or in its own turn. Never text.
 
 - **To switch it on for a mind:** first the check in 1. Then `"carry_instructions": true` in the `ferry` block of
   `~/preferences.json` (the JSON value `true`; anything else, `"true"` too, is off) and `ferry-restart`. Then the
@@ -210,7 +211,8 @@ is measured. While it is on, `/health` `carry.paths` lists what stands at the he
      70k; 800k/600k and 200k/140k were safe at 90k. Above it: raise `target` first, or leave it
      off. With the carry on, more than 0.75 is an alarm of kind `carry`, with the numbers; it ends below 0.72.
   2. **After its next turn: the transcript.** `/health` `carry.enabled` is `true` and `carry.transcript.state` is
-     `ok`. `no record in it`: a session older than Claude Code's records. `not found`: see "Alarm `carry`".
+     `ok`, `records` is at least 1, and `carry.on_the_wire` says `true` for the mind's CLAUDE.md. `no record in it`: a session
+     older than Claude Code's records. `not found`: see "Alarm `carry`". `carry.session` is the session it speaks of.
   3. **After the first curation: the files.** `/health` `carry.paths` has the mind's CLAUDE.md,
      `carry.not_carried` is empty (`ferry-canary`: no `TAGS carry-not-carried` warning) and there is no alarm.
      Then ask the mind for a line of its CLAUDE.md.
@@ -241,15 +243,18 @@ is measured. While it is on, `/health` `carry.paths` lists what stands at the he
     changes. Make the instruction files shorter, or restart the session, which sends them whole.
   - "Claude Code writes its record ... in a form Ferry does not know": a new client. Files are not carried until Ferry
     knows the new form: tell the maintainers, with the client's version.
+  - "<path>: this session has it, and it is neither on the wire nor carried": Claude Code's record says that it sent the file, and no
+    message of the history holds it (without any record: `<config dir>/CLAUDE.md`, which it always sends). Resume the
+    session. If the alarm comes back, tell the maintainers: the history has a shape Ferry does not know.
   - "the carry failed: ...": a fault in Ferry; requests and curations go on without it. Send the maintainers the `[CARRY]`
     lines of the debug log.
   - "system, tools and instruction files take ~N tokens": see 1. above.
-- **When the head changes:** only with a curation. A file that Claude Code sends again is in the kept turns until then. Two
-  exceptions, one cache miss each: a rewind to before the last re-read, and a restart of Ferry in a session without records
-  after such a file was edited.
+- **When the head changes:** only with a curation. A file that Claude Code sends again is in the kept turns until then. Three
+  exceptions, one cache miss each: a rewind to before the last re-read; a kept page with an instruction file that ferry-tags
+  takes off the wire; a restart of Ferry in a session without records after such a file was edited.
 - **Which record a file came from:** the debug log says it once per curation, `[CARRY] session 1a2b3c4d: <path> from record
   <uuid>` (or `from the disk`); `/health` `carry.paths` has the uuid too. `grep <uuid>` in the transcript finds the line.
-- **`/health` `carry.transcript`:** the state (above), `records`, `read_to` of `bytes`, `skipped_lines` (over 8 MB, not parsed).
+- **`/health` `carry.transcript`:** the state (above; `not read yet`: no request since Ferry started), `records`, `read_to` of `bytes`, `skipped_lines` (over 8 MB, not parsed).
   `carry.unwritten`: `carry-heads.json` in the data dir cannot be written, so a restart may choose another head: make it
   writable. That file (one record's uuid per head) can be deleted. `carry-verified.json` and `carry-transcripts.json` are
   of an older Ferry and can be deleted too.

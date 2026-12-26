@@ -2,8 +2,8 @@
 
 A head is CHOSEN in the background run of a curation (choose()) and stays until the next one, so message 0
 changes only when a curation does. A request only looks it up. It is chosen anew on two occasions: a prefix
-no head is known for (another session with the same history, the carry just switched on), and a rewind behind the record
-that was the newest then (check(), after a response).
+no head is known for (another session with the same history, the carry just switched on), and what check() finds
+after a response: a rewind behind the record that was the newest then, or a file that is on the wire no more.
 
 WHERE THE TEXT COMES FROM, only for files the turns that left the wire name (lead_context.names):
   1. Claude Code's records of this session, for an agent its own transcript's: the files in force on the conversation's
@@ -75,7 +75,8 @@ class Heads:
         self.transcripts = Transcripts(config_dir)
         self.path, self.failed, self.broken = os.path.join(data_dir, "carry-heads.json"), "", {}
         self.lock, self.writing = threading.Lock(), threading.Lock()
-        self.heads, self.stored, self.seen = {}, {}, {}   # key -> Head; key -> its `newest`; session -> [when, its head's key]
+        self.where = {}                                  # session -> {path of a file it has: was it on the wire of the last request}
+        self.heads, self.stored, self.seen = {}, {}, {}   # key -> Head; key -> its `newest`; session -> [when, its head's key, lost()]
         try:
             with open(self.path, encoding="utf-8") as f:
                 st = json.load(f)
@@ -110,10 +111,11 @@ class Heads:
             return None
 
     # ---- choosing --------------------------------------------------------------------------------
-    def _decide(self, sid, agent, evicted, at):
-        """-> the Head for turns that left the wire. `at`: the uuid of the record that is to be the newest; None: today's."""
+    def _decide(self, sid, agent, evicted, at, also):
+        """-> the Head for turns that left the wire. `at`: the uuid of the record that is to be the newest; None: today's. `also`:
+        paths to carry though these turns do not name them."""
         (now, base, newest), t = self.transcripts.current(sid, agent, at)
-        asked = lambda path: any(names(m, path) for m in evicted)
+        asked = lambda path: path in also or any(names(m, path) for m in evicted)
         blocks, files, missing, why = [], [], [], []
         if now is not None:
             wanted = {p: r for p, r in now.items() if asked(p)}
@@ -149,14 +151,14 @@ class Heads:
             blocks.append("\n".join(NOTICE.format(shown(p)) for p in missing))
         return Head(blocks, files, missing, why, newest.uuid if newest else "")
 
-    def choose(self, sid, agent, first, messages, end, again=True):
+    def choose(self, sid, agent, first, messages, end, again=True, also=()):
         """Choose the head for the prefix that begins with message `first` and replaces messages[:end]. Not `again`: a request asks,
         for one that is not known, or was before a restart. -> the Head."""
         key = self._key(sid, agent, first, end)
         with self.lock:
             if not again and key in self.heads:
                 return self.heads[key]
-            head = self.heads[key] = self._decide(sid, agent, messages[:end], None if again else self.stored.get(key))
+            head = self.heads[key] = self._decide(sid, agent, messages[:end], None if again else self.stored.get(key), also)
             self.stored[key] = head.newest
             for kept in (self.heads, self.stored):
                 while len(kept) > KEPT:
@@ -183,26 +185,44 @@ class Heads:
             t.join(WAIT)
             head = self.heads.get(key)
         if head is not None and not agent:
-            self.seen.pop(sid, None)
-            self.seen[sid] = [time.monotonic(), key]
+            self.seen[sid] = [time.monotonic(), key, self.seen.pop(sid, [0, "", []])[2]]
         return head
 
-    def check(self, sid, first, messages, end):
-        """After a response, for a main session: is the record that was the newest for the head still on the conversation's branch? One that
-        came since for a session that had none ends its alarm: the resume that wrote it has sent the files again."""
-        key = self._key(sid, "", first, end)
-        head, t = self.heads.get(key), self.transcripts.of(sid)
-        if head is None or t is None:
+    def check(self, sid, first, messages, end, wire):
+        """After a response, for a main session; `first` None: no prefix was injected. Reads the transcript, so that /health is true, and
+        with a prefix looks after the head: is the record that was the newest for it still on the conversation's branch, and is
+        every file the session has on the `wire`? A record that came since for a session without one ends its alarm: the resume that
+        wrote it has sent the files again."""
+        t = self.transcripts.of(sid)
+        if t is None:
             return
         with t.lock:
             t.read()
-            on = {r.uuid for r in t.branch()}
-            abandoned = head.newest in t.at and head.newest not in on
-        if abandoned:
-            log.info("[CARRY] a rewind went behind the newest record of the head: chosen again")
-            self.choose(sid, "", first, messages, end)
+            now, on, lines = t.current()[0], {r.uuid for r in t.branch()}, set(t.at)
+        # (without a record: the one file Claude Code always sends, however it spells the config dir)
+        own = [p for p, kind in self._places(t) if kind == "User" and p.endswith("CLAUDE.md") and self._own_text(p, kind)]
+        spelled = {p: [p] for p in now} if now is not None else {own[0]: own} if own else {}
+        key = self._key(sid, "", first or {}, end)
+        head = self.heads.get(key)
+        rest = wire[1:] if head else wire                # (the index may quote anything)
+        found = {p: any(names(m, q) for m in rest for q in ps) for p, ps in spelled.items()}
+        if head is None and sid in self.where and not any(found.values()):
+            return                                       # one of Claude Code's short requests within a turn
+        self.where[sid] = found
+        while len(self.where) > KEPT:
+            self.where.pop(next(iter(self.where)))
+        if head is None:
+            return
+        have = {*head.missing, *dict(head.files)}
+        lost = [p for p, there in found.items() if not there and not have & set(spelled[p])]
+        hidden = [p for p in lost if any(names(m, p) for m in messages)]
+        if head.newest in lines and head.newest not in on or hidden:
+            log.info("[CARRY] " + ("a page with instruction files is off the wire" if hidden else "a rewind went behind the newest record of the head") + ": chosen again")
+            self.choose(sid, "", first, messages, end, also=hidden)
         elif head.why and not head.newest and on:
             self.heads[key] = head._replace(why=[])
+        if sid in self.seen:
+            self.seen[sid][2] = [f"{shown(p)}: this session has it, and it is neither on the wire nor carried" for p in lost if p not in hidden]
 
     def do(self, what, *args):
         """THE way in from the proxy, for each method. A failure costs the carry, and is an alarm, never the request or the curation."""
@@ -234,15 +254,17 @@ class Heads:
         now = time.monotonic()
         for sid in [s for s, x in list(self.seen.items()) if now - x[0] > SEEN_FOR] + list(self.seen)[:-64]:
             self.seen.pop(sid, None)
-        lost = {f"session {sid[:8]}: {w}" for sid, (_t, key) in list(self.seen.items()) for w in getattr(self.heads.get(key), "why", ())}
+        lost = {f"session {sid[:8]}: {w}" for sid, (_t, key, more) in list(self.seen.items()) for w in [*getattr(self.heads.get(key), "why", ()), *more]}
         return [*self.broken.values(), *sorted(lost)]
 
     def about(self, sid, head):
         """For /health: paths, sizes, where from. Never text."""
         t = self.transcripts.of(sid)
-        head = head or Head([], [], [], [], "")
+        head, found = head or Head([], [], [], [], ""), self.where.get(sid, {})
         return {"paths": [{"path": shown(p), "from": of} for p, of in head.files], "not_carried": [shown(p) for p in head.missing],
-                "chars": sum(map(len, head.blocks)), "transcript": t.about() if t else {"state": "no session id"}, "unwritten": self.failed}
+                "chars": sum(map(len, head.blocks)), "unwritten": self.failed, "session": sid[:8],
+                "transcript": t.about() if t else {"state": "no session id Ferry can use"},
+                "on_the_wire": {shown(p): there or p in dict(head.files) for p, there in found.items()}}
 
     def _save(self):
         """Owner-only, whole or not at all."""

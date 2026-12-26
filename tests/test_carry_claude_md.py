@@ -126,7 +126,7 @@ def log_of(m):
     return p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
 
 
-def settle(m):
+def settle(m):                                             # (and what the carry looks up beside the request)
     """The curation thread this request may have started is finished (every start has an end line)."""
     time.sleep(0.15)
 
@@ -558,6 +558,33 @@ try:
     text_ = log_of(m2) + log_of(m)
     check("the log names the record of each carried file by its uuid, and no text", f"CLAUDE.md from record {m.t.last}" in text_ and "BEACON" not in text_)
     m2.stop()
+
+    m = mind("bells")                                        # as on a mind that lives on doorbells: one message of 20 blocks, Claude Code's is the fifth
+    bell = lambda k: {"type": "text", "text": f"<cross-session-message from=\"peer{k}\">bell {k}</cross-session-message>"}
+    own_ = as_sent(claude_md("BEACON-BELLS"))
+    hist = [{"role": "user", "content": [*map(bell, range(4)), own_, *map(bell, range(4, 19))]}]
+    ship(m, hist)
+    h0 = tp.health(m.px.port)["carry"]
+    out = bodies(drive(m, hist, 16, tag="b"))
+    inj = [w for w in out if prefixed(w)]
+    h = tp.health(m.px.port)
+    f_ = str(proj.dir / "CLAUDE.md")
+    check("queued messages merged into one, Claude Code's block behind some of them: carried once that turn is evicted, no alarm", inj and all(carried_first(w, own_) for w in inj)
+          and all(copies(w, "BEACON-BELLS") == 1 for w in out) and h["alarm"] is None, (len(inj), h["alarm"]))
+    check("/health before the first curation says what is true: the session, transcript ok, one record, the file on the wire", h0["session"] == m.session[:8]
+          and h0["transcript"]["state"] == "ok" and h0["transcript"]["records"] == 1 and h0["on_the_wire"] == {f_: True} and h["carry"]["on_the_wire"] == {f_: True}, h0)
+    m.stop()
+
+    m = mind("nowhere")                                      # a record, and no message of the history names the file
+    m.t = Transcript(root / m.name / "home" / ".claude", cwd=str(proj.dir)).start().record(claude_md("BEACON-NOWHERE"))
+    m.session, m.recorded = m.t.sid, set()
+    drive(m, [said(words="no block"), asst(), user("on")], 16)
+    ship(m, [said(words="no block"), asst(), user("on")])
+    h = tp.health(m.px.port)
+    rows_ = [r_ for r_ in m.rows("alarm")]
+    check("a file this session has that is neither on the wire nor carried: an alarm, raised once", (h["alarm"] or {}).get("kind") == "carry"
+          and "neither on the wire nor carried" in h["alarm"]["files"][0] and len(rows_) == 1 and h["carry"]["on_the_wire"] == {f_: False}, (h["alarm"], len(rows_), h["carry"]))
+    m.stop()
 
     m = mind("switched")
     off_ = {"role": "user", "content": "<local-command-stdout><<rolling-context:session-off>></local-command-stdout>"}

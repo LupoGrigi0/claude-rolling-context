@@ -167,6 +167,14 @@ try:
     ghost = [said(block(evil)), asst(), {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "x", "content": heading(P[0])}]}]
     check("a tool result, or a stranger's path alone, says nothing", head(t, ghost).blocks == [], head(t, ghost))
 
+    twenty = [{"type": "text", "text": f"<cross-session-message from=\"peer{k}\">bell {k}</cross-session-message>"} for k in range(19)]
+    for desc, m in {"block 5 of 20, behind other people's messages": {"role": "user", "content": [*twenty[:4], block(U, P), *twenty[4:]]},
+                    "the last block": {"role": "user", "content": [*twenty, block(U, P)]}, "a string, behind other words": {"role": "user", "content": "bell\n" + block(U, P)["text"]},
+                    "a system message": {"role": "system", "content": block(U, P)["text"]}, "blocks of a system message": {"role": "system", "content": [*twenty[:2], block(U, P)]}}.items():
+        x = head(t, [m, asst()])
+        check(f"Claude Code's own block in {desc}: its files are carried", x.blocks == [block(U, P)["text"]] and not x.why, x)
+        check("...and counted in the frame", lc.newest_chars([m]) > 100 or isinstance(m["content"], str), lc.newest_chars([m]))
+
     # =============================================================================================
     print("BRANCH")
     # =============================================================================================
@@ -182,11 +190,11 @@ try:
     tb.write(tb.line(message={"role": "user", "content": "back at one"}))
     check("after a rewind the newest record in the file does not count, the one on the branch does", head(tb, turn).blocks == [block(U, P)["text"]], head(tb, turn))
     before = ask(h, tb.sid, "", FIRST, ms, 2)
-    h.check(tb.sid, FIRST, ms, 2)
+    h.check(tb.sid, FIRST, ms, 2, ms)
     after = ask(h, tb.sid, "", FIRST, ms, 2)
     check("...a head made from the abandoned record is chosen anew after the next response", "BEACON v2" in text(before) and after.blocks == [block(U, P)["text"]], after)
     tb.record((P[0], "BEACON v3"))
-    h.check(tb.sid, FIRST, ms, 2)
+    h.check(tb.sid, FIRST, ms, 2, [*ms, said(block(U, P))])
     check("...a new record on the same branch changes nothing before the next curation", ask(h, tb.sid, "", FIRST, ms, 2) == after)
     tr_ = Transcript(config).start().record(U, P)
     tr_.write(tr_.line(message={"role": "user", "content": "one"}))
@@ -195,7 +203,7 @@ try:
     a = head(tr_, ms_, h, end=2)
     tr_.last = one
     tr_.write(tr_.line(message={"role": "user", "content": "back at one"}))
-    h.check(tr_.sid, FIRST, ms_, 2)
+    h.check(tr_.sid, FIRST, ms_, 2, ms_)
     b = ask(h, tr_.sid, "", FIRST, ms_, 2)
     check("...a rewind to before a file was removed brings it back", a.blocks == [block(U)["text"]] and b.blocks == [block(U, P)["text"]], (a, b))
     side = dict(tb.line(message={"role": "user", "content": "side"}), isSidechain=True, parentUuid=None)
@@ -376,7 +384,7 @@ try:
     ask(h, old.sid, "", FIRST, turn, 2)
     why = h.why()
     old.record(U, P)
-    h.check(old.sid, FIRST, turn, 2)
+    h.check(old.sid, FIRST, turn, 2, [said(block(U, P))])
     check("...the alarm names the session, and ends when a resume has written a record; the head stays", len(why) == 1 and old.sid[:8] in why[0] and h.why() == []
           and ask(h, old.sid, "", FIRST, turn, 2).blocks == x.blocks, (why, h.why()))
     x = head(old_ := Transcript(config, cwd=str(proj.dir)).start(), [said(block((str(proj.dir / "CLAUDE.local.md"), "EVIL"))), asst()])
@@ -398,6 +406,54 @@ try:
     for desc, sid, about in (("no session id", "", "carry no session id"), ("no transcript", Transcript(config).sid, "is not under Ferry's config dir")):
         x = head(sid, turn)
         check(f"{desc}: the user's file from the disk, an alarm that says why", block(U)["text"] in x.blocks and about in str(x.why), x)
+    # a file the session has is nowhere: an alarm, whatever was or was not recognised
+    tz, h = Transcript(config).start().record(U, P), heads()
+    ms = [said(), asst(), said(block(P)), asst(), said()]
+    a = head(tz, ms, h, end=2)
+    ask(h, tz.sid, "", FIRST, ms, 2)
+    h.check(tz.sid, FIRST, ms, 2, [FIRST, asst("ack"), *ms[2:]])
+    ab = h.about(tz.sid, h.heads[h._key(tz.sid, "", FIRST, 2)])
+    check("a file of this session's record that no message names: neither carried nor on the wire, an alarm says so; the one in the kept turns is fine",
+          not a.blocks and len(h.why()) == 1 and U[0] in h.why()[0] and "neither on the wire nor carried" in h.why()[0] and ab["on_the_wire"] == {U[0]: False, P[0]: True}, (a, h.why(), ab))
+    h.check(tz.sid, FIRST, ms, 2, [FIRST, asst("ack"), ms[4]])
+    b = h.heads[h._key(tz.sid, "", FIRST, 2)]
+    check("...the page of the kept turns that names it taken off the wire (tags): it is at the head from the next request on", b.blocks == [block(P)["text"]], b)
+    ask(h, tz.sid, "", FIRST, ms, 2)
+    h.check(tz.sid, FIRST, ms, 2, [FIRST, asst("ack"), said(block(U, P))])
+    check("...the alarm ends when it is on the wire", h.why() == [], h.why())
+    to_, h = Transcript(config, cwd=str(proj.dir)).start(), heads()
+    head(to_, [said(), asst()], h, end=2)
+    ask(h, to_.sid, "", FIRST, [said(), asst()], 2)
+    h.check(to_.sid, FIRST, [said(), asst()], 2, [FIRST, asst("ack")])
+    check("...without a record: the user's CLAUDE.md, which Claude Code always sends", len(h.why()) == 1 and U[0] in h.why()[0], h.why())
+    if os.name != "nt":
+        link = root / "cfg"
+        os.symlink(config, link)
+        h = lh.Heads(str(h.data), str(link))
+        by = (str(config / "CLAUDE.md"), U[1])
+        by_ = [said(block(by)), asst(), said()]
+        for end in (2, 0):
+            head(to_, by_, h, end=end)
+            ask(h, to_.sid, "", FIRST, by_, end)
+            h.check(to_.sid, FIRST, by_, end, [FIRST, asst("ack"), *by_[end:]])
+            check(f"a config dir that is a link, its file spelled the other way, {'at the head' if end else 'in the kept turns'}: no alarm", h.why() == [], h.why())
+    h = heads()
+    st0 = h.about(tz.sid, None)["transcript"]["state"]
+    h.check(tz.sid, None, ms, 0, ms)
+    ab = h.about(tz.sid, None)
+    check("/health before any curation: the session, its transcript read, its records, each file's block found or not; no alarm", st0 == "not read yet" and ab["session"] == tz.sid[:8]
+          and ab["transcript"]["state"] == "ok" and ab["transcript"]["records"] == 1 and ab["on_the_wire"] == {U[0]: False, P[0]: True} and h.why() == [], (st0, ab))
+    h.check(tz.sid, None, [said()], 0, [said()])
+    check("...a short request within a turn does not change that", h.about(tz.sid, None)["on_the_wire"] == ab["on_the_wire"], h.about(tz.sid, None))
+    idx = {"role": "user", "content": f"[ROLLING_CONTEXT_SUMMARY]\n- he said Contents of {U[0]} ("}
+    ms = [said(), asst(), said(block(P))]
+    head(tz, ms, h, first=idx, end=2)
+    ask(h, tz.sid, "", idx, ms, 2)
+    h.check(tz.sid, idx, ms, 2, [idx, asst("ack"), ms[2]])
+    w1 = h.why()
+    ask(h, tz.sid, "", idx, ms, 2)
+    check("what the index quotes is not the file on the wire; the alarm stands from one request to the next", len(w1) == 1 and U[0] in w1[0] and h.why() == w1, (w1, h.why()))
+    check("...no session id in the request is said only then", "no session id" in h.about("", None)["transcript"]["state"])
     h = heads()
     for k in range(70):
         sid = Transcript(config).sid
