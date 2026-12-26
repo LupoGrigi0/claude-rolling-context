@@ -1,5 +1,5 @@
 {
- "_about": "Turns as Claude Code really sent them, by SHAPE only (no text): Hark's own archive up to 2026-12-26 (counted, not chosen). U user, S system, s system with empty content, Tn assistant with n tool_use, Rn user with n tool_result, A last reply. `requests`: whole recorded requests (2.1.285 / 2.1.353), roles only.",
+ "_about": "Turns as Claude Code really sent them, by SHAPE only (no text): Hark's own archive up to 2026-12-26 (counted, not chosen). U user, S system, s system with empty content, Tn assistant with n tool_use, Rn user with n tool_result, A last reply. `requests`: whole recorded requests (2.1.285 / 2.1.353), roles only. `unfinished`: turns with a system page that the archive holds only the first part of (their last tool_use has no result there: a curation cut them, or another stream's records follow); they are not in `shapes`.",
  "turns": 917,
  "with_system": 603,
  "shapes": {
@@ -125,8 +125,6 @@
   "U T1 R1 T1 R1 S T1 R1 T1 R1 T1 R1 T1 R1 S T1 R1 T1 R1 T1 R1 A": 1,
   "U T1 R1 T1 R1 S T1 R1 S T1 R1 T1 R1 A": 1,
   "U T1 R1 S T1 R1 T1 R1 S A": 1,
-  "U S T2 R2 S T4 R4 T3 R3 T10 R10 T3": 1,
-  "U S T2 R2 S T2 R2 T5 R5 T6 R6 T3 R3 T3 R3 S T1 R1 T1 R1 T2 R2 T2 R2 T6 R6 T3 R3 T4": 1,
   "U T1 R1 S T1 R1 T1 R1 T1 R1 T1 R1 S A": 1,
   "U T1 R1 S T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 A": 1,
   "U T1 R1 S T1 R1 S T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 S T1 R1 T1 R1 A": 1,
@@ -149,12 +147,13 @@
   "U T2 R2 S T1 R1 T1 R1 A": 1,
   "U T4 R4 S A": 1,
   "U T1 R1 S T2 R2 T2 R2 A": 1,
-  "U T1 R1 S T1 R1 S T1 R1 S T1 R1 A R3 T1 R1 T3 R3 T2 R2 T1 R1 T3 R3 T3 R3 T2 R2 T3 R3 T2 R2 T2 R2 T2 R2 T2 R2 T1 R1 T2 R2 T1 R1 T1 R1 T2 R2 S T2 R2 T2 R2 T2 R2 T4 R4 T1 R1 T2 R2 T1 R1 T1 R1 S T2 R2 T2 R2 T1 R1 T2 R2 S T2 R2 T2 R2 T1 R1 S T1 R1 S T2 R2 T1 R1 T1 R1 T5 R5 T2 R2 S T1 R1 S T1 R1 T1 R1 T2 R2 T2 R2 T1 R1 T1 R1 T2 R2 S T2 R2 S T1 R1 T1 R1 T4 R4 T4 R4 T2 R2 T1 R1 T1 R1 S T2 R2 S T1 R1 T3 R3 T1 R1 S T2 R2 T3 R3 T2 R2 S T2 R2 T3 R3 T5 R5 T1 R1 S T2 R2 T2 R2 T1 R1 T3 R3 T3 R3 T1 R1 S T3 R3 T1 R1 T2 R2 T1 R1 T1 R1 T1 R1 T2 R2 S T4 R4 T2 R2 T2 R2 T2 R2 S T3 R3 T2 R2 T1 R1 T4 R4 T4 R4 T3 R3 S T2 R2 T2 R2 T2 R2 T2 R2 T2 R2 T1 R1 T2 R2 T3 R3 T1 R1 T2 R2 T2 R2 S T1 R1 T2 R2 T2 R2 T3 R3 T3 R3 T2 R2 T2 R2 T1 R1 T3 R3 T2 R2 T4 R4 T4 R4 T5 R5 S T1 R1 T3 R3 S T1 R1 T4 R4 T3 R3 S T2 R2 T2 R2 T1 R1 T2 R2 T1 R1 T2 R2 T2 R2 T2 R2 T3 R3 T1 R1 T2 R2 T2 R2 T3 R3 T4 R4 T2 R2 T1 R1 T4 R4 S T1 R1 T1 R1 T2 R2 T4 R4 T2 R2 T3 R3 S T2 R2 T2 R2 T3 R3 S T2": 1
+  "U S T2 R2 S T6 R6 T3 R3 T4 R4 T6 R6 T3 R3 T3 R3 T2 R2 S T1 R1 T1 R1 T1 R1 T2 R2 T2 R2 T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 T1 R1 T2 R2 T1 R1 T2 R2 T1 R1 T1 R1 T1 R1 A": 1
  },
  "requests": {
   "2.1.285": "USAUSAUSAUSAUS",
   "2.1.353": "USAUAUAUAU",
   "2.1.285 resumed on 2.1.353": "USAUSAUSAUAU",
   "2.1.353, two user messages first": "UUSAUSAUSAUSAU"
- }
+ },
+ "unfinished": 7
 }
