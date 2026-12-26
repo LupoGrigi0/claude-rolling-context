@@ -377,7 +377,7 @@ thinking, and any change but opus-5-5 <-> opus-5-6 rewrites more (the table in �
 
 **A pinned page is not in my context.** `ferry_tag.py receipts` has a `pin-off-wire` receipt, one per curated prefix, for
 each pin that is wholly or partly off the wire, with the reason. Nothing is lost: `ferry_tag.py ls` shows its pointer, and
-ferry-fetch brings the page. `waits for a place`: the mind is in one long run of tool calls; it rides again after the next
+ferry-fetch brings the page. `ls` also has each pin's `state` now, `ls --json` is the same for a program (docs/PRIVATE-PINS.md §7). `waits for a place`: the mind is in one long run of tool calls; it rides again after the next
 ordinary message. `the provider refused this request`: one reply only, written after a 400. `straddles the cut`: a curation cut inside its group; it rides again after the
 next one. `reworded`: Claude Code rewrote some of its pages (a change of model, §3), so they are not the pinned ones: pin the
 group again. A private pin is named there by its size only. No receipt, and still not there: half or more
