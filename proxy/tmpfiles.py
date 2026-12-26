@@ -8,8 +8,8 @@ import json
 import os
 import re
 
-STORES = ("tags.json", "tags.view.json", "proxy-state.json")
-_TMP = re.compile(r"(tags\.json|tags\.view\.json|proxy-state\.json)\.tmp\.([0-9]+)(?:\.[0-9]+)?")
+STORES = ("tags.json", "tags.view.json", "tags.pins.json", "proxy-state.json")
+_TMP = re.compile(r"(tags\.json|tags\.view\.json|tags\.pins\.json|proxy-state\.json)\.tmp\.([0-9]+)(?:\.[0-9]+)?")
 
 
 def pid_alive(pid):
@@ -37,6 +37,17 @@ def pid_alive(pid):
     return True
 
 
+def process_id(pid):
+    """What tells this process from a later one with the same pid: the boot and its start time. "" where that is not to be had."""
+    try:
+        with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as f:
+            boot = f.read().strip()
+        with open(f"/proc/{int(pid)}/stat", encoding="utf-8", errors="replace") as f:
+            return f"{boot}:{f.read().rpartition(')')[2].split()[19]}"
+    except (OSError, ValueError, IndexError):
+        return ""
+
+
 def _tag_store_reads(data_dir):
     try:
         with open(os.path.join(data_dir, "tags.json"), encoding="utf-8") as f:
@@ -48,7 +59,7 @@ def _tag_store_reads(data_dir):
 
 def sweep(data_dir, log=None):
     """Remove the temp files of processes that are gone. Another live process's is its write in progress and stays. Our
-    own pid's is an earlier process's: this one has written nothing yet. The tag store's two go only while tags.json
+    own pid's is an earlier process's: this one has written nothing yet. The tag store's go only while tags.json
     itself reads: without it such a file is the evidence that a store existed (ferry_tags.store_evidence), and
     privacy fails closed on it. -> how many were removed. Never raises."""
     n = 0

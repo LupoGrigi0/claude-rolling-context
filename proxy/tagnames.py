@@ -5,7 +5,9 @@ believe a page private that was not. The CLI refuses such a name before it queue
 again. It is never corrected: only the mind knows whether it meant the word or a name of its own.
 """
 import re
+import unicodedata
 
+NAME_MAX = 40                            # characters of a pin's name (`ferry_tag.py name`)
 RESERVED = ("private", "pinned", "priority")
 PREFIX = "synopsis-of"                   # reserved as `synopsis-of:NAME`
 _SAME = {"pin": "pinned", "pins": "pinned", "pinning": "pinned", "unpin": "pinned", "unpinned": "pinned"}
@@ -42,6 +44,21 @@ def meant(name):
             limit = 2 if len(r) >= 7 else 1
             if word and _distance(word, _bare(r), limit) <= limit:
                 return r if r != PREFIX else PREFIX + ":NAME"
+    return None
+
+
+def name_fault(text):
+    """Why `text` cannot be a pin's name, or None. A name is shown to people, in a page: refused, never changed."""
+    if not isinstance(text, str) or not text.strip():
+        return "a name needs at least one letter"
+    if len(text) > NAME_MAX:
+        return f"a name has at most {NAME_MAX} characters, this one has {len(text)}"
+    if text != text.strip():
+        return "a name does not begin or end with a space"
+    if any(unicodedata.category(c)[0] == "C" or unicodedata.category(c) in ("Zl", "Zp") for c in text):
+        return "a name is one line of plain characters (no control or invisible ones)"
+    if set(text) & set("<>&\"'`\\"):
+        return "a name has none of < > & \" ' ` \\"
     return None
 
 
