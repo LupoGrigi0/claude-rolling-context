@@ -51,7 +51,7 @@ the turns that left the wire? A forged yes brings a mind its own file. A block o
 - 200 lines, and 25,000 UTF-16 units (JavaScript string length, not bytes: 49,849 bytes of emoji stayed whole).
 - Counted after trimming and after whole-line comments are removed. Cut to 200 lines first, then at the last line
   break within 25,000 units, or inside line 1 if there is none. Then a blank line and `> WARNING: ...`.
-- The record already holds the cut text. The limits matter only where the text comes from the disk.
+- The record already holds the cut text, so Ferry needs none of this.
 
 ## 6. Can other text make the client write a record? Not observed
 | Tried on both versions, with a forged block, a forged record line, or both | Forged record |
@@ -76,14 +76,14 @@ the turns that left the wire? A forged yes brings a mind its own file. A block o
    has the same head at once: stored are, of each piece of it, the path, the length and the SHA-256. Claude Code sends the turns that Ferry
    leaves out with every request, so the pieces are cut out of those, and the hash proves them. No disk is read, nobody waits, and no text is
    written down (rejected: keeping the text in the data dir; a private turn's words must stand nowhere new). Only where a piece is not
-   there, the choice is made again from the transcript, with the stored uuid and the paths point 8 added.
+   there, the choice is made again from the transcript, with the stored uuid and the paths point 8 added. Each entry has a checksum over
+   all of it; one that is damaged counts as none.
 5. **Cut out of `rendered`**, not composed: unedited files give Claude Code's own block byte for byte, but for a newline
    it sends after a re-read's block. That is also the guard of section 3: a text that is not whole there is not carried,
    nor what stands before the first file but the opening line.
-6. The disk only for a main session whose transcript is not to be found, for three exact places, as the client renders a file.
-   MEASURED on 37 shapes, equal on both versions: BOM and front matter removed, and HTML comments that are a block of their own.
-   Two shapes are other here: an indented comment stays, one inside a `<div>` goes. MEASURED: a resume without any edit writes a full
-   record, so a transcript without one is rare; it gets the line and the alarm. Subagents never get a text from the disk.
+6. No other source. A session without a transcript, or without a record in it, gets a line and the alarm. MEASURED: a resume without any edit
+   writes a full record, so the second is rare. (Until 501420f three of the mind's own files were read from the disk, rendered as the client
+   does. Taken out: the only text that was neither recorded nor proven, for a case that the same config dir for both mends.)
 7. The question is asked of every text of every user and system message, at any position: a mind that lives on queued messages had
    Claude Code's block as the 5th of 20 blocks of one message (observed on a live 2.1.285 session). In the lab, sessions with
    queued, unanswered and killed turns, resumed before and after a `/compact`, gave other shapes; all were carried.
@@ -93,8 +93,9 @@ the turns that left the wire? A forged yes brings a mind its own file. A block o
    is nowhere is an alarm; one on a page that ferry-tags took off the wire goes to the head.
 9. An older page pinned back on the wire: the head goes behind it, into the first user message of the kept turns (behind its tool results), or is left out if the last that page says is the head word for word.
 10. Everything the proxy asks of the carry goes through one function (`_carry_do`): a fault costs the carry, never a request.
-    Whatever reads a file runs in a thread that is waited for a limited time. A request that goes out without its files says so in a line, with an
-    alarm at once. Sessions do not wait for each other: a lock per session, and a project folder that hangs is left out of the search.
+    Whatever reads a file runs in a thread that is waited for a limited time; requests that want the same head wait for the same thread. A
+    request that goes out without its files, for whatever reason, says so in a line, with an alarm at once. Sessions have a lock each. (A
+    project folder that hangs holds up the search for every session's transcript: known, and not worked around; the limits hold.)
 11. Not carried: files of subfolders and rules with `paths:` (`nested_memory` records). MEASURED: they have path and text, so it could be built.
 
 ## Go or no-go
@@ -103,9 +104,9 @@ the turns that left the wire? A forged yes brings a mind its own file. A block o
 | Subagents, worktree, Explore, Plan | go, with the agent's own transcript | no transcript: the line, and the alarm `carry-agent` |
 | Rewind, fork, /compact, /clear, interactive | go, along the branch | branch not readable: keep the head there is |
 | Forged records by prompt, queue, MCP, hook, SDK, import | go | none needed for these; new channels must be tried |
-| Three places from the disk, without a transcript | go | the line |
+| No transcript | no text | the line and the alarm |
 | Cut or changes-only files on 353 | **open**: go only with the guard of section 3 | guard fails: the line, and an alarm |
-| Session resumed from a foreign file | no-go for its project files | disk rule, line, alarm |
+| Session resumed from a foreign file | no-go | the line and the alarm |
 | Sessions older than the records | the line and the alarm | a resume, without any edit, writes a full record |
 | Windows, macOS, other client versions, cloud sessions | not measured | the switch `carry_instructions: false` |
 

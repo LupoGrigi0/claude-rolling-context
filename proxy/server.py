@@ -2295,9 +2295,11 @@ def _carry_do(what, *args, instead=None):
     costs the carry, and is an alarm, never the request or the curation. -> what(*args), or `instead`."""
     who = args[0] if args and isinstance(args[0], tuple) else args[:2]
     step = (what.__name__, *(a for a in who if isinstance(a, str)))         # (session and agent: one's success does not end another's)
+    began = time.monotonic()
     try:
         result = what(*args)
-        _carry_broken.pop(step, None)
+        if _carry_broken.get(step, (began,))[0] < began:       # (a success that began before a fault says nothing about it)
+            _carry_broken.pop(step, None)
         return result
     except Exception as e:
         try:
@@ -2317,9 +2319,11 @@ def _carry_head(who, messages, lead_at, budget=None):
     `lead_at`: (the prefix's first message, how many raw messages it replaced); `budget`: [the seconds it may wait]."""
     if _carry is None or lead_at is None:
         return None
-    head = _carry_do(_carry.head, *who, lead_at[0], messages, lead_at[1], budget)
-    if who in _carry.late:
-        _carry_do(_carry_tell, who)                       # at once: this very request goes out without its files
+    head = _carry_do(_carry.head, *who, lead_at[0], messages, lead_at[1], budget, instead=False)
+    if head is False:                                     # whatever went wrong: it goes out without its files, and says so
+        head = _carry_do(_carry.without, who) or lead_head.Head([lead_context.LATE], [], [], [], None)
+    if head is not None and head.newest is None:
+        _carry_do(_carry_tell, who)                       # the alarm, at once
     return head
 
 
@@ -2327,7 +2331,14 @@ def _carry_place(wire, head, messages, lead_at):
     """-> (the wire with the head on it, chars added)."""
     if head is None or lead_at is None:
         return wire, 0
-    return _carry_do(lead_context.place, wire, lead_at[0], head, messages, lead_at[1], instead=(wire, 0))
+    placed = _carry_do(lead_context.place, wire, lead_at[0], head, messages, lead_at[1])
+    if placed is None:                                    # (as above; and nothing of that module can be asked)
+        if not wire or wire[0] is not lead_at[0]:
+            return wire, 0
+        was = wire[0].get("content")
+        was = was if isinstance(was, list) else [{"type": "text", "text": was}]
+        return [dict(wire[0], content=[{"type": "text", "text": lead_context.LATE}, *was]), *wire[1:]], len(lead_context.LATE)
+    return placed
 
 
 def _carry_report(who, main, head):
@@ -2352,7 +2363,7 @@ def _carry_look(who, main, head, messages, lead_at, wire):
             _carry_do(_carry_report, who, main, _carry.known(*who, first, end))
         return amiss
     if lead_at is None:
-        _carry.late.pop(who, None)                        # no prefix: the files are where they were
+        _carry_do(_carry.back, who, time.monotonic())     # no prefix: the files are where they were
     if main:
         _carry_do(_carry_report, who, main, head)
     _carry.after(who, look)

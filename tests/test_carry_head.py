@@ -8,9 +8,9 @@ lead_records.py, lead_context.py; in process, over real files and transcripts in
   BRANCH   a rewind: the records on the way back count, a head made from another one is chosen anew
   AGENTS   its own transcript; Explore gets nothing; a "fork" goes on from its parent's
   READER   only what was appended; a half line, a rewritten, shrunk, moved, second and linked file, a line too long
-  DISK     without a transcript three places, as Claude Code renders them (37 measured shapes); never beside a transcript, nor for an agent
+  NONE     no transcript, or none with a record: the line and the alarm, never a text
   LOST     the line, the alarm, its reasons, its end: the files' own text is looked for on the wire, not their names
-  KEPT     the head stays until the next curation, over a restart, a live edit, a damaged store; no text on disk
+  KEPT     the head stays until the next curation, over a restart, a live edit, a damaged store; no text on disk; two requests at the same moment
   PLACE    in front of the prefix, or behind an older page that is on the wire again
 
 Hark, 2025-12-26.
@@ -397,7 +397,7 @@ try:
     check("a transcript that moved (EnterWorktree) is found", "BEACON v2" in text(head(tw, turn, h, first={"role": "user", "content": "next"})))
     moved.unlink()
     x = head(tw, turn, h, first={"role": "user", "content": "the one after"})
-    check("...one that was deleted: as if there had never been one, an alarm", x.blocks[0] == block(U)["text"] and "is not under Ferry's config dir" in str(x.why), x)
+    check("...one that was deleted: as if there had never been one, an alarm", x.blocks[0] == lc.UNKNOWN and "is not under Ferry's config dir" in str(x.why), x)
     if os.name != "nt":
         far = root / "far"
         far.mkdir()
@@ -418,65 +418,34 @@ try:
     check("a record of another shape: an alarm that the client changed", any("a form Ferry does not know" in w for w in x.why) and "BEACON" not in text(x), x)
 
     # =============================================================================================
-    print("DISK")
+    print("NONE")
     # =============================================================================================
-    data = json.loads((REPO / "tests" / "fixtures" / "carry_render.json").read_text(encoding="utf-8"))
-    wrong = [n for n, (raw, shown) in data.items() if lh.render(raw) != shown]
-    check(f"a file as Claude Code renders it: {len(data)} shapes measured on 2.1.285 and 2.1.353, two of them other, by a comment only", len(data) == 37
-          and wrong == ["indent 3", "in a div"], wrong)
-    check("...what JavaScript's trim() takes away: a second byte-order mark too", lh.render("\ufeff\ufeff\n\u00a0a \ufeff b\u3000\ufeff\n") == "a \ufeff b",
-          lh.render("\ufeff\ufeff\n\u00a0a \ufeff b\u3000\ufeff\n"))
     old = Transcript(config, cwd=str(proj.dir))              # (no file of it)
     HM = proj.write(root / "home" / "CLAUDE.md", "BEACON home rules")
     RL = proj.write(config / "rules" / "r.md", "a rule")
-    os.chmod(HM[0], 0o664)
     own = [said(block(HM, U, RL)), asst()]
     x = head(old, own)
-    check("a session without a transcript: the three places, as they are on disk now, one block, and an alarm that says why", x.blocks == [block(HM, U, RL)["text"]] and len(x.why) == 1
-          and "is not under Ferry's config dir" in x.why[0], x)
-    proj.write(RL[0], "a rule, edited live")
-    check("...an edit since counts: the mind's own file is better than its old text", "edited live" in text(head(old, own)))
-    check("...only what the evicted turns name", head(old, [said(block(U)), asst()]).blocks == [block(U)["text"]])
+    check("a session without a transcript: a line that says so, one for each file Ferry knows by its place, an alarm that says why; no text", x.blocks == [
+        lc.UNKNOWN, "\n".join(lc.NOTICE.format(f[0]) for f in (HM, U, RL))] and len(x.why) == 1 and "is not under Ferry's config dir" in x.why[0] and not x.files, x)
+    x = head(old, [said(block(P)), asst()])
+    check("...of a file it cannot know (the project's): the line all the same, no path, the alarm", x.blocks == [lc.UNKNOWN] and len(x.why) == 1, x)
     x = head(old, [said(), asst()])
-    check("...and nothing at all, no alarm either, where they hold no file", not x.blocks and not x.why, x)
+    check("...and nothing at all, no alarm either, where the turns hold no file", not x.blocks and not x.why, x)
     norec = Transcript(config, cwd=str(proj.dir)).start()
     MM = proj.write(norec.path.parent / "memory" / "MEMORY.md", "EVIL old memory")
     x = head(norec, [said(block(HM, U, RL, P, MM)), asst()])
-    check("never beside a transcript: one without any record gives a line for each file it knows of, and the alarm", x.blocks == [
-        "\n".join(lc.NOTICE.format(f[0]) for f in (HM, U, RL, MM, P))] and not x.files and len(x.why) == 1 and "Resume the session" in x.why[0], x)
+    check("a transcript without any record: the same, with the project's files, for it names the folder", x.blocks == [
+        lc.UNKNOWN, "\n".join(lc.NOTICE.format(f[0]) for f in (HM, U, RL, MM, P))] and not x.files and len(x.why) == 1 and "Resume the session" in x.why[0], x)
     x = head(Transcript(config).start().record(U), own)
-    check("...one with records: what they do not have is not taken from the disk", x.blocks == [block(U)["text"]] and not x.why, x)
-    no = {"a deeper rule": proj.write(config / "rules" / "deep" / "x.md", "EVIL"), "a plugin's file": proj.write(config / "plugins" / "p" / "CLAUDE.md", "EVIL"),
-          "$HOME/CLAUDE.local.md": proj.write(root / "home" / "CLAUDE.local.md", "EVIL"), "a project's MEMORY.md": MM, "the project's own": P, "a cloned repository's": evil, "an import": proj.write(config / "imp.md", "EVIL")}
-    for desc, f in no.items():
-        x = head(old, [said(block(f)), asst()])
-        check(f"never from the disk: {desc}; the alarm says that files are lost", not x.blocks and len(x.why) == 1, x)
-    if os.name != "nt":
-        for f, mode in ((HM, 0o666), (U, 0o666), (RL, 0o666)):
-            os.chmod(f[0], mode)
-        a = head(old, own)
-        for f in (HM, U, RL):
-            os.chmod(f[0], 0o644)
-        uid = os.getuid
-        os.getuid = lambda: uid() + 1
-        b = head(old, own)
-        os.getuid = uid
-        os.symlink(evil[0], config / "rules" / "out.md")
-        lh.MAX_FILE, keep = 5, lh.MAX_FILE
-        x = head(old, [said(block(U)), asst()])
-        lh.MAX_FILE = keep
-        check("not a file over the size limit", x.missing == [U[0]] and x.why, x)
-        c = head(old, [said(block((str(config / "rules" / "out.md"), "EVIL words"))), asst()])
-        check("not a file everyone may write, not another user's, not a link to elsewhere: the line and the alarm", len(a.blocks) == 1 and "BEACON" not in text(a) and all(lc.NOTICE.format(f[0]) in text(a) for f in (HM, U, RL)) and a.why and "BEACON" not in text(b) and b.why and "EVIL" not in text(c) and c.why, (a, b, c))
-        os.unlink(config / "rules" / "out.md")
+    check("...one with records: a file they do not have is nobody's", x.blocks == [block(U)["text"]] and not x.why, x)
     for desc, val in (("unset", None), ("/", "/"), ("relative", "home")):
         os.environ.pop(HOME)
         if val:
             os.environ[HOME] = val
         h = heads()
-        x, places = head(old, [said(block(HM)), asst()], h), [p for p, _k in h._places() if ".claude" not in p]
+        x, places = head(old, [said(block(HM)), asst()], h), [p for p in h.own if ".claude" not in p]
         os.environ[HOME] = str(root / "home")
-        check(f"HOME {desc}: no file of it", "BEACON" not in text(x) and not places, (x, places))
+        check(f"HOME {desc}: no file of it is named", x.blocks == [lc.UNKNOWN] and not places, (x, places))
 
     # =============================================================================================
     print("LOST")
@@ -497,17 +466,17 @@ try:
           and any("no record of them" in w for w in w1) and h.why()[0] == [] and ask(h, norec.sid, "", FIRST, turn, 2).blocks == x.blocks, (why, w1, h.why()))
     check("...also on the first request after a restart, although there is a record by now", ask(heads(h.data), norec.sid, "", FIRST, turn, 2).blocks == x.blocks)
     norec = Transcript(config, cwd=str(proj.dir)).start()
-    check("a plan counts no file from the disk beside a transcript, nor for an agent", heads().plan(norec.sid, "", turn, 0) is None and heads().plan(norec.sid, "aexplore", turn, 0) is None
-          and heads().plan(Transcript(config).sid, "", turn, 0) is not None)
+    check("a plan counts only files that have a record", heads().plan(norec.sid, "", turn, 0) is None and heads().plan(Transcript(config).sid, "", turn, 0) is None
+          and heads().plan(Transcript(config).start().record(U).sid, "", turn, 0) is not None)
     x = head(norec, [said(block((str(proj.dir / ".claude" / "rules" / "r.md"), "EVIL"), (str(proj.dir / "imp.md"), "EVIL"))), asst()])
-    check("...with files Ferry cannot name (a project's rules, an import): no line, the alarm all the same", not x.blocks and len(x.why) == 1, x)
+    check("...with files Ferry cannot name (a project's rules, an import): the line without a path, the alarm", x.blocks == [lc.UNKNOWN] and len(x.why) == 1, x)
     x = head(norec, [said({"type": "text", "text": f'a session that was sent no files; "{heading(U[0])}" is quoted'}), asst()])
     check("...one that was sent none: a quoted heading is no file, no alarm", not x.blocks and not x.why, x)
     deep = Transcript(config, cwd=str(proj.dir / "a" / "b")).start()
     check("...also from a folder below it", lc.NOTICE.format(P[0]) in text(head(deep, turn)))
     for desc, sid, about in (("no session id", "", "carry no session id"), ("no transcript", Transcript(config).sid, "is not under Ferry's config dir")):
         x = head(sid, turn)
-        check(f"{desc}: the user's file from the disk, an alarm that says why", block(U)["text"] in x.blocks and about in str(x.why), x)
+        check(f"{desc}: the line, an alarm that says why", x.blocks[0] == lc.UNKNOWN and "BEACON" not in text(x) and about in str(x.why), x)
     # a file the session has is nowhere: an alarm, whatever was or was not recognised
     tz, h = Transcript(config).start().record(U, P), heads()
     ms = [said(), asst(), said(block(P)), asst(), said()]
@@ -735,14 +704,27 @@ try:
     x = ask(heads(h.data), t.sid, "", FIRST, [said(block(U)), asst()], 2)
     check("...and that history does not hold the text any more: today's choice", "BEACON project" not in text(x) and x.blocks != a.blocks, x)
     good, k_ = json.loads(raw), lh.Heads._key(t.sid, "", FIRST, 2)
-    wrong_ = json.loads(raw)
-    wrong_["heads"][k_]["parts"][0][1][0][2] = "0" * 64
-    for desc, bad in (("not json", "{x"), ("another version", '{"version": 9, "heads": {}}'), ("the version before", json.dumps({"version": 2, "heads": {k_: ["x"]}})),
-                      ("a wrong shape", json.dumps({"version": 3, "heads": {k_: 3}})), ("a part of it missing", json.dumps({"version": 3, "heads": {k_: {"parts": [3]}}})),
-                      ("a hash of another text", json.dumps(wrong_))):
+    h3 = heads()
+    head(t, [said(block(U)), asst()], h3, first={"role": "user", "content": "another index"})
+    other_ = next(iter(json.loads((h3.data / "carry-heads.json").read_text(encoding="utf-8"))["heads"].values()))
+
+    def spoilt(change, summed=False):
+        d = json.loads(raw)
+        change(d["heads"][k_])
+        if summed:
+            d["heads"][k_]["sum"] = lh.Heads._sum(k_, d["heads"][k_])
+        return json.dumps(d)
+    for desc, bad in (("not json", "{x"), ("another version", '{"version": 9, "heads": {}}'), ("the version before", json.dumps({"version": 3, "heads": good["heads"]})),
+                      ("a wrong shape", json.dumps({"version": 4, "heads": {k_: 3}})), ("a part of it missing", json.dumps({"version": 4, "heads": {k_: {"parts": [3]}}})),
+                      ("a deep one", '{"version": 4, "heads": ' + "[" * 200000 + "}"),
+                      ("the first line another", spoilt(lambda e: e["parts"][0].__setitem__(0, "EVIL opening"))), ("the last line another", spoilt(lambda e: e["parts"][0].__setitem__(2, "EVIL end"))),
+                      ("another missing file", spoilt(lambda e: e["missing"].append("/EVIL"))), ("another path", spoilt(lambda e: e["parts"][0][1][0].__setitem__(0, "/EVIL"))),
+                      ("no checksum", spoilt(lambda e: e.pop("sum"))), ("another reason", spoilt(lambda e: e["why"].append("EVIL"))),
+                      ("the entry of another head", json.dumps({"version": 4, "heads": {k_: other_}})),
+                      ("a hash of another text", spoilt(lambda e: e["parts"][0][1][0].__setitem__(2, "0" * 64), True))):
         (h.data / "carry-heads.json").write_text(bad, encoding="utf-8")
         x = ask(heads(h.data), t.sid, "", FIRST, turn, 2)
-        check(f"a damaged store ({desc}): chosen again, nothing but recorded text", x and x.files and "BEACON" in text(x) and "EVIL" not in text(x), x)
+        check(f"a damaged store ({desc}): chosen again, nothing but recorded text", x and x.files and "BEACON" in text(x) and "EVIL" not in str(x), x)
 
     # after a restart no file is read and nobody waits
     t = Transcript(config).start().record(U, P, M, rendered=[block(U, P)["text"], memory(*M)["text"]])
@@ -816,27 +798,41 @@ try:
     go.set()
     lr.Transcript.read, lh.STUCK = real, 10.0
     check(f"one session's transcript hangs: three others are given their files all the same ({took:.2f} s for six)", first_.missing and all(x_ and x_.files for x_ in others) and took < 4, (took, others))
-    folder = config / "projects" / "-hung"
-    folder.mkdir()
-    real_stat, go2 = os.lstat, threading.Event()
-    lr.os.lstat = lambda p_, *a_, **k_: (not str(p_).startswith(str(folder)) or go2.wait(30), real_stat(p_, *a_, **k_))[1]
-    lr.PATIENCE, keep = 0.3, lr.PATIENCE
-    h, t0 = heads(), time.monotonic()
-    a_ = [h.head(x_.sid, "", FIRST, turn, 2) for x_ in well]
-    took = time.monotonic() - t0
-    there_ = Transcript(config, "-hung").start().record(U, P)
-    b_ = h.head(there_.sid, "", FIRST, turn, 2)
-    n = len(h.transcripts.folders.hung)
-    go2.set()
-    c_ = ask(h, there_.sid, "", FIRST, turn, 2)
-    for _ in range(100):
-        c_ = h.head(there_.sid, "", FIRST, turn, 2)
-        if c_.files:
-            break
-        time.sleep(0.1)
-    lr.os.lstat, lr.PATIENCE = real_stat, keep
-    check(f"a project folder that hangs costs the sessions of the others nothing but a moment, once ({took:.1f} s for three)", all(x_.files for x_ in a_) and took < 1 and n == 1, (took, a_, n))
-    check("...the session that may be in it: a line meanwhile, never a guess, its files once it answers", b_.missing and not b_.files and "BEACON" not in text(b_) and c_.files, (b_, c_))
+    # requests of one conversation at the same moment
+    start = threading.Thread.start
+
+    def slowly(self):
+        time.sleep(0.02)
+        start(self)
+    faults_, wrong_ = [], []
+    for k in range(12):
+        h, first_ = heads(), {"role": "user", "content": f"at once {k}"}
+        bar, got_ = threading.Barrier(6), []
+
+        def one_():
+            bar.wait()
+            try:
+                got_.append(h.head(t.sid, "", first_, turn, 2))
+            except Exception as e:
+                faults_.append(repr(e))
+        ths = [threading.Thread(target=one_) for _ in range(6)]
+        for th in ths:
+            th.start()
+        lh.threading.Thread.start = slowly
+        for th in ths:
+            th.join()
+        lh.threading.Thread.start = start
+        wrong_ += [x_ for x_ in got_ if not (x_ and x_.files)]
+        left_ = (dict(h.pending), dict(h.running), h.why())
+    check("six requests at the same moment, twelve times, the head not known, threads that start slowly: each has the files, nothing is left behind", not faults_ and not wrong_
+          and left_ == ({}, {}, ([], [])), (faults_[:3], len(wrong_), left_))
+    h = heads()
+    now_ = time.monotonic()
+    h.without((t.sid, ""))
+    h.back((t.sid, ""), now_)
+    w1 = h.why()[0]
+    h.back((t.sid, ""), time.monotonic())
+    check("a request that went out without its files is not made good by one that began before it", len(w1) == 1 and h.why()[0] == [], (w1, h.why()))
     go, real = threading.Event(), lr.Transcript.read
     lr.Transcript.read = lambda self: (go.wait(20), real(self))[1]
     h, t0, lh.WAIT = heads(), time.monotonic(), 0.3

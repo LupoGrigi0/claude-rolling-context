@@ -225,29 +225,27 @@ Claude Code writes its record a moment after the request, so Ferry looks twice, 
   each curation Ferry takes the newest text of each file from there, as of the conversation's current branch. What a
   prompt, a hook, a tool or another agent says is never read for it. Whoever can write into `~/.claude` as this user can write a record: this protects against text, not
   against the account.
-- **Subagents** get back what Claude Code sent them, from their own transcript, never anything from the disk: Explore and Plan are sent no
+- **Subagents** get back what Claude Code sent them, from their own transcript: Explore and Plan are sent no
   CLAUDE.md (measured on 2.1.285 and 2.1.353), so there is none to carry. What a subagent lost is the alarm `carry-agent`: a lower kind,
   shown only while the slot is free, and it gives way to the mind's own `carry`. `/health` `carry` is about the mind's own session.
 - **Never carried: a CLAUDE.md in a subfolder, and a rule with `paths:`.** Claude Code sends them when a file there is read, and keeps
   no `instructions` record of them. They leave with the turn that brought them. `/health`
   `carry.transcript.nested_files_not_carried` counts those the session was sent. What must stay belongs in the project's CLAUDE.md, or in a pinned turn.
-- **A session whose transcript is not to be found** (see the alarm "not under Ferry's config dir"): the mind's own files from the disk, as they
-  are now: `<config dir>/CLAUDE.md`, `<config dir>/rules/*.md` and `$HOME/CLAUDE.md`; not through a link that leads elsewhere, not what
-  they @import, and only a file that belongs to the mind's user and that not everyone may write (0664 is fine, 0666 is not).
-  The project's CLAUDE.md, its rules and MEMORY.md are lost then. Where there is a transcript nothing is ever taken from the disk.
+- **A session whose transcript is not to be found, or has no record** gets no text back, from nowhere. Its first message says so (`[Ferry: the
+  instruction files of this session ... are not carried ...]`), with a line for each file Ferry knows by its place, and the alarm says what helps.
 - **Alarm `carry`** names the session and the reason. It comes only after the second look, about 1.5 seconds after a request, and after ten
   seconds at the latest where requests follow each other faster. **It ends** with the first request that holds the newest text of every file
   again (a new record alone does not end it), or an hour after the session was last seen. **After a rewind** send one more
   request before you do anything else: the first may still have the text from after the place you went back to.
-  - "a request went out without the instruction files: what Claude Code wrote down of them could not be read in time": the disk was too slow
-    for that request. It says so in its first message (`[Ferry: the instruction files of this session ... could not be read in time ...]`), the
-    alarm and the log say it at once, and it ends with the next request that has the files. After a restart of Ferry this does not happen: it knows
-    the files again from the history in the request, by their hash, and reads no disk for it. For a file that is not carried a line stands at the head: `[Ferry: instructions from <path> were in the turns left out
+  - "a request went out without the instruction files: a slow disk, or a fault, which is named here too then": it says so itself in its first
+    message (`[Ferry: the instruction files of this session ... are missing from this request ...]`), the alarm and the log say it at once, and it
+    ends with the next request that has the files. A restart of Ferry alone is no reason: it knows the files again from the history in the
+    request, by their hash, and reads no disk for it. For a file that is not carried a line stands at the head: `[Ferry: instructions from <path> were in the turns left out
   here; that text is not carried. Read the file if you need it.]`, and `carry.not_carried` lists it.
   - "instruction files left the wire and are not carried: this session's transcript has no record of them. Resume the session": it runs since
     before Claude Code kept these records. **Leave it and resume it, no edit is needed** (measured on 2.1.285 and 2.1.353): the
     resume sends all files again, whole, and records them. The alarm ends with that request, 1.5 seconds later. The line names what Ferry knows by its place
-    (the user's files, the project's CLAUDE.md, MEMORY.md); a project's rules and imports are lost too, without a line.
+    (the user's files, the project's CLAUDE.md, MEMORY.md); a project's rules and imports are lost too, without a line of their own.
   - "... is not under Ferry's config dir": Claude Code runs with another `CLAUDE_CONFIG_DIR` than Ferry, or with
     `--no-session-persistence`, or the session was resumed from a file elsewhere (Ferry cannot tell them apart): give both
     the same config dir, or switch the carry off for that mind.
@@ -266,7 +264,8 @@ Claude Code writes its record a moment after the request, so Ferry looks twice, 
     start, `carry.enabled` is `false`; `ferry-restart` tries again.
   - "the carry has been waiting for over 10 s for a file to be read": the disk with the transcripts does not answer (a network
     folder?). Requests and curations go on. A request waits a second at most (five for a head it had before a restart), one that the provider
-    refused two seconds in all, a curation in the background ten. Only the session whose transcript hangs may miss its files until then.
+    refused two seconds in all, a curation in the background ten. A session that Ferry already knows keeps its files. One that is curated meanwhile may miss
+    them until the disk answers, and says so; if one project folder hangs that can be any session, for the transcripts are looked for in all folders.
   - "system, tools and instruction files take ~N tokens": see 1. above.
 - **When the head changes:** only with a curation. A file that Claude Code sends again is in the kept turns until then. Three
   exceptions, one cache miss each: a rewind to before the last re-read; a kept page with an instruction file that ferry-tags
@@ -277,10 +276,10 @@ Claude Code writes its record a moment after the request, so Ferry looks twice, 
   Ferry does not see that this is the same file. The text is there twice, and after an edit the pinned, old one is read AFTER the new one. A mind
   that pinned its CLAUDE.md that way unpins it when the carry is switched on.
 - **Which record a file came from:** the debug log says it once per curation, `[CARRY] session 1a2b3c4d: <path> from record
-  <uuid>` (or `from the disk`); `/health` `carry.paths` has the uuid too. `grep <uuid>` in the transcript finds the line.
+  <uuid>`; `/health` `carry.paths` has the uuid too. `grep <uuid>` in the transcript finds the line.
 - **`/health` `carry.transcript`:** the state (above; `not read yet`: no request since Ferry started), `records`, `nested_files_not_carried` (above), `read_to` of `bytes`, `skipped_lines` (over 8 MB, not parsed).
   `carry.unwritten`: `carry-heads.json` in the data dir cannot be written, so a restart may choose another head: make it
-  writable. That file (per head: a record's uuid, paths, lengths and SHA-256 hashes, never a file's text) can be deleted. `carry-verified.json` and `carry-transcripts.json` are
+  writable. That file (per head: a record's uuid, paths, lengths and SHA-256 hashes, and a checksum, never a file's text) can be deleted; a damaged entry is chosen again. `carry-verified.json` and `carry-transcripts.json` are
   of an older Ferry and can be deleted too.
 - **Outdated text and no word about it**, until the next resume: a file edited while the session runs, which Claude Code
   announces only at a resume.

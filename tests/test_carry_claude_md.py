@@ -31,7 +31,7 @@ in process: test_carry_head.py.)
   FRAME     system + tools + instruction files against the target: /health, ferry-canary, an alarm with
             the numbers above 0.75 -- and the number alone while the carry is switched off
   ALARMS    model-leak takes the slot from a carry alarm, which comes back
-  HOME      a session without a transcript: $HOME/CLAUDE.md from the disk, and an alarm
+  HOME      a session without a transcript: a line, one that names $HOME/CLAUDE.md, and an alarm; never a text from the disk
   LOST      no transcript, none with a record, a file cut on the wire: a line, an alarm; it ends when the files are back.
             What a subagent lost is an alarm of a lower kind, which never takes the slot from the mind's own
   F13       the 400 retry carries it: emergency curation, a stored prefix promoted in the retry, a
@@ -517,22 +517,15 @@ try:
     # =============================================================================================
     print("HOME a mind that keeps its CLAUDE.md in its home folder, in a session whose transcript is not to be found")
     # =============================================================================================
-    for label, mode in (("0664", 0o664), ("0666", 0o666)) if os.name != "nt" else (("", None),):
-        m = mind(f"home-{label}")
-        f = Project(root / m.name / "home").write("CLAUDE.md", "You are TESTMIND. BEACON-HOME")
-        if mode:
-            os.chmod(f[0], mode)
-        m.t = Transcript(root / m.name / "home" / ".claude", cwd=str(proj.dir))
-        m.session, m.recorded = m.t.sid, set()
-        w_ = bodies(drive(m, [said(proj.env(), block(f), dict(DATE), words="old session")], 18))
-        out, al = [w for w in w_ if prefixed(w)], alarm(m)
-        m.stop()
-        if mode != 0o666:
-            check(f"$HOME/CLAUDE.md {label}: its text is on every request, no line; the alarm says that the transcript is not found", out and all(
-                copies(w, "BEACON-HOME") == 1 for w in w_) and all(copies(w, "[Ferry: ") == 0 for w in out) and al == "carry", (len(out), al))
-        else:
-            check("CONTROL: the same file, writable for everyone: not carried, one line names it, an alarm", out and all(copies(w, "BEACON-HOME") == 0
-                  and copies(w, lc.NOTICE.format(f[0])) == 1 for w in out) and al == "carry", (len(out), al))
+    m = mind("home")
+    f = Project(root / m.name / "home").write("CLAUDE.md", "You are TESTMIND. BEACON-HOME")
+    m.t = Transcript(root / m.name / "home" / ".claude", cwd=str(proj.dir))
+    m.session, m.recorded = m.t.sid, set()
+    out, h = [w for w in bodies(drive(m, [said(proj.env(), block(f), dict(DATE), words="old session")], 18)) if prefixed(w)], health(m)
+    m.stop()
+    check("$HOME/CLAUDE.md of a session whose transcript is not found: every curated request says that it is missing and where it is; the alarm says why", len(out) > 4 and all(
+        copies(w, "BEACON-HOME") == 0 and copies(w, lc.UNKNOWN) == 1 and copies(w, lc.NOTICE.format(f[0])) == 1 for w in out) and (h["alarm"] or {}).get("kind") == "carry"
+          and "is not under Ferry's config dir" in h["alarm"]["files"][0] and h["carry"]["not_carried"] == [f[0]], (len(out), h["alarm"], h["carry"]["not_carried"]))
 
     # =============================================================================================
     print("LOST a mind without its CLAUDE.md is an alarm, not a line in /health")

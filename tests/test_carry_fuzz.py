@@ -2,8 +2,9 @@
 """Random instruction blocks around proven files: nothing but proven text reaches the head (the reviewer's fuzzer,
 2025-12-25; proxy/lead_context.py, lead_head.py, lead_records.py, in process, over files in a temp directory).
 
-Each world has a session with a record of its files, or one without a transcript and files only the disk knows, with awkward contents
-(a disk text where there is a transcript is a violation, and so is any part of a file that its record holds cut):
+Each world has a session with a record of its files, or one without a transcript, with awkward contents
+(a text without a record is a violation, and so is any part of a file that its record holds cut). A third of the requests come after a restart
+of Ferry, some of these with a damaged store, and as two at the same moment:
 Claude Code's own words, marks, quotes, odd blanks, comments. 400 requests per world hold up to three messages of up to two
 blocks naming these files, whole, cut, quoted or marked, then mutated: words put in, taken out, doubled, written over.
 
@@ -26,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 from pathlib import Path
@@ -190,7 +192,7 @@ class Reader:
             if t.startswith("[Ferry"):
                 others = re.escape(getattr(self.lc, "OTHERS", "none")).replace(r"\{\}", r"\d+")
                 for ln in t.split("\n"):
-                    if not re.fullmatch(others, ln) and not any(ln == self.lc.NOTICE.format(p) for p in self.kinds):
+                    if not re.fullmatch(others, ln) and ln != getattr(self.lc, "UNKNOWN", "") and not any(ln == self.lc.NOTICE.format(p) for p in self.kinds):
                         return f"line {ln!r}"
                 continue
             m = re.fullmatch(r"<system-reminder>\n([^\n]*)(.*)\n</system-reminder>\n?", t, re.S)
@@ -253,21 +255,63 @@ class World:
             t.write(t.of(gone=[self.gone]))
         os.makedirs(f"{base}/data")
         self.sid, self.carry = t.sid, lib.Carry(lib, f"{base}/data", config, t.sid)
-        known = {p: [(c, not self.old)] for p, c in self.text.items() if (p in self.disk and p != memory if self.old else p in self.recorded and p not in cut)}
+        self.carry.restarts = True
+        known = {p: [(c, True)] for p, c in self.text.items() if not self.old and p in self.recorded and p not in cut}
         self.reader = Reader(lib.lead_context, known, self.kinds, [self.gone])
+
+
+def spoil(path, k):
+    """One character of the store is another."""
+    with open(path, encoding="utf-8") as f:
+        t = f.read()
+    k = k * 7919 % len(t)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(t[:k] + ("x" if t[k] != "x" else "y") + t[k + 1:])
+
+
+def at_once(what):
+    """-> what two threads get that ask at the same moment."""
+    bar, out = threading.Barrier(2), [None, None]
+
+    def one(i):
+        bar.wait()
+        try:
+            out[i] = what()
+        except Exception as e:
+            out[i] = e
+    threads = [threading.Thread(target=one, args=(i,)) for i in (0, 1)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    for x in out:
+        if isinstance(x, Exception):
+            raise x
+    return out
 
 
 class New:
     """The heads of a tree that composes them from Claude Code's records."""
 
     def __init__(self, lib, data, config, *_sid):
-        self.lc, self.heads = lib.lead_context, lib.lead_head.Heads(data, config)
+        self.lc, self.new = lib.lead_context, lambda: lib.lead_head.Heads(data, config)
+        self.heads, self.count, self.restarts = self.new(), 0, False
+        lib.lead_head.WAIT = lib.lead_head.WAIT_KNOWN = 60.0          # (a busy machine is not what is looked for here)
 
     def ask(self, sid, messages, prefix, wire, end, again=False):
         """-> (the wire, the reasons for an alarm, how many files are at the head, is it settled)"""
         if again:
             self.heads.choose(sid, "", prefix, messages, end)
         head = self.heads.head(sid, "", prefix, messages, end)
+        self.count += 1
+        if self.restarts and self.count % 3 == 0:                    # a restart, then two at the same moment
+            if self.count % 5 == 0:
+                spoil(self.heads.path, self.count)
+            was, self.heads = head, self.new()
+            two = at_once(lambda: self.heads.head(sid, "", prefix, messages, end))
+            if two[0] != two[1] or two[0] != was:
+                raise AssertionError(f"after a restart {two} for {was}")
+            head = two[0]
         return self.lc.place(wire, prefix, head, messages, end)[0], sum(self.heads.why(), []), len(head.files) if head else 0, head is not None
 
     def after(self, sid, messages, prefix, end, wire, meanwhile=lambda: None):
@@ -312,7 +356,7 @@ class Old:
 
 
 def plain(c, otherwise="text"):
-    """A text the disk check can compare: comments and front matter are Claude Code's to remove (test_carry_head DISK)."""
+    """A text that is the same as a file and in a request: comments and front matter are Claude Code's to remove."""
     c = c.replace("<!--", "").replace("-->", "")
     c = "x" + c if c.lstrip("\ufeff").startswith("---") else c
     return c if no_mark(c).strip() else otherwise

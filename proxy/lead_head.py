@@ -5,112 +5,105 @@ changes only when a curation does. A request only looks it up. It is chosen anew
 no head is known for (another session with the same history, the carry just switched on), and what check() finds
 after a response: a rewind behind the record that was the newest then, or a file that is on the wire no more.
 
-WHERE THE TEXT COMES FROM, only for files the turns that left the wire name (lead_context.names):
-  1. Claude Code's records of this session, for an agent its own transcript's: the files in force on the conversation's
-     branch, cut out of Claude Code's own finished blocks. Unedited files give the very blocks that were on the wire.
-  2. Only for a main session whose transcript is not to be found: the mind's own files as they are on disk now, exactly
-     <config dir>/CLAUDE.md, <config dir>/rules/*.md and $HOME/CLAUDE.md of Ferry's own environment; links resolved, this
-     user's, not writable for everyone. As Claude Code renders them (render()).
-  3. Else a line that names the file (lead_context.NOTICE): one whose text is not whole in its finished block, or a known
-     one of a session whose transcript has no record (a resume writes one). And an alarm.
+WHERE THE TEXT COMES FROM, only for files the turns that left the wire name (lead_context.names): from Claude Code's records of
+this session, for an agent its own transcript's, and from nothing else: the files in force on the conversation's branch, cut out of
+Claude Code's own finished blocks. Unedited files give the very blocks that were on the wire. A file whose text is not whole there, or a
+session of which there is no record, gets a line instead (lead_context.NOTICE, UNKNOWN), and an alarm.
 
 STORED (carry-heads.json): for each head the uuid of the record that was the newest when it was chosen, the paths check() added, and
 how it is put together: Claude Code's own first and last lines, and of each file's piece the path, length and SHA-256. Never a file's
-text. After a restart the pieces are cut out of the client's own history, which still holds the turns left out, and proven by their hash: no
+text; and a checksum of all of it: an entry that is damaged is none. After a restart the pieces are cut out of the client's own history, which still holds the turns left out, and proven by their hash: no
 file is read and nobody waits (_again()). Where one is not there, the same choice is made again from the transcript.
 
-NOTHING WAITS FOR A DISK FOR LONG. A request that goes out without its head carries a line that says so, and there is an alarm at once.
+NOTHING WAITS FOR A DISK FOR LONG, AND NOTHING IS LOST IN SILENCE. A request that goes out without its head, for whatever reason,
+carries a line that says so (LATE), and there is an alarm at once. It ends with a request that began later and has its files.
 """
+import glob
 import json
 import os
-import re
-import stat
 import threading
 import time
 from collections import namedtuple
 
-from lead_context import AGAIN, CLOSE, LATE, NOTICE, _texts, found, log, names, proof, same, sha, shown, shows_files
+from lead_context import AGAIN, CLOSE, LATE, NOTICE, UNKNOWN, _texts, found, log, names, proof, same, sha, shown, shows_files
 from lead_records import Transcripts, finished
 
-VERSION = 3
+VERSION = 4
 WAIT, WAIT_KNOWN = 1.0, 5.0   # seconds a request waits for a head that is not known yet; for one it had before a restart
 LOOK_AGAIN = 1.5              # seconds between two looks at what seems amiss
 STUCK, THREADS = 10.0, 64     # seconds after which a thread that is still at it is said; at most so many at once
 KEPT, SEEN_FOR = 256, 3600.0  # heads; seconds a session that is not seen any more holds its alarm
-MAX_FILE = 1 << 20            # bytes
-OPENING = ("<system-reminder>\nCodebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: "
-           "These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.")
-LABELS = {"User": "user's private global instructions for all projects", "Project": "project instructions, checked into the codebase"}
 LOST = {None: "the requests carry no session id Ferry can use",
         "not found": "this session's transcript is not under Ferry's config dir (another CLAUDE_CONFIG_DIR, or --no-session-persistence)"}
 
-# `files`: [(path, uuid of its record or "disk")]; `missing`: the paths in the NOTICE; `why`: the reasons for an alarm; `newest`:
-# uuid of the newest record then, or "". `parts`: how the first blocks are put together, [(first line, [(path, its piece)], end)].
+WITHOUT = "a request went out without the instruction files: a slow disk, or a fault, which is named here too then"
+
+# `files`: [(path, uuid of its record)]; `missing`: the paths in the NOTICE; `why`: the reasons for an alarm; `newest`:
+# uuid of the newest record then, "" if there is none; None: it is no head, but the line of a request without one. `parts`: how the first
+# blocks are put together, [(first line, [(path, its piece)], end)].
 Head = namedtuple("Head", "blocks files missing why newest parts", defaults=((),))
-
-
-# A fence, which is left alone; or comments at the start of a line, and what is empty behind them.
-_COMMENT = re.compile(r"^(?P<fence> {0,3}(```+|~~~+).*?(?:^ {0,3}\2[^\n]*$|\Z))|^<!--(?!-?>).*?-->(?:[ \t]*<!--.*?-->)*(?:[ \t]*(?:\n[ \t]*)*(?:\n|\Z))?", re.M | re.S)
-
-
-def render(text):
-    """A file as Claude Code puts it into a request: no BOM, no front matter, no HTML comment that is a block of its own.
-    MEASURED on 37 shapes, 2 are other: a comment that is indented stays, one in a <div> goes."""
-    text = re.sub(r"^\ufeff", "", text).replace("\r\n", "\n")
-    text = re.sub(r"\A---[ \t]*\n(?:.*?\n)??---[ \t]*(?:\n|\Z)", "", text, flags=re.S)
-    return re.sub(r"\A[\s\ufeff]+|[\s\ufeff]+\Z", "", _COMMENT.sub(lambda m: m["fence"] or "", text))      # (as JavaScript's trim())
 
 
 class Heads:
     def __init__(self, data_dir, config_dir, do=lambda what, *args: what(*args)):
         self.do = do                                     # how a thread of ours calls (server.py's _carry_do: a fault is an alarm)
-        self.config_dir = os.path.expanduser(config_dir)
+        config_dir = os.path.expanduser(config_dir)
         home = os.environ.get("USERPROFILE" if os.name == "nt" else "HOME") or ""
-        self.homes = [h for h in dict.fromkeys([home, os.path.realpath(home)]) if os.path.dirname(h) != h] if os.path.isabs(home) else []
-        self.own = list(dict.fromkeys(os.path.join(d, "CLAUDE.md") for d in [*self.homes, self.config_dir, os.path.realpath(self.config_dir)]))
+        homes = [h for h in dict.fromkeys([home, os.path.realpath(home)]) if os.path.dirname(h) != h] if os.path.isabs(home) else []
+        self.dirs = list(dict.fromkeys([config_dir, os.path.realpath(config_dir)]))      # (as Claude Code may spell it)
+        self.own = [os.path.join(d, "CLAUDE.md") for d in dict.fromkeys([*homes, *self.dirs])]
         self.transcripts = Transcripts(config_dir)
         self.path, self.failed = os.path.join(data_dir, "carry-heads.json"), ""
-        self.lock, self.writing, self.news = threading.Lock(), threading.Lock(), threading.Condition()
+        self.lock, self.writing, self.starting, self.news = threading.Lock(), threading.Lock(), threading.Lock(), threading.Condition()
         self.turns, self.pending = {}, {}                # (session, agent) -> the lock of its choices; key -> the thread that chooses
-        self.jobs, self.late = {}, {}                    # (session, agent) -> what is to be looked after; -> [when, why it went out without its head]
+        self.jobs, self.late = {}, {}                    # (session, agent) -> what is to be looked after; -> (when a request went out without its head, WITHOUT)
         self.where = {}                                  # session -> {path of a file it has: was it on the wire of the last request}
         self.heads, self.stored, self.seen = {}, {}, {}   # key -> Head; key -> what carry-heads.json holds of it; (session, agent) -> [when, reasons]
         self.looks, self.running = {}, {}                # (session, agent) -> (id of its newest wire, amiss since or None); thread -> (since, whose)
         try:
             with open(self.path, encoding="utf-8") as f:
                 st = json.load(f)
-            self.stored = {k: v for k, v in st["heads"].items() if isinstance(v, dict)} if st["version"] == VERSION else {}
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            if st["version"] == VERSION:
+                self.stored = {k: v for k, v in st["heads"].items() if isinstance(v, dict) and v.get("sum") == self._sum(k, v)}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             pass                                         # nothing is lost with it: the heads are chosen again
+
+    @staticmethod
+    def _sum(key, entry):
+        return proof(json.dumps([key, {k: v for k, v in entry.items() if k != "sum"}], sort_keys=True))[1]
 
     # ---- threads -------------------------------------------------------------------------------------
     def aside(self, budget, who, what, *args, key=None):
         """THE way anything of the carry that reads a file is run: in a thread, waited for at most budget[0] seconds, which what follows
         has less of then; it goes on by itself. One thread per `key`: who comes later waits for the same. -> its result, or None."""
-        t0, box, t = time.monotonic(), [], self.pending.get(key)
-        if t is None:
-            if len(self.running) >= THREADS:
-                raise RuntimeError("too many threads of the carry are waiting")
-
-            def run():
-                try:
-                    box.append(self.do(what, *args))
-                finally:
-                    self.running.pop(t, None)
-                    self.pending.pop(key, None)
-            t = threading.Thread(target=run, daemon=True)
-            self.running[t] = t0, who
-            if key:
-                self.pending[key] = t
-            try:
-                t.start()
-            except BaseException:
-                self.running.pop(t, None)
-                self.pending.pop(key, None)
-                raise
+        t0, box = time.monotonic(), []
+        with self.starting:                              # (looked up or started, in one step: two requests may come at the same moment)
+            t = self.pending.get(key) or self._start_aside(t0, box, who, what, args, key)
         t.join(max(0.0, min(budget[0], 0.2) if self.stuck(who) else budget[0]))
         budget[0] -= time.monotonic() - t0
         return box[0] if box else None
+
+    def _start_aside(self, t0, box, who, what, args, key):
+        if len(self.running) >= THREADS:
+            raise RuntimeError("too many threads of the carry are waiting")
+
+        def run():
+            try:
+                box.append(self.do(what, *args))
+            finally:
+                self.running.pop(t, None)
+                self.pending.pop(key, None)
+        t = threading.Thread(target=run, daemon=True)
+        self.running[t] = t0, who
+        if key:
+            self.pending[key] = t                        # (before it runs: it takes itself out again)
+        try:
+            t.start()
+        except BaseException:
+            self.running.pop(t, None)
+            self.pending.pop(key, None)
+            raise
+        return t
 
     def stuck(self, who=None):
         return any(time.monotonic() - since > STUCK and who in (None, whose) for since, whose in list(self.running.values()))
@@ -147,32 +140,6 @@ class Heads:
             self.jobs.pop(who, None)
             raise
 
-    # ---- the mind's own files, without a transcript ------------------------------------------------
-    def _places(self):
-        """-> [(path, kind)]: the only files whose text may come from the disk; folder and file as Claude Code may spell them."""
-        out = [(os.path.join(h, "CLAUDE.md"), "Project") for h in self.homes]
-        for c in dict.fromkeys([self.config_dir, os.path.realpath(self.config_dir)]):
-            out.append((os.path.join(c, "CLAUDE.md"), "User"))
-            rules = os.path.join(c, "rules")
-            if os.path.realpath(rules) == os.path.join(os.path.realpath(c), "rules") and os.path.isdir(rules):
-                out += [(os.path.join(rules, n), "User") for n in sorted(os.listdir(rules)) if n.endswith(".md")]
-        return out
-
-    @staticmethod
-    def _own_text(path):
-        """The text of one of these files, or None: not there, a link to elsewhere, somebody else's, writable for everyone."""
-        try:
-            if os.path.realpath(path) != os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path)):
-                return None
-            with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)), "rb") as f:
-                st = os.fstat(f.fileno())
-                if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE or os.name != "nt" and (
-                        st.st_uid != os.getuid() or st.st_mode & stat.S_IWOTH):
-                    return None
-                return render(f.read().decode("utf-8", "replace")) or None
-        except OSError:
-            return None
-
     # ---- choosing --------------------------------------------------------------------------------
     def _decide(self, sid, agent, evicted, at, also):
         """-> the Head for turns that left the wire. `at`: the uuid of the record that is to be the newest; None: today's. `also`:
@@ -199,21 +166,16 @@ class Heads:
             missing = [p for p in self.transcripts.current(sid)[0] if asked(p)]
             why += [f"{len(missing)} instruction file(s) left its wire and are not carried: its transcript, or the place it was forked at, is not to be found"] if missing else []
         elif not agent and shows_files(evicted):
-            places = [(p, kind) for p, kind in self._places() if asked(p)]
-            if t and t.files:
-                folder, known = t.cwd, [*(p for p, _k in places), *(os.path.join(os.path.dirname(f), "memory", "MEMORY.md") for f in t.files)]
-                while folder and os.path.dirname(folder) != folder:
-                    known += [os.path.join(folder, n) for n in ("CLAUDE.md", os.path.join(".claude", "CLAUDE.md"), "CLAUDE.local.md")]
-                    folder = os.path.dirname(folder)
-                why.append("instruction files left the wire and are not carried: this session's transcript has no record of them. Resume the session")
-            else:
-                texts = [(p, kind, text) for p, kind in places if (text := self._own_text(p))]
-                files, known = [(p, "disk") for p, _k, _t in texts], [p for p, _k in places]
-                if files:
-                    parts.append((OPENING, [(p, f"\n\nContents of {p} ({LABELS[kind]}):\n\n{text}") for p, kind, text in texts], CLOSE))
-                state = t.state if t else None
-                why.append(f"instruction files cannot be carried: {LOST.get(state, f'this session has {state}')}")
-            missing = [p for p in dict.fromkeys(known) if p not in dict(files) and asked(p) and os.path.isfile(p)]
+            state = t.state if t else None
+            why.append("instruction files left the wire and are not carried: this session's transcript has no record of them. Resume the session" if t and t.files
+                       else f"instruction files cannot be carried: {LOST.get(state, f'this session has {state}')}")
+            known, folder = [*self.own, *(f for d in self.dirs for f in sorted(glob.glob(os.path.join(glob.escape(d), "rules", "*.md"))))], t.cwd if t else ""
+            known += [os.path.join(os.path.dirname(f), "memory", "MEMORY.md") for f in (t.files if t else ())]
+            while folder and os.path.dirname(folder) != folder:
+                known += [os.path.join(folder, n) for n in ("CLAUDE.md", os.path.join(".claude", "CLAUDE.md"), "CLAUDE.local.md")]
+                folder = os.path.dirname(folder)
+            missing = [p for p in dict.fromkeys(known) if asked(p) and os.path.isfile(p)]
+            parts.append((UNKNOWN, [], ""))
         if t is not None and t.odd:
             why.append("Claude Code writes its record of instruction files in a form Ferry does not know")
         return self._head(parts, files, missing, why, way[-1].uuid if way else "")
@@ -225,16 +187,11 @@ class Heads:
 
     def _again(self, key, messages):
         """The head of before a restart, put together again from the client's own history, or None."""
-        try:
-            st = self.stored[key]
-            plan = [(str(o), [(str(p), int(size), str(digest)) for p, size, digest in pieces], str(c)) for o, pieces, c in st["parts"]]
-            files, missing, why, newest = [tuple(f) for f in st["files"]], list(st["missing"]), list(st["why"]), str(st["newest"])
-        except (KeyError, TypeError, ValueError):
-            return None                                  # a damaged store
-        parts = [(o, [(p, found(messages, p, size, digest)) for p, size, digest in pieces], c) for o, pieces, c in plan]
+        st = self.stored[key]
+        parts = [(o, [(p, found(messages, p, size, digest)) for p, size, digest in pieces], c) for o, pieces, c in st["parts"]]
         if any(t is None for _o, ps, _c in parts for _p, t in ps):
             return None
-        head = self._head(parts, files, missing, why, newest)
+        head = self._head(parts, [tuple(f) for f in st["files"]], st["missing"], st["why"], st["newest"])
         log.info(f"[CARRY] session {key[:8]}: the head of before the restart, {len(head.files)} file(s), each proven by its hash")
         return self.heads.setdefault(key, head)
 
@@ -252,14 +209,15 @@ class Heads:
             was = {} if again else self.stored.get(key) or {}
             also = [*(was.get("also") or also)]
             head = self._decide(sid, agent, messages[:end], was.get("newest"), also)
+            entry = {"newest": head.newest, "also": also, "files": head.files, "missing": head.missing, "why": head.why,
+                     "parts": [[o, [[p, *proof(t)] for p, t in ps], c] for o, ps, c in head.parts]}
+            entry["sum"] = self._sum(key, entry)
             with self.lock:
-                self.heads[key] = head
-                self.stored[key] = {"newest": head.newest, "also": also, "files": head.files, "missing": head.missing, "why": head.why,
-                                    "parts": [[o, [[p, *proof(t)] for p, t in ps], c] for o, ps, c in head.parts]}
+                self.heads[key], self.stored[key] = head, entry
                 for kept in (self.heads, self.stored):
                     while len(kept) > KEPT:
                         kept.pop(next(iter(kept)))
-        said = [f"{shown(p)} from {'the disk' if of == 'disk' else 'record ' + of}" for p, of in head.files]
+        said = [f"{shown(p)} from record {of}" for p, of in head.files]
         log.info(f"[CARRY] session {sid[:8]}{' agent ' + agent[:8] if agent else ''}: {'; '.join(said) or 'nothing to carry'}")
         for x in head.why:
             log.warning(f"[CARRY] {x}")
@@ -274,23 +232,29 @@ class Heads:
     def head(self, sid, agent, first, messages, end, budget=None):
         """The Head of this prefix. One that is not known and does not come within the time (`budget`, if this request has less) is `late`:
         a Head that is a line about it. None: not known, and no file is missed."""
-        key, who = self._key(sid, agent, first, end), (sid, agent)
+        began, key, who = time.monotonic(), self._key(sid, agent, first, end), (sid, agent)
         head = self.heads.get(key) or key in self.stored and self._again(key, messages) or None
         self.seen[who] = [time.monotonic(), self.seen.pop(who, [0, []])[1]]
         if head is None:
             waits = [WAIT_KNOWN if key in self.stored else WAIT] if budget is None else budget
-            t0 = time.monotonic()
             self.choose_aside(waits, sid, agent, first, messages, end, False)
             head = self.heads.get(key)
-        if head is not None:
-            self.late.pop(who, None)
-        elif shows_files(messages[:end]):
-            why = "a request went out without the instruction files: what Claude Code wrote down of them could not be read in time"
-            log.warning(f"[CARRY] session {sid[:8]}{' agent ' + agent[:8] if agent else ''}: {why} ({time.monotonic() - t0:.1f} s)")
-            self.late[who] = why
-            missing = [p for p in self.own if any(names(m, p) for m in messages[:end])]
-            head = Head(["\n".join([LATE, *(NOTICE.format(shown(p)) for p in missing)])], [], missing, [why], "")
+        if head is None and shows_files(messages[:end]):
+            return self.without(who, [p for p in self.own if any(names(m, p) for m in messages[:end])], time.monotonic() - began)
+        self.back(who, began)
         return head
+
+    def without(self, who, missing=(), waited=0.0):
+        """-> what a request says that goes out without its head. The alarm: why()."""
+        log.warning(f"[CARRY] session {who[0][:8]}{' agent ' + who[1][:8] if who[1] else ''}: {WITHOUT} ({waited:.1f} s)")
+        self.late[who] = time.monotonic(), WITHOUT
+        self.seen[who] = [time.monotonic(), self.seen.pop(who, [0, []])[1]]
+        return Head(["\n".join([LATE, *(NOTICE.format(shown(p)) for p in missing)])], [], list(missing), [WITHOUT], None)
+
+    def back(self, who, began):
+        """A request that began then has its files. (One that began before another went out without says nothing about that one.)"""
+        if self.late.get(who, (began,))[0] < began:
+            self.late.pop(who, None)
 
     def choose_aside(self, budget, sid, agent, first, messages, end, again=True):
         return self.aside(budget, (sid, agent), self.choose, sid, agent, first, messages, end, again, key=self._key(sid, agent, first, end))
@@ -368,8 +332,7 @@ class Heads:
     def plan(self, sid, agent, to_curate, placed):
         """What a curation plan must know, or None: `inside`, chars per index of `to_curate` that stay on the wire whichever side of
         the cut they fall, and `extra`, chars on the wire now that are not in it."""
-        now, way, t = self.transcripts.current(sid, agent)
-        sizes = {p: r.sizes[p] for p, r in now.items()} if way or agent or t and t.files else {p: len(self._own_text(p) or "") for p, _k in self._places()}
+        sizes = {p: r.sizes[p] for p, r in self.transcripts.current(sid, agent)[0].items()}
         inside = {}
         for path, size in sizes.items():
             k = max((i for i, m in enumerate(to_curate) if names(m, path)), default=None)
@@ -389,7 +352,7 @@ class Heads:
                     self.seen.pop(k, None)
                 else:
                     out[agents].extend(f"session {k[0][:8]}{' agent ' + k[1][:8] if agents else ''}: {w}" for w in [
-                        *reasons, *([self.late[k]] if k in self.late else [])])
+                        *reasons, *[self.late[k][1] for k in [k] if k in self.late]])
         return sorted(set(out[0])), sorted(set(out[1]))
 
     def about(self, sid, head):

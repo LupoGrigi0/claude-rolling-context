@@ -2,7 +2,7 @@
 
 Claude Code sends them once, at the head of a user message, and a curation evicts that message.
 What stands at the head of the injected prefix instead is composed by lead_head.py from Claude
-Code's own records (lead_records.py) or the mind's own files on disk. NO WORD OF A REQUEST DECIDES WHAT IT IS:
+Code's own records (lead_records.py), and of nothing else. NO WORD OF A REQUEST DECIDES WHAT IT IS:
 that is asked whether it names a file Ferry already knows (names()), and after a restart for a piece whose
 hash Ferry has written down (found()). A block somebody else puts into a prompt is not read for anything
 else, so its words cannot matter.
@@ -18,8 +18,10 @@ log = logging.getLogger("rolling-context")
 CARRYING = False              # server.py says so when the carry is on: only then are these files part of the frame
 
 NOTICE = "[Ferry: instructions from {} were in the turns left out here; that text is not carried. Read the file if you need it.]"
-LATE = ("[Ferry: the instruction files of this session (CLAUDE.md and the like) were in the turns left out here, and could not be read in time for "
-        "this request. They come back with one of the next.]")
+LATE = ("[Ferry: the instruction files of this session (CLAUDE.md and the like) were in the turns left out here, and are missing from this request. "
+        "They come back with one of the next.]")
+UNKNOWN = ("[Ferry: the instruction files of this session (CLAUDE.md and the like) were in the turns left out here, and are not carried: Ferry finds no "
+           "record of them. Read those you need.]")
 CLOSE = "\n</system-reminder>"
 AGAIN = "This replaces any earlier copy of the file.\n"
 # What Claude Code 2.1.353 adds inside a file's text on the wire; left out of account when a text is looked for in its block.
