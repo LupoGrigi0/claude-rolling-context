@@ -2015,7 +2015,7 @@ try:
               not prob and rnc["landed"] and ((rnc["health"].get("tags") or {}).get("discards") or 0) == 0,
               (prob, (rnc["health"].get("tags") or {}).get("discards")))
         tree_ni_, prob = tp.plant_tree(root, "plant-rc-noimp", {"proxy/curation.py": [HOLD], "proxy/server.py": [(
-            '                _imp = bool(getattr(compressor, "recurate_impossible", False))\n',
+            '                _imp = res.recurate_impossible\n',
             '                _imp = False  # PLANTED: impossibility not reported\n')]})
         rni = rc_run("rc-noimp", tree_ni_, [], 300, **IMP)
         rec_ni = ((rni["health"].get("tags") or {}).get("recurate") or {})
