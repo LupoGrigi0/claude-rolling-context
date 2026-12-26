@@ -238,7 +238,11 @@ Claude Code writes its record a moment after the request, so Ferry looks twice, 
 - **Alarm `carry`** names the session and the reason. It comes only after the second look, about 1.5 seconds after a request, and after ten
   seconds at the latest where requests follow each other faster. **It ends** with the first request that holds the newest text of every file
   again (a new record alone does not end it), or an hour after the session was last seen. **After a rewind** send one more
-  request before you do anything else: the first may still have the text from after the place you went back to. For a file that is not carried a line stands at the head: `[Ferry: instructions from <path> were in the turns left out
+  request before you do anything else: the first may still have the text from after the place you went back to.
+  - "a request went out without the instruction files: what Claude Code wrote down of them could not be read in time": the disk was too slow
+    for that request. It says so in its first message (`[Ferry: the instruction files of this session ... could not be read in time ...]`), the
+    alarm and the log say it at once, and it ends with the next request that has the files. After a restart of Ferry this does not happen: it knows
+    the files again from the history in the request, by their hash, and reads no disk for it. For a file that is not carried a line stands at the head: `[Ferry: instructions from <path> were in the turns left out
   here; that text is not carried. Read the file if you need it.]`, and `carry.not_carried` lists it.
   - "instruction files left the wire and are not carried: this session's transcript has no record of them. Resume the session": it runs since
     before Claude Code kept these records. **Leave it and resume it, no edit is needed** (measured on 2.1.285 and 2.1.353): the
@@ -261,14 +265,14 @@ Claude Code writes its record a moment after the request, so Ferry looks twice, 
     until the step works for that session, or for an hour. Send the maintainers the `[CARRY]` lines of the debug log. "... in Heads": the carry did not
     start, `carry.enabled` is `false`; `ferry-restart` tries again.
   - "the carry has been waiting for over 10 s for a file to be read": the disk with the transcripts does not answer (a network
-    folder?). Requests and curations go on: one waits a second at most, a curation, also the one after a provider's 400, ten. Files may be missing
-    until it answers.
+    folder?). Requests and curations go on. A request waits a second at most (five for a head it had before a restart), one that the provider
+    refused two seconds in all, a curation in the background ten. Only the session whose transcript hangs may miss its files until then.
   - "system, tools and instruction files take ~N tokens": see 1. above.
 - **When the head changes:** only with a curation. A file that Claude Code sends again is in the kept turns until then. Three
   exceptions, one cache miss each: a rewind to before the last re-read; a kept page with an instruction file that ferry-tags
-  takes off the wire; a restart of Ferry in a session without a transcript after such a file was edited.
-- **A pinned turn with Claude Code's own block in it** (tags; the first turn of a session, say): it is on the wire as it was, and if its last word on the
-  files is exactly the head, the head is left out, so nothing is sent twice. Holds it an older text, the head goes behind it: both are
+  takes off the wire; a request that went out without its files (alarm "went out without").
+- **A pinned turn with Claude Code's own block in it** (tags; the first turn of a session, say): it is on the wire as it was, and a file whose
+  newest text it holds is left out of the head, so nothing is sent twice. Holds it an older text, the head goes behind it: both are
   there, the newest one last. **Not so for a turn in which the mind read the file itself** (`cat`, the recipe of [PRIVATE-PINS.md](PRIVATE-PINS.md)):
   Ferry does not see that this is the same file. The text is there twice, and after an edit the pinned, old one is read AFTER the new one. A mind
   that pinned its CLAUDE.md that way unpins it when the carry is switched on.
@@ -276,7 +280,7 @@ Claude Code writes its record a moment after the request, so Ferry looks twice, 
   <uuid>` (or `from the disk`); `/health` `carry.paths` has the uuid too. `grep <uuid>` in the transcript finds the line.
 - **`/health` `carry.transcript`:** the state (above; `not read yet`: no request since Ferry started), `records`, `nested_files_not_carried` (above), `read_to` of `bytes`, `skipped_lines` (over 8 MB, not parsed).
   `carry.unwritten`: `carry-heads.json` in the data dir cannot be written, so a restart may choose another head: make it
-  writable. That file (a record's uuid and some paths per head) can be deleted. `carry-verified.json` and `carry-transcripts.json` are
+  writable. That file (per head: a record's uuid, paths, lengths and SHA-256 hashes, never a file's text) can be deleted. `carry-verified.json` and `carry-transcripts.json` are
   of an older Ferry and can be deleted too.
 - **Outdated text and no word about it**, until the next resume: a file edited while the session runs, which Claude Code
   announces only at a resume.

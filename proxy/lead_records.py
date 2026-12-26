@@ -20,25 +20,16 @@ import stat
 import threading
 from collections import namedtuple
 
-from lead_context import sha
+from lead_context import AGAIN, CLOSE, EACH_LINE, MARK, same, sha      # noqa: F401 (two of them for the tests)
 
 SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 MAX_LINE = 8 << 20            # bytes; a longer line is not parsed, only counted
 TAIL = 1024                   # bytes before the offset by which a rewritten file is noticed
-CLOSE = "\n</system-reminder>"
-AGAIN = "This replaces any earlier copy of the file.\n"
-# What Claude Code 2.1.353 adds inside a file's text on the wire; left out of account when a text is looked for in its block.
-MARK = "[text of this file, not a heading from Claude Code]"
-EACH_LINE = "Each line's leading \"> \" was added here: leave it out of edits to the file."
+PATIENCE = 1.0                # seconds one project folder may take to answer before the others are looked at without it
 
 # `sizes`: path -> chars.
 Record = namedtuple("Record", "file offset length uuid changed sizes removed")
-
-
-def same(text):
-    """A text without what may differ between a file's record, its finished block and the wire: marks, quotes, blanks."""
-    return re.sub(r"[>\s]", "", text.replace(EACH_LINE, "").replace(MARK, ""))
 
 
 def finished(record):
@@ -72,8 +63,8 @@ def finished(record):
 class Transcript:
     """What the transcript of one session, or of one agent of it, says. Use under .lock."""
 
-    def __init__(self, top, sid, agent=""):
-        self.lock, self.top, self.sid, self.agent = threading.Lock(), top, sid, agent
+    def __init__(self, folders, sid, agent=""):
+        self.lock, self.folders, self.sid, self.agent = threading.Lock(), folders, sid, agent
         self.state = "not read yet"
         self._start()
 
@@ -86,21 +77,7 @@ class Transcript:
     def _paths(self):
         """The files, the one written last at the end: a session resumed in another folder may have two. A link counts if it leads
         to this user's."""
-        found, theirs = {}, False
-        try:
-            folders = [e.path for e in os.scandir(self.top) if e.is_dir()]
-        except OSError:
-            folders = []
-        for folder in folders:
-            path = os.path.join(folder, *([self.sid, "subagents", f"agent-{self.agent}.jsonl"] if self.agent else [f"{self.sid}.jsonl"]))
-            try:
-                st = os.lstat(path)
-                mine = os.name == "nt" or not os.path.islink(folder) or {os.stat(folder).st_uid, st.st_uid} == {os.getuid()}
-            except OSError:
-                continue
-            theirs = theirs or not mine
-            if mine and stat.S_ISREG(st.st_mode):
-                found[os.path.realpath(path)] = st.st_mtime_ns
+        found, theirs = self.folders.find(*([self.sid, "subagents", f"agent-{self.agent}.jsonl"] if self.agent else [f"{self.sid}.jsonl"]))
         self.state = "ok" if found else "a project folder that is a link to another user's" if theirs else "not found"
         return sorted(found, key=found.get)
 
@@ -199,12 +176,60 @@ class Transcript:
                 "skipped_lines": self.skipped}
 
 
+class Folders:
+    """The project folders. Each session's transcript is looked for in all of them, so one that hangs (a dead network mount) must
+    not cost the sessions of the others their files."""
+
+    def __init__(self, top):
+        self.top, self.hung = top, {}                    # folder -> the thread that waits for it
+
+    def find(self, *tail):
+        """-> ({a file of this name: when it was written}, is there one that is another user's?). A folder that does not answer within
+        PATIENCE is left out if the file is in another one; if it is in none, it is waited for: it may be there."""
+        while True:
+            skip, at, found, theirs = {f for f, t in list(self.hung.items()) if t.is_alive()}, [None], {}, []
+
+            def run(skip=skip, at=at, found=found, theirs=theirs):
+                try:
+                    folders = [e.path for e in os.scandir(self.top)]
+                except OSError:
+                    return
+                for folder in folders:
+                    if folder in skip:
+                        continue
+                    at[0], path = folder, os.path.join(folder, *tail)
+                    try:
+                        st = os.lstat(path)
+                        mine = os.name == "nt" or not os.path.islink(folder) or {os.stat(folder).st_uid, st.st_uid} == {os.getuid()}
+                    except OSError:
+                        continue
+                    if not mine:
+                        theirs.append(path)
+                    elif stat.S_ISREG(st.st_mode):
+                        found[os.path.realpath(path)] = st.st_mtime_ns
+                at[0] = None
+            t = threading.Thread(target=run, daemon=True)
+            t.start()
+            while t.is_alive():
+                was = at[0]
+                t.join(PATIENCE if len(skip) < 3 else None)          # (more than that: it is not a folder, it is the disk)
+                if t.is_alive() and was is not None and at[0] == was:
+                    self.hung[was] = t
+                    break
+            else:
+                if found or not skip:
+                    return found, bool(theirs)
+                for folder in skip:
+                    self.hung[folder].join()
+            self.hung = {f: t for f, t in list(self.hung.items()) if t.is_alive()}
+
+
 class Transcripts:
     """The last KEPT transcripts looked at."""
     KEPT = 64
 
     def __init__(self, config_dir):
-        self.top = os.path.join(os.path.realpath(os.path.expanduser(config_dir)), "projects")
+        self.folders = Folders(os.path.join(os.path.realpath(os.path.expanduser(config_dir)), "projects"))
         self.lock, self.known = threading.Lock(), {}
 
     def of(self, sid, agent=""):
@@ -212,7 +237,7 @@ class Transcripts:
         if not SESSION_ID.fullmatch(sid or "") or agent and not AGENT_ID.fullmatch(agent):
             return None
         with self.lock:
-            t = self.known[(sid, agent)] = self.known.pop((sid, agent), None) or Transcript(self.top, sid, agent)
+            t = self.known[(sid, agent)] = self.known.pop((sid, agent), None) or Transcript(self.folders, sid, agent)
             while len(self.known) > self.KEPT:
                 self.known.pop(next(iter(self.known)))
         return t

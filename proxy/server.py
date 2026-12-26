@@ -2129,8 +2129,9 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
     before and the entry lands exactly as before.
     `raw_hashes`: the hashes, in versions (2, 3), of the client's whole history, whose tail is the tail of `messages`
     (which may start with an injected prefix): what the chain's lineage is taken from.
-    `carry` (the carry on): (stream, the client's whole history, chars of carried files on the wire now). The files are
-    frame in the plan, and what stands at the head of the new prefix is chosen here."""
+    `carry` (the carry on): (stream, the client's whole history, chars of carried files on the wire now[, [seconds to wait]]).
+    The files are frame in the plan, and what stands at the head of the new prefix is chosen here."""
+    _left = carry[3] if carry and len(carry) > 3 else [CARRY_WAIT]
     global _compression_failed_at, _curation_failures
     if os.environ.get("FERRY_TEST_HOOKS") == "1":
         # review F7's instrument: is this thread already the entry's thread (so H8's
@@ -2144,7 +2145,7 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         _ckw = {"pinned": pinned} if pinned else {}
         if private:
             _ckw["private"] = private
-        if carry and (_lead := _carry_do(_carry.aside, CARRY_WAIT, _carry.plan, *carry[0], messages, carry[2])):
+        if carry and (_lead := _carry_do(_carry.aside, _left, carry[0], _carry.plan, *carry[0], messages, carry[2])):
             _ckw["lead"] = _lead
         compressed = compressor.compress(messages, auth_headers,
                                          real_token_count=real_token_count,
@@ -2195,7 +2196,7 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         key_hashes = _legacy_hashes(summarized[start:], v3_hashes)
         lineages = ([_lineage(hs, len(hs) - recent_count) for hs in raw_hashes] if raw_hashes else [None, None])
         if carry:                                 # before the prefix can be promoted
-            _carry_do(_carry.aside, CARRY_WAIT, _carry.choose, *carry[0], prefix[0], carry[1], len(carry[1]) - recent_count)
+            _carry_do(_carry.choose_aside, _left, *carry[0], prefix[0], carry[1], len(carry[1]) - recent_count)
 
         def _land(ptrs):
             """Set the entry's pending prefix (it can be promoted from here on), first
@@ -2286,7 +2287,7 @@ _carry_broken = {}                            # (step, session, agent) -> (when,
 # 591cc75): above it curation has too little room and ends in the thrash lockout. RUNBOOK 4b.
 CARRY_FRAME_LIMIT = 0.75
 CARRY_FRAME_CLEAR = 0.72        # the alarm ends below this, so that it does not flicker at the limit
-CARRY_WAIT, CARRY_LOOK_AGAIN = 5.0, 1.5     # seconds a curation waits for the carry; between two looks at what seems amiss
+CARRY_WAIT, CARRY_RETRY_WAIT = 10.0, 2.0      # seconds a curation waits for the carry, all in all; a request the provider refused
 
 
 def _carry_do(what, *args, instead=None):
@@ -2311,10 +2312,15 @@ def _carry_do(what, *args, instead=None):
         return instead
 
 
-def _carry_head(who, messages, lead_at):
+def _carry_head(who, messages, lead_at, budget=None):
     """The lead_head.Head for a body that starts with an injected prefix, or None. `who`: (session id, agent id);
-    `lead_at`: (the prefix's first message, how many raw messages it replaced)."""
-    return None if _carry is None or lead_at is None else _carry_do(_carry.head, *who, lead_at[0], messages, lead_at[1])
+    `lead_at`: (the prefix's first message, how many raw messages it replaced); `budget`: [the seconds it may wait]."""
+    if _carry is None or lead_at is None:
+        return None
+    head = _carry_do(_carry.head, *who, lead_at[0], messages, lead_at[1], budget)
+    if who in _carry.late:
+        _carry_do(_carry_tell, who)                       # at once: this very request goes out without its files
+    return head
 
 
 def _carry_place(wire, head, messages, lead_at):
@@ -2328,6 +2334,10 @@ def _carry_report(who, main, head):
     """/health "carry" (from a MAIN session) and the alarm. Never text."""
     if main:
         _carry_state.update(_carry.about(who[0], head))
+    _carry_tell(who)
+
+
+def _carry_tell(_who):
     _carry_why["files"], _carry_why["agents"] = _carry.why()
     _carry_alarm()
 
@@ -2336,14 +2346,16 @@ def _carry_look(who, main, head, messages, lead_at, wire):
     """After a body is built: the report, and beside the request what takes time; then the report is true."""
     first, end = lead_at if head is not None else (None, 0)
 
-    def rest():
-        if _carry_do(_carry.check, *who, first, messages, end, wire, False):
-            time.sleep(CARRY_LOOK_AGAIN)
-            _carry_do(_carry.check, *who, first, messages, end, wire)
-        _carry_do(_carry_report, who, main, _carry_do(_carry.head, *who, first, messages, end) if first is not None else None)
+    def look(last):
+        amiss = _carry_do(_carry.check, *who, first, messages, end, wire, last)
+        if last or not amiss:
+            _carry_do(_carry_report, who, main, _carry.known(*who, first, end))
+        return amiss
+    if lead_at is None:
+        _carry.late.pop(who, None)                        # no prefix: the files are where they were
     if main:
         _carry_do(_carry_report, who, main, head)
-    _carry.aside(0, rest)
+    _carry.after(who, look)
 
 
 def _carry_frame(payload, messages, total_input, sent_chars):
@@ -3153,7 +3165,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 log.warning(f"[FERRY] upstream 400 on a full-history turn ({len(messages)} "
                             f"messages, ~{est:,} tokens {est_src}); curating NOW and retrying once; "
                             f"{upstream_errors.describe(resp.status, first_body, req_headers, model)}")
-                retry = None
+                retry, _carry_left = None, [CARRY_RETRY_WAIT]       # (one limit for all that this retry waits for of the carry)
                 # An in-flight curation that has now finished: promote and try it first.
                 _promoted = False
                 for _e in list(store.compressions):
@@ -3179,7 +3191,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         and not _rc_f13):
                     _r0 = _validate_tool_pairs(_m0["prefix"] + messages[_end0:])
                     _at0 = (_r0[0], _end0) if _r0 and _r0[0] is _m0["prefix"][0] else None
-                    _h0 = _carry_head(_lead_who, messages, _at0)
+                    _h0 = _carry_head(_lead_who, messages, _at0, _carry_left)
                     if (compressor._count_chars(_r0)
                             + _carry_place(_r0, _h0, messages, _at0)[1]) < msg_chars:
                         retry, _lead_at, _head = _r0, _at0, _h0
@@ -3193,7 +3205,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     _f13_kw = ({"page_keys": _tagger.keys_for(messages, msg_hashes, messages)}
                                if _tagger is not None else {})
                     if _carry is not None:
-                        _f13_kw["carry"] = (_lead_who, messages, 0)
+                        _f13_kw["carry"] = (_lead_who, messages, 0, _carry_left)
                     _do_background_compression(entry, messages, auth_headers,
                                                real_token_count=est, payload=payload,
                                                private=_f13_priv,
@@ -3216,7 +3228,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                             b.pop("cache_control", None)
                             retry = _validate_tool_pairs(m2["prefix"] + messages[end2:])
                             _at2 = (retry[0], end2) if retry and retry[0] is m2["prefix"][0] else None
-                            _h2 = _carry_head(_lead_who, messages, _at2)
+                            _h2 = _carry_head(_lead_who, messages, _at2, _carry_left)
                             if (compressor._count_chars(retry)
                                     + _carry_place(retry, _h2, messages, _at2)[1]) >= msg_chars:
                                 retry = None   # nothing evicted: not a size problem,

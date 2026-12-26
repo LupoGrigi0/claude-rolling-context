@@ -959,6 +959,32 @@ try:
                                                                                                    for x in (w, w2)), (m.status(oid), copies(w, "BEACON-A"), copies(w2, "BEACON-A")))
     m.stop()
 
+    def pinned_reread(label, tree=REPO):
+        """The turn that brought the newer text is pinned, then curated away. -> the curated bodies from then on, the alarm."""
+        m = mind(label, BLK, tree=tree)
+        hist = [first("BEACON-OLD")]
+        drive(m, hist, 14)
+        hist[-1] = again("BEACON-NEW", words="KEEPIT")
+        ship(m, hist)
+        hist += [asst("ok"), user("go", 300)]
+        ship(m, hist)
+        oid = m.queue("pin", "--grep", "KEEPIT")[0]
+        hist += [asst("q"), user("go on", 300)]
+        ship(m, hist)
+        out = [w for w in bodies(drive(m, hist, 16, tag="p")) if prefixed(w) and copies([w[0]], "BEACON-OLD") == 0]
+        got = m.status(oid)[0], out, alarm(m)
+        m.stop()
+        return got
+    st_, out, al = pinned_reread("pin-reread")
+    check(f"the turn with Claude Code's re-read pinned: over {len(out)} requests after it was curated away one copy of the file each, and Claude Code's first line once",
+          st_ == 0 and len(out) >= 5 and all(copies(w, "BEACON-NEW") == 1 and copies(w, "Codebase and user instructions are shown") == 1 for w in out) and al is None,
+          (st_, al, [copies(w, "BEACON-NEW") for w in out]))
+    last_, sha, _i = tp.history_tree(root, "pin-before", "def _there(", "proxy/lead_context.py") if "def _there(" in subprocess.run(
+        ["git", "-C", str(REPO), "show", "HEAD:proxy/lead_context.py"], capture_output=True, text=True).stdout else (*tp.history_tree_before(
+            root, "pin-before", "def _there(", "proxy/lead_context.py"), "")
+    _s, was_, _a = pinned_reread("pin-reread-ctl", last_)
+    check(f"CONTROL (must FAIL it): the tree before ({sha[:7]}) sends it twice", any(copies(w, "BEACON-NEW") == 2 for w in was_), [copies(w, "BEACON-NEW") for w in was_])
+
     m = mind("thunk", BLK)                                  # the old text at the head, the page with the new one ka-thunked out of the kept turns
     hist = [first("BEACON-OLD")]
     drive(m, hist, 14)

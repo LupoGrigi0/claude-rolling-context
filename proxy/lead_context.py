@@ -2,26 +2,54 @@
 
 Claude Code sends them once, at the head of a user message, and a curation evicts that message.
 What stands at the head of the injected prefix instead is composed by lead_head.py from Claude
-Code's own records (lead_records.py) or the mind's own files on disk. NOTHING OF IT COMES FROM THE
-REQUEST: that is asked one thing, whether it names a file Ferry already knows (names()). A block
-somebody else puts into a prompt is not read, so its words cannot matter; the most it can
-do is a yes for a file of the mind's own.
+Code's own records (lead_records.py) or the mind's own files on disk. NO WORD OF A REQUEST DECIDES WHAT IT IS:
+that is asked whether it names a file Ferry already knows (names()), and after a restart for a piece whose
+hash Ferry has written down (found()). A block somebody else puts into a prompt is not read for anything
+else, so its words cannot matter.
 
 This module is the wire side: that question, where the blocks go, and the size of the frame.
 """
 import hashlib
 import logging
 import re
+from hashlib import sha256
 
 log = logging.getLogger("rolling-context")
 CARRYING = False              # server.py says so when the carry is on: only then are these files part of the frame
 
 NOTICE = "[Ferry: instructions from {} were in the turns left out here; that text is not carried. Read the file if you need it.]"
+LATE = ("[Ferry: the instruction files of this session (CLAUDE.md and the like) were in the turns left out here, and could not be read in time for "
+        "this request. They come back with one of the next.]")
+CLOSE = "\n</system-reminder>"
+AGAIN = "This replaces any earlier copy of the file.\n"
+# What Claude Code 2.1.353 adds inside a file's text on the wire; left out of account when a text is looked for in its block.
+MARK = "[text of this file, not a heading from Claude Code]"
+EACH_LINE = "Each line's leading \"> \" was added here: leave it out of edits to the file."
 _SECTION = re.compile(r"\n\n(?:This replaces any earlier copy of the file\.\n)?Contents of (.+?) \([^()\n]*\):\n")
 
 
 def sha(text):
     return hashlib.blake2b(text.encode("utf-8", "surrogatepass"), digest_size=16).hexdigest()
+
+
+def same(text):
+    """A text without what may differ between a file's record, its finished block and the wire: marks, quotes, blanks."""
+    return re.sub(r"[>\s]", "", text.replace(EACH_LINE, "").replace(MARK, ""))
+
+
+def proof(text):
+    """What Ferry writes down of a piece of a head, to know it again: its length and hash, never a word."""
+    return [len(text), sha256(text.encode("utf-8", "surrogatepass")).hexdigest()]
+
+
+def found(messages, path, size, digest):
+    """The piece of a head that is this file's, cut out of the client's own history, or None. Whoever wrote it there: it is the very text
+    Ferry chose from Claude Code's record, or its hash would be another."""
+    for m in messages:
+        for t in _texts(m):
+            for k, x in enumerate(re.finditer(r"\n\n(?:" + re.escape(AGAIN) + ")?" + re.escape(f"Contents of {path} ("), t)):
+                if k < 50 and proof(t[x.start():x.start() + size]) == [size, digest]:
+                    return t[x.start():x.start() + size]
 
 
 def shown(path):
@@ -62,26 +90,42 @@ def newest_chars(messages):
     return sum(size.values())
 
 
+def _there(said, files, path, piece):
+    """Is this very text the last word of these messages on the file, in a block as Claude Code sends one? `said`: [(index, text)] of all that name one of `files`."""
+    text = next((t for _i, t in reversed(said) if f"Contents of {path} (" in t), "").lstrip()
+    x, w = same(text), same(piece.lstrip("\n").removeprefix(AGAIN))
+    at = x.rfind(same(f"Contents of {path} ("))
+    ends = tuple(same(e) for e in [CLOSE, "Instructions no longer present: ", *(f"{a}Contents of {p} (" for p in files for a in ("", AGAIN))])
+    return text.startswith("<system-reminder>") and x.startswith(w, at) and x.startswith(ends, at + len(w))
+
+
 def place(wire, first, head, messages, end):
     """-> (wire, chars added). `first`: the injected prefix's own first message, which replaced messages[:end]; only a wire
     that starts with that very object is touched, and what changes is COPIED (stored prefixes are shared between threads).
     The blocks go in front of it. Where an older message that names one of these files is on the wire again (a pinned page,
     re-inserted after the ack), they go to the first user message of the kept turns, behind its tool results: later than the older
-    text, before anything newer. If the last it says of them is these very blocks, they are not sent twice."""
+    text, before anything newer. A file of which the last word there is this very text, however Claude Code opened that block, is not sent twice."""
     if first is None or not wire or wire[0] is not first or not head or not head.blocks:
         return wire, 0
-    early = {id(m) for m in messages[:end]}
-    said = [(i, t.strip()) for i, m in enumerate(wire) if id(m) in early for t in _texts(m) if any(f"Contents of {p} (" in t for p, _of in head.files)]
-    if said and [t for _i, t in said[-len(head.blocks):]] == [t.strip() for t in head.blocks]:
-        return wire, 0
-    at = 0
+    early, files = {id(m) for m in messages[:end]}, [p for p, _of in head.files]
+    said = [(i, t) for i, m in enumerate(wire) if id(m) in early for t in _texts(m) if any(f"Contents of {p} (" in t for p in files)]
+    blocks, at = head.blocks, 0
+    if said and any(_there(said, files, p, t) for _o, ps, _c in head.parts for p, t in ps):
+        left = [(o, [t for p, t in ps if not _there(said, files, p, t)], c) for o, ps, c in head.parts]
+        opening, first_left, close = left[0]
+        blocks = [o + "".join(ts) + c for o, ts, c in left if ts] + head.blocks[len(head.parts):]
+        said = said if blocks else []
+        if not first_left and not any(t.lstrip().startswith(opening) for i, m in enumerate(wire) if id(m) in early for t in _texts(m)):
+            blocks = [opening + close, *blocks]              # (Claude Code's first line: a re-read refers to it)
+        if not blocks:
+            return wire, 0
     for i in range(said[-1][0] + 1, len(wire)) if said else ():
-        if id(wire[i]) not in early and (wire[i].get("role") == "user" or any(names(wire[i], p) for p, _of in head.files)):
+        if id(wire[i]) not in early and (wire[i].get("role") == "user" or any(names(wire[i], p) for p in files)):
             at = i if wire[i].get("role") == "user" else 0          # (a newer text in a system message comes first: in front of all)
             break
     content = wire[at].get("content")
     content = content if isinstance(content, list) else [{"type": "text", "text": content}]
     behind = max((k + 1 for k, b in enumerate(content) if isinstance(b, dict) and b.get("type") == "tool_result"), default=0)
     out = list(wire)
-    out[at] = dict(wire[at], content=[*content[:behind], *({"type": "text", "text": t} for t in head.blocks), *content[behind:]])
-    return out, sum(map(len, head.blocks))
+    out[at] = dict(wire[at], content=[*content[:behind], *({"type": "text", "text": t} for t in blocks), *content[behind:]])
+    return out, sum(map(len, blocks))

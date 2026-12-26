@@ -73,7 +73,10 @@ the turns that left the wire? A forged yes brings a mind its own file. A block o
    uuid and paths are kept, no text.
 3. Chosen in the curation's own background run, and kept; a request only looks it up.
 4. A head remembers the record that was the newest when it was chosen. A rewind behind that one chooses again; a restart
-   repeats the same choice with it (stored: that uuid, and the paths point 8 added).
+   has the same head at once: stored are, of each piece of it, the path, the length and the SHA-256. Claude Code sends the turns that Ferry
+   leaves out with every request, so the pieces are cut out of those, and the hash proves them. No disk is read, nobody waits, and no text is
+   written down (rejected: keeping the text in the data dir; a private turn's words must stand nowhere new). Only where a piece is not
+   there, the choice is made again from the transcript, with the stored uuid and the paths point 8 added.
 5. **Cut out of `rendered`**, not composed: unedited files give Claude Code's own block byte for byte, but for a newline
    it sends after a re-read's block. That is also the guard of section 3: a text that is not whole there is not carried,
    nor what stands before the first file but the opening line.
@@ -90,7 +93,8 @@ the turns that left the wire? A forged yes brings a mind its own file. A block o
    is nowhere is an alarm; one on a page that ferry-tags took off the wire goes to the head.
 9. An older page pinned back on the wire: the head goes behind it, into the first user message of the kept turns (behind its tool results), or is left out if the last that page says is the head word for word.
 10. Everything the proxy asks of the carry goes through one function (`_carry_do`): a fault costs the carry, never a request.
-    Whatever reads a file runs in a thread that is waited for a limited time.
+    Whatever reads a file runs in a thread that is waited for a limited time. A request that goes out without its files says so in a line, with an
+    alarm at once. Sessions do not wait for each other: a lock per session, and a project folder that hangs is left out of the search.
 11. Not carried: files of subfolders and rules with `paths:` (`nested_memory` records). MEASURED: they have path and text, so it could be built.
 
 ## Go or no-go

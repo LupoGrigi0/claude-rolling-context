@@ -13,8 +13,13 @@ alarm "the carry failed", with the class of the error and never its text. Then:
   HANG     one that hangs for good, also when the provider answers 400 and the request itself curates: everything is answered in
            time, every curation lands, few threads wait, the alarm says so
   FULL     the alarm cannot be written: the requests go out all the same
+  RESTART  Ferry starts again and the disk needs six seconds: every request has its file, message 0 as before
+  LATE     a head that is not known and does not come in time: a line in that request, the alarm and the log at once
+  400      the retry after a refused request waits two seconds for the carry, all in all; its alarm is there with it
+  ONE      one session's transcript hangs: the sessions of the others are given their files
+           controls: the tree before (387b20a) fails each of these four
   AFTER    the faults gone: the file is at the head, no alarm
-Control: the tree before this suite loses requests with a fault in about() and in place().
+Control: the tree before 4287050 loses requests with a fault in about() and in place().
 
 Private temp root, removed unless a check failed. Hark, 2025-12-26.
 """
@@ -25,6 +30,7 @@ import shutil
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -121,6 +127,31 @@ def user(tag, chars=6000):
 count = 0
 
 
+def long_(f, tag, n=16):
+    hist = [said(proj.env(), block(f), words=tag), asst("ok")]
+    for i in range(n):
+        hist += [user(f"{tag} {i}"), asst(f"ok {i}")]
+    return hist
+
+
+def again(m, tree_, name, tally):
+    """One session until it is curated; Ferry stops and starts again with the fault; two requests more."""
+    f = proj.write("CLAUDE.md", "BEACON again")
+    sid = Transcript(m.root / m.name / "home" / ".claude", cwd=str(proj.dir)).start().record(f).sid
+    hist = long_(f, "again")
+    how = FAULT.read_text(encoding="utf-8")
+    fault()
+    for i in range(3):
+        before = tally.send(m, [*hist, user("one", 50)], sid)
+        hist += [user(f"more {i}", 50), asst()]
+    time.sleep(0.4)
+    m.stop()
+    FAULT.write_text(how, encoding="utf-8")
+    m = mind(name, tree_)
+    after = [tally.send(m, [*hist, user(f"after {i}", 50)], sid) for i in range(2)]
+    return m, before, after
+
+
 def streams(m, tally, pinned=False):
     """Three sessions of their own (or one with its first turn pinned): over the trigger, then two requests more. -> the last bodies."""
     global count
@@ -172,9 +203,12 @@ try:
         if name.endswith("__init__"):
             continue
         fault(name)
-        for pinned in (False, True):
-            m, t = mind(f"f{k}{'p' * pinned}", tree), Tally()
-            streams(m, t, pinned)
+        for pinned in (False, True, "restart"):
+            m, t = mind(f"f{k}{pinned}", tree), Tally()
+            if pinned == "restart":
+                m, _b, _a = again(m, tree, f"f{k}{pinned}", t)
+            else:
+                streams(m, t, pinned)
             time.sleep(0.25)
             said_, al = carry_alarm(m)
             m.stop()
@@ -186,7 +220,7 @@ try:
         fault()
         lg, all_ = log_of(m), json.dumps(al) + log_of(m)
         check(f"{name}: {t.sent} requests, all answered and upstream, {t.curated} on a curated prefix; the alarm says that the carry failed", t.lost == 0
-              and t.curated == (2 if pinned else 6) and "Compression failed" not in lg and al.get("kind") == "carry" and said_ and "ValueError in" in said_[0]
+              and t.curated == {False: 6, True: 2, "restart": 4}[pinned] and "Compression failed" not in lg and al.get("kind") == "carry" and said_ and "ValueError in" in said_[0]
               and "PLANTED" not in all_, (t.lost, getattr(t, "why", ""), t.curated, t.sent, al, "PLANTED" in all_))
     check("every function was reached", not never, never)
     fault("Heads.choose")
@@ -268,6 +302,7 @@ try:
         except Exception as e:
             t.lost, t.why = t.lost + 1, f"{type(e).__name__}: {e}"
         t.after400, t.bodies = time.monotonic() - t0, [len(b["messages"]) for b in rec.got[n:]]
+        t.line, t.at_once = "could not be read in time" in json.dumps(rec.got[-1]["messages"][0]), "went out without the instruction files" in json.dumps(tp.health(m.px.port).get("alarm"))
         for i in range(12):
             t.send(m, [*hist, user("q", 50), asst(), user(f"on {i}", 50)], tr.sid)
         time.sleep(max(0, 11 - (time.monotonic() - t0)))
@@ -279,8 +314,8 @@ try:
         return t
     t = hung("hang", tree)
     check(f"HANG: all {t.sent} requests answered, the longest in {t.longest:.1f} s; the one the provider refused curates and is sent again after {t.after400:.1f} s; {t.threads} threads; the alarm says it",
-          t.lost == 0 and t.after400 < 14 and len(t.bodies) == 2 and t.bodies[1] < t.bodies[0] and t.longest < 14 and "Compression failed" not in t.log and t.threads < 90
-          and any("does the disk answer" in x for x in t.alarm.get("files") or []), (t.lost, getattr(t, "why", ""), t.after400, t.bodies, t.longest, t.threads, t.alarm))
+          t.lost == 0 and t.after400 < 4 and len(t.bodies) == 2 and t.bodies[1] < t.bodies[0] and t.longest < 14 and t.line and t.at_once and "Compression failed" not in t.log and t.threads < 90
+          and any("does the disk answer" in x for x in t.alarm.get("files") or []), (t.lost, getattr(t, "why", ""), t.after400, t.bodies, t.longest, t.threads, t.line, t.at_once, t.alarm))
 
     full, prob = tp.plant_tree(root, "full", {"proxy/server.py": [("def _raise_alarm(why, **detail):\n    global _alarm\n",
                                                                   "def _raise_alarm(why, **detail):\n    global _alarm\n    raise OSError(28, 'No space left on device')\n")]})
@@ -293,6 +328,68 @@ try:
               and "Compression failed" not in log_of(m) and "[CARRY] no alarm: OSError" in log_of(m), (prob, t.lost, t.curated))
         m.stop()
     fault()
+
+    last, last_sha = tp.history_tree_before(root, "last", "def choose_aside(", "proxy/lead_head.py")
+    plant(last)
+    trees = (("now", tree), ("before", last))
+
+    def verdict(what, ok, now, before):
+        """The tree of today does it, the one before does not."""
+        check(what, ok(now), now)
+        check(f"CONTROL (must FAIL it): the tree before ({str(last_sha)[:7]})", not ok(before), before)
+
+    out = {}
+    for label, tree_ in trees:
+        fault("Transcript.read", "sleep")
+        name = f"restart-{label}"
+        m, t = mind(name, tree_), Tally()
+        m, w0, w = again(m, tree_, name, t)
+        out[label] = dict(lost=t.lost, file=["BEACON again" in json.dumps(x[0]) for x in w], same=[x[0] == w0[0] for x in w], alarm=(tp.health(m.px.port).get("alarm") or {}).get("files"))
+        fault()
+        m.stop()
+    verdict("RESTART: the disk needs 6 s: both requests carry the file, message 0 byte for byte as before the restart, no alarm", lambda o: o == dict(
+        lost=0, file=[True, True], same=[True, True], alarm=None), out["now"], out["before"])
+
+    for label, tree_ in trees:
+        m, t = mind(f"late-{label}", tree_), Tally()
+        cfg, f = m.root / m.name / "home" / ".claude", proj.write("CLAUDE.md", "BEACON late")
+        one, two = (Transcript(cfg).start().record(f).sid for _ in range(2))
+        hist = long_(f, "late")
+        for tail in ([], [user("one", 50), asst()]):
+            t.send(m, [*hist, *tail, user("x", 50)], one)
+        fault("Transcript.read", "sleep")
+        b = t.send(m, [*hist, user("one", 50), asst(), user("x", 50)], two)
+        al = json.dumps(tp.health(m.px.port).get("alarm"))
+        out[label] = dict(line="could not be read in time" in json.dumps(b[0]), alarm="went out without the instruction files" in al and two[:8] in al,
+                          log="went out without the instruction files" in log_of(m))
+        fault()
+        m.stop()
+    verdict("LATE: a head that is not known, the disk needs 6 s: the first such request says so in its text, by the alarm and in the log", lambda o: all(o.values()), out["now"], out["before"])
+
+    t2 = hung("hang-before", last)
+    check(f"CONTROL (must FAIL it): before, the retry after a 400 waited {t2.after400:.1f} s and its alarm was not there with it", t2.after400 > 5 and not t2.at_once and not t2.line, t2.after400)
+
+    for label, tree_ in trees:
+        p_ = tree_ / "proxy" / "lead_records.py"
+        src, a_ = p_.read_text(encoding="utf-8"), "        paths = self._paths()\n"
+        assert src.count(a_) == 1
+        p_.write_text(src.replace(a_, f"        import os, time\n        while self.sid[0] == '0' and os.path.exists({str(root / 'hung')!r}):\n            time.sleep(0.05)\n" + a_), encoding="utf-8")
+        m, t = mind(f"one-{label}", tree_), Tally()
+        cfg, f = m.root / m.name / "home" / ".claude", proj.write("CLAUDE.md", "BEACON one")
+        sids = ["0" + uuid.uuid4().hex[:7] + str(uuid.uuid4())[8:], *("a" + str(uuid.uuid4())[1:] for _ in range(3))]
+        for sid in sids:
+            Transcript(cfg, sid=sid).start().record(f)
+        (root / "hung").write_text("x", encoding="utf-8")
+        last_ = {}
+        for sid in sids:                                     # (the hanging one first: its curation waits for the carry)
+            hist = long_(f, sid[:6])
+            for i in range(3):
+                hist += [user(f"q{i}", 50), asst()]
+                last_[sid] = t.send(m, [*hist, user("x", 50)], sid)
+        out[label] = [("BEACON one" in json.dumps(last_[sid][0]), "[ROLLING_CONTEXT_SUMMARY]" in json.dumps(last_[sid][0])) for sid in sids]
+        (root / "hung").unlink()
+        m.stop()
+    verdict("ONE: one session's transcript hangs: the three others are curated and have their file", lambda o: o == [(False, True)] + [(True, True)] * 3, out["now"], out["before"])
 
     before, sha = tp.history_tree_before(root, "before", "def _carry_do(", "proxy/server.py")
     plant(before)
