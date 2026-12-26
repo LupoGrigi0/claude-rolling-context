@@ -367,6 +367,12 @@ was not found then is looked for once more at the first request that carries it,
 the next curation. Observed causes: the reply's thinking was stripped by a model change, or the page
 went from a list to a string. Precaution: a reminder in it changed (see below).
 
+**Two curations at the same moment (before 2026-12-26).** If a page was made private while its conversation was being curated, and
+another conversation's curation ran in that very moment (an emergency one after a 400), its line in the index could keep its words although
+`status` said that it was done; and a line of the other conversation could show as `[private, N tokens]`. Not seen in life, only made in a test.
+To be sure: `ferry_tag.py add private --grep "..." --now` once more takes the words out. In the same versions the index line of a ka-thunked set
+could go into a subagent's index and be missing from the mind's: `ferry_tag.py set show <set>` has the pointers.
+
 **What Claude Code does to old messages: observed, and precaution.** On ONE model it was never seen to
 drop or change a `<system-reminder>` in an old message: UNOBSERVED (as of 2026-12-25: 10 sessions,
 about 640 request pairs, 2.1.353 and 2.1.285). These exist in case it ever does, and are not a sign that it did:
