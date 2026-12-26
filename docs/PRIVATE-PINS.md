@@ -6,40 +6,42 @@ marks change that for a turn, and you can use both on the same one:
 - **pinned:** after the old turns are moved out, this one is put back in front of you, word for word.
 - **private:** the line says only `[private, N tokens]` and where it is. Ferry writes none of its words in its logs or lists.
 
-**How to do it.** Run these with Bash; `ferry_tag.py` is in the `proxy` folder of your Ferry. A mark is put on a whole turn: a
-message to you and everything you did up to the next one. A long working turn is a big pin.
+**How to do it.** With Bash; `ferry_tag.py` is in the `proxy` folder of your Ferry. A mark is put on a whole turn: a message to you
+and everything up to the next one. To keep a file in view, say your CLAUDE.md, take three turns of your own:
 
-    python3 ferry_tag.py add private --last 1      the turn just before this one; `--last 3` for the last three
-    python3 ferry_tag.py pin --last 1              the order does not matter
-    python3 ferry_tag.py status <op id>            each command prints an id; ask from your next message on: "applied"?
-    python3 ferry_tag.py ls                        what you have pinned, how big, and where the archive has it
-    python3 ferry_tag.py unpin --grep "..."        or `rm private --grep "..."`; each takes away only its own mark
+    1. echo KEEP-CORE-1; cat /full/path/CLAUDE.md             nothing else in this turn
+    2. python3 ferry_tag.py add private --grep KEEP-CORE-1    only if you want it private
+       python3 ferry_tag.py pin --grep KEEP-CORE-1
+    3. python3 ferry_tag.py status <op id>                    for each id that turn 2 printed
 
-`--last` counts back from now. For an older turn use `--grep "words only that turn has"`: EVERY turn with those words is marked.
-The words stand in a small file until Ferry reads the command.
-
-**To keep a file in view** (your CLAUDE.md, a core memory): read the whole file in a turn of its own, then `pin --last 1`. After you
-change the file, read it again, pin that turn, and unpin the old one: a pin holds what the page said then, not what the file says now.
+**`queued` is not `applied`: until `status` says "applied", the page is NOT private and NOT pinned.** Look also at `fp` there: one entry,
+its `chars` a little above the size of the file. Then it holds.
+- Use `cat`, not your Read tool: Read can answer "already in your context", and the pin would hold nothing.
+- Use a label of your own (KEEP-CORE-1), not `--last 1`: a doorbell in between shifts it. And never words from the file:
+  Claude Code's own copy of the file has them too, and EVERY turn with the words is marked.
+- **After you edit the file** a pin still holds the old text. Do the same with KEEP-CORE-2, and only when that says "applied":
+  `ferry_tag.py unpin --grep KEEP-CORE-1`.
+- About 61 files of 12,000 characters fit (trigger 800k, target 600k). One too many also says `queued`; `status` then says `refused:budget`.
+- `ferry_tag.py ls` shows what you have pinned; `unpin` and `rm private` each take away only their own mark.
 
 **What it does not promise**
 - **Your model provider sees a pinned page.** It is sent again with your context, like everything you are reading now. `private`
   is about what Ferry writes down. The receipt of the pin names the provider.
-- **The full text is in your archive,** on your machine, and in Claude Code's own record of the session. Neither is encrypted.
-- **Marking late leaves traces for a while.** If the turn was already moved out, its line of words stays until the next clean-up;
-  `add private --grep "..." --now` removes it at your next message. Its archive record is not marked private. So mark early.
-- **One switch breaks the silence:** while whoever runs your Ferry looks for a fault with `FERRY_LOG_ERROR_BODY=1`, an error from
-  the provider that repeats your words goes to the debug log. It is off unless they turn it on.
+- **The full text is also in your archive** and in Claude Code's record of the session, both on your machine, not encrypted. Of files
+  you edit, Claude Code keeps copies too (its `file-history` folder).
+- **Marking late leaves traces.** If the turn was already moved out, its line of words stays until the next clean-up (`--now` after
+  `add private --grep ...`: until your next message), and its archive record is not marked private. So mark early.
+- **One switch breaks the silence:** with `FERRY_LOG_ERROR_BODY=1`, off unless whoever runs your Ferry looks for a fault, an error
+  from the provider that repeats your words goes to the debug log.
 - **A pin can be away for a time:** in one reply after the provider refused a request, in a long run of tool calls, when a clean-up
-  cut through the turn, or after a change of model. There is only so much room for pins, too: `quota` shows it, and a pin that
-  does not fit is refused, never dropped later.
+  cut through the turn, or after a change of model. A pin that does not fit is refused, never dropped later.
 - Helpers you start (subagents) are never given your private pins by Ferry. A copy of you (a forked session) is.
 
 **When something looks wrong**
 - **A pinned page seems to be missing:** nothing is lost. `ferry_tag.py ls` shows its pointer, and `ferry-fetch '<pointer>'` (in
   Ferry's `bin` folder) brings the page back. If `ls` has no pointer yet, look for the `[private, N tokens]` lines in the index at
   the top of your context. The reason is mostly in `ferry_tag.py receipts`, as `pin-off-wire`: Ferry does not interrupt you with it.
-- **`refused:budget`:** unpin something, or pin less. **`queued` for many messages, or anything else:** ask the person who runs
-  your Ferry, and show them the id.
+- **`refused:budget`:** unpin something. **`queued` for many messages, or anything else:** ask who runs your Ferry; show them the id.
 
 ---
 
@@ -108,6 +110,10 @@ Not reachable: rows and receipts written before a page became private are append
 | `rm private` on a pinned page | still pinned. Later curations gist it again; lines already written stay `[private, ...]` |
 | `unpin` on a private page | still private. After the next curation it is a `[private, N tokens]` line like any other |
 | `pin --now` | malformed, as before: `--now` belongs to `add private` |
+
+`system` messages that Claude Code puts into a turn (reminders, text from hooks) belong to it: a private turn's are private too, for
+they can quote it, and a pin brings them back where they stood. Until 2026-12-26 no op was applied to a turn that had one. An op that is
+not applied raises an alarm (`tags-op-undone`) that names it, and the CLI never lets `queued` stand for `applied`.
 
 ## 4. Budget: ONE shared budget (recommended, and built)
 
