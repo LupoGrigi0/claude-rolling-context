@@ -5536,6 +5536,8 @@ class Tags:
                                 ptr_of_key[k] = ptr
                 keys -= off
                 pending = self._pending_for(d, pos, current_messages)
+                if self._dirty:
+                    self.persist(force=True)
             ids = {id(raw[i]) for i, k in enumerate(d.keys) if k in keys}
             idx = [i for i, m in enumerate(current_messages) if id(m) in ids]
             on_cur = {id(current_messages[i]) for i in idx}
@@ -5573,19 +5575,27 @@ class Tags:
     def _pending_for(self, d, pos, current_messages):
         """The waiting set lines that belong into the index THIS curation writes (2026-12-26: they had no owner, and a subagent's
         curation took the mind's: they stood in its index and in no other). The session that hid the set; and another one that holds a
-        turn of it (the same history gone on under another id, a fork), unless the prefix it goes on from has the line already.
-        Never a subagent. A line from an older Ferry has no session: only the second rule. Caller holds the lock."""
+        turn of it (the same history gone on under another id, a fork). Never a subagent. A line from an older Ferry has no session:
+        only the second rule. NOBODY gets a line that stands in the prefix this curation goes on from: sessions with one history
+        share it, and a fork that curated first may have put the line there. For the session that hid the set the line has then
+        arrived, and waits no longer. Caller holds the lock."""
         if d.agent:
             return []
         owners, sets, out = self.state.get("pending_owner") or {}, self.state.get("sets") or {}, []
         head = current_messages[0].get("content") if current_messages else None
         head = set(head.split("\n")) if isinstance(head, str) else ()
-        for ln in self.state.get("pending_slugs") or []:
+        for ln in list(self.state.get("pending_slugs") or []):
             who = owners.get(ln) or {}
+            if ln in head:
+                if who and who.get("session") == d.session:
+                    self.state["pending_slugs"].remove(ln)
+                    del owners[ln]
+                    self._dirty = True
+                continue
             if who.get("session") != d.session or not who:
                 m = re.match(r"- \[set:([^\]]+)\]", ln)
                 st = sets.get(who.get("set") or (m.group(1) if m else "")) or {}
-                if ln in head or not any(self._locate(pos, g.get("keys")) for g in (st.get("groups") or {}).values()):
+                if not any(self._locate(pos, g.get("keys")) for g in (st.get("groups") or {}).values()):
                     continue
             out.append(ln)
         return out

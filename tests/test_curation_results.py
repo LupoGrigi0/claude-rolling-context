@@ -11,6 +11,8 @@ and the first read the second's results, or none.
              none      B has only begun: A used to read "no batch".
            Then: is the page's line in A's prefix, on the wire, in proxy-state.json; what does `status` say; does a line of B lose its words; does
            a later curation mend it; is A's pending set line written twice.
+  SHARED   a session that goes on with the same history curates first, and then the mind goes on from that same prefix: the line stands
+           in it once, over three curations, and waits no longer.
   UNIT     two compress() calls that overlap: each has its own batch, plan, released groups, impossible flag; the counters count both.
   OWNER    a ka-thunked set's index line goes to the conversation that hid it: not to a subagent, nor to another session that does not
            hold the pages; a session that goes on with the same history under another id has it too.
@@ -226,6 +228,36 @@ def owner(name, tree):
     return o
 
 
+def shared(name, tree):
+    """The set is hidden by A; its history, resumed under another id, is curated first; then A goes on from the prefix they share.
+    -> how often the set's line stands in A's index: from the shared prefix, then after each of three curations of A's own."""
+    t, o = Two(name, tree), {}
+    A = text("CONVA-a", 3) + [fx.user("LORESEL one " + "z" * 300), fx.assistant("lore")] + text("CONVA-b", 16) + [fx.user("go")]
+    t.send("A", A)
+    t.m.queue("add", "lore", "--grep", "LORESEL")
+    A = more(A, "CONVA-1")
+    t.send("A", A)
+    kt = t.m.queue("ka-thunk", "lore")[0]
+    A = more(A, "CONVA-2")
+    t.send("A", A)
+
+    def lines(session=None):
+        ix = index_of(t.send("A", A, session=session))
+        return sum("[set:lore]" in ln for ln in ix) if ix else None
+    o["setup"] = [t.m.status(kt)[0], t.curate("A", A, session="sess-resumed")[0]]
+    A = more(A, "CONVA-3")
+    o["the resumed session"], o["the mind, same prefix"] = lines("sess-resumed"), lines()
+    o["lines"], o["curated"] = [], []
+    for k in range(3):
+        A = more(A, f"CONVA-4{k}", 14)
+        o["curated"].append(t.curate("A", A)[0])
+        A = more(A, f"CONVA-5{k}")
+        o["lines"].append(lines())
+    o["left"] = (t.m.side().get("pending_slugs"), t.m.side().get("pending_owner"))
+    t.m.stop()
+    return o
+
+
 UNIT = r"""
 import json, os, sys, threading
 sys.path.insert(0, sys.argv[1] + "/proxy")
@@ -336,6 +368,16 @@ try:
     check("... nothing is left waiting", o["set"] == 0 and not o["left"][0] and not o["left"][1], o["left"])
     oc = owner("owner-old", OLD)
     check("CONTROL (must FAIL it): before, the subagent had it, and the mind never", (oc["subagent"], oc["the mind"], oc["... after one more curation"]) == ((True, 1), (True, 0), (True, 0)), oc)
+
+    print("SHARED")
+    o = shared("shared-now", NOW)
+    check("setup: the resumed session was curated first and has the line; the mind goes on from that prefix; three more curations",
+          o["setup"] == [0, True] and (o["the resumed session"], o["the mind, same prefix"]) == (1, 1) and o["curated"] == [True] * 3, o)
+    check("the line stands once in the mind's index after each of them, and nothing is left waiting", o["lines"] == [1, 1, 1] and not o["left"][0] and not o["left"][1], o)
+    first, sha, _i = tp.history_tree(root, "before-shared", "NOBODY gets a line that stands in the prefix", "proxy/ferry_tags.py")
+    check(f"control setup: the tree before, from history ({sha[:10]})", first is not None, sha)
+    oc = shared("shared-before", with_pauses(first))
+    check("CONTROL (must FAIL it): before, it stood there twice, for good", oc["setup"] == [0, True] and oc["lines"] == [2, 2, 2], oc)
 except tp.CouldNotLook as e:
     print(f"COULD-NOT-LOOK: {e}")
     check("the proxies came up", False, e)
