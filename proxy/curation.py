@@ -230,6 +230,23 @@ def _json_text(obj, **kw):
         text = json.dumps(obj, ensure_ascii=True, **kw)
     return text
 
+class CurationResults:
+    """What ONE curation found out, beside the prefix it returns. Made by whoever starts the curation and handed through
+    compress() and produce(): never kept on the compressor or the producer, which every curation shares. Two can overlap (the
+    emergency one after a 400 is behind no gate), and the first then read the second's archive batch: a page made private
+    meanwhile kept its words in the index (2026-12-26, tests/test_curation_results.py)."""
+
+    def __init__(self):
+        self.batch = None                # {file, first, start, n[, ptrs]}: the archive batch it wrote (ferry mode)
+        self.dedupe = None               # what the tags layer's dedupe did (archive_with_dedupe)
+        self.carry_error = None          # why the carry did not render
+        self.recurate_impossible = False # private-recurate: no legal cut carries no private tool_use
+        self.released_map_in = []        # mapped-in groups the plan gave back to pointers
+        self.planned_landing = None      # tokens, or None: there was nothing to plan with
+        self.planned_pinned = 0
+        self.planned_index = 0           # the new prefix's own size, est (T19; part of planned_landing)
+
+
 class FerryCurationProducer:
     """Turns-in -> curated-payload-text-out. Deterministic."""
 
@@ -254,7 +271,7 @@ class FerryCurationProducer:
         # crossing. Counted here for a health check / canary to read, and
         # this cycle's reason lands in the metrics curation row's note.
         self.carry_failures = 0
-        self.carry_error = None
+        self._counts = threading.Lock()  # for the two things here that every curation shares: the counter and the totals
 
     # ── blob store (§15.1a: blobs are NEVER inline) ────────────────────
     def _store_blob(self, b64_data):
@@ -639,38 +656,40 @@ class FerryCurationProducer:
         return lines
 
     # ── carry render (identity verbatim, from the block log) ───────────
-    def _carry_failed(self, why):
+    def _carry_failed(self, why, out):
         """Record + log a carry that did not render. Never raises: a dead
         proxy fails closed, which is worse than a crossing without carry."""
-        self.carry_failures += 1
-        self.carry_error = why
+        with self._counts:
+            self.carry_failures += 1
+            n = self.carry_failures
+        out.carry_error = why
         log.error(f"[FERRY] CARRY NOT RENDERED: {why} -- the identity block "
                   f"is MISSING from this crossing "
-                  f"(carry_failures={self.carry_failures})")
+                  f"(carry_failures={n})")
         return ""
 
-    def _render_carry(self, expected=False):
+    def _render_carry(self, expected, out):
         """expected: a carry rendered before (prior prefix carried a CARRY
         section, or this data dir's marker exists), so an absent or empty
         carry now is a loss, not a fresh mind with no carry."""
-        self.carry_error = None
+        out.carry_error = None
         if not self.carry_path.exists():
             if expected:
                 return self._carry_failed(
                     f"carry file missing at {self.carry_path} "
-                    f"(the previous prefix carried one)")
+                    f"(the previous prefix carried one)", out)
             return ""
         _ferry_core_on_path()
         try:
             from carrystore import CarryStore
         except ImportError as e:
             return self._carry_failed(f"carrystore not importable ({e}); "
-                                      f"FERRY_CORE={os.environ.get('FERRY_CORE')}")
+                                      f"FERRY_CORE={os.environ.get('FERRY_CORE')}", out)
         try:
             blocks = CarryStore(self.carry_path).materialize()
         except Exception as e:
             return self._carry_failed(
-                f"materialize failed ({type(e).__name__}: {e})")
+                f"materialize failed ({type(e).__name__}: {e})", out)
         parts = []
         for b in blocks:
             if b.get("kind") == "scaffolding":
@@ -682,7 +701,7 @@ class FerryCurationProducer:
             if expected:
                 return self._carry_failed(
                     f"carry rendered empty from {self.carry_path} "
-                    f"(a carry rendered before)")
+                    f"(a carry rendered before)", out)
             return ""
         try:
             self.carry_marker.touch()
@@ -692,7 +711,7 @@ class FerryCurationProducer:
 
     # ── the producer ───────────────────────────────────────────────────
     def produce(self, messages, start_idx, keep_from_idx, existing_payload="",
-                real_tokens=None, pointer_of=None, pending_slugs=None, private=None):
+                real_tokens=None, pointer_of=None, pending_slugs=None, private=None, out=None):
         """Evict messages[start_idx:keep_from_idx]; return the curated
         payload TEXT (caller wraps it in the marker envelope). Prior
         pointer-index lines from existing_payload are carried forward
@@ -713,11 +732,13 @@ class FerryCurationProducer:
         tokens] → ptr`; "all" (the fail-closed decision) treats every evicted turn so,
         its record marked `"private": "unknown"` unless the page is in "idx" (it is not
         KNOWN private, only not known public: review F11; readers treat both as private);
-        a PRIOR line whose pointer is in "ptrs" (late private, U4) loses its gist."""
-        # Reset FIRST (review F7): a produce() that evicts nothing must not leave the
-        # previous cycle's dedupe (its pending slugs, its discards) for after_curation.
-        self.last_dedupe = None
-        self.last_batch = None
+        a PRIOR line whose pointer is in "ptrs" (late private, U4) loses its gist.
+
+        out: this curation's CurationResults; its `batch`, `dedupe` and `carry_error` are set here."""
+        out = out if out is not None else CurationResults()
+        # Reset FIRST (review F7): a produce() that evicts nothing must not leave another
+        # cycle's dedupe (its pending slugs, its discards) for after_curation.
+        out.dedupe = out.batch = None
         evicted = messages[start_idx:keep_from_idx]
         if not evicted:
             return existing_payload or ""
@@ -744,7 +765,7 @@ class FerryCurationProducer:
             # The batch this call wrote (review F3/F4): messages[start:start+n] are archived at
             # file#L<first>.. in order. The tags module reconciles it at the end of curation
             # (a page tagged private WHILE this ran gets its line rewritten before it is used).
-            self.last_batch = {"file": fname, "first": first, "start": start_idx, "n": len(evicted)}
+            out.batch = {"file": fname, "first": first, "start": start_idx, "n": len(evicted)}
         else:
             deduped = self.archive_with_dedupe(evicted, pointer_of or (lambda _t: None),
                                                private=pflags)
@@ -757,9 +778,9 @@ class FerryCurationProducer:
             # The batch for the end-of-curation reconcile (2b F3/F4) with ONE pointer per
             # evicted turn (`ptrs`: fresh, reused, or None for a discarded page): records
             # are not contiguous here, so the reconcile reads `ptrs`, never first + k.
-            self.last_batch = {"file": fname, "first": first, "start": start_idx,
+            out.batch = {"file": fname, "first": first, "start": start_idx,
                                "n": len(evicted), "ptrs": list(ptrs)}
-            self.last_dedupe = {"written": written,
+            out.dedupe = {"written": written,
                                 "reused": sum(1 for p in ptrs if p is not None) - written,
                                 "discarded": discarded,
                                 "pending_slugs": list(pending_slugs or [])}
@@ -780,7 +801,7 @@ class FerryCurationProducer:
         sections = []
         carry = self._render_carry(
             expected=(CARRY_HEADER in (existing_payload or "")
-                      or self.carry_marker.exists()))
+                      or self.carry_marker.exists()), out=out)
         if carry:
             sections.append(f"{CARRY_HEADER}\n{carry}")
         sections.append(INDEX_HEADER + "\n"
@@ -790,15 +811,15 @@ class FerryCurationProducer:
             f"Ferry curation: archived {len(evicted)} turns -> {fname}"
             f"#L{first}-L{last}; index {len(prior_slugs)}+{len(new_slugs)} "
             f"slugs; payload {len(payload):,} chars (no LLM call)"
-            + (f"; dedupe: {self.last_dedupe['written']} written, {self.last_dedupe['reused']} "
-               f"reused, {len(self.last_dedupe['discarded'])} discarded" if self.last_dedupe else ""))
+            + (f"; dedupe: {out.dedupe['written']} written, {out.dedupe['reused']} "
+               f"reused, {len(out.dedupe['discarded'])} discarded" if out.dedupe else ""))
         self._record_metrics(evicted, batch_chars, carry, fname, first, last,
-                             real_tokens=real_tokens)
+                             real_tokens=real_tokens, carry_error=out.carry_error)
         return payload
 
     # ── metrics (write-down only; measures nothing new) ────────────────
     def _record_metrics(self, evicted, batch_chars, carry, fname, first, last,
-                        real_tokens=None):
+                        real_tokens=None, carry_error=None):
         """One curation row + one archive_write row per cycle. Wrapped whole:
         a metrics problem must never cost a crossing."""
         try:
@@ -825,12 +846,13 @@ class FerryCurationProducer:
                        # The cut itself is sized on the measured ruler (F2) --
                        # see the plan row. (Crossing misread this 2026-11-28.)
                        note=f"tokens_evicted=estimate:chars/4, turns={len(evicted)}"
-                            + (f"; carry=FAILED: {self.carry_error}"
-                               if self.carry_error else ""))
-            if self._archive_totals is None and ArchiveTotals is not None:
-                self._archive_totals = ArchiveTotals(self.archive_dir)
-            lines, size = (self._archive_totals.totals()
-                           if self._archive_totals else (None, None))
+                            + (f"; carry=FAILED: {carry_error}"
+                               if carry_error else ""))
+            with self._counts:
+                if self._archive_totals is None and ArchiveTotals is not None:
+                    self._archive_totals = ArchiveTotals(self.archive_dir)
+                lines, size = (self._archive_totals.totals()
+                               if self._archive_totals else (None, None))
             writer.row("archive_write", cycle=cycle, archive_lines=lines,
                        archive_bytes=size,
                        note=(f"{fname}#L{first}-L{last}" if first is not None

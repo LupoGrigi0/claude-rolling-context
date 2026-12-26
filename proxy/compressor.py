@@ -29,6 +29,7 @@ import json
 import os
 import ssl
 import logging
+import threading
 import http.client
 from urllib.parse import urlparse
 
@@ -317,6 +318,7 @@ class RollingCompressor:
         self.summarizer_model = summarizer_model
         self.compression_count = 0
         self.total_tokens_saved = 0
+        self._counts = threading.Lock()   # the counters are all that curations share here (see compress: `out`)
 
     def _count_chars(self, messages: list) -> int:
         """Count total characters across all messages."""
@@ -909,17 +911,25 @@ class RollingCompressor:
 
     # ------------------------------------------------------------------
 
+    def _count(self, saved=0):
+        """One more curation, `saved` tokens less. -> its number."""
+        with self._counts:
+            self.compression_count += 1
+            self.total_tokens_saved += saved
+            return self.compression_count
+
     def compress(self, messages: list, auth_headers: dict, real_token_count: int = None,
                  observed_floor: int = None,
                  payload: dict = None, pinned: dict = None, private: dict = None,
-                 lead: dict = None) -> list:
+                 lead: dict = None, out=None) -> list:
         """Compress messages using rolling summarization (synchronous).
 
         Returns the compressed message list, or None when there is nothing
         worth compressing (callers must not build a compression entry then).
-        `self.last_batch`: the archive batch this call wrote (ferry mode), else None."""
-        self.last_batch = None
-        self.recurate_impossible = False   # private-recurate: no legal cut carries no private tool_use
+        `out`: a curation.CurationResults, where this call leaves everything else it found out (the archive
+        batch, the plan, ...). The caller's own: nothing of ONE curation stands on this object, which all share."""
+        from curation import CurationResults
+        out = out if out is not None else CurationResults()
         # THE DENOMINATOR BUG (found 2026-08-26 by instrumenting rather than
         # guessing; DESIGN-REV2 §23).
         #
@@ -956,9 +966,6 @@ class RollingCompressor:
         # usage total) but not in `messages`}. None -> exactly the old arithmetic.
         _lead_in = dict((lead or {}).get("inside") or {})
         _lead_extra = int((lead or {}).get("extra") or 0)
-        self.planned_pinned = 0
-        self.planned_index = 0             # the new prefix's own size, est (T19; added to planned_landing below)
-        self.released_map_in = []
         _pin_idx = set((pinned or {}).get("idx") or ())
         _pin_extra = int((pinned or {}).get("extra_chars") or 0)
         # THE OVERLAY (ferry-tags §3.9 item 1, stage 3). `hidden_idx`: pages of
@@ -1006,11 +1013,11 @@ class RollingCompressor:
                     t = int(c * _ratio)
                     pinned_tokens = max(0, pinned_tokens - t)
                     msg_tokens = max(1, msg_tokens - t)
-                    self.released_map_in.append(lbl)
-                if self.released_map_in:
-                    log.info(f"[PLAN] released {len(self.released_map_in)} mapped-in group(s) "
+                    out.released_map_in.append(lbl)
+                if out.released_map_in:
+                    log.info(f"[PLAN] released {len(out.released_map_in)} mapped-in group(s) "
                              f"back to pointers before evicting any raw page (lossless)")
-            self.planned_pinned = pinned_tokens
+            out.planned_pinned = pinned_tokens
             if pinned_tokens:
                 log.info(f"[PLAN] pinned ~{pinned_tokens:,} tokens ({_pin_chars:,} chars, "
                          f"{len(_pin_idx)} resident page(s) + {_pin_extra:,} re-inserted chars) "
@@ -1038,7 +1045,7 @@ class RollingCompressor:
                 _total = _sc + _tc + msg_chars
                 if _total > 0 and real_token_count:
                     _measured = int(real_token_count * (_sc + _tc) / _total)
-                    _scaff = unevictable - self.planned_pinned - _lead_tokens   # scaffolding alone
+                    _scaff = unevictable - out.planned_pinned - _lead_tokens   # scaffolding alone
                     log.info(
                         f"[FLOOR] measured scaffolding {_measured:,} tok "
                         f"(system {_sc:,} ch + {_nt} tools {_tc:,} ch of "
@@ -1080,8 +1087,8 @@ class RollingCompressor:
             keep_ratio = min(1.0, max(MIN_KEEP_RATIO, allowed / msg_tokens))
             # PLANNED landing, logged so it can be set against the ACTUAL one
             # (the next injected request's usage) -- two numbers, never one.
-            self.planned_landing = unevictable + int(msg_tokens * keep_ratio)
-            log.info(f"[PLAN] planned landing ~{self.planned_landing:,} tokens "
+            out.planned_landing = unevictable + int(msg_tokens * keep_ratio)
+            log.info(f"[PLAN] planned landing ~{out.planned_landing:,} tokens "
                      f"(unevictable {unevictable:,} [{_split_src}] + kept "
                      f"{int(msg_tokens * keep_ratio):,})")
             log.info(
@@ -1160,7 +1167,7 @@ class RollingCompressor:
             _c = self._first_clean_cut(messages, start_idx, bool(private.get("all")),
                                        set(private.get("idx") or ()))
             if _c <= start_idx:
-                self.recurate_impossible = True
+                out.recurate_impossible = True
                 log.warning(f"[FERRY] private-recurate: no legal cut above the floor {start_idx} carries no "
                             f"private tool_use ({len(messages)} messages); nothing curated")
                 return None
@@ -1179,8 +1186,9 @@ class RollingCompressor:
             # store keying and rolling merge work unchanged.
             from curation import (FerryCurationProducer,
                                   CURATION_FRAMING_USER, CURATION_FRAMING_ACK)
-            if not hasattr(self, "_curation_producer"):
-                self._curation_producer = FerryCurationProducer()
+            with self._counts:
+                if not hasattr(self, "_curation_producer"):
+                    self._curation_producer = FerryCurationProducer()
             existing_payload = (self._extract_summary(messages)
                                 if has_existing_summary else "")
             # Tags (§3.9 item 2): page-key dedupe and the pending set lines, only
@@ -1198,8 +1206,7 @@ class RollingCompressor:
                 # without it a curation row has no x on the token curve, so
                 # the cliff floats free of the climb that caused it. None
                 # when upstream never told us: blank, never a guess.
-                real_tokens=real_token_count or None, **_pkw)
-            self.last_batch = getattr(self._curation_producer, "last_batch", None)
+                real_tokens=real_token_count or None, out=out, **_pkw)
             if not new_summary:
                 log.info("Nothing to curate")
                 return None
@@ -1235,14 +1242,13 @@ class RollingCompressor:
             # target + index by design. Whether the cut should leave room for it is a decision for
             # the core's owner (Crossing), not made here.
             if real_token_count and real_token_count > 0:
-                self.planned_index = self._count_chars([summary_message, ack_message]) // 4
-                self.planned_landing += self.planned_index
-                log.info(f"[PLAN] + the new prefix (index and carry) ~{self.planned_index:,}: planned "
-                         f"landing ~{self.planned_landing:,}")
+                out.planned_index = self._count_chars([summary_message, ack_message]) // 4
+                out.planned_landing += out.planned_index
+                log.info(f"[PLAN] + the new prefix (index and carry) ~{out.planned_index:,}: planned "
+                         f"landing ~{out.planned_landing:,}")
             compressed = [summary_message, ack_message] + recent_messages
-            self.compression_count += 1
             log.info(
-                f"Curation #{self.compression_count}: "
+                f"Curation #{self._count()}: "
                 f"{self._count_chars(messages):,} -> "
                 f"{self._count_chars(compressed):,} chars (deterministic)")
             return compressed
@@ -1337,21 +1343,18 @@ class RollingCompressor:
         compressed_chars = self._count_chars(compressed)
         summary_chars = len(new_summary)
         recent_chars = self._count_chars(recent_messages)
-        self.compression_count += 1
         if real_token_count:
             reduction = compressed_chars / original_chars if original_chars > 0 else 0
             estimated_output_tokens = int(real_token_count * reduction)
-            self.total_tokens_saved += real_token_count - estimated_output_tokens
             log.info(
-                f"Compression #{self.compression_count}: "
+                f"Compression #{self._count(real_token_count - estimated_output_tokens)}: "
                 f"~{real_token_count:,} -> ~{estimated_output_tokens:,} real tokens "
                 f"({reduction:.0%} of original, "
                 f"summary={summary_chars:,} chars, recent={recent_chars:,} chars)"
             )
         else:
-            self.total_tokens_saved += (original_chars - compressed_chars) // 2
             log.info(
-                f"Compression #{self.compression_count}: "
+                f"Compression #{self._count((original_chars - compressed_chars) // 2)}: "
                 f"{original_chars:,} -> {compressed_chars:,} chars "
                 f"(summary={summary_chars:,}, recent={recent_chars:,})"
             )

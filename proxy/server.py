@@ -2147,15 +2147,17 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
             _ckw["private"] = private
         if carry and (_lead := _carry_do(_carry.aside, _left, carry[0], _carry.plan, *carry[0], messages, carry[2])):
             _ckw["lead"] = _lead
+        from curation import CurationResults
+        res = CurationResults()                  # this curation's own; another may run at the same time
         compressed = compressor.compress(messages, auth_headers,
                                          real_token_count=real_token_count,
                                          observed_floor=_observed["floor"],
-                                         payload=payload, **_ckw)
+                                         payload=payload, out=res, **_ckw)
         if compressed is None:
             # Nothing worth compressing — don't leave an empty entry behind
             store.remove(entry)
             if entry.get("recurate") and _tagger is not None:
-                _imp = bool(getattr(compressor, "recurate_impossible", False))
+                _imp = res.recurate_impossible
                 _tagger.recurate_failed(_imp, "no legal cut above the floor carries no private tool_use" if _imp
                                         else "the forced re-curation found nothing to curate")
             return
@@ -2164,19 +2166,17 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         # pages curation skipped are recorded (T34b). Only when the tags layer handed
         # an overlay over (`pinned`); never raises.
         if pinned and _tagger is not None:
-            _tagger.after_curation(
-                pinned, released=getattr(compressor, "released_map_in", None),
-                dedupe=getattr(getattr(compressor, "_curation_producer", None), "last_dedupe", None))
+            _tagger.after_curation(pinned, released=res.released_map_in, dedupe=res.dedupe)
         # F2: the PLANNED landing, as a metrics row (the UI reads metrics.csv,
         # never the debug log, which can hold content -- Zara, 2026-11-26). The
         # ACTUAL landing is the next injected request's context_tokens.
-        _plan = getattr(compressor, "planned_landing", None)
+        _plan = res.planned_landing
         if _metrics and _plan:
-            _pin_note = (f"; pinned_est={getattr(compressor, 'planned_pinned', 0)}"
+            _pin_note = (f"; pinned_est={res.planned_pinned}"
                          if pinned else "")
             _metrics.row("plan", context_tokens=real_token_count,
                          note=f"planned_landing={_plan}; target={TARGET_TOKENS}; "
-                              f"index_est={getattr(compressor, 'planned_index', 0)}{_pin_note}")
+                              f"index_est={res.planned_index}{_pin_note}")
         # compressed = [summary, ack] + recent_verbatim
         # Prefix = ONLY [summary, ack] — verbatim messages come from the
         # original request during injection, so including them in the prefix
@@ -2231,7 +2231,7 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         # decision, review F1/F2): the decision's pointers, no receipt. No decision and no
         # tagger: exactly the old landing.
         if _tagger is not None and page_keys is not None:
-            _batch = getattr(compressor, "last_batch", None)
+            _batch = res.batch
             _btoks = []
             if _batch:
                 from curation import _page_tokens
