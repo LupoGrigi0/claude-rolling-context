@@ -81,6 +81,10 @@ bring_up() {   # start through the ONE launcher, then prove it. Canary exit 4 =
                # as up -- never roll back or withdraw over a network blip.
     bash "$HERE/hooks/start-proxy.sh" || return 1
     python3 "$HERE/tools/ferry-canary"; local rc=$?
+    if [ $rc -ne 0 ] && [ $rc -ne 4 ]; then       # slow is not broken: a second, patient look before the rollback
+        sleep "${FERRY_SECOND_LOOK:-5}"
+        python3 "$HERE/tools/ferry-canary" --patience 60; rc=$?
+    fi
     [ $rc -eq 0 ] || [ $rc -eq 4 ]
 }
 stop_ours() {  # stop only OUR Ferry on the port, if anything of ours is there
