@@ -126,6 +126,18 @@ class Recorder:
         return self.got[-1] if self.got else None
 
 
+def queued_id(out):
+    """The op id of ferry_tag.py's `queued <id>: ...` line, wherever it stands (a warning about tags comes first). Or None."""
+    return next((x.split()[1].rstrip(":") for x in out.splitlines() if x.startswith("queued op-")), None)
+
+
+def unasked(args, rc, out):
+    """For a suite with the module in process and NO proxy: ferry_tag.py rightly says that it could ask nobody whether tags are on (exit
+    6; tests/test_tags_off_said.py). Such a suite is about the op itself: the answer as it is when tags are on."""
+    at = out.find("queued op-")
+    return (1 if args and args[0] == "status" else 0, out[at:]) if rc == 6 and at >= 0 else (rc, out)
+
+
 def free_port():
     s = socket.socket()
     s.bind(("127.0.0.1", 0))

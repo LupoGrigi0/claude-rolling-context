@@ -752,8 +752,9 @@ try:
     def cli_q(data, *args):
         r = _sp.run([sys.executable, str(REPO / "proxy" / "ferry_tag.py"), "--data", str(data), *args],
                     capture_output=True, text=True, timeout=30)
-        out = r.stdout + r.stderr
-        return r.returncode, (out.split()[1].rstrip(":") if r.returncode == 0 and out.startswith("queued ") else None)
+        import _tags_proxy as tpq
+        rc_, out = tpq.unasked(args, r.returncode, r.stdout + r.stderr)
+        return rc_, tpq.queued_id(out) if rc_ == 0 else None
 
     def rcpt(data, oid):
         pth = Path(data) / "tags.receipts.jsonl"

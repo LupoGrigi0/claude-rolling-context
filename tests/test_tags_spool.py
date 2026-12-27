@@ -157,12 +157,12 @@ def tags(mod, d, block=None, **kw):
 def cli(tree, d, *args):
     r = subprocess.run([sys.executable, str(Path(tree) / "proxy" / "ferry_tag.py"), "--data", str(d), *args],
                        capture_output=True, text=True, timeout=30)
-    return r.returncode, r.stdout + r.stderr
+    return tp.unasked(args, r.returncode, r.stdout + r.stderr)
 
 
 def queue(tree, d, *args):
     rc, out = cli(tree, d, *args)
-    return rc, (out.split()[1].rstrip(":") if rc == 0 and out.startswith("queued ") else None)
+    return rc, tp.queued_id(out) if rc == 0 else None
 
 
 def group(nonce, tool=False):
@@ -401,8 +401,8 @@ try:
     check("S5: tag store unreadable -> exit 4, COULD-NOT-LOOK (never a silent 0)",
           r5["unreadable"][0] == 4 and "COULD-NOT-LOOK" in r5["unreadable"][1], r5["unreadable"])
     tree_st, p5 = tp.plant_tree(root, "plant-status", {
-        "proxy/ferry_tag.py": [("                        sys.exit(ST_QUEUED)",
-                                "                        sys.exit(ST_APPLIED)  # PLANTED: queued reads as 0"),
+        "proxy/ferry_tag.py": [("                            sys.exit(code or ST_QUEUED)",
+                                "                            sys.exit(ST_APPLIED)  # PLANTED: queued reads as 0"),
                                ("        die(ST_UNREADABLE, f\"COULD-NOT-LOOK: tag store unreadable ({type(e).__name__}: {e})\")",
                                 "        return {}  # PLANTED: an unreadable store reads as empty")]})
     r5p = s5_run(tree_st, "s5-plant")

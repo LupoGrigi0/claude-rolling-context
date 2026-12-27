@@ -432,8 +432,11 @@ try:
         if path != "kill-switch":
             check(f"T28b {path}: Ferry off -> the body is the RAW history whole (every hidden page back, nothing "
                   "re-inserted, no prefix)", k_["w"] == k_["hist"], (len(k_["w"]), len(k_["hist"])))
+        # `status`: 5 = tags are off, 6 = off for some conversation, and the CLI is not told which one it runs in; past the proxy
+        # altogether tags are on in it: 1
+        want = {"kill-switch": 5, "machine-wide": 5, "session-marker": 6, "base-url": 1}[path]
         check(f"T28b/T30b {path}: sha256(tags.json) unchanged; a ka-thunk queued meanwhile stays QUEUED "
-              "(status 1, still in the spool)", k_["sha_same"] and k_["status_off"] == 1 and k_["in_spool"],
+              f"(status {want}, still in the spool)", k_["sha_same"] and k_["status_off"] == want and k_["in_spool"],
               (k_["sha_same"], k_["status_off"], k_["in_spool"]))
         check(f"T28b/T30b {path}: lifted -> the queued op applies (status 0) and the overlay is back at the next "
               "request (pin after the ack, the set withheld)", k_["status_back"] == 0 and back_ok(k_["w_back"]),

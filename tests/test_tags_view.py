@@ -74,7 +74,7 @@ def old_cli(tree, data, *args, session="sess-s3"):
     r = subprocess.run([sys.executable, str(Path(tree) / "proxy" / "ferry_tag.py"), "--data", str(data), *args],
                        capture_output=True, text=True, encoding="utf-8", timeout=60,
                        env=dict(os.environ, CLAUDE_CODE_SESSION_ID=session))
-    return r.returncode, r.stdout + r.stderr
+    return tp.unasked(args, r.returncode, r.stdout + r.stderr)
 
 
 def spool(data):

@@ -135,7 +135,7 @@ def queue_op(data, tree=REPO, text="turn 1:"):
     """One `add notes --grep` op through the real CLI -> op_id (None when not queued). An add
     changes nothing on the wire, so the ring counts below still read the overlay alone."""
     rc, out = cli(data, "add", "notes", "--grep", text, tree=tree)
-    return out.split()[1].rstrip(":") if rc == 0 and out.startswith("queued ") else None
+    return px.queued_id(out) if rc == 0 else None         # (tags off: a line about that comes first; test_tags_off_said.py)
 
 
 def status(data, op, tree=REPO):
