@@ -185,6 +185,10 @@ UNDONE_DAYS, UNDONE_HELPER_DAYS = 7.0, 1.0   # after so long without its convers
 ASKER_WAIT = 900.0                        # s; the longest foreground command of Claude Code is 600 s. Then the op fails, and says so
 ASKER_UNKNOWN = ("failed:asker-unknown (15 minutes, and the answer of this command is in no request of the conversation it was typed in: was its "
                  "output hidden, or cut away? Run it again and let it print; or say whose turn is meant with --session ID)")
+COMMAND_TOOLS = ("Bash", "PowerShell")
+BANG_IN = re.compile(r"\s*<bash-input>(.*?)</bash-input>\s*", re.S)
+BANG_OUT = re.compile(r"\s*<bash-stdout>(.*)</bash-stdout>\s*(?:<bash-stderr>.*</bash-stderr>\s*)?", re.S)
+OWN_TURN = "the words are in the turn this was asked in: applied when that turn is over, at the next message to the mind"
 SUBAGENT_WHY = ("a helper (subagent) asked for this. A helper cannot mark a page: its own conversation is one turn that is not finished, and "
                 "Ferry does not take the mind's turn for it. What the helper was told and said gets an index line like any other")
 REJECTED_NAME = "tags.ops.rejected"      # spool lines that are not ops, kept verbatim (review S2)
@@ -3070,7 +3074,7 @@ class Tags:
         write of tags.json that is owed (alarmed), another owner's op. Caller holds the lock."""
         if self._save_owed:
             return []
-        out = [f"op {h.get('op_id')}" for h in self.state.get("held_ops") or [] if self._owner_matches(d, h)]
+        out = [f"op {h.get('op_id')}" for h in self.state.get("held_ops") or [] if self._owner_matches(d, h) and not h.get("own_turn")]
         elsewhere = self._not_ours(d, self._spool_ops(self.spool_path))
         for p in (self.spool_path, self.spool_path + ".consuming"):
             try:
@@ -3826,7 +3830,7 @@ class Tags:
     def _merged_binding(a, b):
         out = {**b, **{k: v for k, v in a.items() if v is not None}}
         out["private"] = bool(a.get("private") or b.get("private"))
-        for k in ("tags", "pointers", "tool_use_ids"):
+        for k in ("tags", "pointers", "tool_use_ids", "private_ops"):
             if a.get(k) or b.get(k):
                 out[k] = list(dict.fromkeys((a.get(k) or []) + (b.get(k) or [])))
         return out
@@ -3910,30 +3914,59 @@ class Tags:
         return bool(d.main) or Tags._history_changed(d, op) is None
 
     @staticmethod
-    def _answer_here(d, oid):
-        """Does this request's history hold the answer of the very command that queued op `oid`? In a tool's result, or in what a
-        human's own `!` command printed. Not in the report of a helper, which may quote it, and not in the answer to a command that
-        named the id itself (`status <op id>`)."""
-        said = (f"queued {oid}:", f"status {oid}")
+    def _answer_at(d, op):
+        """The index of the page in this request's history that holds the answer of the very command that queued `op`, or None.
+
+        ONLY from where that command stands beside it (review of 958b048): the result of a Bash call, paired by its id, whose own command
+        runs ferry_tag with this verb; or what a human's own `!` command printed (Claude Code 2.1.285 and 2.1.353 send that as two text
+        blocks, the input and then the output). A helper's answer can come to the mind by any other tool (TaskOutput, SendMessage, a
+        transcript it reads, a web page), and it is not the mind's. Nor is the answer to a command that named the id itself (`status`)."""
+        oid, verb = op["op_id"], str(op.get("op") or "")
+        said, need = (f"queued {oid}:", f"status {oid}"), ["ferry_tag", *(verb.split("-") if verb.startswith("set-") else [verb])]
+
+        def runs(command):
+            return isinstance(command, str) and oid not in command and all(
+                re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])" if w != "ferry_tag" else w, command) for w in need)
         uses = None
-        for m in reversed(d.messages or []):
+        for i in range(len(d.messages or []) - 1, -1, -1):
+            m = d.messages[i]
             if m.get("role") != "user":
                 continue
-            for b in _blocks(m):
+            blocks = _blocks(m)
+            for k, b in enumerate(blocks):
                 if b.get("type") == "tool_result":
-                    c = b.get("content")
-                    t = c if isinstance(c, str) else "\n".join(str(x.get("text") or "") for x in c or () if isinstance(x, dict))
-                    if not any(x in t for x in said):
+                    if not any(x in _search_text({"content": [b]}) for x in said):
                         continue
                     if uses is None:
-                        uses = {u.get("id"): u for p in d.messages for u in _blocks(p) if u.get("type") == "tool_use"}
+                        uses = {u.get("id"): u for p in d.messages if p.get("role") == "assistant" for u in _blocks(p) if u.get("type") == "tool_use"}
                     u = uses.get(b.get("tool_use_id")) or {}
-                    if u.get("name") not in ("Agent", "Task") and oid not in json.dumps(u.get("input") or {}):
-                        return True
-                elif b.get("type") == "text" and "<bash-stdout>" in str(b.get("text")):
-                    if any(x in t for t in re.findall(r"<bash-stdout>(.*?)</bash-stdout>", b["text"], re.S) for x in said):
-                        return True
-        return False
+                    if u.get("name") in COMMAND_TOOLS and isinstance(u.get("input"), dict) and runs(u["input"].get("command")):
+                        return i
+                elif b.get("type") == "text" and k and blocks[k - 1].get("type") == "text":
+                    out, inp = BANG_OUT.fullmatch(str(b.get("text"))), BANG_IN.fullmatch(str(blocks[k - 1].get("text")))
+                    if out and inp and runs(inp[1]) and any(x in out[1] for x in said):
+                        return i
+        return None
+
+    def _own_turn(self, d, op):
+        """The start of the turn in which `op` was typed, when its --grep words stand in THAT turn beside the command itself; or None. A mind
+        that marks "this page" while it is still writing it means that one, and a --grep never looks at a turn that ran ferry_tag."""
+        at, text = self._answer_at(d, op), (op.get("selector") or {}).get("grep")
+        turn = next(((s, e) for (s, e) in self._segs(d) if at is not None and s <= at < e), None)
+        if turn is None or not isinstance(text, str) or not text:
+            return None
+        tag_calls = set()
+        for i in range(*turn):
+            rest = []
+            for b in _blocks(d.messages[i]):
+                if b.get("type") == "tool_use" and "ferry_tag" in json.dumps(b.get("input"), ensure_ascii=False):
+                    tag_calls.add(b.get("id"))
+                elif not (b.get("type") == "tool_result" and b.get("tool_use_id") in tag_calls
+                          or b.get("type") == "text" and str(b.get("text")).startswith(("<bash-input>", "<bash-stdout>"))):
+                    rest.append(b)
+            if text in _search_text({"content": rest}):
+                return turn[0]
+        return None
 
     def _asker(self, d, op):
         """May this request decide `op`? None: yes. "wait": another conversation's, or not proven yet. "unknown": nobody can be found who
@@ -3945,7 +3978,7 @@ class Tags:
             return "wait"
         if op.get("named") is True:
             return None if d.main else "wait"
-        if self._answer_here(d, op["op_id"]):
+        if self._answer_at(d, op) is not None:
             return None
         return "unknown" if _days_since(op.get("ts")) * 86400 > ASKER_WAIT else "wait"
 
@@ -4004,7 +4037,7 @@ class Tags:
                 results = [{"ts": _now(), "op_id": o["op_id"], "op": o.get("op"), "tag": o.get("tag"), "by": "declared:subagent", "agreed": None,
                             "via": "cli", "provenance": "declared:cli:subagent", "owner": d.owner, "target": self._target_str(o.get("selector")),
                             "outcome": "refused:subagent", "why": SUBAGENT_WHY}
-                           for o in ops if o["op_id"] not in self._terminal and self._answer_here(d, o["op_id"])]
+                           for o in ops if o["op_id"] not in self._terminal and self._answer_at(d, o) is not None]
                 if not results or not self._append_receipts(results):
                     return
                 self._terminal.update(r["op_id"] for r in results)
@@ -4171,7 +4204,8 @@ class Tags:
                 rejected.append(ln)
                 continue
             op.pop("holds", None)                         # ours to count (_re_thunk), never the spool's
-            op.pop("proven", None)
+            for k in ("proven", "own_turn", "asked"):     # ours too
+                op.pop(k, None)
             ops.append(op)
         # Lines that are not ops are MOVED to tags.ops.rejected (0600, verbatim), never
         # cut away with the spool (review S2): before any op is applied, so a failure
@@ -4231,6 +4265,8 @@ class Tags:
                 changed = True
             elif r["outcome"] == "queued":                # held for a live curation (§8): kept in the sidecar
                 held = self.state.setdefault("held_ops", [])
+                if op.get("own_turn") and asked:
+                    op["asked"] = asked
                 held.append(op)
                 del held[:-HELD_OPS_MAX]
                 changed = True
@@ -4308,7 +4344,7 @@ class Tags:
         the next time that is another page."""
         sel = op.get("selector") if isinstance(op.get("selector"), dict) else {}
         if not isinstance(sel.get("grep"), str):
-            return None
+            return op.get("asked")                        # (held: _own_turn)
         return hashlib.sha256(utf8(f"{op.get('session') or d.session}\0{sel['grep']}")).hexdigest()[:16]
 
     def _note_undone(self, d, op, r, asked):
@@ -4326,7 +4362,7 @@ class Tags:
         if not out.startswith(("failed", "refused")) or op["op_id"] in und:
             return False
         keys, sel = [], op.get("selector") if isinstance(op.get("selector"), dict) else {}
-        if not d.agent and "grep" in sel and not out.startswith("failed:asker-unknown"):
+        if not d.agent and ("grep" in sel or op.get("own_turn")) and not out.startswith("failed:asker-unknown"):
             idxs, why = self._select(d, sel)              # a turn that is not finished, say: which pages it was about is known
             keys = [] if why else [d.keys[i] for i in idxs][:200]
         und[op["op_id"]] = {"ts": _now(), "seen": _now(), "why": out.split(" ")[0], "session": op.get("session") or d.session or None,
@@ -4672,6 +4708,16 @@ class Tags:
             r["outcome"] = f"failed:history-changed ({self._no_position(why) if quiet else why})"
             return r
         idxs, why = self._select(d, op.get("selector"))
+        if why == "no-match" and verb in ("pin", "private"):
+            s = self._own_turn(d, op)
+            if s is not None:                             # by its key: the words may stand in no other file than the spool
+                op.update(selector={"page_keys": [d.keys[s]]}, own_turn=True)
+                idxs, why = self._select(d, op["selector"])
+        if op.get("own_turn"):
+            r["own_turn"] = True
+            if not why and idxs[0] >= self._segs(d)[-1][0]:
+                r.update(outcome="queued", note=OWN_TURN)
+                return r
         if why:
             r["outcome"] = f"failed:{why}"
             return r
@@ -4989,6 +5035,7 @@ class Tags:
                     n_new += 1
                     b["private_op"] = r["op_id"]          # whose receipt a later rewrite completes
                 b["private"] = True
+                b["private_ops"] = [*(b.get("private_ops") or []), r["op_id"]][-20:]      # each op's pages (ferry_tag.py status)
                 if "private" not in b["tags"]:
                     b["tags"].append("private")
                 b["tokens_est"] = page_chars(raw[i]) // 4
@@ -5002,7 +5049,7 @@ class Tags:
                 b["match"] = PRIVATE_MATCH
                 gisted.extend(ptrs)
             self._alias_private(d, range(s, e))
-        r.update(outcome="applied", groups=len(groups), n=sum(e - s for (s, e) in groups), private_n=n_new,
+        r.update(outcome="applied", groups=len(groups), n=sum(e - s for (s, e) in groups), private_n=n_new, pages_known=True,
                  applied_ts=d.ts, applied_at_ord=d.n, gist_lines=len(gisted), pinned_kept=len(kept),
                  transcript_note=TRANSCRIPT_NOTE, files=GIST_FILES, already_sent=self.upstream or "the provider")
         if kept:
@@ -6410,14 +6457,17 @@ class Tags:
         changed = self._autotag(d)
         results = []
         held = list(self.state.get("held_ops") or [])
-        if held and not self._busy():
+        busy = self._busy() if held else False
+        if held and (not busy or any(op.get("own_turn") for op in held)):
             self.state["held_ops"] = []
             applied_ops = self.state.setdefault("applied_ops", [])
             for op in held:
-                if not self._owner_matches(d, op):
-                    self.state["held_ops"].append(op)     # another owner's: not decided here
+                if not self._owner_matches(d, op) or busy and not op.get("own_turn"):
+                    self.state["held_ops"].append(op)     # another owner's, or for after the curation: not decided here
                     continue
+                asked = self._asked(d, op)
                 r = self._apply_op(d, op, payload)
+                changed = self._note_undone(d, op, r, asked) or changed
                 results.append(r)
                 if r["outcome"] == "applied":
                     applied_ops.append(op["op_id"])

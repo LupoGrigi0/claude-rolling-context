@@ -630,6 +630,12 @@ def still_pinned(st, op_id):
     return any(op_id in (p.get("told_ops") or []) for p in (st.get("pins") or {}).values())
 
 
+def pages_of(st, op_id):
+    """The bindings of the pages this `add private` was about, as far as they are private still."""
+    return [b for b in (st.get("bindings") or {}).values() if isinstance(b, dict) and b.get("private")
+            and (b.get("private_op") == op_id or op_id in (b.get("private_ops") or []))]
+
+
 def plainly(r, st, op_id):
     """The first line of `status`: what became of the op, in words. The receipt follows."""
     out = str(r.get("outcome", ""))
@@ -637,7 +643,15 @@ def plainly(r, st, op_id):
         what = "the page is NOT private" if is_private_op(r) else "the page is NOT pinned" if r.get("op") == "pin" else "nothing changed"
         if out == "refused:subagent":
             return f"NOT applied: {what}. A helper (subagent) cannot mark a page, neither its own nor the mind's: what it was told and said gets an index line like any other."
-        return f"NOT applied: {what}. The reason: {out.partition(' ')[0]}. Ask for it again once that is gone."
+        why = out.partition(" ")[0]
+        said = {"failed:no-match": "No finished turn has these words (a turn is finished when the next message to you comes), nor has the turn this was asked in, "
+                                   "beside the command. Look at the label and ask again. (A turn in which ferry_tag.py ran is not searched: --last finds it.)"
+                }.get(why, "That turn was broken off before its last reply, and only whole turns can be marked: write the page once more, in a new turn, and mark "
+                           "that." if why.startswith("failed:not-closed-group") else "Ask for it again once that is gone.")
+        return f"NOT applied: {what}. The reason: {why}. {said}"
+    if out == "queued" and r.get("own_turn"):
+        return ("waits: the words are in the turn this was asked in. That whole turn is marked when it is over, at the next message to you; "
+                f"until then it is NOT {'private' if is_private_op(r) else 'pinned'}. Look again after that message.")
     if out != "applied":
         return "queued: not decided yet" + (", the page is NOT private" if is_private_op(r) else "")
     if r.get("op") in ("name", "withdraw"):
@@ -646,22 +660,23 @@ def plainly(r, st, op_id):
     if r.get("op") not in ("pin", "unpin", "add", "rm") or not fp:
         return f"applied: {r.get('op')} {r.get('set') or r.get('tag') or ''}".rstrip()
     n = len(fp) + int(r.get("fp_more") or 0)
-    size = f"applied: {n} turn{'s' if n != 1 else ''}, {'at least ' if r.get('fp_more') else ''}{sum(int(g.get('chars') or 0) for g in fp):,} characters"
+    size = f"applied: {n} turn{'s' if n != 1 else ''}{' (the one it was asked in)' if r.get('own_turn') else ''}, {'at least ' if r.get('fp_more') else ''}{sum(int(g.get('chars') or 0) for g in fp):,} characters"
     if r["op"] != "pin" and not is_private_op(r):
         return f"{size}, {r['op']} {r.get('tag') or ''}".rstrip()
     is_ = [w for w, yes in (("private", all(g.get("private") for g in fp)), ("pinned", r["op"] == "pin" or r.get("pinned_kept"))) if yes]
     mine = [p for p in (st.get("pins") or {}).values() if p.get("op_id") == op_id or op_id in (p.get("told_ops") or [])]
     gone = (["pinned"] if "pinned" in is_ and not mine and (r.get("groups") or r.get("pinned_kept")) else []) + (
-        ["private"] if is_private_op(r) and r.get("private_n") and not any(b.get("private") and b.get("private_op") == op_id
-                                                                         for b in (st.get("bindings") or {}).values()) else [])
+        ["private"] if is_private_op(r) and (r.get("private_n") or r.get("pages_known")) and not pages_of(st, op_id) else [])
     return f"{size}, {' and '.join(is_)}" + (f"; no longer {' and '.join(gone)} now" if gone else "")
 
 
 def still_said(ddir, r, st, op_id):
     """Is a word of these pages in an index line NOW? Looked up, not concluded: every stored prefix (proxy-state.json) is searched for
     the archive lines of the pages; the receipt only says what was meant to happen."""
-    marked = [b for b in (st.get("bindings") or {}).values() if isinstance(b, dict) and b.get("private")]
-    ptrs = {p for b in ([b for b in marked if b.get("private_op") == op_id] or marked) for p in b.get("pointers") or []}
+    mine = pages_of(st, op_id)
+    if not mine:                                          # decided by a Ferry from before 2026-12-27, about pages that were private already
+        return "; which pages that were is not recorded, so whether an index line has their words cannot be said here: ask for it once more"
+    ptrs = {p for b in mine for p in b.get("pointers") or []}
     left, state = 0, None
 
     def lines(x):

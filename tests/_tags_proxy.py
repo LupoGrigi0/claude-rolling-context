@@ -151,9 +151,10 @@ def typed_in(tree, session, args):
 _RAN = [0]
 
 
-def ran(out, command="python3 ferry_tag.py ...", tool="Bash"):
-    """The two pages Claude Code adds when the one who speaks in a history has run ferry_tag.py: the call, and its answer `out`. Ferry finds
-    out by that answer whose op it is (a helper has the mind's session id)."""
+def ran(out, args, tool="Bash", command=None):
+    """The two pages Claude Code adds when the one who speaks in a history has run `ferry_tag.py args`: the call, and its answer `out`. Ferry
+    finds out by the two together whose op it is (a helper has the mind's session id). `command`: another one that shows the same answer."""
+    command = command if command is not None else "python3 ferry_tag.py " + " ".join(str(a) for a in args)
     _RAN[0] += 1
     tid = f"toolu_ran_{_RAN[0]:04d}"
     return [{"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": tool, "input": {"command": command}}]},

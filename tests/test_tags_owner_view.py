@@ -103,7 +103,7 @@ def v1_run(name, tree):
     tp.send(px.port, payload(HA), session=SA)             # A consumes first
     s_after_a = cli(tree, px.data, "status", oid) if oid else (None, "")
     pins_after_a = dict(store(px.data).get("pins") or {})
-    tp.send(px.port, payload(HB + tp.ran(out)), session=SB)    # then B, with the answer of its command
+    tp.send(px.port, payload(HB + tp.ran(out, ("pin", "--last", "1"))), session=SB)    # then B, with the answer of its command
     s_after_b = cli(tree, px.data, "status", oid) if oid else (None, "")
     pins = store(px.data).get("pins") or {}
     views = tp.views_of(px.data)
@@ -182,7 +182,7 @@ try:
                                          "flush_seconds": 3600}, rec4.port, PROCS, tree=tree)
         tp.send(p4.port, payload(HB), session=SB)
         _rc, o4, out4_ = queue(tree, p4.data, "pin", "--last", "1", session=SB)
-        more = dict(payload(HB + tp.ran(out4_)), tools=TOOLS + [dict(TOOLS[0], name="Read")])
+        more = dict(payload(HB + tp.ran(out4_, ("pin", "--last", "1"))), tools=TOOLS + [dict(TOOLS[0], name="Read")])
         for _ in range(2):
             tp.send(p4.port, more, session=SB)
         st4 = cli(tree, p4.data, "status", o4)

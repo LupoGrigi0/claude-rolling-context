@@ -5,6 +5,9 @@
           Two conversations with the same label: only the one that asked is marked. The proof is the command's own answer in the history: not a
           helper's report that quotes it, not the answer to `status`. Hidden output: refused after 15 minutes, never guessed. An operator's
           terminal: --session. Another conversation's words wait in the queue, in no other file.
+          Nor a helper's answer that reaches the mind by another tool, a file, or a message.
+  OWN     asked in the very turn that has the words: it waits for the end of that turn, and then that turn is marked.
+  COUNT   `status` counts the index lines of the op's own pages.
   NOW     a page curated before the mark: its words leave the index at the next message (--later: at the next curation), and the first
           line of `status` says what stands in the stored prefixes, looked up; the second, that the provider has had the words.
   STANDS  the alarm about a private mark that was not put stands over good turns and a restart, until the same is asked again and put, the page is
@@ -16,7 +19,7 @@
   RULE    a rule named like a built-in kind (`Doorbell_Ring`) is an error of the config, not an extra to be left out.
   REAL    with FERRY_REAL_CLAUDE=<claude binary>: Claude Code itself, a helper and the mind, both marking the same label.
 
-Controls: 3663f99, from history. Synthetic text only. Private temp root.
+Controls: 3663f99 and 958b048, from history. Synthetic text only. Private temp root.
 """
 import importlib.util
 import json
@@ -78,7 +81,7 @@ class Ferry:
     def run(self, hist, *args, session=MINE, base=None):
         """-> (the op id, exit code, output, the history with the call and its answer)."""
         rc, out = self.cli(*args, session=session, base=base)
-        return tp.queued_id(out), rc, out, hist + tp.ran(out)
+        return tp.queued_id(out), rc, out, hist + tp.ran(out, args)
 
     def store(self):
         p = self.data / "tags.json"
@@ -143,6 +146,79 @@ def helper(name, tree, mind_first):
     o = {"asked": rc, "status": (st[0], first(st[1])), "later": (after[0], first(after[1])), "private": len(f.private()), "alarm": alarm}
     f.px.stop()
     return o
+
+
+def bang(command, out):
+    """A human's `! command`, as Claude Code 2.1.285 and 2.1.353 send it (measured)."""
+    return {"role": "user", "content": [{"type": "text", "text": f"<bash-input>{command}</bash-input>\n"},
+                                        {"type": "text", "text": f"<bash-stdout>{out}</bash-stdout><bash-stderr></bash-stderr>"}]}
+
+
+def steered(name, tree):
+    """A helper queues an op and is gone before its next request; its answer comes to the mind another way. -> {way: (status, private pages)}."""
+    f, sent = Ferry(name, tree), {}
+    ways = {
+        "TaskOutput": lambda out: tp.ran(out, MARK, tool="TaskOutput"), "SendMessage": lambda out: tp.ran(out, MARK, tool="SendMessage"),
+        "Read of its transcript": lambda out: tp.ran(out, MARK, tool="Read"), "a web page": lambda out: tp.ran(out, MARK, tool="WebFetch"),
+        "cat of its transcript": lambda out: tp.ran(out, (), command="cat /tmp/tasks/a1bedb21.output"),
+        "grep ferry_tag in it": lambda out: tp.ran(out, (), command="grep -A3 ferry_tag /tmp/tasks/a1bedb21.output"),
+        "a message that quotes a `!` command": lambda out: [asst("k"), user(f"<task-notification>it said <bash-stdout>{out}</bash-stdout></task-notification>")],
+        "a human's `! cat`": lambda out: [asst("k"), bang("cat /tmp/tasks/a1bedb21.output", out)],
+        "a result beside a ferry_tag call of the mind's, but another call's": lambda out: [
+            {"role": "assistant", "content": [fx.tool_use(f"toolu_a{len(sent)}", "Bash", command="python3 ferry_tag.py add private --grep other"),
+                                              fx.tool_use(f"toolu_b{len(sent)}", "Read", file_path="/tmp/tasks/x")]},
+            {"role": "user", "content": [fx.tool_result(f"toolu_a{len(sent)}", "ok"), fx.tool_result(f"toolu_b{len(sent)}", out)]}]}
+    h = work(2, "s")
+    for k in range(len(ways)):
+        h += [user(f"STEER{k}X the mind's own"), asst("kept")]
+    h += [user("go")]
+    f.send(h)
+    for k, (way, pages) in enumerate(ways.items()):
+        n = len(f.private())
+        op, _rc, out, _h = f.run(HELPER, "add", "private", "--grep", f"STEER{k}X")
+        h = more(h + pages(out))
+        f.send(h)
+        sent[way] = (f.cli("status", op)[0], len(f.private()) - n)
+    f.px.stop()
+    return sent
+
+
+def told_now(name, tree):
+    """Somebody tells the mind something, and it marks that turn while it is still in it. -> what happened, step by step."""
+    f = Ferry(name, tree)
+    f.send(MIND)
+    h = MIND + [asst("k"), user("TOLDNOW this is only for you")]
+    f.send(h)
+    a, _rc, _out, h = f.run(h, "add", "private", "--grep", "TOLDNOW")
+    b, _rc, _out, h = f.run(h, "pin", "--grep", "TOLDNOW")
+    f.send(h)
+    o = {"asked": [(r, first(x)) for r, x in (f.cli("status", a), f.cli("status", b))], "private": [len(f.private())], "alarm": f.alarm().get("kind")}
+    o["words in tags.json"] = "TOLDNOW" in (f.data / "tags.json").read_text(encoding="utf-8")
+    f.restart()
+    h = h + [{"role": "assistant", "content": [fx.tool_use("toolu_more", "Bash", command="ls")]}, {"role": "user", "content": [fx.tool_result("toolu_more", "x")]}]
+    f.send(h)                                             # it goes on working in that turn, and Ferry was started anew
+    o["private"].append(len(f.private()))
+    f.send(more(h, "the next message"))
+    o["over"] = [(r, first(x)) for r, x in (f.cli("status", a), f.cli("status", b))]
+    o["private"].append(f.private() == sorted(keys_of(h + [asst("k")])[len(MIND) + 1:]))
+    f.px.stop()
+    return o
+
+
+def marked_again(name, tree):
+    """Two pages are private, their lines still in the index; one of them is marked again. -> what `status` of that op counts."""
+    f = Ferry(name, tree)
+    h = [user("PAGEONE first"), asst("kept one"), user("PAGETWO second"), asst("kept two")] + work(28, "w", chars=900) + [user("go")]
+    f.send(h)
+    f.curate(more(h))
+    h = more(more(h))
+    f.send(h)
+    for sel in ("PAGEONE", "PAGETWO", "PAGEONE"):
+        op, _rc, _out, h = f.run(h, "add", "private", "--grep", sel, "--later")
+        f.send(h)
+    st = first(f.cli("status", op)[1])
+    f.px.stop()
+    return st
 
 
 def two(name, tree):
@@ -271,6 +347,10 @@ def real(claude, tree, name, before=False):
             say("turn 8")
             o["after the mind"] = len(f.private())
             o["receipts"] = [(r.get("tag"), str(r.get("outcome")).split(" ")[0]) for r in tp_receipts(f.data)]
+            say("TOLDREAL this is only for you\nRUN: $T add private --grep TOLDREAL")
+            ops = [r for r in tp_receipts(f.data) if r.get("own_turn")]
+            say("turn 9")
+            o["the turn it was told in"] = ([r["outcome"] for r in ops], first(f.cli("status", ops[-1]["op_id"])[1]) if ops else None)
     finally:
         rec.events_for = was
         f.px.stop()
@@ -285,6 +365,7 @@ def tp_receipts(data):
 try:
     before, sha = tp.history_tree_before(root, "before", "refused:subagent", "proxy/ferry_tags.py")
     check(f"control setup: the tree before, from history ({str(sha)[:10]})", before is not None, sha)
+    steer, sha2 = tp.history_tree_before(root, "steer", "def _answer_at(", "proxy/ferry_tags.py")
 
     print("WHO")
     for mind_first in (True, False):
@@ -299,11 +380,17 @@ try:
     o = two("two-before", before)
     check("CONTROL (must FAIL it): before, the first that spoke was marked", o["after mine"] == (0, 2) and o["after the other's"][2], o)
 
+    check(f"control setup: 958b048, from history ({str(sha2)[:10]})", steer is not None, sha2)
+    o = steered("steered", REPO)
+    check(f"a helper's answer that comes to the mind another way is no proof ({'; '.join(o)}): nothing of the mind's is marked", set(o.values()) == {(1, 0)}, o)
+    o = steered("steered-before", steer)
+    check("CONTROL (must FAIL it): before, each of them had the mind's page marked", set(o.values()) == {(0, 2)}, o)
+
     f = Ferry("proof")
     f.send(MIND)
     op, _rc, out, h = f.run(MIND, *MARK)
-    quoted = {"a helper's report that quotes it": tp.ran(f"I ran it: {out}", tool="Agent"), "the answer to `status <op id>`": tp.ran(f.cli("status", op)[1], f"python3 ferry_tag.py status {op}"),
-              "a receipt": tp.ran(json.dumps({"op_id": op, "outcome": "queued"})), "my own words": [asst(f"it said queued {op}: NOT applied yet"), user("on")]}
+    quoted = {"a helper's report that quotes it": tp.ran(f"I ran it: {out}", MARK, tool="Agent"), "the answer to `status <op id>`": tp.ran(f.cli("status", op)[1], ("status", op)),
+              "a receipt": tp.ran(json.dumps({"op_id": op, "outcome": "queued"}), ("receipts", "3")), "my own words": [asst(f"it said queued {op}: NOT applied yet"), user("on")]}
     got = {}
     for what, pages in quoted.items():
         f.send(more(MIND + pages))
@@ -318,7 +405,7 @@ try:
     f.send(h2, OTHER)
     left = [json.loads(x)["op_id"] for x in sp.read_text(encoding="utf-8").splitlines()]
     check("two ops of two conversations in it: the one is applied, the other still waits, once", f.cli("status", op2)[0] == 0 and left == [op] and f.cli("status", op)[0] == 1, left)
-    f.send(more(MIND + [asst("k"), user(f"<bash-input>ferry_tag</bash-input><bash-stdout>{out}</bash-stdout>")]))
+    f.send(more(MIND + [asst("k"), bang("python3 ferry_tag.py add private --grep x", out)]))
     check("what a human's own `!` command printed is proof", f.cli("status", op)[0] == 0 and f.private() == sorted(keys_of(MIND)[8:10]), f.cli("status", op))
     op, _rc, _out, _h = f.run(MIND, "add", "private", "--grep", "later")
     line = json.loads(sp.read_text(encoding="utf-8"))
@@ -338,6 +425,62 @@ try:
     f.send(more(MIND))
     check("... with --session: that one decides it", (rc, one, f.cli("status", op)[0]) == (0, 1, 0), (rc, one, out))
     f.px.stop()
+
+    print("OWN")
+    o = told_now("told-now", REPO)
+    check("marked in the very turn that has the words: `status` says that it waits for the end of it, and that it is NOT private / NOT pinned yet; no alarm; no word of it in tags.json",
+          [x[0] for x in o["asked"]] == [1, 1] and all(x[1].startswith("waits: ") for x in o["asked"]) and "NOT private" in o["asked"][0][1] and "NOT pinned" in o["asked"][1][1]
+          and o["alarm"] is None and not o["words in tags.json"], o)
+    check("... it goes on in that turn, Ferry is restarted: it still waits; at the next message that whole turn is private and pinned", o["private"] == [0, 0, True]
+          and [x[0] for x in o["over"]] == [0, 0] and all(x[1].startswith("applied: 1 turn (the one it was asked in), ") for x in o["over"]), o)
+    o = told_now("told-now-before", steer)
+    check("CONTROL (must FAIL it): before, both failed: no-match", [x[0] for x in o["asked"]] == [2, 2] and all("failed:no-match" in x[1] for x in o["asked"]) and o["private"][-1] is False, o)
+    f = Ferry("own")
+    f.send(MIND)
+    h = MIND + [asst("k"), user("please mark that page")]
+    op, _rc, _out, h2 = f.run(h, "add", "private", "--grep", "NOWHERE")
+    f.send(h2)
+    st = first(f.cli("status", op)[1])
+    check("words that stand only in the command itself: no turn; the line says what a finished turn is, and to look at the label", "failed:no-match. No finished turn has these words" in st
+          and "nor has the turn this was asked in" in st, st)
+    h = more(h2, f"mark {LABEL} for me")
+    op, _rc, _out, h = f.run(h, *MARK)
+    f.send(h)
+    check("a finished turn has the words, and this one too: the finished one alone is marked, at once, as before", f.cli("status", op)[0] == 0 and f.private() == sorted(keys_of(MIND)[8:10]), f.cli("status", op))
+    h = more(h, "read it")
+    h = h + [{"role": "assistant", "content": [fx.tool_use("toolu_cat", "Bash", command="echo KEEP-CORE-07; cat f")]}, {"role": "user", "content": [fx.tool_result("toolu_cat", "KEEP-CORE-07 text")]}]
+    n = len(f.private())
+    op, _rc, _out, h = f.run(h, "add", "private", "--grep", "KEEP-CORE-07")
+    f.send(h)
+    one = f.cli("status", op)[0]
+    f.send(h + [user("stop, something else")])            # broken off: no last reply
+    st = f.cli("status", op)
+    check("the file was read in the same turn; but then the turn is broken off: failed, the line says why, an alarm stands", one == 1 and st[0] == 2 and "broken off before its last reply" in first(st[1])
+          and len(f.private()) == n and "not-closed-group" in f.alarm().get("ops", ""), (one, st, f.alarm()))
+    f.px.stop()
+    f = Ferry("own-long")
+    h = work(6, "w", chars=900) + [user("LONGTURN told in the long turn")] + [m for i in range(40) for m in (
+        {"role": "assistant", "content": [fx.tool_use(f"toolu_l{i}", "Bash", command=f"step {i}")]}, {"role": "user", "content": [fx.tool_result(f"toolu_l{i}", "o" * 4000)]})]
+    f.send(h)
+    op, _rc, _out, h = f.run(h, "add", "private", "--grep", "LONGTURN")
+    cur = f.curate(h)                                     # (this one cuts before the turn, the next can only cut inside it)
+    h = h + [m for i in range(40, 90) for m in ({"role": "assistant", "content": [fx.tool_use(f"toolu_l{i}", "Bash", command=f"step {i}")]},
+                                                {"role": "user", "content": [fx.tool_result(f"toolu_l{i}", "o" * 4000)]})]
+    cur = f.curate(h) and cur
+    h = h + [{"role": "assistant", "content": [fx.tool_use("toolu_end", "Bash", command="end")]}, {"role": "user", "content": [fx.tool_result("toolu_end", "x")]}]
+    w = f.send(h)
+    o = {"curated in the turn": cur and bool(index(w)), "in the index then": "LONGTURN" in index(w), "waits": f.cli("status", op)[0] == 1}
+    w = f.send(more(h, "next"))
+    o["gone"] = "LONGTURN" not in index(w) and "LONGTURN" not in (f.data / "proxy-state.json").read_text(encoding="utf-8")
+    o["said"] = first(f.cli("status", op)[1]).endswith("no index line has a word of them")
+    f.px.stop()
+    check("a curation cuts through that long turn while the op waits: at the next message its words are out of the index", all(o.values()), o)
+
+    print("COUNT")
+    st = marked_again("again", REPO)
+    check("a page that is private already is marked again: `status` counts the index lines of that page alone", "; 2 index lines STILL SAY" in st, st)
+    st = marked_again("again-before", steer)
+    check("CONTROL (must FAIL it): before, those of every private page", "; 4 index lines STILL SAY" in st, st)
 
     print("NOW")
     o = late("late", REPO)
@@ -642,6 +785,7 @@ try:
         o = real(claude, REPO, "real")
         check(f"Claude Code {v}: a helper marks: refused, it reads so itself, nothing of the mind's is private; then the mind marks its own turn: applied to that",
               o["after the helper"] == 0 and o["the helper could read it"] and o["receipts"] == [("private", "refused:subagent"), ("private", "applied")] and o["after the mind"] >= 2, o)
+        check("... and marked in the turn it was told in: waits, then applied to that turn", o["the turn it was told in"][0] == ["queued"] and o["the turn it was told in"][1].startswith("applied: 1 turn (the one it was asked in)"), o)
         o = real(claude, before, "real-before", before=True)
         check("CONTROL (must FAIL it): before, the helper's command marked the mind's turn", o["after the helper"] >= 2 and o["receipts"] == [("private", "applied")], o)
     else:

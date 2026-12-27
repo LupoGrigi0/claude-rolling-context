@@ -116,7 +116,7 @@ class Two:
             oid, (_rc, out) = self.m.queue(*args)
         finally:
             del os.environ["CLAUDE_CODE_SESSION_ID"]
-        return oid, hist + tp.ran(out)
+        return oid, hist + tp.ran(out, args)
 
     def ready(self):
         return (root / self.m.name / "debug.log").read_text(encoding="utf-8", errors="replace").count("Compression ready")
