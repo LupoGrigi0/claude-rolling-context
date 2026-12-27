@@ -435,7 +435,7 @@ try:
 
     def cli(tree, *args, d=data):
         r = subprocess.run([sys.executable, str(Path(tree) / "proxy" / "ferry_tag.py"), "--data", str(d), *args], capture_output=True, text=True, timeout=60)
-        return r.returncode, r.stdout
+        return tp.unasked(args, r.returncode, r.stdout)
     rc, out = cli(REPO, "add", "private", "--grep", "MARKSEL ask")
     lines = out.splitlines()
     oid = out.split()[1].rstrip(":")
@@ -444,7 +444,7 @@ try:
     r = subprocess.run([sys.executable, *lines[1].split()[1:]], capture_output=True, text=True, timeout=60)
     rcs = {x: cli(REPO, *x) for x in (("add", "Private", "--grep", "x"), ("add", "privat", "--grep", "x"), ("set", "open", "pinnde"))}
     check("the CLI refuses a name much like a reserved word before it queues anything (exit 2)", all(rc_ == 2 for rc_, _o in rcs.values()), rcs)
-    check("... and that command works as printed", r.returncode == 1 and "queued" in r.stdout, r.stdout + r.stderr)
+    check("... and that command works as printed", r.returncode == 6 and "queued" in r.stdout, r.stdout + r.stderr)
     check("a pin's answer does not speak of private", "NOT private" not in cli(REPO, "pin", "--grep", "MARKSEL ask")[1])
     rc, out = cli(REPO, "status", rr[0]["op_id"])
     check("`status` of a failed one: exit 2, the receipt, and in plain words that the page is NOT private", rc == 2 and json.loads(out.splitlines()[1])["op_id"] == rr[0]["op_id"]

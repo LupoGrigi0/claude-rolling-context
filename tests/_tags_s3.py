@@ -155,7 +155,7 @@ class Mind:
 
     def queue(self, *args):
         rc, out = self.cli(*args)
-        oid = out.split()[1].rstrip(":") if rc == 0 and out.startswith("queued ") else None
+        oid = tp.queued_id(out) if rc in (0, 5, 6) else None      # (5, 6: queued, with a warning about tags ahead)
         return oid, (rc, out)
 
     def status(self, oid):

@@ -211,7 +211,7 @@ class Driver:
     def cli(self, *args):
         r = subprocess.run([sys.executable, str(REPO / "proxy" / "ferry_tag.py"), "--data", str(self.data), *args],
                            capture_output=True, text=True, encoding="utf-8", timeout=120)
-        return r.stdout.split()[1].rstrip(":") if r.returncode == 0 and r.stdout.startswith("queued ") else None
+        return tp.queued_id(r.stdout) if r.returncode in (0, 5, 6) else None      # (5: the kill switch is on just then)
 
     def rows(self):
         return tp.rows_of(self.data)

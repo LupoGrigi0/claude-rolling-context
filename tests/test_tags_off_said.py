@@ -91,7 +91,7 @@ def slot(m):
     return tp.health(m.px.port).get("alarm") or {}
 
 
-def said():
+def said(before):
     print("SAID")
     m = mind("said")
     rch, junk = Path(m.px.rch), m.queue("add", "junk", "--grep", "HIDEPAGE")[0]
@@ -162,13 +162,13 @@ def said():
         m.queue("unpin", "--grep", "PINPAGE")
         turn(m)
     SWITCH.write_text("", encoding="utf-8")
-    pin = m.queue("pin", "--grep", "PINPAGE")[0]
+    m.queue("pin", "--grep", "PINPAGE")
     SWITCH.unlink()
     p2, _ = m.queue("pin", "--grep", "PINPAGE")
     turn(m)
     SWITCH.write_text("", encoding="utf-8")
     rc, out = m.cli("status", p2)
-    check("a pin that WAS applied, asked about while tags are off: applied, and not in effect now", pin is None and rc == 0 and first(out).startswith("applied")
+    check("a pin that WAS applied, asked about while tags are off: applied, and not in effect now", rc == 0 and first(out).startswith("applied")
           and "tags are off NOW" in first(out) and "not in effect" in first(out), first(out))
     SWITCH.unlink()
 
@@ -191,10 +191,25 @@ def said():
     live.unlink()
     g = ask(m, *PROTECT[0][0])
     check("an older Ferry, which leaves no file: CANNOT TELL", g[0] == 6 and "proxy-live.json is missing" in g[1], g[:2])
-    os.environ.clear()
-    os.environ.update(env)
     m.stop()
     other.stop()
+
+    # The CLI is new as soon as the repository is updated; the Ferry that runs is the old one until its restart. It leaves no file, but the
+    # port is in ~/preferences.json.
+    o = Mind(root, "older", BLOCK, rec, PROCS, tree=before, trigger=30000, target=16000)
+    o.hist = work(3, "x") + [user("SECRETB"), asst("k"), user("go")]
+    o.send()
+    o.tree = REPO
+    os.environ.update(HOME=str(root / "older" / "home"), USERPROFILE=str(root / "older" / "home"), FERRY_DATA=str(o.data))
+    g = ask(o, *PROTECT[0][0])
+    SWITCH.write_text("", encoding="utf-8")
+    h = ask(o, *PROTECT[0][0])
+    SWITCH.unlink()
+    check("after an update, before the restart: the old Ferry is asked at the port of ~/preferences.json: on, nothing is said; the kill switch, NOT PROTECTED",
+          g[0] == 0 and g[1].startswith("queued ") and h[0] == 5 and h[1].startswith("NOT PROTECTED") and "kill switch" in h[1], (g[:2], h[:2]))
+    os.environ.clear()
+    os.environ.update(env)
+    o.stop()
 
 
 def gap(name, tree):
@@ -292,7 +307,7 @@ def alarm(before):
 try:
     before, sha = tp.history_tree_before(root, "before", "def _tags_watch(", "proxy/server.py")
     check(f"the control tree is the parent of the change, from history ({str(sha)[:10]})", before is not None, sha)
-    said()
+    said(before)
     print("GAP")
     o = gap("gap", REPO)
     check("under the kill switch: NOT PROTECTED, exit 5, `status` too, and an alarm", o["asked"][0] == 5 and o["asked"][1].startswith("NOT PROTECTED: tags are off in the running Ferry")
