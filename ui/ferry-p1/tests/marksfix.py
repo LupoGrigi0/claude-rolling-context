@@ -224,12 +224,12 @@ def archive_late_mark(x):
     return "%s#L%d" % (F.ARCHIVE_NAME, n + 4)
 
 
-def make(private=True, store=True, extra_pins=(), tags=None, view=True):
+def make(private=True, store=True, extra_pins=(), tags=None, view=True, alarm=None, status=None):
     """A K.World make(): the turns appended, the archive's late mark, Ferry's view (one public pin, the private
     group pin), Ferry's tag store and its record of the conversation. private=False: Ferry marks NOTHING private (the
     control that leaks).
     store: True | False (no file, nothing beside it) | "empty" (a store that holds no marks: the pin record alone) | "torn" | "schema" | "receipts" / "spool" / "backup" (tags.json gone,
-    that file beside it says there was one)."""
+    that file beside it says there was one). alarm / status: what Ferry's /health and its status.json say stands."""
     def mk(x):
         s = append_private_turns(x)
         ptr = archive_late_mark(x)
@@ -268,7 +268,9 @@ def make(private=True, store=True, extra_pins=(), tags=None, view=True):
             w("tags.view.json", json.dumps({"schema": "ferry-tags-view/1", "gen": 0, "views": {
                 "s-syn|-|%s/9t/s" % F.MODEL: {"session": "s-syn", "main": True, "n": len(wk), "keys": [k for _, k in wk], "page_keys": 3}}}))
         x["marks"] = dict(s, gkeys=gkeys, bind_key=bind)
-        return {"view": K.view(pins), "health": K.health(tags)}
+        if status:
+            w("status.json", json.dumps(status))
+        return {"view": K.view(pins), "health": dict(K.health(tags), **({"alarm": alarm} if alarm else {}))}
     return mk
 
 

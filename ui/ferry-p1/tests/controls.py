@@ -111,6 +111,7 @@ DESCRIPTION = {
     "PF12": "with tags off, a tag store that cannot be read counts as an empty one",
     "PF12-gone": "a missing tag store is a new one, whatever stands beside it",
     "PF12-off": "tags declared but off (refused, kill switch): the marks that are there are read, the rest is served",
+    "PF12-undone": "Ferry says a page is NOT private as asked: the page warns, and every event is served as before",
     "PF13": "alarms are read from Ferry's one slot only, not from its `others`",
     "PF13-off": "tags off, refused or killed is a calm label again, no warning",
     "PF13-line": "the provider line stands on every private card again",
@@ -137,7 +138,7 @@ EXTRA = [("PF5-human", "test_PF5_filters"), ("PF7-sent", "test_PF7_pins_page"), 
          ("P4-ctime", "test_P4_retroactive"), ("P5-archive", "test_P5_mark_event"),
          ("PF9-open", "test_PF9_ferry_marks"), ("PF9-turn", "test_PF9_ferry_marks"),
          ("PF11-par", "test_PF11_private_turns"), ("PF11-edit", "test_PF11_private_turns"), ("PF11-silent", "test_PF11_private_turns"), ("PF11-archive", "test_PF11_private_turns"),
-         ("PF12-gone", "test_PF12_store_and_off"), ("PF12-off", "test_PF12_store_and_off"),
+         ("PF12-gone", "test_PF12_store_and_off"), ("PF12-off", "test_PF12_store_and_off"), ("PF12-undone", "test_PF12_store_and_off"),
          ("PF13-off", "test_PF13_warnings"), ("PF13-line", "test_PF13_warnings"), ("PF10-now", "test_PF10_reads_like_a_person"), ("PF10-bidi", "test_PF10_reads_like_a_person"),
          ("PF10-cmd", "test_PF10_reads_like_a_person"), ("PF10-said", "test_PF10_reads_like_a_person")]
 
@@ -639,8 +640,10 @@ def apply(row, server):
         _patch_fn(server, "tag_store_private", '        if was:', '        if False:')
     elif row == "PF12-off":
         _patch_method(server, "FerryMarks", "_read", 'if declared or (st or "").startswith(("off:", "config-error")):', 'if False:')
+    elif row == "PF12-undone":
+        _patch_method(server, "FerryMarks", "_read", 'if any(x.get("kind") == "tags-private-undone" for x in standing_alarms(cfg, h)):', 'if False:')
     elif row == "PF13":
-        _patch_fn(server, "ferry_alarms", '[a] + [y for y in (a.get("others") if isinstance(a.get("others"), list) else ()) if isinstance(y, dict)]', '[a]')
+        _patch_fn(server, "standing_alarms", '[a] + [y for y in (a.get("others") if isinstance(a.get("others"), list) else ()) if isinstance(y, dict)]', '[a]')
     elif row == "PF13-off":
         _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), 'return `<div class="banner kp-alarm" role="alert" data-privacy-off>', 'return ""; return `<div data-privacy-off>'))
     elif row == "PF13-line":

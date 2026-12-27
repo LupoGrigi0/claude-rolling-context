@@ -56,7 +56,7 @@ export function mount(el, api) {
   function ferryAlarmsHTML(D) {
     const un = arr(D.ferry_alarms).filter(a => a.kind === "tags-private-undone"), rest = arr(D.ferry_alarms).filter(a => a.kind !== "tags-private-undone");
     const det = a => (a.ops || a.step) ? `<details class="kp-more"><summary>what Ferry says</summary><p class="co-small">${esc([a.ops, a.step].filter(Boolean).join(" · "))}</p></details>` : "";
-    return un.map(a => `<div class="banner kp-alarm" role="alert" data-undone><b>${sayHTML("{Name}")} asked for a page to be private, and it is NOT private.</b>${a.since ? ` Since ${esc(a.since.replace("T", " ").slice(0, 16))}Z.` : ""} Its words can still show here and in what Ferry writes, until the mark is made again or taken back.${det(a)}</div>`).join("")
+    return un.map(a => `<div class="banner kp-alarm" role="alert" data-undone><b>${sayHTML("{Name}")} asked for a page to be private, and it is NOT private.</b>${a.since ? ` Since ${esc(a.since.replace("T", " ").slice(0, 16))}Z.` : ""} This page hides every event until that is settled, but the words can still be in what Ferry writes.${det(a)}</div>`).join("")
       + (rest.length ? `<div class="banner kp-alarm" role="alert" data-ferry-alarms>${rest.map(a => `<div>${esc(a.text || a.kind)}${a.since ? ` (since ${esc(a.since.replace("T", " ").slice(0, 16))}Z)` : ""}${det(a)}</div>`).join("")}</div>` : "");
   }
   function offHTML(state, reason) {

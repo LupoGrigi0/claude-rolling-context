@@ -46,6 +46,12 @@ class PF12StoreAndOff(unittest.TestCase):
         cls.beside["declared, on, no store"] = world("on", False, "show", dom=False, declared=True)
         cls.beside["declared, health says off"] = world("off", True, "show", dom=False, declared=True)
 
+        un = {"kind": "tags-private-undone", "alarm": "synthetic", "since": "2026-11-30T00:04:00Z"}
+        slot = {"kind": None, "alarm": "upstream 400: synthetic", "others": [un]}
+        cls.undone = {m: world("on", True, m, declared=True, alarm=un) for m in MODES}
+        cls.undone["in others"] = world("on", True, "show", dom=False, declared=True, alarm=slot)
+        cls.undone["Ferry down, status.json"] = world("off", True, "show", dom=False, declared=False, down=True, status=dict(slot, ok=False))
+
     def check(self, cell, w, why=""):
         evs = [e for e in w["events"]["events"] if e.get("seq") is not None]
         hits = M.hits(w["api"], EVERY)
@@ -87,6 +93,13 @@ class PF12StoreAndOff(unittest.TestCase):
         bad = []
         for k, w in self.beside.items():
             bad += self.check(k, w)
+        self.assertEqual(bad, [])
+
+    def test_f_a_page_that_is_not_private_as_asked(self):
+        """Tags on, every mark readable, and Ferry's alarm says one page is NOT private: it could be any of them."""
+        bad = []
+        for k, w in self.undone.items():
+            bad += self.check("not private as asked, %s" % k, w, "asked for a page to be private and Ferry did not make it so")
         self.assertEqual(bad, [])
 
     def test_e_never_had_tags_and_the_leaking_half(self):
