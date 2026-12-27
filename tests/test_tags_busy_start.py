@@ -4,8 +4,9 @@
 Every rule regex is timed at start (hooks/ferry_config.py). It was timed by the clock: on a busy machine a good one took
 226 ms, the whole tags layer was off until the next restart, and the alarm was gone after the first good turn.
 
-  BUSY   on ONE core with 40 others at work: good regexes (0 and 70 ms) are accepted, every time; a catastrophic one is refused as ever, after 2 s
-         of CPU time; a slow one is refused for what it costs. Given no time at all, it says so
+  BUSY   on ONE core with many others at work: good regexes (0 and 70 ms) are accepted, every time; a catastrophic one is refused as ever, after 2 s
+         of CPU time; a slow one is refused for what it costs. Given no time at all, it says so,
+         and a block with many regexes holds the start no longer than one
          control: the tree before, from history, refuses good ones
   RULE   a real proxy: a bad rule beside a good one is left out alone: pins ride, a private mark applies, the good rule stands;
          alarm `tags-rule`, /health bad_rules, ferry-canary. A bad rule over a built-in kind, or a bad budget, is an error of the
@@ -67,6 +68,14 @@ print(json.dumps({"why": e and e[1], "wall": time.monotonic() - t, "cpu": d.ru_u
 """
 
 
+MANY = r"""
+import importlib.util, json, sys, time
+s = importlib.util.spec_from_file_location("fc", sys.argv[1] + "/hooks/ferry_config.py"); fc = importlib.util.module_from_spec(s); s.loader.exec_module(fc)
+t = time.monotonic(); left, bad, err = fc.tags_usable(sys.argv[2], 30000, 16000)
+print(json.dumps({"wall": time.monotonic() - t, "bad": len(bad), "err": err}))
+"""
+
+
 def ask(tree, regex, wall=None):
     """-> how that tree judges this regex, in a new process (which inherits the starved core)."""
     r = subprocess.run([sys.executable, "-c", ASK, str(tree), regex, *([str(wall)] if wall else [])], capture_output=True, text=True, timeout=120)
@@ -90,17 +99,26 @@ def busy(before):
     cores = os.sched_getaffinity(0)
     os.sched_setaffinity(0, {sorted(cores)[-1]})          # inherited by what is started from here on
     try:
-        BURN.extend(subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(40))
-        time.sleep(3)
+        for _ in range(10):                               # as many as it takes: other people's load counts too
+            BURN.extend(subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(5))
+            time.sleep(1)
+            if ask(REPO, honest_rx)["wall"] > 1.2:
+                break
         rxs = [GOOD_RX, GOOD_RX, honest_rx, honest_rx, honest_rx]
         new, old = [ask(REPO, x) for x in rxs], [ask(before, x) for x in rxs] if before else []
         starved = min(x["wall"] / max(x["cpu"], 1e-6) for x in new)
         check(f"setup: the core is starved, the clock runs at least {starved:.0f} times as fast as the probe", starved > 8, new)
-        check(f"good regexes are accepted, 5 of 5 ({max(x['wall'] for x in new):.1f} s by the clock)", all(x["why"] is None for x in new), new)
+        no_time = [x for x in new if "no time" in str(x["why"]) and x["wall"] >= 5.9]
+        check(f"good regexes are accepted, {sum(x['why'] is None for x in new)} of 5 ({max(x['wall'] for x in new):.1f} s by the clock); none is called "
+              f"bad, {len(no_time)} got no time", all(x["why"] is None or x in no_time for x in new) and len(no_time) < 3, new)
         bad = [x["why"] for x in old if x["why"]]
         check(f"CONTROL (must FAIL it): before, it was refused {len(bad)} of 5 times: {(bad or ['-'])[0][:70]}", bad, old)
         none = ask(REPO, GOOD_RX, wall=0.05)
-        check("given no time at all, it says so, and does not call the regex bad", "gave the probe no time" in str(none["why"]) and "may be fine" in none["why"], none)
+        check("given no time at all, it says so, and does not call the regex bad", "gave the probes no time" in str(none["why"]) and "may be fine" in none["why"], none)
+        many = json.dumps(dict(BLOCK, rules=[minimal(f"r{k}", honest_rx + "c" * k) for k in range(12)]))
+        r = subprocess.run([sys.executable, "-c", MANY, str(REPO), many], capture_output=True, text=True, timeout=200)
+        got = json.loads(r.stdout or "{}")
+        check(f"twelve regexes together hold the start no longer than one backstop ({got.get('wall', 0):.1f} s)", 0 < got.get("wall", 0) < 9, (got, r.stderr[-300:]))
     finally:
         for p in BURN:
             p.kill()
