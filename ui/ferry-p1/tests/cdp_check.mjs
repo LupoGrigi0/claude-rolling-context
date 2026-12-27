@@ -9,6 +9,7 @@
 //   est                 Events tab (desktop): candles drawn as estimates vs events whose provenance is an estimate
 //   kept [explain]      the Pinned tab (#kept), phone + desktop: text, markup, the hold, layout, nav, the action box
 //   filters             the Filters tab, phone + desktop: text, markup, the channels' bins, layout, nav
+//   leak <canaries> <is> every tab + the Events detail of each i (desktop): which canaries the document holds (PF9)
 //   touch               phone: two-finger pinch inside each chart (chart changes, page zoom/scroll does not);
 //                       one-finger drag outside charts (the page scrolls)
 import { spawn } from "node:child_process";
@@ -259,6 +260,7 @@ if (mode === "layout") {
         states: [...P.querySelectorAll('[data-row]')].map(r => ({ rid: r.dataset.row, priv: r.hasAttribute('data-private-row'), state: (r.querySelector('[data-pin-state]') || {}).textContent || null,
           name: (r.querySelector('[data-name]') || {}).textContent || null, nameHTML: (r.querySelector('[data-name]') || {}).innerHTML || null,
           sent: (r.querySelector('[data-sent-to]') || {}).textContent || null, text: r.textContent })),
+        sentHead: [...P.querySelectorAll('[data-sent-to]')].map(e => e.innerText).filter(Boolean),
         privCollapsed: [...P.querySelectorAll('[data-priv-collapsed] > summary')].map(e => e.innerText),
         door: [...P.querySelectorAll('[data-door]')].map(e => e.innerText), wholeMind: P.querySelectorAll('[data-door] [data-whole-mind]').length,
         goev: [...P.querySelectorAll('[data-goev]')].map(e => e.innerText), notFound: P.querySelectorAll('[data-notfound]').length }; })()`;
@@ -303,6 +305,39 @@ if (mode === "layout") {
     }
     m.errors = (errors[sid] || []).slice();
     out.results[vn] = m;
+  }
+} else if (mode === "shot") {
+  // a look at actual size, for a person (never by the proof pass): rest[0] the tab, rest[1] the directory for the PNGs
+  for (const [vn, w, h, mob] of [["phone", 384, 694, true], ["desktop", 1440, 900, false]]) {
+    const sid = await page(w, h, mob);
+    await open(sid, rest[0]);
+    await sleep(800);
+    const full = await ev(sid, "document.documentElement.scrollHeight");
+    const r = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
+      clip: { x: 0, y: 0, width: w, height: Math.min(full, 6000), scale: 1 } }, sid);
+    const f = path.join(rest[1], `${rest[0].replace(/[^a-z0-9]+/gi, "-")}-${vn}.png`);
+    fs.writeFileSync(f, Buffer.from(r.result.data, "base64"));
+    out.results[vn] = { file: f, height: full, errors: (errors[sid] || []).slice() };
+  }
+} else if (mode === "leak") {
+  // row PF9: every tab's whole document (markup and text, banners included), then the Events detail of each
+  // event i given, desktop 1440x900. rest[0]: canaries, comma-separated; rest[1]: event i's, comma-separated.
+  // Returns, per view, the canaries found (never the page text itself), and the banners' text.
+  const can = String(rest[0] || "").split(",").filter(Boolean);
+  const is = String(rest[1] || "").split(",").filter(Boolean);
+  const sid = await page(1440, 900, false);
+  const views = ["now", "tide", "events", "yeeted", "kept", "filters", "voice", "ferry"].concat(is.map(i => `events?i=${i}`));
+  for (const v of views) {
+    await open(sid, v);
+    if (v.startsWith("events?i=")) await sleep(1200);           // the detail pane fetches /api/v1/event/<seq>
+    const m = await ev(sid, `(() => { const html = document.documentElement.outerHTML, text = document.body.innerText;
+      const P = ${PANEL};
+      return { found: ${JSON.stringify(can)}.filter(c => html.includes(c) || text.includes(c)), len: html.length,
+        banners: (document.getElementById('banners') || {innerText: ''}).innerText,
+        detail: !!P.querySelector('[data-dprev]'),
+        panelHead: P.innerText.slice(0, 400) }; })()`);
+    m.errors = (errors[sid] || []).slice();
+    out.results[v] = m;
   }
 } else {
   console.error("unknown mode " + mode); process.exit(2);

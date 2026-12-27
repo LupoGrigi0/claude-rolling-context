@@ -59,7 +59,7 @@ from urllib.parse import parse_qs, urlparse
 
 SCHEMA = "ferry-p1.v2"           # v0.2 endpoints (meta, series, witness): unchanged shape
 SCHEMA3 = "ferry-observatory.v3"  # v0.3 endpoints (events, event, window, archive, voice)
-SERVER_VERSION = "0.7.0"
+SERVER_VERSION = "0.8.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # The metrics.csv contract this UI was written against (proxy/metrics.py).
@@ -1504,6 +1504,9 @@ class PrivacyRules:
              "rule": ("withhold: every event that touches a path is private unless every path it touches is under a "
                       "safe path; private paths always win" if self.mode == "withhold" else
                       "show: private by name or diary call, plus the declared private paths and events")}
+        if getattr(self, "default_from", None) == "ferry-tags":
+            d["default"] = ("withhold: this mind declared no privacy, and its Ferry has tags on, so the page withholds "
+                            "by default (a declaration in ~/preferences.json \"observatory\" changes it)")
         if self.fail_closed:
             d["message"] = PRIVACY_FAIL_MESSAGE
             d["why"] = self.why
@@ -2134,6 +2137,8 @@ class TranscriptEvents:
         self.privacy = privacy or _NoRules()
         self.rules = NO_RULES
         self.rules_key = None
+        self.ferry = None         # FerryMarks: Ferry's private marks (M1); None = not asked (tests, no Ferry)
+        self.pk = None            # PageKeyModule: the mind's own Ferry clone's page keys
         self._reset()
 
     def _reset(self):
@@ -2148,6 +2153,14 @@ class TranscriptEvents:
         self.c = {"lines": 0, "parse_errors": 0, "conversation_records": 0}
         self._dkey = None
         self._derived = None
+        self.sessions = set()      # the session ids its records carry (whose recorded history is this one's)
+        self._jkey = None          # page keys over the chain (join_maps), cached on the derive key + the module
+        self._jmaps = None
+        self._okey = None          # the Ferry overlay last applied, for (derive key, marks, module)
+        self._fp_tids = frozenset()
+        self._fp_lines = frozenset()
+        self._fp_hashes = (frozenset(), ())
+        self.ferry_state = {"state": "off", "why": "Ferry's marks were not asked for"}
 
     # -- reading
     def update(self):
@@ -2221,6 +2234,8 @@ class TranscriptEvents:
                  "ts": parse_ts(o.get("timestamp")) if isinstance(o.get("timestamp"), str) else None,
                  "chars": 0, "w": 0.0, "private": False, "type": "other", "speaker": "system",
                  "wire": True}
+            if isinstance(o.get("sessionId"), str) and not r["side"]:
+                self.sessions.add(o["sessionId"])
             if t == "assistant":
                 self._assistant(o, r)
             elif t == "user":
@@ -2256,6 +2271,7 @@ class TranscriptEvents:
                 for tid in r.get("tids", ()):
                     if tid in self.tools:
                         self.tools[tid] = (self.tools[tid][0], True)
+            r["opriv"] = r["private"]             # the Observatory's own verdict; Ferry's marks are laid over it
             self.recs.append(r)
             self.by_uuid[r["u"]] = r
         finally:
@@ -2265,6 +2281,7 @@ class TranscriptEvents:
         msg = o.get("message") if isinstance(o.get("message"), dict) else {}
         r["speaker"] = "mind"
         r["rid"] = o.get("requestId") if isinstance(o.get("requestId"), str) else None
+        r["mid"] = msg.get("id") if isinstance(msg.get("id"), str) else None
         r["model"] = msg.get("model") if isinstance(msg.get("model"), str) else ""
         r["stop"] = msg.get("stop_reason") if isinstance(msg.get("stop_reason"), str) else None
         r["synthetic"] = r["model"] == "<synthetic>"
@@ -2398,17 +2415,252 @@ class TranscriptEvents:
     # -- derived view
     def derive(self):
         """Returns the cached derived view (events, readings, intervals) for the
-        current (inode, mtime, size)."""
+        current (inode, mtime, size), with Ferry's private marks laid over every record (M1)."""
+        # asked OUTSIDE the lock: Ferry's /health, /tags/view or `ls --json` may take seconds
+        marks = self.ferry.get() if self.ferry is not None else None
+        mod = self.pk.get() if (self.pk is not None and marks is not None and marks.get("state") == "ok"
+                                 and (marks.get("groups") or marks.get("pages"))) else None
         with self.lock:
             st = self.update()
             if st.get("state") != "ok":
                 return st, None
             key = st["key"]
-            if key == self._dkey and self._derived is not None:
-                return st, self._derived
-            d = self._derive()
-            self._dkey, self._derived = key, d
-            return st, d
+            if key != self._dkey or self._derived is None:
+                self._derived = self._derive()
+                self._dkey = key
+                self._okey = None
+            self._overlay(st, self._derived, marks, mod)
+            return st, self._derived
+
+    # -- Ferry's private marks (M1, the real-data check 2026-12-26)
+    def join_maps(self, d, mod):
+        """Ferry page keys over the live chain since the boundary. Three readings of that history (one message per
+        record; assistant blocks merged per message.id; neighbouring user records merged too), each under every key version the clone offers (current
+        first). -> ([(version, basis, keys, rows, index)], error). rows[i] = the records of message i; index: key
+        -> i. Keys and line numbers only; the text read to hash is dropped at once. Call with self.lock held."""
+        fns = tuple(mod.get("fns") or ())
+        jkey = (self._dkey, tuple(id(f) for _, f in fns))
+        if jkey == self._jkey and self._jmaps is not None:
+            return self._jmaps
+        recs = [r for r in d["chain"] if r["rt"] in ("user", "assistant")]
+        turns = self._turn_records(d)
+        body = {}
+        for r in {id(x): x for x in recs + turns}.values():
+            try:
+                o = json.loads(self.read_line(r["off"], r["ln"]))
+                m = o.get("message") if isinstance(o.get("message"), dict) else {}
+                body[id(r)] = {"role": m.get("role", r["rt"]), "content": m.get("content", ""),
+                               "_id": m.get("id") if isinstance(m.get("id"), str) else None}
+                del o, m
+            except (OSError, ValueError):
+                self._jkey, self._jmaps = None, None      # looked at again next time
+                return [], "a transcript line could not be read", len(recs), {}
+        msgs = [dict(body[id(r)]) for r in recs]
+        merged = _merged_messages(recs, msgs)
+        readings = {
+            "record": [({"role": m["role"], "content": m["content"]}, [r]) for r, m in zip(recs, msgs)],
+            "merged": [({"role": m["role"], "content": m["content"]}, rs) for r, m, rs in merged],
+            "wire": _wire_messages(merged),
+        }
+        maps, err = [], None
+        for ver, fn in fns:
+            for basis in ("record", "merged", "wire"):
+                rows = readings[basis]
+                try:
+                    keys = list(fn([m for m, _ in rows]))
+                except Exception as e:  # never echo content
+                    err = type(e).__name__
+                    continue
+                if len(keys) != len(rows):
+                    err = "a key list of the wrong length"
+                    continue
+                idx = {}
+                for i, k in enumerate(keys):
+                    if isinstance(k, str) and k not in idx:
+                        idx[k] = i
+                maps.append((ver, basis, keys, [rs for _, rs in rows], idx))
+        units = {}
+        for _ver, _basis, keys, rows, _idx in maps:
+            for k, rs in zip(keys, rows):
+                if isinstance(k, str):
+                    units.setdefault(_khash(k), set()).add(tuple(r["seq"] for r in rs))
+        for role, content, seqs in _wire_guesses(turns, body):
+            for _ver, fn in fns:
+                try:
+                    k = fn([{"role": role, "content": content}])[0]
+                except Exception as e:  # never echo content
+                    err = err or type(e).__name__
+                    continue
+                if isinstance(k, str):
+                    units.setdefault(_khash(k), set()).add(seqs)
+        del msgs, merged, readings, body
+        self._jkey, self._jmaps = jkey, (maps, err, len(recs), units)
+        return self._jmaps
+
+    def _turn_records(self, d):
+        """Every user / assistant record since the boundary, side BRANCHES included (each parallel tool result hangs
+        under its own call, so all but one of them are off the leaf chain), subagents' records not."""
+        b = d["boundary"]["seq"] if d.get("boundary") else 0
+        return [r for r in self.recs if r["seq"] > b and not r["side"] and r["rt"] in ("user", "assistant") and not r.get("synthetic")]
+
+    @staticmethod
+    def _turn_starts(recs):
+        """The line numbers at which a turn begins: a message to the mind that does not continue a tool round. Never
+        more starts than Ferry sees (a message that lands beside a tool result is part of that turn), so a turn here
+        is never SHORTER than Ferry's."""
+        starts, pending, mid, last = [], set(), None, None
+        for r in recs:
+            tids = r.get("tids") or ()
+            if r["rt"] == "assistant":
+                if r.get("mid") is None or r.get("mid") != mid:
+                    pending, mid = set(), r.get("mid")
+                pending |= set(tids)
+                last = "assistant"
+            elif tids:
+                pending -= set(tids)
+                last = "result"
+            else:
+                if last is None or (last == "assistant" and not pending):
+                    starts.append(r["seq"])
+                last = "result" if last == "result" else "user"
+        return starts
+
+    def _overlay(self, st, d, marks, mod):
+        """Lay Ferry's private marks over every record: a record of a group Ferry holds private is private here
+        too, on every tab. Tags on but the marks unreadable (Ferry down, no ls --json, exit 4, an unloadable
+        page-key module, a private group that cannot be placed): EVERY record is private, size only."""
+        msig = None if marks is None else marks.get("sig")
+        okey = (st.get("key"), msig, None if mod is None else (mod.get("state"), tuple(id(f) for _, f in mod.get("fns") or ())))
+        if okey == self._okey:
+            return
+        recs = self.recs
+        marks = marks or {"state": "off"}
+        fs = {k: marks.get(k) for k in ("state", "why", "enabled_by", "via")}
+        fp = set()
+        closed_why = marks.get("why") if marks.get("state") == "closed" else None
+        if marks.get("state") == "ok" and (marks.get("groups") or marks.get("pages")):
+            fs.update(groups=len(marks.get("groups") or ()), pages=len(marks.get("pages") or ()))
+            if mod is None or mod.get("state") != "ok":
+                closed_why = ("Ferry holds private pages, and the page keys that place them could not be computed (%s)"
+                              % ((mod or {}).get("reason") or "no page-key module"))
+            else:
+                maps, err, _n, units = self.join_maps(d, mod)
+                if not maps or err:
+                    closed_why = "Ferry holds private pages, and the page keys that place them could not be computed (%s)" % err
+                else:
+                    fp, n = self._place_marks(d, units, marks)
+                    fs.update(n)
+                    if n["lost"]:
+                        closed_why = ("%s Ferry holds could not be located in this conversation, and Ferry's own record of "
+                                      "it could not be read, so any event could be %s"
+                                      % ("a private page" if n["lost"] == 1 else "%d private pages" % n["lost"],
+                                         "it" if n["lost"] == 1 else "one of them"))
+        if closed_why is not None:
+            fs.update(state="closed", why=closed_why)
+            fp = {r["seq"] for r in recs}
+        for r in recs:
+            priv = r["opriv"] or r["seq"] in fp
+            r["fprivate"] = r["seq"] in fp and not r["opriv"]
+            if priv and not r.get("tids") and r["rt"] in ("user", "assistant") and not r.get("th"):
+                try:                              # to find it among Ferry's archive lines (P5's matcher)
+                    o = json.loads(self.read_line(r["off"], r["ln"]))
+                    r["th"] = text_hash(_record_text(o))
+                    del o
+                except (OSError, ValueError):
+                    pass
+            r["private"] = priv
+        self._fp_tids = frozenset(t for r in recs if r["fprivate"] for t in r.get("tids", ()))
+        self._fp_lines = frozenset(marks.get("lines") or ())
+        own = marks.get("store_groups") or {}
+        self._fp_hashes = (frozenset(_khash(k) for k in [*(marks.get("pages") or ()), *(g.get("key") for g in marks.get("groups") or ()),
+                                                         *(k for ks in own.values() for k in ks)] if isinstance(k, str)),
+                           tuple((mod or {}).get("fns") or ()))
+        fs["records_withheld"] = sum(1 for r in recs if r["fprivate"])
+        self.ferry_state = fs
+        self._okey = None if self._jkey is None and mod is not None else okey      # an unread line: look again
+
+    def _place_marks(self, d, units, marks):
+        """-> (the line numbers Ferry holds private, counts). Ferry marks whole TURNS, so one page found makes its whole
+        turn private: every call, every result (side branches too), every block. A page is found by its key's hash (the
+        same words are the same words, whatever the ordinal). One that is not:
+          by_place   Ferry's own record of this conversation (tags.view.json) has it: it lies between its neighbours
+                     there, and everything from the one to the other is withheld;
+          elsewhere  that record does not have it: another conversation's page, or from before a /compact. Said on the page;
+          lost       there is no such record: it could be anything. The caller withholds everything."""
+        recs = self._turn_records(d)
+        starts = self._turn_starts(recs)
+        turn = lambda seq: bisect.bisect_right(starts, seq)
+        hit, c = set(), {"here": 0, "by_place": 0, "elsewhere": 0, "lost": 0}
+        ids = self.sessions | ({os.path.splitext(os.path.basename(self.path))[0]} if self.path else set())
+        views = [v for v in marks.get("views") or () if v["session"] in ids]
+
+        guessed = {}                            # hash -> the turns it could be
+
+        def by_place(h):
+            """The turns with a line strictly between the pages before and after it in Ferry's record. None there (a page
+            the transcript has no line for: a reminder inside a turn): both neighbours' turns."""
+            found = set()
+            for v in views:
+                hs = v["hashes"]
+                for p, x in enumerate(hs):
+                    if x != h:
+                        continue
+                    near = lambda js: next((next(iter(units[hs[j]])) for j in js if len(units.get(hs[j]) or ()) == 1), None)
+                    before, after = near(range(p - 1, -1, -1)), near(range(p + 1, len(hs)))
+                    lo, hi = max(before) if before else 0, min(after) if after else float("inf")
+                    if lo >= hi:                # not in one order here (a rewind): everything from the one to the other
+                        lo, hi = min(after) - 1, max(before) + 1
+                    found |= ({turn(r["seq"]) for r in recs if lo < r["seq"] < hi}
+                              or {turn(q) for q in (before or ()) + (after or ())} or {turn(r["seq"]) for r in recs})
+            return found
+
+        def place(keys):
+            """One mark (a page; or a pinned group: any of its keys)."""
+            hs = {_khash(k) for k in keys if isinstance(k, str)}
+            got = [h for h in hs if units.get(h)]
+            for h in got:
+                for seqs in units[h]:
+                    hit.update(turn(q) for q in seqs)
+            for h in hs.difference(got):       # each page by itself: a group may hold pages of a shape not known here
+                t = guessed[h] if h in guessed else by_place(h)
+                if t:
+                    guessed[h] = t
+                    got.append(h)
+            c["here" if got else "elsewhere" if views and hs else "lost"] += 1
+        own = marks.get("store_groups") or {}
+        said = set()
+        for g in marks.get("groups") or ():
+            ks = [g.get("key"), *(own.get(g.get("key")) or ())]
+            said.update(ks)
+            place(ks)
+        for k in marks.get("pages") or ():      # every private page that is not of a pin placed above
+            if k not in said:
+                place([k])
+        # said on the page only when the turn is not known from another page of it
+        c["by_place"] = sum(1 for t in guessed.values() if not t <= hit)
+        for t in guessed.values():
+            hit |= t
+        b = d["boundary"]["seq"] if d.get("boundary") else 0
+        fp = {r["seq"] for r in self.recs if r["seq"] > b and turn(r["seq"]) in hit}
+        tids = {t for r in self.recs if r["seq"] in fp for t in r.get("tids") or ()}
+        mids = {r["mid"] for r in self.recs if r["seq"] in fp and r.get("mid")}
+        for r in self.recs:                     # a call and its result are never parted, wherever the lines stand
+            if r.get("mid") in mids or not tids.isdisjoint(r.get("tids") or ()):
+                fp.add(r["seq"])
+        return fp, c
+
+    def ferry_lines(self):
+        """The archive lines [(file, line)] Ferry's private pages point at."""
+        return self._fp_lines
+
+    def ferry_hashes(self):
+        """(the hashes of the keys of Ferry's private pages, the clone's page-key functions): an archive line IS a page
+        as it went out, so its own key says whether it is one of them."""
+        return self._fp_hashes
+
+    def ferry_status(self):
+        """What the page may say about Ferry's marks: a state, a reason, counts. Never a key or a line."""
+        return dict(self.ferry_state)
 
     def _derive(self):
         recs = self.recs
@@ -2534,10 +2786,19 @@ class TranscriptEvents:
                 "counts": dict(self.c)}
 
     def tools_snapshot(self):
-        """tool_use id -> (name, private), as the transcript judged it (with each record's cwd)."""
+        """tool_use id -> (name, private), as the transcript judged it (with each record's cwd), with Ferry's
+        private marks laid over it (call derive() first)."""
         with self.lock:
             self.update()
-            return dict(self.tools)
+            out = dict(self.tools)
+            closed = self.ferry_state.get("state") == "closed"
+            for tid, (nm, pv) in out.items():
+                if closed or tid in self._fp_tids:
+                    out[tid] = (nm, True)
+            return out
+
+    def ferry_closed(self):
+        return self.ferry_state.get("state") == "closed"
 
     def read_line(self, off, ln):
         with open(self.path, "rb") as f:
@@ -2562,6 +2823,7 @@ class ArchiveSource:
         self.state_path = os.path.join(data_dir, "proxy-state.json")
         self.lock = threading.Lock()
         self._files = {}     # name -> (key, summary)
+        self._hashes = {}    # name -> (key, [page-key hashes per line])
         self._state = (None, None)
 
     def _file(self, name):
@@ -2585,7 +2847,7 @@ class ArchiveSource:
                 except ValueError:
                     parse_errors += 1
                     lines.append({"line": n, "role": None, "chars": 0, "kinds": [], "private": False,
-                                  "tids": [], "res_ids": [], "calls": [], "p_text": False, "th": None})
+                                  "tids": [], "res_ids": [], "calls": [], "p_text": False, "p_ferry": False, "th": None})
                     continue
                 role = o.get("role") if isinstance(o.get("role"), str) else None
                 roles[role] = roles.get(role, 0) + 1
@@ -2635,11 +2897,11 @@ class ArchiveSource:
                 tool_ids.update(res_ids)
                 lines.append({"line": n, "role": role, "chars": chars, "kinds": sorted(set(k for k in kinds if k)),
                               "private": priv, "tids": tids, "res_ids": res_ids, "calls": calls,
-                              "p_text": p_text, "th": text_hash("\n".join(texts)) if (texts and not tids
+                              "p_text": p_text, "p_ferry": o.get("private") not in (None, False), "th": text_hash("\n".join(texts)) if (texts and not tids
                                                                                       and not res_ids) else None})
                 del o
         for ln in lines:                       # a result of a private call is private
-            if any(i in priv_ids for i in ln["res_ids"]):
+            if any(i in priv_ids for i in ln["res_ids"]) or ln["p_ferry"]:
                 ln["private"] = True
         batches = []
         bpath = path + ".batches"
@@ -2659,6 +2921,33 @@ class ArchiveSource:
                 "archived_ts_max": ts_max, "parse_errors": parse_errors, "batches": batches}
         self._files[name] = (key, summ)
         return summ
+
+    def lines_of(self, name, hashes, fns):
+        """The line numbers of an archive file that hold one of these pages (by page key; a file that cannot be read or
+        hashed: every line). Cached on the file and the functions; hashes only."""
+        path = os.path.join(self.dir, name)
+        try:
+            st = os.stat(path)
+            key = (st.st_ino, st.st_mtime_ns, st.st_size, tuple(id(f) for _, f in fns))
+            with self.lock:
+                old = self._hashes.get(name)
+            if not old or old[0] != key:
+                rows = []
+                with open(path, "rb") as f:
+                    for raw in f:
+                        try:
+                            o = json.loads(raw)
+                            m = [{"role": o.get("role", ""), "content": o.get("content", "")}]
+                            rows.append(frozenset(_khash(fn(m)[0]) for _, fn in fns))
+                            del o, m
+                        except (ValueError, AttributeError):
+                            rows.append(frozenset())
+                old = (key, rows)
+                with self.lock:
+                    self._hashes[name] = old
+            return [n for n, h in enumerate(old[1], 1) if not hashes.isdisjoint(h)]
+        except Exception:  # never echo content
+            return range(1, 1 + max((x["line"] for x in self._files[name][1]["lines"]), default=0)) if name in self._files else ()
 
     def _prefix(self):
         try:
@@ -2957,6 +3246,7 @@ def build_events(tev, msrc, after_i=None, fields=None):
     out["source"] = {k: v for k, v in st.items() if k != "key"}
     out["metrics_state"] = msrc.load().get("state")   # curations come from metrics.csv: not "ok" = could not look
     out["privacy"] = tev.rules.describe()
+    out["ferry_marks"] = tev.ferry_status()
     if core is None:
         out.update({"events": [], "counts": {}, "curations": []})
         return out
@@ -3040,7 +3330,10 @@ def render_event(tev, seq):
                 "type": "private" if r["private"] else r["etype"],
                 "tokens": _r1(r.get("tokens")), "provenance": r.get("prov")})
     if r["private"]:
-        out.update({"content": None, "note": "private (D-01): content is never served; size only"})
+        out.update({"content": None, "note": ("private: Ferry's private marks could not be read, so every event is "
+                                              "withheld; size only" if tev.ferry_closed() else
+                                              "private: Ferry holds this page private; size only" if r.get("fprivate") else
+                                              "private (D-01): content is never served; size only")})
         return 200, out
     # P5: how the mind marks THIS event private. The server is read-only: it never writes the file.
     out["mark_private"] = {
@@ -3212,6 +3505,7 @@ def build_window(tev, msrc, asrc, cfg):
     st, core = build_events_core(tev, msrc)
     out["source"] = {k: v for k, v in st.items() if k != "key"}
     out["metrics_state"] = msrc.load().get("state")   # Ferry's injection is known only from metrics.csv
+    out["ferry_marks"] = tev.ferry_status()
     if core is None:
         out.update({"layers": []})
         return out
@@ -3336,7 +3630,7 @@ def archive_lines_private(files, tools, chain=None, line_src=None):
     for f in files:
         for ln in f.get("lines", ()):
             k = (f["name"], ln["line"])
-            out[k] = bool(ln.get("p_text") or k in marks
+            out[k] = bool(ln.get("p_text") or ln.get("p_ferry") or k in marks
                           or any(t in priv_calls for t in ln.get("tids", ()))
                           or any(t in priv_calls for t in ln.get("res_ids", ())))
     return out
@@ -3409,6 +3703,18 @@ def build_archive(asrc, tev, msrc):
                     break
     tools = tev.tools_snapshot() if hasattr(tev, "tools_snapshot") else {}
     eff = archive_lines_private([f for f in arch.get("files", []) if "lines" in f], tools, chain, line_src)
+    fclosed = bool(getattr(tev, "ferry_closed", lambda: False)())
+    if fclosed:                        # Ferry's marks cannot be read: every archive line is withheld too
+        eff = {k: True for k in eff}
+    for k in getattr(tev, "ferry_lines", frozenset)():      # the lines Ferry's private pages point at (a late mark)
+        eff[k] = True
+    hs, fns = tev.ferry_hashes() if hasattr(tev, "ferry_hashes") else (frozenset(), ())
+    if hs and not fclosed:
+        for f in arch.get("files", []):
+            if "lines" in f:
+                for n in asrc.lines_of(f["name"], hs, fns):
+                    eff[(f["name"], n)] = True
+    out["ferry_marks"] = tev.ferry_status() if hasattr(tev, "ferry_status") else {"state": "off"}
     files = []
     priv_lines = {}
     all_ids = set()
@@ -3450,7 +3756,8 @@ def build_archive(asrc, tev, msrc):
         src = line_src.get((e["file"], e["line"]))
         # P3: the same marks cover the gists -- the line's own rule, the transcript event it came from (a declared
         # path, a marked seq), a gist that NAMES a declared-private path, and a failed-closed rule
-        priv = archive_entry_private(ln, src, e["gist"], rules)
+        priv = (archive_entry_private(ln, src, e["gist"], rules) or fclosed
+                or bool(eff.get((e["file"], e["line"]))))
         tok = None if ln is None else _r1(ln["chars"] / CHARS_PER_TOKEN)
         ptr = "%s#L%d" % (e["file"], e["line"])
         entries.append({"file": e["file"], "line": e["line"], "role": e["role"] if not priv else None,
@@ -3542,6 +3849,7 @@ def build_voice(tev, msrc):
     out = _base3()
     st, core = build_events_core(tev, msrc)
     out["source"] = {k: v for k, v in st.items() if k != "key"}
+    out["ferry_marks"] = tev.ferry_status()
     out.update({
         "label": "HYPOTHESIS: no noise floor measured yet (D-02, D-06). Per-event readings are state, not trait.",
         "lexicon": VOICE_LEXICON_VERSION,
@@ -3726,6 +4034,9 @@ def resolve_ferry_repo(cfg):
 # Names a versioned pagekey.py may give its legacy function (the Ferry tags contract, 2026-12-24: "a VERSION constant and TWO
 # functions: current and legacy"). The current one is always page_keys(messages).
 PAGEKEY_LEGACY_NAMES = ("page_keys_legacy", "legacy_page_keys", "page_keys_v1")
+# Ferry's pagekey.py (2026-12-25) names its versions PAGE_KEY_VERSION and keeps EVERY older one: page_keys_v2, then
+# legacy_page_keys ("look a recorded key up in page_keys first, then page_keys_v2, then legacy_page_keys").
+PAGEKEY_V2_NAMES = ("page_keys_v2",)
 
 
 class PageKeyModule:
@@ -3769,12 +4080,18 @@ class PageKeyModule:
                      "reason": "proxy/pagekey.py could not be loaded: " + type(e).__name__}
             else:
                 leg = next((getattr(mod, n) for n in PAGEKEY_LEGACY_NAMES if callable(getattr(mod, n, None))), None)
-                ver = getattr(mod, "VERSION", None)
-                versioned = ver is not None and leg is not None
+                ver = getattr(mod, "VERSION", getattr(mod, "PAGE_KEY_VERSION", None))
+                older = []
+                for n in PAGEKEY_V2_NAMES + PAGEKEY_LEGACY_NAMES:
+                    f = getattr(mod, n, None)
+                    if callable(f) and f is not cur and all(f is not g for _, g in older):
+                        older.append(("v2" if n == "page_keys_v2" else "legacy", f))
+                versioned = ver is not None and bool(older)
+                fns = [("current" if versioned else "pre-versioned", cur)] + (older if versioned else [])
                 v = {"state": "ok", "source": source, "reason": None,
                      "versioning": "versioned" if versioned else "pre-versioned",
                      "version": ver if isinstance(ver, (int, float, str)) else None,
-                     "current": cur, "legacy": leg if versioned else None}
+                     "current": cur, "legacy": leg if versioned else None, "fns": fns}
             self._key, self._val = key, v
             return v
 
@@ -3795,9 +4112,74 @@ def _merged_messages(recs, msgs):
     return out
 
 
+def _khash(key):
+    """A page key without its ordinal."""
+    return key.rsplit(".", 1)[0]
+
+
+def _wire_guesses(recs, body):
+    """The messages as they go out, rebuilt from the transcript's lines in FILE order: -> [(role, content, seqs)].
+    On disk one assistant message is several lines (one per block) with tool results between them, and a call can carry
+    what the wire does not: Edit's `replace_all: false` (Claude Code fills the default in), `caller`. Every form a page
+    may have had is offered; its hash is all that is kept."""
+    out, asst, res, owner = [], {}, {}, {}
+    for r in recs:
+        m = body[id(r)]
+        c = m["content"] if isinstance(m["content"], list) else [{"type": "text", "text": m["content"]}]
+        if r["rt"] == "assistant":
+            e = asst.setdefault(r.get("mid") or id(r), ["assistant", [], []])
+            for t in r.get("tids") or ():
+                owner[t] = r.get("mid") or id(r)
+        elif r.get("tids"):
+            e = res.setdefault(owner.get(r["tids"][0], id(r)), ["user", [], []])
+        else:
+            continue                            # a plain message is read as it stands (join_maps)
+        e[1].extend(c)
+        e[2].append(r["seq"])
+    for mid, (role, c, seqs) in list(asst.items()) + list(res.items()):
+        forms = [c]
+        if role == "assistant":
+            for drop in (("replace_all",), ("caller",), ("replace_all", "caller")):
+                v = [_as_sent(b, drop) for b in c]
+                if v not in forms:
+                    forms.append(v)
+        elif len(c) > 1:
+            order = [b.get("id") for b in asst.get(mid, ("", [], []))[1] if isinstance(b, dict) and b.get("type") == "tool_use"]
+            v = sorted(c, key=lambda b: order.index(b.get("tool_use_id")) if isinstance(b, dict) and b.get("tool_use_id") in order else len(order))
+            if v != c:
+                forms.append(v)
+        out.extend((role, f, tuple(sorted(seqs))) for f in forms)
+    return out
+
+
+def _as_sent(b, drop):
+    if not isinstance(b, dict) or b.get("type") != "tool_use":
+        return b
+    b = dict(b)
+    if "caller" in drop:
+        b.pop("caller", None)
+    if "replace_all" in drop and isinstance(b.get("input"), dict) and b["input"].get("replace_all") is False:
+        b["input"] = {k: v for k, v in b["input"].items() if k != "replace_all"}
+    return b
+
+
+def _wire_messages(merged):
+    """The merged reading, with neighbouring user records (parallel tool results, one transcript line each) joined
+    into the one user message Claude Code sends. -> [(message, [records])]"""
+    blocks = lambda c: c if isinstance(c, list) else [{"type": "text", "text": c}] if isinstance(c, str) else []
+    out = []
+    for _, m, rs in merged:
+        if out and m["role"] == "user" and out[-1][0]["role"] == "user":
+            pm, prs = out[-1]
+            out[-1] = ({"role": "user", "content": blocks(pm["content"]) + blocks(m["content"])}, prs + rs)
+        else:
+            out.append(({"role": m["role"], "content": m["content"]}, list(rs)))
+    return out
+
+
 class TagJoin:
     """Ferry page key -> transcript line, over the live chain since the boundary (the history Claude Code
-    sends). Two readings of that history (one message per record; assistant blocks merged per message.id),
+    sends). Three readings of that history (one message per record; assistant blocks merged per message.id),
     each under the current and, when Ferry has one, the legacy key. A key matches exactly or not at all.
     Cached on the transcript's derive key and the module; holds keys and line numbers only, never content."""
 
@@ -3815,52 +4197,26 @@ class TagJoin:
             return {"state": "could-not-look", "reason": "no transcript configured (--transcript)", "module": mod}
         with self.tev.view_lock:          # derive() mutates the light records when the file changes
             st, d = self.tev.derive()
-            recs = None if d is None else [r for r in d["chain"] if r["rt"] in ("user", "assistant")]
-        if d is None:
-            return {"state": "could-not-look", "reason": "the transcript is " + str(st.get("state")), "module": mod}
-        key = (st.get("key"), id(mod.get("current")), id(mod.get("legacy")))
-        with self.lock:
-            if key == self._key:
-                return self._val
-            msgs = []
-            for r in recs:
-                try:
-                    o = json.loads(self.tev.read_line(r["off"], r["ln"]))
-                    m = o.get("message") if isinstance(o.get("message"), dict) else {}
-                    msgs.append({"role": m.get("role", r["rt"]), "content": m.get("content", ""),
-                                 "_id": m.get("id") if isinstance(m.get("id"), str) else None})
-                    del o, m
-                except (OSError, ValueError):
-                    msgs.append({"role": r["rt"], "content": None, "_id": None})
-            merged = _merged_messages(recs, msgs)
-            readings = {
-                "record": [(r, {"role": m["role"], "content": m["content"]}, [r]) for r, m in zip(recs, msgs)],
-                "merged": [(r, {"role": m["role"], "content": m["content"]}, rs) for r, m, rs in merged],
-            }
-            fns = [("current" if mod["versioning"] == "versioned" else "pre-versioned", mod["current"])]
-            if mod.get("legacy"):
-                fns.append(("legacy", mod["legacy"]))
-            maps = []
-            err = None
-            for ver, fn in fns:
-                for basis in ("record", "merged"):
-                    rows = readings[basis]
-                    try:
-                        keys = fn([m for _, m, _ in rows])
-                    except Exception as e:  # never echo content
-                        err = type(e).__name__
-                        continue
+            if d is None:
+                return {"state": "could-not-look", "reason": "the transcript is " + str(st.get("state")), "module": mod}
+            with self.tev.lock:
+                maps_all, err, n, _units = self.tev.join_maps(d, mod)
+            # what each key holds NOW (Ferry's private marks included: the overlay ran in derive())
+            key = (st.get("key"), id(maps_all), self.tev._okey)
+            with self.lock:
+                if key == self._key:
+                    return self._val
+                maps = []
+                for ver, basis, keys, rows, idx in maps_all:
                     mp = {}
-                    for (r, _, rs), k in zip(rows, keys):
-                        if isinstance(k, str):
-                            mp[k] = {"seq": r["seq"], "private": any(x["private"] for x in rs)}
+                    for k, i in idx.items():
+                        mp[k] = {"seq": rows[i][0]["seq"], "private": any(x["private"] for x in rows[i])}
                     maps.append((ver, basis, mp))
-            del msgs, merged, readings
-            v = {"state": "ok" if maps else "could-not-look",
-                 "reason": None if maps else "Ferry's page-key function failed (%s)" % err,
-                 "module": mod, "maps": maps, "records": len(recs)}
-            self._key, self._val = key, v
-            return v
+                v = {"state": "ok" if maps else "could-not-look",
+                     "reason": None if maps else "Ferry's page-key function failed (%s)" % err,
+                     "module": mod, "maps": maps, "records": n}
+                self._key, self._val = key, v
+                return v
 
     @staticmethod
     def lookup(j, key):
@@ -3904,10 +4260,14 @@ def _num(v):
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
+# text-direction controls (embeddings, overrides, isolates, marks): one in a name can reverse the rest of a line
+_BIDI_RE = re.compile("[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]")
+
+
 def _short(v, n=TAGS_TEXT_CHARS):
     if not isinstance(v, str):
         return None
-    v = re.sub(r"[\x00-\x1f\x7f]", " ", v)
+    v = _BIDI_RE.sub("", re.sub(r"[\x00-\x1f\x7f]", " ", v))
     return v if len(v) <= n else v[:n - 1] + "…"
 
 
@@ -3954,9 +4314,12 @@ def tags_fallback(port, why):
 
 def tags_privacy(rules):
     """The declared mode the Pinned and Filters routes honour: (mode, source). Only a valid "observatory" block
-    is a declaration; absent, unreadable or invalid is withhold, fail closed (spec 91 §4, §6)."""
+    is a declaration; absent or no block is withhold, "undeclared" (nothing could fail: there is nothing to read);
+    unreadable or invalid is withhold, "fail-closed" (spec 91 §4, §6)."""
     if getattr(rules, "state", None) == "ok" and not rules.fail_closed and rules.mode in OBS_MODES:
         return rules.mode, "declared"
+    if getattr(rules, "state", None) in ("absent", "no_block") and not rules.fail_closed:
+        return "withhold", "undeclared"
     return "withhold", "fail-closed"
 
 
@@ -3988,11 +4351,12 @@ def _ts_iso(v):
 
 
 def _tag_name(x, rules):
-    """The mind-chosen label (ferry-tags-view/1 `name`): ABSENT when unset, one line, <= 40 chars. Control
-    characters out; withheld when it names a declared-private path. The page escapes it as well."""
+    """The mind-chosen label (ferry-tags-view/1 `name`): ABSENT when unset, one line, <= 40 chars. Control and
+    text-direction characters out (U+202A-202E, U+2066-2069, U+200E/200F, U+061C: one can reverse a line); withheld
+    when it names a declared-private path. The page escapes it as well."""
     if "name" not in x or not isinstance(x.get("name"), str):
         return None
-    v = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", x["name"]).split())[:TAG_NAME_CHARS]
+    v = " ".join(_BIDI_RE.sub("", re.sub(r"[\x00-\x1f\x7f]", " ", x["name"])).split())[:TAG_NAME_CHARS]
     if not v or rules.text_private(v):
         return None
     return v
@@ -4020,9 +4384,11 @@ def tags_rows(rows, rules, join, tev, mode="show", kind="pin"):
         changed = x.get("sent_to_changed") is True
         if isp:
             since = _ts_iso(x.get("state_ts", x.get("state_since")))
+            pinned = _ts_iso(x.get("pinned_ts", x.get("pinned_at")))
             r = {"kind": kind, "private": True, "ferry_private": x.get("private") is not False,
                  "pages": _num(x.get("pages")), "tokens_est": tokens, "state": st,
                  "state_day": since[:10] if since else None, "sent_to": _short(x.get("sent_to"), 120),
+                 "pinned_day": pinned[:10] if pinned else None,      # "kept since": a day, as Ferry's own ls prints
                  "sent_to_changed": changed, "synopsis": None}
             if name:
                 r["name"] = name
@@ -4130,6 +4496,240 @@ def tags_source(cfg):
     return {"state": "unavailable", "why": why, "source": src}
 
 
+# ---------------------------------------------------------------- Ferry's private marks bind every tab (M1)
+#
+# The real-Ferry check, 2026-12-26: the Events tab printed the full text of a page Ferry holds as private, because
+# render_event knew only the Observatory's own rules. Now every surface (/events, /event/<seq>, /window, /archive,
+# /voice, the Pinned previews) reads a record as private when Ferry marks its group private, joined through the page
+# keys of the mind's OWN Ferry clone (current key, then every older one). When Ferry's tags are on and its marks
+# cannot be read (Ferry not answering, no ls --json, exit 4, a private group that cannot be placed), EVERY transcript
+# record is private, size only, and the page says why. Tags off, or no tags block: the Observatory's own rules only.
+
+FERRY_MARKS_TTL = 2.0           # seconds a reading of Ferry's marks is reused (a curation or a new mark lands next)
+TAG_STORE_LIMIT = 16 << 20
+TAG_STORE_SCHEMA = "ferry-tags/1"
+
+
+def prefs_tags_enabled(path):
+    """The mind's own ~/preferences.json ferry.tags.enabled (the switch Ferry itself reads): True, False, or None
+    when the file is there and could not be read (then nobody can say that tags are off)."""
+    try:
+        d = json.loads(read_prefs(path or os.path.expanduser("~/preferences.json"), 1 << 20))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return None
+    f = d.get("ferry") if isinstance(d, dict) else None
+    t = f.get("tags") if isinstance(f, dict) else None
+    if t is None:
+        return False
+    # a block Ferry would refuse (not an object, "enabled": "yes") was still meant to turn tags on
+    return not isinstance(t, dict) or t.get("enabled", False) is not False
+
+
+_PTR_RE = re.compile(r"^(?:.*/)?(archive_\d{8}\.jsonl)#L(\d+)(?:-L(\d+))?$")
+
+
+def pointer_lines(ptr):
+    """"archive_20261226.jsonl#L40-L43" -> {(file, 40), ... (file, 43)}; anything else -> an empty set."""
+    m = _PTR_RE.match(ptr) if isinstance(ptr, str) else None
+    if not m:
+        return set()
+    lo, hi = int(m.group(2)), int(m.group(3) or m.group(2))
+    return {(m.group(1), n) for n in range(lo, min(hi, lo + 100000) + 1)}
+
+
+def tag_store_private(data_dir):
+    """Ferry's tag store, <data dir>/tags.json, READ for keys only: the keys of the pages it marks private, and the
+    full key list of every pinned group that holds one. Never a word of a page (the store holds none).
+    -> {state: ok | absent | unreadable, why?, pages: set, groups: {gid: [keys]}}"""
+    if not data_dir:
+        return {"state": "absent", "pages": set(), "groups": {}}
+    path = os.path.join(data_dir, "tags.json")
+    try:
+        raw = read_prefs(path, TAG_STORE_LIMIT + 1)            # a regular file, never blocking
+    except FileNotFoundError:
+        try:
+            names = os.listdir(data_dir)
+        except FileNotFoundError:
+            names = []
+        except OSError as e:
+            return {"state": "unreadable", "why": "Ferry's data directory could not be read (%s)" % type(e).__name__}
+        # a mind that never had tags has none of these; the kill switch alone says nothing about a store
+        was = next((n for n in sorted(names) if n.startswith(("tags.", "tags.json")) and n != "tags-kill-switch"), None)
+        if was:
+            return {"state": "unreadable", "why": "tags.json is missing, but %s beside it says there was one"
+                    % ("a backup" if was.startswith("tags.json") else "the queue of marks" if was.startswith("tags.ops")
+                       else "a record of marks")}
+        return {"state": "absent", "pages": set(), "groups": {}}
+    except OSError as e:
+        return {"state": "unreadable", "why": "tags.json could not be read (%s)" % type(e).__name__}
+    if len(raw) > TAG_STORE_LIMIT:
+        return {"state": "unreadable", "why": "tags.json is larger than 16 MiB"}
+    try:
+        st = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        return {"state": "unreadable", "why": "tags.json is not valid JSON"}
+    b = st.get("bindings") if isinstance(st, dict) else None
+    pins = st.get("pins") if isinstance(st, dict) else None
+    if isinstance(st, dict) and st.get("schema") != TAG_STORE_SCHEMA:
+        return {"state": "unreadable", "why": "tags.json is not the version this page reads (%s)" % TAG_STORE_SCHEMA}
+    if not isinstance(st, dict) or not isinstance(b if b is not None else {}, dict) or not isinstance(pins if pins is not None else {}, dict):
+        return {"state": "unreadable", "why": "tags.json is not the shape Ferry writes"}
+    pages = {k for k, v in (b or {}).items() if isinstance(k, str) and isinstance(v, dict) and v.get("private")}
+    groups, lines = {}, set()
+    for k in pages:
+        lines |= pointer_lines(b[k].get("pointer"))
+    for gid, p in (pins or {}).items():
+        ks = [k for k in (p.get("keys") or ()) if isinstance(k, str)] if isinstance(p, dict) else []
+        if isinstance(gid, str) and (not pages.isdisjoint(ks) or (isinstance(p, dict) and p.get("private"))):
+            groups[gid] = ks
+            if isinstance(p, dict):
+                lines |= pointer_lines(p.get("pointer"))
+    return {"state": "ok", "pages": pages, "groups": groups, "lines": lines, "views": tag_views(data_dir, st)}
+
+
+def tag_views(data_dir, st):
+    """Ferry's record of each conversation's last full history: [{session, hashes}], the page keys in order as they went
+    out (no ordinals). From tags.view.json, or the store itself (an older Ferry). [] when there is none, when it cannot
+    be read, or when the store has disowned it: then nobody can say where an unmatched page is."""
+    v = st.get("views")
+    if not isinstance(v, dict):
+        try:
+            f = json.loads(read_prefs(os.path.join(data_dir, "tags.view.json"), TAG_STORE_LIMIT))
+            v = f.get("views") if int(f.get("gen") or 0) == int(st.get("view_gen") or 0) else None
+        except (OSError, ValueError, TypeError, AttributeError):
+            v = None
+    out = []
+    for o, x in (v.items() if isinstance(v, dict) else ()):
+        if not isinstance(x, dict) or not isinstance(x.get("keys"), list):
+            continue
+        parts = str(o).split("|")
+        if len(parts) > 1 and parts[1] != "-":            # a subagent's
+            continue
+        out.append({"session": x.get("session") or parts[0], "hashes": [_khash(k) for k in x["keys"] if isinstance(k, str)]})
+    return out
+
+
+class FerryMarks:
+    """Ferry's private marks for this mind. get() -> {state: off | ok | closed, why, enabled_by, via, groups:
+    [{key, pages, state}], pages: [keys], store_groups: {gid: [keys]}, sig}. Asked again every FERRY_MARKS_TTL s.
+    Keys only: what a key holds is looked up in the transcript by the overlay (TranscriptEvents._overlay)."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.lock = threading.Lock()
+        self._at = 0.0
+        self._val = None
+        self.seen_on = False          # this Ferry said "tags on" since the server started: silence is not "off"
+
+    def get(self):
+        with self.lock:
+            if self._val is not None and time.time() - self._at < FERRY_MARKS_TTL:
+                return self._val
+            v = self._read()
+            v["sig"] = json.dumps([v.get("state"), v.get("why"), v.get("groups"), sorted(v.get("pages") or ()), v.get("lines"),
+                                   v.get("views"),
+                                   sorted((k, tuple(x)) for k, x in (v.get("store_groups") or {}).items())],
+                                  sort_keys=True, default=str)
+            self._val, self._at = v, time.time()
+            return v
+
+    def _read(self):
+        cfg = self.cfg
+        port = getattr(cfg, "ferry_port", None)
+        closed = lambda why, by: {"state": "closed", "why": why, "enabled_by": by, "tags_on": True}
+        declared = prefs_tags_enabled(getattr(cfg, "preferences", None))
+        prefs = "the mind's preferences"
+        h = fetch_ferry(port, "/health", limit=1 << 20, timeout=2) if port else {"state": "not_configured"}
+        hd = h.get("data") if h.get("state") == "ok" and isinstance(h.get("data"), dict) else None
+        if hd is None:
+            how = ("Ferry is not answering on :%d" % port if h.get("state") == "unreachable" else
+                   "no Ferry port is configured" if not port else
+                   "Ferry's /health answered %s" % (h.get("http_status") or h.get("state")))
+            if declared or self.seen_on:
+                by = prefs if declared else "the last answer of this Ferry"
+                return closed("%s, and tags are on for this mind (%s), so Ferry's private marks cannot be read" % (how, by), by)
+            if declared is None and tag_store_private(getattr(cfg, "data_dir", None))["state"] != "absent":
+                return closed("%s, and the mind's preferences could not be read, so nobody can say whether Ferry holds "
+                              "private pages" % how, "the mind's preferences could not be read")
+            return self._off("Ferry could not be asked, and the mind's preferences do not turn tags on")
+        t = hd.get("tags") if isinstance(hd.get("tags"), dict) else {}
+        st = t.get("state") if isinstance(t.get("state"), str) else None
+        off = not t or tags_off(st, t.get("enabled") if isinstance(t.get("enabled"), bool) else None)
+        if off:
+            # DECLARED AND OFF (a refused config, a layer that did not start, the kill switch): a page the mind marks
+            # now is not marked, and nobody can say which one that would be
+            if declared or (st or "").startswith(("off:", "config-error")):
+                self.seen_on = True
+                word = "the kill switch is on" if st == "off:kill-switch" else "Ferry says: %s" % (_short(st, 40) or "no tags")
+                return closed("tags are declared for this mind but off (%s): a page marked private now is not protected, and "
+                              "nobody can say which page that would be" % word, prefs if declared else "Ferry's /health")
+            if declared is None and tag_store_private(getattr(cfg, "data_dir", None))["state"] != "absent":
+                return closed("tags are off in Ferry, and the mind's preferences could not be read, so nobody can say "
+                              "whether they should be on", "the mind's preferences could not be read")
+            self.seen_on = False
+            return self._off("tags are off in Ferry (%s)" % (_short(st, 32) or "no tags block"))
+        self.seen_on, by = True, "Ferry's /health"
+        s = tags_source(cfg)
+        if s["state"] != "ok":
+            return closed("Ferry's private marks cannot be read: %s" % (s.get("why") or "no source answered"), by)
+        V = s["V"]
+        groups, lines = [], set()
+        for x in list(V.get("pins") or ()) + list(V.get("priority") or ()):
+            if not isinstance(x, dict) or x.get("private") is False:
+                continue                      # absent, null, "unknown", true: Ferry may hold it private
+            k = x.get("key")
+            groups.append({"key": k if isinstance(k, str) else None})
+            lines |= pointer_lines(x.get("pointer"))
+        store = tag_store_private(getattr(cfg, "data_dir", None))
+        if store["state"] == "unreadable":
+            return closed("Ferry's tag store cannot be read (%s)" % store["why"], by)
+        if store["state"] == "absent" and declared:
+            return closed("tags are declared for this mind, and Ferry's tag store (tags.json) is not there", prefs)
+        return {"state": "ok", "why": None, "enabled_by": by, "tags_on": True, "via": s.get("via"), "groups": groups,
+                "pages": sorted(store["pages"]), "store_groups": store["groups"], "lines": sorted(lines | store.get("lines", set())),
+                "views": store.get("views") or tag_views(getattr(cfg, "data_dir", None) or "", {})}
+
+    def _off(self, why):
+        """Tags off and not declared: the Observatory's own rules -- and the marks the mind made before, when the store
+        still has them (turning tags off is not a wish to have the private pages shown). A store that is torn, or
+        missing where something says there was one, is NOT an empty one: everything is withheld."""
+        store = tag_store_private(getattr(self.cfg, "data_dir", None))
+        if store["state"] == "unreadable":
+            return {"state": "closed", "enabled_by": None, "tags_on": True,
+                    "why": "%s, and the marks made before cannot be read: %s" % (why, store["why"])}
+        if store["state"] != "ok" or not store["pages"]:
+            return {"state": "off", "why": why}
+        return {"state": "ok", "why": why, "enabled_by": None, "tags_on": False, "via": "tags.json", "groups": [],
+                "pages": sorted(store["pages"]), "store_groups": {}, "lines": sorted(store["lines"]), "views": store["views"]}
+
+
+class FerryDefaultPrivacy:
+    """The mind's declared rules (PrivacySource), with ONE default changed (real-data check, 2026-12-26): a mind that declared
+    nothing, whose Ferry has tags on, is read under withhold, not show."""
+
+    def __init__(self, base, marks):
+        self.base, self.marks = base, marks
+        self._k, self._r = None, None
+
+    def __getattr__(self, name):
+        return getattr(self.base, name)
+
+    def get(self):
+        r = self.base.get()
+        if r.state not in ("absent", "no_block") or r.fail_closed or r.mode != "show":
+            return r
+        if not self.marks.get().get("tags_on"):
+            return r
+        k = (r.key, "ferry-tags-on")
+        if self._k != k:
+            nr = PrivacyRules(state=r.state, mode="withhold", fail_closed=False, key=k, home=r.home)
+            nr.default_from = "ferry-tags"
+            self._k, self._r = k, nr
+        return self._r
+
+
 def _spool_lines(path):
     """The second witness for queued ops: the spool's LINE COUNT (no line is read as text), or None."""
     if not isinstance(path, str) or os.path.basename(path) != "tags.ops.jsonl":
@@ -4189,6 +4789,41 @@ def tags_receipts(rows, rules, mode):
     return pub, [agg[k] for k in sorted(agg)]
 
 
+def ferry_alarms(cfg, h, rules):
+    """Every alarm that stands: /health "alarm" and the `others` inside it (Ferry keeps ONE slot, the worst; the rest are
+    a list in it). When Ferry does not answer: the same object from its status.json. -> [{kind, text, since, ops, step}],
+    `tags-private-undone` first; tags kinds only (the Ferry tab has the rest). An older Ferry has no `others`."""
+    hd = h.get("data") if h.get("state") == "ok" and isinstance(h.get("data"), dict) else None
+    a = hd.get("alarm") if hd is not None else None
+    if hd is None and getattr(cfg, "data_dir", None):
+        try:
+            d = json.loads(read_prefs(os.path.join(cfg.data_dir, "status.json"), 1 << 20))
+            a = d if isinstance(d, dict) and d.get("ok") is False else None
+        except (OSError, ValueError):
+            a = None
+    if not isinstance(a, dict):
+        return []
+    out = []
+    for x in [a] + [y for y in (a.get("others") if isinstance(a.get("others"), list) else ()) if isinstance(y, dict)]:
+        k = x.get("kind")
+        if isinstance(k, str) and k.startswith("tags-"):
+            out.append({"kind": _short(k, 48), "text": _safe_text(x.get("alarm"), rules), "since": _ts_iso(x.get("since") or x.get("at")),
+                        "ops": _safe_text(x.get("ops"), rules, 600), "step": _safe_text(x.get("step"), rules)})
+    out.sort(key=lambda x: x["kind"] != "tags-private-undone")
+    return out
+
+
+def tags_state_ts(V, rows):
+    """When Ferry saw the request that every pin `state` describes (its LAST request, not this moment), or None.
+    Ferry's ls gives one time for all pins: that is the mind's last request, no private page's own time. Where rows
+    carry different times (another source), only the public rows' newest is served."""
+    ts = {_ts_iso(x.get("state_ts", x.get("state_since"))) for x in list(V.get("pins") or ()) + list(V.get("priority") or ())
+          if isinstance(x, dict)} - {None}
+    if len(ts) == 1:
+        return ts.pop()
+    return max((x["state_ts"] for x in rows if not x["private"] and x.get("state_ts")), default=None)
+
+
 def build_tags(cfg, tev, join, msrc=None):
     """/api/v1/tags. view: ok | unavailable (no ferry-tags-view/1 anywhere: health_tags summary) | could-not-look.
     Privacy is applied HERE, before serialisation: what a private row may not say is absent from the JSON."""
@@ -4210,12 +4845,17 @@ def build_tags(cfg, tev, join, msrc=None):
                     "minimal_rules": sum(1 for v in mr.values() if not (isinstance(v, dict) and v.get("inert"))) if ht else None,
                     "kill_switch": ht.get("state") == "off:kill-switch" if ht else None,
                     "spool_lines": _spool_lines(ht.get("spool")), "pins_private": _num(ht.get("pins_private")),
-                    "last_main_ts": _last_main_ts(msrc)}
+                    "last_main_ts": _last_main_ts(msrc),
+                    # M2: a stopped Ferry is not "0 of 5 riding"; the page says "Ferry is not running"
+                    "answering": h.get("state") == "ok"}
     repo, _ = resolve_ferry_repo(cfg)
     out["clone"] = repo if repo and os.path.isabs(repo) else None
+    out["ferry_alarms"] = ferry_alarms(cfg, h, rules)
     s = tags_source(cfg)
     out["source"] = s.get("source")
     out["via"] = s.get("via")
+    out["ferry_marks"] = tev.ferry_status()
+    out["state_ts"] = tags_state_ts(s["V"], []) if s["state"] == "ok" else None
     if s["state"] == "could-not-look":
         out.update(view="could-not-look", reason=s["why"])
         if s.get("store") == "unreadable":
@@ -4262,6 +4902,11 @@ def build_tags(cfg, tev, join, msrc=None):
         "alarms": [{"name": _short(x.get("name"), 64), "since": _ts_iso(x.get("since")), "detail": _safe_text(x.get("detail"), rules)}
                    for x in V.get("alarms") or () if isinstance(x, dict)],
         "stale": None,
+        # what this source carries at all: `ls --json` lists pins only, so "nothing kept longer", "no sets" and "no
+        # receipts" would be untrue there; the page says "not reported here" instead
+        "carried": dict({k: isinstance(V.get(k), list) for k in ("priority", "sets", "receipts", "removed", "alarms")},
+                        reasons=any(isinstance(x, dict) and ("pin_reason" in x or "reason" in x) for x in V.get("pins") or ())),
+        "state_ts": tags_state_ts(V, pins + prio),
     }
     for k_q, k_h in (("pinned_est", "pinned_est"), ("pin_budget", "pin_budget"), ("priority_est", "priority_est"),
                      ("priority_budget", "priority_budget")):
@@ -4275,6 +4920,7 @@ def build_tags(cfg, tev, join, msrc=None):
     pub = [x for x in pins + prio if not x["private"]]
     jout["matched"] = sum(1 for x in pub if x["join_state"] == "joined")
     jout["of"] = len(pub)
+    out["ferry_marks"] = tev.ferry_status()                   # again: the join above read the transcript anew
     out.update(view="ok", tags_view=tv, join=jout)
     return out
 
@@ -4610,6 +5256,7 @@ def build_meta(cfg, msrc, wsrc, health, tev=None):
     if tev is not None:
         meta["context"] = context_now(tev)
         meta["privacy"] = tev.privacy.get().describe()
+        meta["ferry_marks"] = tev.ferry_status()
     return meta
 
 
@@ -4839,12 +5486,16 @@ def main(argv=None):
     msrc = MetricsSource(os.path.join(cfg.data_dir, "metrics.csv"))
     wsrc = WitnessSource(cfg.transcript)
     health = Health(cfg.ferry_port)
-    privacy = PrivacySource(cfg.preferences, required=cfg.privacy_required)
-    privacy.get()                      # read at startup: "ever seen a block" counts from the server's start
+    base = PrivacySource(cfg.preferences, required=cfg.privacy_required)
+    base.get()                         # read at startup: "ever seen a block" counts from the server's start
+    marks = FerryMarks(cfg)            # Ferry's private marks bind every tab (M1)
+    privacy = FerryDefaultPrivacy(base, marks)
+    pk = PageKeyModule(cfg)
     tev = TranscriptEvents(cfg.transcript, privacy)
     tev.witness = wsrc                 # /events classifies shrinks with /witness's own table (one classifier)
+    tev.ferry, tev.pk = marks, pk
     asrc = ArchiveSource(cfg.data_dir, privacy)
-    join = TagJoin(tev, PageKeyModule(cfg))
+    join = TagJoin(tev, pk)
     srv = _Server((cfg.bind, cfg.port), make_handler(cfg, msrc, wsrc, health, tev, asrc, join))
     srv.daemon_threads = True
     sys.stderr.write("ferry-p1 %s on http://%s:%d/ (data %s, transcript %s, ferry /health %s)\n" % (

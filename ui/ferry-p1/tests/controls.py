@@ -86,7 +86,7 @@ DESCRIPTION = {
     "PF7-hatch": "the hold's blocks lose the estimate mark (drawn as measured)",
     "PF8": "the Filters caveat line carries a ticket id again (\"(T23b open)\")",
     "PF6": "server.py also runs `ferry_tag.py pin` (one more process start, an op verb)",
-    "PF3": "the commands of one request are joined with `;` (a failed spool write no longer stops the rest)",
+    "PF3": "the commands of one request are joined with && again (the first exit 5 or 6 leaves the rest unqueued)",
     "PF3-priv": "the composer is fed a private row as if it were public (its ord reaches the command)",
     "PF3-seq": "the selector is written as --seq (exit 2 in Ferry, U5)",
     "PF3-time": "Yeet now promises a fixed time (\"about 36 min\") instead of the data-driven warning",
@@ -97,6 +97,26 @@ DESCRIPTION = {
     "K4": "the discard rows say \"yeeted at the door\" instead of the whole-mind line",
     "K5": "the tab ignores the off state and draws the quota (zeros) anyway",
     "K6": "the legacy page-key function is not looked for (pins under the legacy key stop joining)",
+    # the real-Ferry check (2026-12-26): Ferry's private marks bind every tab; the Pinned tab says what is true
+    "PF9": "Ferry's private marks are not laid over the transcript (the Observatory's own rules only: the leak that check found)",
+    "PF9-open": "Ferry's marks that cannot be read are treated as \"tags off\" (fail open)",
+    "PF10": "the riding line counts unknown as not riding again (\"Seen riding: 0 of 5 pins\")",
+    "PF10-now": "a riding state reads \"in her view now\" however old it is",
+    "PF9-turn": "a page found makes only its own lines private, not its turn (the pinned turn's tail shows)",
+    "PF11": "only the leaf chain's shapes are known and only a page's own lines are withheld; one not found is dropped in silence",
+    "PF11-par": "a message of several lines (parallel calls and their results) is not rebuilt: (a) leaks again",
+    "PF11-edit": "the filled-in replace_all: false is not taken out: (b) leaks again",
+    "PF11-silent": "a page known only by its place in Ferry's record is dropped in silence",
+    "PF11-archive": "an archive line is not asked for its own page key: the gist of a page marked late is served",
+    "PF12": "with tags off, a tag store that cannot be read counts as an empty one",
+    "PF12-gone": "a missing tag store is a new one, whatever stands beside it",
+    "PF12-off": "tags declared but off (refused, kill switch): the marks that are there are read, the rest is served",
+    "PF13": "alarms are read from Ferry's one slot only, not from its `others`",
+    "PF13-off": "tags off, refused or killed is a calm label again, no warning",
+    "PF13-line": "the provider line stands on every private card again",
+    "PF10-bidi": "text-direction controls are no longer stripped from a pin's name",
+    "PF10-cmd": "a public pin with no ord offers the action box again (a command that never comes)",
+    "PF10-said": "\"Nothing is kept longer\" on a source that carries no priority list",
 }
 # extra controls: (control id, the row module it must make FAIL)
 EXTRA = [("PF5-human", "test_PF5_filters"), ("PF7-sent", "test_PF7_pins_page"), ("PF7-name", "test_PF7_pins_page"),
@@ -114,7 +134,12 @@ EXTRA = [("PF5-human", "test_PF5_filters"), ("PF7-sent", "test_PF7_pins_page"), 
          ("P2-required", "test_P2_fail_closed"), ("P2-seen", "test_P2_fail_closed"),
          ("P2-blank", "test_P2_fail_closed"),
          ("P3-crossfile", "test_P3_archive"), ("P3-nocwd", "test_P3_archive"),
-         ("P4-ctime", "test_P4_retroactive"), ("P5-archive", "test_P5_mark_event")]
+         ("P4-ctime", "test_P4_retroactive"), ("P5-archive", "test_P5_mark_event"),
+         ("PF9-open", "test_PF9_ferry_marks"), ("PF9-turn", "test_PF9_ferry_marks"),
+         ("PF11-par", "test_PF11_private_turns"), ("PF11-edit", "test_PF11_private_turns"), ("PF11-silent", "test_PF11_private_turns"), ("PF11-archive", "test_PF11_private_turns"),
+         ("PF12-gone", "test_PF12_store_and_off"), ("PF12-off", "test_PF12_store_and_off"),
+         ("PF13-off", "test_PF13_warnings"), ("PF13-line", "test_PF13_warnings"), ("PF10-now", "test_PF10_reads_like_a_person"), ("PF10-bidi", "test_PF10_reads_like_a_person"),
+         ("PF10-cmd", "test_PF10_reads_like_a_person"), ("PF10-said", "test_PF10_reads_like_a_person")]
 
 
 def _sub(path, old, new, count=1):
@@ -146,7 +171,7 @@ def server_source():
 
 # controls that break tabs/pins-core.js itself, for a test that imports it under node (PF3): {control: (old, new)}
 PINS_CORE_BREAKS = {
-    "PF3": ('out.command = out.commands.join(" && ");', 'out.command = out.commands.join("; ");'),
+    "PF3": ('out.command = joinCommands(out.commands);', 'out.command = out.commands.join(" && ");'),
     "PF3-priv": ("const pub = rows.filter(r => !r.private);", "const pub = rows.slice();"),
     "PF3-seq": ("ordArg = r => `--ord ${r[0]}", "ordArg = r => `--seq ${r[0]}"),
     "PF3-time": ("if (minimalRules) s += \" · heartbeats answered small don't count; on a quiet mind this can be hours\";",
@@ -189,6 +214,26 @@ def _patch_fn(server, name, old, new):
     if src.count(old) != 1:
         raise SystemExit("control: %r not found once in %s" % (old, name))
     exec(compile(src.replace(old, new), "<control %s>" % name, "exec"), server.__dict__)
+
+
+def _patch_method(server, cls, name, old, new):
+    """Re-define a method of server.<cls> from its own source with one deliberate change (a control)."""
+    import inspect
+    import textwrap
+    f = getattr(getattr(server, cls), name)
+    src = getattr(f, "_src", None) or textwrap.dedent(inspect.getsource(f))      # patched before: its patched source
+    if src.count(old) != 1:
+        raise SystemExit("control: %r not found once in %s.%s" % (old, cls, name))
+    ns, src = {}, src.replace(old, new)
+    exec(compile(src, "<control %s.%s>" % (cls, name), "exec"), server.__dict__, ns)
+    ns[name]._src = src
+    setattr(getattr(server, cls), name, ns[name])
+
+
+def _pages_not_turns(server):
+    """Every record is a turn of its own, and a call and its result are parted: a mark covers only the lines it names."""
+    server.TranscriptEvents._turn_starts = staticmethod(lambda recs: [r["seq"] for r in recs])
+    _patch_method(server, "TranscriptEvents", "_place_marks", 'if r.get("mid") in mids or not tids.isdisjoint(r.get("tids") or ()):', 'if False:')
 
 
 def _ui_copy(server, mutate):
@@ -523,11 +568,11 @@ def apply(row, server):
         import re as _re
         server.FLEET_SENDER_RE = _re.compile(r".+")
     elif row == "PF7":
-        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "pins-core.js"), 'if (st === "riding") return', 'if (st) return'))
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "pins-core.js"), 'if (st === "riding") {', 'if (st) {'))
     elif row == "PF7-sent":
-        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), '${r.kind === "pin" || r.sent_to ? `<div class="kp-sent"', '${false ? `<div class="kp-sent"'))
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), '<div class="kp-sent" data-sent-to>', '<div class="kp-sent" hidden>'))
     elif row == "PF7-name":
-        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), "calls this: ${esc(r.name)}", "calls this: ${r.name}"))
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), "<b class=\"kp-title\" data-name>${esc(nm)}</b>", "<b class=\"kp-title\" data-name>${nm}</b>"))
     elif row == "PF7-hatch":
         _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), "class: `kp-est kp-blk", "class: `kp-blk"))
     elif row == "PF8":
@@ -555,6 +600,63 @@ def apply(row, server):
                                         "if (false && isOff(V.state, V.enabled)) {"))
     elif row == "K6":
         server.PAGEKEY_LEGACY_NAMES = ()
+    elif row == "PF9":
+        server.TranscriptEvents._overlay = lambda self, st, d, marks, mod: None
+    elif row == "PF9-open":
+        orig = server.FerryMarks._read
+
+        def rd(self):
+            v = orig(self)
+            return {"state": "off", "why": "treated as off"} if v.get("state") == "closed" else v
+        server.FerryMarks._read = rd
+    elif row == "PF10":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "pins-core.js"),
+                                        'export function ridingSummary(rows, { at = null, now = null, pos = "the mind\'s", ferryUp = true } = {}) {',
+                                        'export function ridingSummary(rows, { at = null, now = null, pos = "the mind\'s", ferryUp = true } = {}) {\n'
+                                        '  return `Seen riding at the last full request: ${rows.filter(r => r.kind === "pin" && r.state === "riding").length} of ${rows.filter(r => r.kind === "pin").length} pins.`;'))
+    elif row == "PF9-turn":
+        _pages_not_turns(server)
+    elif row == "PF11":                       # both leaks of the re-test: only the leaf chain's own shapes, only the page
+        _pages_not_turns(server)
+        server._wire_guesses = lambda recs, body: []
+        _patch_method(server, "TranscriptEvents", "_place_marks", 't = guessed[h] if h in guessed else by_place(h)', 't = None')
+    elif row == "PF11-par":
+        _pages_not_turns(server)
+        orig_wg = server._wire_guesses
+        server._wire_guesses = lambda recs, body: [x for x in orig_wg(recs, body) if len(x[2]) == 1]
+        _patch_method(server, "TranscriptEvents", "_place_marks", 't = guessed[h] if h in guessed else by_place(h)', 't = None')
+    elif row == "PF11-edit":
+        _pages_not_turns(server)
+        server._as_sent = lambda b, drop: b
+        _patch_method(server, "TranscriptEvents", "_place_marks", 't = guessed[h] if h in guessed else by_place(h)', 't = None')
+    elif row == "PF11-silent":
+        _patch_method(server, "TranscriptEvents", "_place_marks", 't = guessed[h] if h in guessed else by_place(h)', 't = None')
+    elif row == "PF11-archive":
+        server.ArchiveSource.lines_of = lambda self, name, hashes, fns: ()
+    elif row == "PF12":
+        _patch_method(server, "FerryMarks", "_off", 'if store["state"] == "unreadable":', 'if False:')
+    elif row == "PF12-gone":
+        _patch_fn(server, "tag_store_private", '        if was:', '        if False:')
+    elif row == "PF12-off":
+        _patch_method(server, "FerryMarks", "_read", 'if declared or (st or "").startswith(("off:", "config-error")):', 'if False:')
+    elif row == "PF13":
+        _patch_fn(server, "ferry_alarms", '[a] + [y for y in (a.get("others") if isinstance(a.get("others"), list) else ()) if isinstance(y, dict)]', '[a]')
+    elif row == "PF13-off":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), 'return `<div class="banner kp-alarm" role="alert" data-privacy-off>', 'return ""; return `<div data-privacy-off>'))
+    elif row == "PF13-line":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), "privHeadHTML(priv) + priv.map(rowHTML)", "priv.map(r => privHeadHTML([r]) + rowHTML(r))"))
+    elif row == "PF10-now":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "pins-core.js"), "export const FRESH_S = 600;", "export const FRESH_S = 1e12;"))
+    elif row == "PF10-bidi":
+        import re as _re
+        server._BIDI_RE = _re.compile("(?!x)x")
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), 'const nm = typeof r.name === "string" ? r.name.replace(BIDI, "") : "";',
+                                        'const nm = typeof r.name === "string" ? r.name : "";'))
+    elif row == "PF10-cmd":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), "    const why = P.noCommandReason(r);\n", "    const why = null;\n"))
+    elif row == "PF10-said":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), 'const reported = kind === "pin" || !carried || carried.priority !== false;',
+                                        "const reported = true;"))
     elif row == "TA":
         orig = server._build_events_core
 

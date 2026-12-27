@@ -338,7 +338,7 @@ const LIMITS = `
 <h3>What no tab can show</h3>
 <ul>
   <li>Whether {name} is still thinking, is well, or is still {name}. No number here measures presence.</li>
-  <li>Message content of anything <b>private by name or diary call</b>: a tool call whose name contains <code>diary</code>, or whose input (Write content, Bash command, Edit text, any path) contains <code>add_diary_entry</code>, <code>get_diary</code>, <code>recover_context</code>, <code>diary.md</code>, a <code>diary-*.py</code> script or <code>private_PIA</code>, is drawn as opaque grey, size only, and so is its result. Its content is never served and its metrics are never computed. (D-01, D.1) Content can still be private: diary text read back by a call that names none of these is NOT caught.</li>
+  <li>Message content of anything <b>private by mark, name or diary call</b>: a turn the mind marked private in Ferry, whole; and a tool call whose name contains <code>diary</code>, or whose input (Write content, Bash command, Edit text, any path) contains <code>add_diary_entry</code>, <code>get_diary</code>, <code>recover_context</code>, <code>diary.md</code>, a <code>diary-*.py</code> script or <code>private_PIA</code>, is drawn as opaque grey, size only, and so is its result. Its content is never served and its metrics are never computed. (D-01, D.1) Content can still be private: diary text read back by a call that names none of these is NOT caught.</li>
   <li>The model's real window. The window line is a <b>declared</b> value; Ferry does not know the window.</li>
   <li>A reserved output buffer. <span class="tag req">REQUIRES: output reserve from max_tokens (not logged yet)</span></li>
   <li>Set-point changes made without a restart. <span class="tag req">REQUIRES: a metrics row on every set-point change</span></li>
@@ -645,6 +645,14 @@ async function canary() {
   const pv = r.ok && r.data ? r.data.privacy : null;
   const pban = pv && pv.fail_closed ? [`<div class="banner" role="alert">${C.esc(pv.message || "privacy rules could not be read — withholding")}${pv.why ? ": " + C.esc(pv.why) : ""}</div>`]
     : pv && pv.degraded ? [`<div class="banner" role="status">${C.esc(pv.message || "privacy rules could not be read; this mind has no declared privacy, showing")}${pv.why ? ": " + C.esc(pv.why) : ""}</div>`] : [];
+  // M1: Ferry's private marks bind every tab; when they cannot be read, every event is withheld, and the page says so
+  const fm = r.ok && r.data ? r.data.ferry_marks : null;
+  if (fm && fm.state === "closed") pban.push(`<div class="banner" role="alert" data-ferry-closed>Every event is withheld, size only${fm.why ? ": " + C.esc(fm.why) : ""}.</div>`);
+  else if (fm) {
+    const pages = n => (n === 1 ? "1 private page" : `${n} private pages`);
+    if (fm.by_place) pban.push(`<div class="banner" role="status" data-ferry-by-place>${pages(fm.by_place)} could not be located exactly. Everything ${fm.by_place === 1 ? "it" : "they"} could be, between the pages Ferry saw before and after, is withheld.</div>`);
+    if (fm.elsewhere) pban.push(`<div class="banner" role="status" data-ferry-elsewhere>${pages(fm.elsewhere)} could not be located in this conversation: by Ferry's record ${fm.elsewhere === 1 ? "it is" : "they are"} not part of it (another conversation's, or from before a /compact).</div>`);
+  }
   $("banners").innerHTML = pban.concat(errs.map(e => `<div class="banner">${C.esc(e.message)}</div>`)).join("");
   await refreshStatus(r);
 }
