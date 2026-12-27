@@ -45,7 +45,9 @@ the wrong session (Hark, 2026-12-11).
 **Undo:** copy the backup back over the transcript.
 
 ## Limits
-- Claude Code 2.1.285 only (the tool refuses other versions until re-verified).
+- Claude Code 2.1.285 and 2.1.358 only (the tool refuses other versions until re-verified; it goes by the version
+  in the transcript). 2.1.358 was rehearsed on lab sessions, not yet on a mind.
+- On 2.1.358 set `ENABLE_TOOL_SEARCH=false` before the relaunch (RUNBOOK.md, "Tool search").
 - Needs a Ferry curation to have happened (an archive and a stored prefix).
 - If a mind has hit the wall WITHOUT any Ferry curation yet, the tool refuses: call Crossing.
 
@@ -68,3 +70,10 @@ the file). Then, as that user:
     # then the same with --write
 
 The tool writes LF line endings on every OS and never calls os.kill (on Windows that kills).
+**On Windows the tool can only see Claude Code's own session records** (there is no /proc), and
+Claude Code does not lock its transcript (Lantern, 2026-12-27: a live transcript reads fine, and a
+file held open with normal sharing does not stop the tool). So before `--write`, check by hand that
+no Claude Code process for that session is running:
+
+    Get-CimInstance Win32_Process -Filter "Name='claude.exe' or Name='node.exe'" | Select-Object ProcessId, CommandLine
+

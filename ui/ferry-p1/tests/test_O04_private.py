@@ -11,7 +11,7 @@ Positive control (the crawler can see content): a normal event's /event/<seq> re
 Spec 43 D.1 (O4Lodestone): Lodestone's diary-via-script shape, synthetic -- a Write of `...\\diary-1124.py`
 whose content is the entry, a Bash that runs it, a Write whose content calls add_diary_entry, an Edit whose new
 text calls recover_context. No tool NAME says diary. Each must be private (call and result), the canary must be
-in 0 responses, and the header wording "private by name or diary call (content can still be private)" must be
+in 0 responses, and the header wording "private by mark, name or diary call (content can still be private)" must be
 what the page says wherever it counts private events.
 CONTROL O4: the private rule reduced to the tool NAME -> both near-misses leak.
 CONTROL O4-D1 (run_all extra): the v0.5 rule (name, diary.md, private_PIA only) -> Lodestone's shape leaks.
@@ -159,7 +159,7 @@ class O4Lodestone(unittest.TestCase):
         ui = F.UI
         with open(os.path.join(ui, "common.js"), encoding="utf-8") as f:
             common = f.read()
-        self.assertIn("private by name or diary call", common)
+        self.assertIn("private by mark, name or diary call", common)
         self.assertIn("(content can still be private)", common)
         counted = 0
         for t in ("events.js", "yeeted.js"):

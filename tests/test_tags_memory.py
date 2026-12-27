@@ -5,6 +5,7 @@
            context, a subagent, the kill switch, a curation. The proxy runs with Python's cycle collector OFF, so a cycle stays and is seen: before, the decision of
            each request and its index held each other, and with them some MB of history, until the collector came by.
   GIVEN BACK  (Linux with glibc) blocks of the size of a body are mappings of their own, also after a bigger one was freed.
+  STARTS   also on a Python built without ctypes. A stored chain holds plain lists (Hashes knows its messages by id(), and an id is used again).
   HASHES   the older versions of the page hashes are what they were, on 4,000 random messages, and each page is looked at once per request, not four times.
 
 Control: the trees before, from history. The size itself (MB under load) is tests/test_tags_load.py --full.
@@ -42,7 +43,7 @@ def _look():
         if os.path.exists(ask):
             long_ = [x for x in _gc.get_objects() if type(x) is list and len(x) > 60 and all(type(m) is dict and "role" in m for m in x)]
             with open(ask + ".tmp", "w") as f:
-                f.write(str(len(long_)))
+                f.write(" ".join([str(len(long_))] + [type(e.get("v3_hashes")).__name__ for e in store._compressions]))
             del long_
             os.replace(ask + ".tmp", ask + "ED")
             os.remove(ask)
@@ -88,10 +89,11 @@ def left_over(name, tree):
     time.sleep(1)
     (m.data / "LOOK").write_text("", encoding="utf-8")
     ok = tp.wait_until(lambda: (m.data / "LOOKED").exists(), timeout=20)
-    left = int((m.data / "LOOKED").read_text()) if ok else None
+    said = (m.data / "LOOKED").read_text().split() if ok else []
+    left, stored = int(said[0]) if said else None, said[1:]
     m.stop()
     errors = [ln for ln in (root / name / "debug.log").read_text(encoding="utf-8", errors="replace").splitlines() if "[TAGS]" in ln and "[ERROR]" in ln]
-    return {"requests": n, "ops": done, "minimal": minimal, "curated": curated, "left": left, "errors": errors[:3]}
+    return {"requests": n, "ops": done, "minimal": minimal, "curated": curated, "left": left, "stored": stored, "errors": errors[:3]}
 
 
 MALLOC = """
@@ -117,6 +119,28 @@ def own_mappings(tree, name, **env):
     e.update(FERRY_DATA=str(d), ROLLING_CONTEXT_HOME=str(d), ROLLING_CONTEXT_LOG=str(d / "log"), **env)
     r = subprocess.run([sys.executable, "-c", MALLOC, str(tree)], capture_output=True, text=True, env=e, timeout=60)
     return int(r.stdout.split()[-1]) if r.returncode == 0 else r.stderr[-300:]
+
+
+NO_CTYPES = """
+import importlib.util, sys
+class No:
+    def find_spec(self, name, *a):
+        if name.split(".")[0] in ("ctypes", "_ctypes"): raise ModuleNotFoundError("No module named '_ctypes'")
+sys.meta_path.insert(0, No())
+sys.path.insert(0, sys.argv[1] + "/proxy")
+spec = importlib.util.spec_from_file_location("srv", sys.argv[1] + "/proxy/server.py"); srv = importlib.util.module_from_spec(spec); spec.loader.exec_module(srv)
+srv._give_memory_back()
+print("went on")
+"""
+
+
+def without_ctypes(tree, name):
+    d = root / name
+    d.mkdir()
+    e = {k: v for k, v in os.environ.items() if not k.startswith(("FERRY_", "ROLLING_", "MALLOC_"))}
+    e.update(FERRY_DATA=str(d), ROLLING_CONTEXT_HOME=str(d), ROLLING_CONTEXT_LOG=str(d / "log"))
+    r = subprocess.run([sys.executable, "-c", NO_CTYPES, str(tree)], capture_output=True, text=True, env=e, timeout=60)
+    return ((r.stdout if r.returncode == 0 else r.stderr).strip().splitlines() or [""])[-1]
 
 
 def load(tree):
@@ -187,6 +211,7 @@ try:
     o = left_over("now", seen_from_inside(tp.plant_tree(root, "now-tree", {})[0]))
     check(f"{o['requests']} requests through every part of the tags layer, no cycle collector: at most 2 histories are still there ({o['left']})",
           o["ops"] == [0] * 6 and o["minimal"] and o["curated"] and o["left"] is not None and o["left"] <= 2 and not o["errors"], o)
+    check(f"a stored chain holds plain lists, nothing that remembers a request's ({len(o['stored'])} stored)", o["stored"] and set(o["stored"]) == {"list"}, o["stored"])
     oc = left_over("then", seen_from_inside(before))
     check(f"CONTROL (must FAIL it): before, at least one for each of them ({oc['left']})", oc["left"] is not None and oc["left"] >= oc["requests"] * 0.8, oc)
 
@@ -196,6 +221,9 @@ try:
         now, then, theirs = own_mappings(REPO, "m-now"), own_mappings(learns, "m-then"), own_mappings(REPO, "m-env", MALLOC_MMAP_THRESHOLD_="4194304")
         check(f"after a big block was freed, blocks of 1 MB are still mappings of their own ({now} of 8); CONTROL, {sha3[:10]}: {then}", now == 8 and then == 0, (now, then))
         check(f"a limit of 4 MB in the environment is left alone ({theirs} of 8)", theirs == 0, theirs)
+        older, sha5, _i = tp.history_tree(root, "no-ctypes", "except (ImportError, OSError, AttributeError)", "proxy/server.py")
+        now, then = without_ctypes(REPO, "c-now"), without_ctypes(older, "c-then")
+        check(f"a Python built without ctypes: Ferry starts all the same; CONTROL, {(sha5 or '')[:10]}: it does not", now == "went on" and "_ctypes" in then, (now, then))
 
     print("HASHES")
     new, old, R = load(REPO), load(four), random.Random(26)

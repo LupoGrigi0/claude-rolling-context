@@ -81,6 +81,24 @@ No authentication: per-mind tools rely on the fleet-wide HACS authentication pla
   does not serve `common.js` or `tabs/*.js`; the page then shows "The page shell did not start" rather
   than going blank. Restart the server with the same flags.
 
+### Pinned, and Ferry's private marks (server 0.8.0)
+
+- **The Pinned tab needs Ferry 751c742 or later.** Before it, a page made private while an emergency curation was
+  running could keep a few of its words in Ferry's own index line; this page cannot see that from outside.
+- **A page Ferry holds private is private on every tab** (Now, Events, Yeeted, Voice, Pinned): size only. The server reads
+  Ferry's marks (`GET /tags/view`, else `<clone>/proxy/ferry_tag.py ls --json`, and the keys in `<data-dir>/tags.json`)
+  and finds the pages in the transcript with the page keys of the mind's own Ferry clone (`--ferry-repo`). One page found
+  makes its whole TURN private: every call, every result, side branches too. A page that matches no line is placed by
+  Ferry's own record of the conversation (`tags.view.json`), and the page says so; without that record, everything is withheld.
+- **It fails closed.** Tags on, but the marks unreadable (Ferry not answering, no `ls --json`, the store torn, or
+  missing where something says there was one): every event is withheld and a banner says why. The same when tags are
+  declared but OFF (a refused config, the kill switch): a page marked private then is not protected. Tags off and not
+  declared: pages the store still marks stay private; the rest follows the mind's own `"observatory"` rules.
+- **Whoever quotes a private page later makes a new turn, and that one is shown.**
+- **The default is withhold** when Ferry's tags are on and the mind declared nothing in `~/preferences.json` `"observatory"`.
+- **A pin's state describes the last request Ferry saw, not this moment.** The page prints its time and age, and says "in her
+  view now" only while that request is under 10 minutes old.
+
 ## What's new in v0.4
 
 From Lupo's desktop (L-07) and phone (L-08) reviews of v0.3.2. Everything he praised stays: the

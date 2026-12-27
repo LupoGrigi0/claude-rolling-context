@@ -141,8 +141,13 @@ def _run(path, said):
     """`said` gets the output."""
     text = lambda x: x.decode("utf-8", "backslashreplace") if isinstance(x, bytes) else x or ""
     try:
+        # No colour: a parent's FORCE_COLOR (Claude Code sets FORCE_COLOR=3) makes Python 3.13
+        # colour its tracebacks, and suites that match an error's text then fail on the
+        # escape codes, not on the behaviour (test_carry_fuzz, Crossing, 2026-12-27).
+        env = {k: v for k, v in os.environ.items() if k not in ("FORCE_COLOR", "CLICOLOR_FORCE")}
+        env.update(PYTHON_COLORS="0", NO_COLOR="1")
         r = subprocess.run([sys.executable, str(path)], cwd=str(REPO),
-                           capture_output=True, text=True, timeout=TIMEOUT)
+                           capture_output=True, text=True, timeout=TIMEOUT, env=env)
     except subprocess.TimeoutExpired as e:
         said.append(text(e.stdout) + "\n" + text(e.stderr))
         return ("NO-VERDICT", 0, 0, f"timed out after {TIMEOUT}s")

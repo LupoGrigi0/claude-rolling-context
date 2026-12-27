@@ -51,8 +51,9 @@ export function mount(el, api) {
     const mb = Array.from({ length: nb }, () => []);
     for (const [t, e] of arr(L.main && L.main.points)) mb[bin(t)].push(e);
     const med = mb.map(xs => { const v = xs.filter(x => x !== null).sort((a, b) => a - b); return v.length ? v[Math.floor(v.length / 2)] : null; });
-    const mx = Math.max(1, ...med.filter(x => x !== null));
-    svg.setAttribute("data-peak", String(mx));
+    const sized = med.filter(x => x !== null);
+    const mx = Math.max(1, ...sized);
+    if (sized.length) svg.setAttribute("data-peak", String(mx));      // no raw_chars: no sizes, so no peak to name
     svgEl("text", { x: 8, y: 14, class: "fl-lab", text: `MAIN · median body per ${bh} h bin (est.)` }, svg);
     med.forEach((v, i) => {
       const x = 8 + i * bw;
@@ -159,7 +160,8 @@ export function mount(el, api) {
     if (stopW) { stopW(); stopW = null; }
     if (!r.ok) { root.dataset.state = "failed"; root.innerHTML = `<div class="co-placeholder" style="min-height:120px">${failureHTML(r, "api/v1/filters")}</div>`; return; }
     const D = r.data;
-    const banner = D.privacy_mode_source === "fail-closed" ? `<div class="banner kp-privbanner" data-failclosed>${sayHTML("{Pos}")} privacy setting couldn't be read, so everything is shown as private.</div>` : "";
+    const banner = D.privacy_mode_source === "fail-closed" ? `<div class="banner kp-privbanner" data-failclosed>${sayHTML("{Pos}")} privacy setting couldn't be read, so everything on this tab is shown as private.</div>`
+      : D.privacy_mode_source === "undeclared" ? `<div class="banner kp-privbanner" data-undeclared>${sayHTML("{Name}")} has no privacy setting, so this tab withholds what could be private.</div>` : "";
     if (D.view === "could-not-look") { root.dataset.state = "could-not-look"; root.innerHTML = `${banner}<div class="co-placeholder" style="min-height:120px" data-could-not-look><b>Could not look.</b><span>${esc(D.reason || "")}</span><span class="co-small">Nothing is drawn rather than drawing a blank as zero.</span></div>`; return; }
     if (D.state === "absent") { root.dataset.state = "absent"; root.innerHTML = `${banner}<div class="kp-calm"><p class="kp-calm-h">This Ferry predates tags.</p></div>`; return; }
     if (D.state === "off" || D.state === "off:kill-switch") {
@@ -192,7 +194,7 @@ export function mount(el, api) {
         <li>whether a small answer paid off against the 1 h cache (not measured yet)</li><li>what the mind would have done with full context</li>
         <li>live-reload state</li><li>counts across a /compact (only partly tracked)</li></ul></section>`;
     const cb = root.querySelector("[data-chan-wrap]");
-    const draw = () => { drawChannels(cb); const s = cb.querySelector("[data-channels]"); const bh = s && s.getAttribute("data-bin-hours"); root.querySelector("[data-binsize]").textContent = bh ? `Bars are ${bh} h bins; tap one to list it. MAIN's thickness is its median body against its own peak (${P.kTokEst(+s.getAttribute("data-peak"))}).` : ""; };
+    const draw = () => { drawChannels(cb); const s = cb.querySelector("[data-channels]"); const bh = s && s.getAttribute("data-bin-hours"); const pk = s && s.getAttribute("data-peak"); root.querySelector("[data-binsize]").textContent = bh ? `Bars are ${bh} h bins; tap one to list it. ${pk ? `MAIN's thickness is its median body against its own peak (${P.kTokEst(+pk)}).` : "MAIN's thickness is not drawn: this metrics.csv carries no body sizes (no raw_chars column)."}` : ""; };
     draw();
     stopW = observeWidth(cb, draw);
   }

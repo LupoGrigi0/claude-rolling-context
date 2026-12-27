@@ -3023,7 +3023,7 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
                 lines, entries = n + sl, (1 if n else 0) + se
             entry["pending_hashes"] = key_hashes
             entry["pending_match"] = match_hashes
-            entry["pending_v3"] = v3_hashes
+            entry["pending_v3"] = list(v3_hashes)     # plain: what Hashes remembers belongs to this request's list, not to a stored chain
             entry["pending_lineage"], entry["pending_v3_lineage"] = lineages
             # For mismatch debugging: ONLY what find_match's DEBUG line reads (role and size,
             # never text). Holding the message dicts themselves kept every
@@ -4707,7 +4707,7 @@ def _give_memory_back():
     try:
         import ctypes
         ctypes.CDLL("libc.so.6").mallopt(-3, 256 * 1024)          # M_MMAP_THRESHOLD
-    except (OSError, AttributeError) as e:
+    except (ImportError, OSError, AttributeError) as e:            # ImportError: a Python built without ctypes
         log.info(f"  Memory: malloc left as it is ({type(e).__name__})")
 
 

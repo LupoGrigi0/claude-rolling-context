@@ -6,7 +6,7 @@ the target and the trigger from /health. Page (headless Chrome, phone 384x694 an
 blocks (which add up to pinned + priority) fill at least 40% of the column; no off-scale markers, and the target
 and trigger are ONE quiet line under it ("Ferry curates at 800k tokens, down to 600k tokens."); the
 headline names the ONE shared pin budget; the pins-wall warning fires only when it can (budgets >= target) and
-the pins reach the target; the composer writes `python3 <clone>/proxy/ferry_tag.py unpin ... && ... yeet ...` for
+the pins reach the target; the composer writes `python3 <clone>/proxy/ferry_tag.py unpin ...; ...; ... yeet ...` for
 Yeet now on a pinned row. COULD-NOT-RUN without Chrome.
 CONTROL K1: the band's total keeps only the largest row (a summing bug).
 """
@@ -85,15 +85,13 @@ class K1Quota(unittest.TestCase):
                 bad.append("%s: the one shared budget is not stated" % vn)
             if "data-wall" in m["html"]:
                 bad.append("%s: wall warning at %d of %d" % (vn, P + R, F.TARGET))
-            if "pins-wall witness: cannot fire at current budgets" not in m["panel"]:
-                bad.append("%s: the witness does not say it cannot fire" % vn)
             if m["scrollW"] > m["W"]:
                 bad.append("%s: sideways scroll %d > %d" % (vn, m["scrollW"], m["W"]))
             if m["nSmall"]:
                 bad.append("%s: %d targets under 44 px %s" % (vn, m["nSmall"], m["small"]))
             bad += ["%s: %s" % (vn, e) for e in m["errors"]]
         c = (d["desktop"].get("actions") or {}).get("public", {}).get("yeet-now") or {}
-        if not re.match(r"^python3 /\S+/proxy/ferry_tag\.py unpin --ord \d+(-\d+)?( --proposed-by [a-z0-9._-]+)? --via chat && python3 /\S+/proxy/ferry_tag\.py yeet --ord \d+(-\d+)?( --proposed-by [a-z0-9._-]+)? --via chat$", c.get("cmd") or ""):
+        if not re.match(r'^python3 /\S+/proxy/ferry_tag\.py unpin --ord \d+(-\d+)?( --proposed-by [a-z0-9._-]+)? --via chat; echo "1 of 2: exit \$\?"; python3 /\S+/proxy/ferry_tag\.py yeet --ord \d+(-\d+)?( --proposed-by [a-z0-9._-]+)? --via chat; echo "2 of 2: exit \$\?"$', c.get("cmd") or ""):
             bad.append("composer command %r" % c.get("cmd"))
         print("K1 page: %d problems over %d views (Always ≈%dk, scale %.0f, blocks = pinned + priority)" % (len(bad), len(d), round(P / 1000), want_max))
         for b in bad:

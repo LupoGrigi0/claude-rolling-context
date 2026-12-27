@@ -1,4 +1,4 @@
-// Pinned + Filters shots: node [--experimental-websocket] pins-shoot.mjs <port> <outdir> <label> <tab: kept|filters>
+// Pinned + Filters shots: node [--experimental-websocket] pins-shoot.mjs <port> <outdir> <label> <tab: kept|filters|events>
 // Phone 384x694 and desktop 1440x900, dark: the tab (viewport + full page); on Pinned also the action box after
 // "What should happen to this?" -> "Yeet now" on a public row, and on a private row. SYNTHETIC fixtures only.
 // ONE Chrome, started here and killed BY PID on every exit path. Exit 1 on sideways scroll or a console error.
@@ -45,7 +45,7 @@ try {
     logs.length = 0;
     await send("Page.navigate", { url: "about:blank" }, sid); await sleep(200);
     await send("Page.navigate", { url: `http://127.0.0.1:${port}/#${tab}` }, sid);
-    for (let k = 0; k < 80; k++) { if (await ev(sid, `!!(document.querySelector('${root}')||{dataset:{}}).dataset.state`)) break; await sleep(250); }
+    for (let k = 0; k < 80; k++) { if (await ev(sid, tab === "events" ? `document.querySelectorAll('.tabpanel:not([hidden]) [data-chart] [data-i]').length > 0` : `!!(document.querySelector('${root}')||{dataset:{}}).dataset.state`)) break; await sleep(250); }
     await sleep(900);
     const m = await ev(sid, `({W: document.documentElement.clientWidth, S: document.documentElement.scrollWidth})`);
     if (m.S > m.W) fails.push(`${vn}: sideways scroll ${m.S} > ${m.W}`);

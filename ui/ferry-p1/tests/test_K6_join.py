@@ -3,8 +3,8 @@
 SYNTHETIC. (a) A versioned pagekey.py (VERSION, page_keys + page_keys_legacy) in a fixture clone: a pin under
 the current key and one under the legacy key both join to the right transcript line, a key in neither is
 "not found in this session's transcript"; the page offers "Open line N on Events" for the joined two.
-(b) Today's pagekey.py (no VERSION): joins, marked "pre-versioned"; every joinable pin lands on the line this
-test computed itself (a second witness: the test's key list and the server's are built separately).
+(b) This checkout's pagekey.py (PAGE_KEY_VERSION, page_keys_v2, legacy_page_keys): versioned, every older key
+looked up after the current one; every joinable pin lands on the line this test computed itself (a second witness: the test's key list and the server's are built separately).
 (c) No Ferry clone found: every row's line is could-not-look; never a guess. COULD-NOT-RUN without Chrome
 (the API half runs).
 CONTROL K6: the legacy function is not looked for (pins recorded under the legacy key stop joining).
@@ -70,13 +70,13 @@ class K6Join(unittest.TestCase):
             for ln in (self.L["user0"], self.L["text3"]):
                 if "Open line %d on Events" % ln not in m["goev"]:
                     bad.append("%s: no 'Open line %d on Events' (%s)" % (vn, ln, m["goev"]))
-            if m["notFound"] != 1 or "not found in this session's transcript" not in m["panel"]:
+            if m["notFound"] != 1 or "not found in this session's transcript" not in m["html"]:
                 bad.append("%s: the unjoined key does not say 'not found in this session's transcript'" % vn)
             bad += ["%s: %s" % (vn, e) for e in m["errors"]]
         print("K6 page: %d problems over %d views" % (len(bad), len(self.dom)))
         self.assertEqual(bad, [])
 
-    def test_pre_versioned(self):
+    def test_real_module(self):
         rows = [p for p in self.b["tags_view"]["pins"] if not p["private"]]
         bad = []
         for p in rows:
@@ -84,12 +84,12 @@ class K6Join(unittest.TestCase):
             got = p["seq"] if p["join_state"] == "joined" else None
             if got != want:
                 bad.append("ord %s: server line %s, test line %s" % (p["ord"], got, want))
-            if p["join_state"] == "joined" and p["join"] != "pre-versioned":
+            if p["join_state"] == "joined" and p["join"] != "current":
                 bad.append("ord %s: join %s" % (p["ord"], p["join"]))
-        print("K6 pre-versioned: %d of %d pins agree with the test's own key list; module %s"
-              % (len(rows) - len(bad), len(rows), self.b["join"]["module"].get("versioning")))
+        print("K6 real pagekey.py: %d of %d pins agree with the test's own key list; module %s, version %s"
+              % (len(rows) - len(bad), len(rows), self.b["join"]["module"].get("versioning"), self.b["join"]["module"].get("version")))
         self.assertEqual(bad, [])
-        self.assertEqual(self.b["join"]["module"]["versioning"], "pre-versioned")
+        self.assertEqual(self.b["join"]["module"]["versioning"], "versioned")
 
     def test_no_clone(self):
         rows = [p for p in self.c["tags_view"]["pins"] if not p["private"]]
