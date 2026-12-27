@@ -9,11 +9,13 @@ its control: the parent, from history, of the commit that gave every conversatio
      one: only that one is, and the healthy one goes on being curated, whichever is the mind
   S  side calls (a title, a call over the whole history without the tools) share the session: they neither end a
      lockout nor pass for a landing
-  B  thinking and images have no characters: with them in every turn a real thrash is still seen
+  B  thinking and images have no characters: with them in every turn a real thrash is still seen, and with screenshots
+     near the ceiling the verdicts are right (before, half the good landings got a strike). Late thinking is a known limit:
+     printed, not counted
   C  curation-not-landing ends with its conversation: at a /compact, or an hour after a helper is gone
   D  a history whose FIRST message changes with every request raises it
   R  24 random worlds, one to three conversations: no lockout that the truth does not bear out more
-     often than before, and no conversation with 8 landings in a row over the ceiling and no lockout
+     often than before, and no conversation with 5 landings in a row over the ceiling and no lockout
 
 Run: python3 tests/test_fair_landing_sim.py      (stdlib only; a few minutes, two processes)
 """
@@ -79,10 +81,17 @@ try:
               not any(o["still"] for o in old["side_calls"]), old["side_calls"])
 
         lag = [None if o["locked_after"] is None or o["truth"] is None else o["locked_after"] - o["truth"] for o in new["hidden"]]
-        lag0 = [999 if o["locked_after"] is None else o["locked_after"] - (o["truth"] or 0) for o in old["hidden"]]
         check(f"B thinking and screenshots in every turn: a real thrash is seen, at most 3 curations after the truth {lag}",
               all(o["ready"] for o in new["hidden"]) and all(x is not None and x <= 3 for x in lag), new["hidden"])
-        check(f"B CONTROL: before, it took longer {lag0}", sum(lag0) > sum(x or 0 for x in lag), old["hidden"])
+        n, b = new["images"], old["images"]
+        check(f"B a screenshot in every turn, landings near the ceiling: none of {n['under']} good ones gets a strike, and at most one in "
+              f"ten of the {n['over']} others passes (judged {n['off']:+,} tokens off)", n["under"] > 10 and n["over"] > 10 and not n["struck"]
+              and 10 * n["passed"] <= n["over"], n)
+        check(f"B CONTROL: before, {b['struck']} of {b['under']} good ones got one ({b['off']:+,} off)", 4 * b["struck"] > b["under"], b)
+        n = new["thinking"]
+        check.finding("B known limit: late THINKING has no characters and no fair estimate, so it stays in the landing",
+                      n["struck"] == 0, f"{n['struck']} of {n['under']} good landings near the ceiling get a strike ({n['off']:+,} tokens off, "
+                      "three late turns with 1,500 each); before the review's fix the same")
 
         n, b = new["never_used"], old["never_used"]
         check("D the first message changes with every request: the alarm, within a few curations", n["first_message"] and n["first_message"] <= 5, n)
@@ -95,7 +104,8 @@ try:
         n, b = new["worlds"], old["worlds"]
         print(f"  (24 worlds: locked out {n['locked']}, wrongly {len(n['false'])}, missed {len(n['missed'])}; "
               f"before: {b['locked']}, {len(b['false'])}, {len(b['missed'])})")
-        check("R no thrash goes unseen", not n["missed"], n["missed"])
+        check(f"R no thrash goes unseen: never five landings in a row over the ceiling since the last lockout; {n['again']} were let go, "
+              "had grown no better, and were locked out again", not n["missed"] and n["again"] > 5, (n["missed"], n["again"]))
         check("R lockouts the truth does not bear out: no more than before, and not one in four", len(n["false"]) <= len(b["false"])
               and 4 * len(n["false"]) <= max(4, n["locked"]), (n["false"], b["false"]))
         check("R no error in the log", n["errors"] == 0, n["errors"])

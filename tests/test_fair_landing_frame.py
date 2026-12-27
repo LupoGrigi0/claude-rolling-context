@@ -287,7 +287,7 @@ def canary():
         say.update(locked_conversations=say_locked, curation_locked_out=locked, lockout_note="floor", curation_mode="ferry", alarm=alarm, carry=carry)
         r = subprocess.run([sys.executable, str(REPO / "tools" / "ferry-canary"), "--port", str(server.server_port), "--data", data],
                            capture_output=True, text=True, timeout=60)
-        return r.returncode, r.stdout.strip().splitlines()
+        return r.returncode, (r.stdout + r.stderr).strip().splitlines()
 
     beside = {"kind": "carry", "alarm": "carry: look", "files": ["session a: LOSTFILE"], "also": "curation-not-landing", "also_detail": detail}
     for what, alarm, needles in (("not landing alone", dict(detail, kind="curation-not-landing"), ["CURATION-TWO"]),

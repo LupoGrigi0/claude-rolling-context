@@ -176,7 +176,8 @@ class Stream:
     image in each user turn (low, high), which no character shows."""
     number = 0
 
-    def __init__(self, R, session, agent="", frame=8000, turn=(500, 3000), hidden=(0, 0), density=3.5):
+    def __init__(self, R, session, agent="", frame=8000, turn=(500, 3000), hidden=(0, 0), density=3.5, roles=("user", "assistant")):
+        self.roles = roles                                # whose messages have hidden tokens: an image, thinking
         Stream.number += 1
         self.id, self.R, self.who, self.turn, self.hidden, self.density = Stream.number, R, (session, agent), turn, hidden, density
         self.n, self.hist, self.at = 0, [], None
@@ -187,6 +188,7 @@ class Stream:
 
     def message(self, role, tokens, hidden=0):
         self.n += 1
+        hidden = hidden if role in self.roles else 0
         mark = f"<{self.id}.{self.n}>"
         TOK[mark] = tokens + hidden
         blocks = [{"type": "text", "text": mark + "word sum " * int(tokens * self.density / 9)}]
@@ -362,6 +364,35 @@ def hidden():
     return out
 
 
+def verdicts(roles, tokens):
+    """A mind near the ceiling whose turns all carry tokens that no character shows (an image in the user's, thinking in the
+    reply), three late turns during each curation. The strikes are taken back each time: every landing gets a verdict.
+    -> how many were truly over and passed as good, truly under and struck; median of (judged - true)."""
+    out = {"over": 0, "passed": 0, "under": 0, "struck": 0, "off": 0}
+    off = []
+    for frame in (20000, 24000, 27000):
+        for seed in (1, 2):
+            s = Stream(fresh(seed), "main", hidden=(tokens, tokens), turn=(300, 1500), roles=roles)
+            warm([s])
+            s.resize(frame)
+            told = sum(c["judged"] for c in CURATIONS)
+            for _ in range(30):
+                step(s, late=3)
+                own = getattr(srv, "_conversations", None)
+                rec = srv._convergence if own is None else own[s.who]
+                rec.update(strikes=0, locked_out=False)
+                judged = [c for c in CURATIONS if c["judged"]]
+                if len(judged) == told + 1:
+                    true, said = judged[-1]["net"], rec["last_landing"]
+                    off.append(said - true)
+                    out["over" if true > CEILING else "under"] += 1
+                    out["passed"] += true > CEILING >= said
+                    out["struck"] += said > CEILING >= true
+                told = len(judged)
+    out["off"] = sorted(off)[len(off) // 2]
+    return out
+
+
 def rewrite(s, i):
     """Message i is another one with every request."""
     if len(s.hist) > i:
@@ -399,9 +430,19 @@ def never_used():
     return out
 
 
+def lockouts_of(s):
+    """How often THIS conversation was locked out. (Before each had its own, no line named one: any is everybody's.)"""
+    name = f"[session {s.who[0][:8]}{' agent ' + s.who[1][:8] if s.who[1] else ''}]"
+    return sum("CURATION DISABLED ***" in x and (name in x or not hasattr(srv, "_conversations")) for x in LOG)
+
+
 def worlds(seeds):
-    """Random worlds of one to three conversations, healthy and not. What was said against what was true."""
-    out = {"false": [], "missed": [], "locked": 0, "errors": 0}
+    """Random worlds of one to three conversations, healthy and not. What was said against what was true. Missed: five true
+    landings in a row over the ceiling without a lockout (three make one; two more for those as near the ceiling as the
+    estimate is exact). Counted from the last lockout: one that has grown is let go for another try (_thrash_maybe_clear,
+    exit 2) and has three strikes again. (Until 2026-12-27 this counted across lockouts, and called ten minds missed that
+    had each been locked out twice, after three landings each time.)"""
+    out = {"false": [], "missed": [], "locked": 0, "again": 0, "errors": 0}
     for seed in seeds:
         R = fresh(1000 + seed)
         streams = [Stream(R, "main")]
@@ -410,7 +451,7 @@ def worlds(seeds):
             s.resize(int(TARGET * R.choice([.1, .3, .5, .5, 1.3])))
             s.hidden, s.density = R.choice([(0, 0), (0, 0), (0, 1500)]), R.choice([3.0, 3.5, 4.0])
         wait, late = R.choice([10, 60, 100, 200]), R.choice([0, 0, 1, 2])
-        said = {s.id: False for s in streams}
+        said, run, locks, told = {s.id: False for s in streams}, {s.id: 0 for s in streams}, {s.id: 0 for s in streams}, 0
         for _ in range(110):
             s = R.choice(streams)
             step(s, R.uniform(.5, 1.5) * wait, late if R.random() < .5 else 0)
@@ -421,8 +462,17 @@ def worlds(seeds):
                     if not over(x):
                         out["false"].append([seed, x.who, [c["net"] for c in CURATIONS if c.get("stream") == x.id][-3:]])
                 said[x.id] = now
-            if over(s, 8):
-                out["missed"].append([seed, s.who])
+            judged = [c for c in CURATIONS if c["judged"]]
+            for c in judged[told:]:
+                run[c["stream"]] = run[c["stream"]] + 1 if c["net"] > CEILING else 0
+            told = len(judged)
+            for x in streams:
+                if lockouts_of(x) > locks[x.id]:
+                    locks[x.id], run[x.id] = lockouts_of(x), 0
+                    out["again"] += locks[x.id] > 1
+            gone = [x.who for x in streams if run[x.id] >= 5]
+            if gone:
+                out["missed"].append([seed, gone])
                 break
         out["errors"] += sum("Traceback" in x or "Upstream error" in x for x in LOG)
     return out
@@ -638,4 +688,5 @@ elif __name__ == "__main__":
     print(json.dumps({
         "two_minds": turns(False, (0, 1)), "mind_and_helper": turns(True, (0, 1)),
         "helper_thrashes": turns(True, (1,)), "mind_thrashes": turns(True, (0,)),
-        "side_calls": with_side_calls(), "hidden": hidden(), "never_used": never_used(), "worlds": worlds(range(24))}))
+        "side_calls": with_side_calls(), "hidden": hidden(), "images": verdicts(("user",), 1500),
+        "thinking": verdicts(("assistant",), 1500), "never_used": never_used(), "worlds": worlds(range(24))}))
