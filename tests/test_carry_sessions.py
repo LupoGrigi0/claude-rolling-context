@@ -312,7 +312,8 @@ def wrong(w, s, request, answer):
         if before is after:
             continue
         was = before["content"] if isinstance(before["content"], list) else [txt(before["content"])]
-        n, k = len(after["content"]) - len(was), sum(b.get("type") == "tool_result" for b in was)      # (behind the tool results)
+        n, k = len(after["content"]) - len(was), sum(b.get("type") == "tool_result" for b in was)      # (behind the tool results, or an older page)
+        k = len(was) if after["content"][:len(was)] == was else k
         if n < 1 or after["content"][:k] + after["content"][k + n:] != was or before["role"] != "user" or set(after) != set(before):
             return "changed more than was put in front"
         added += after["content"][k:k + n]

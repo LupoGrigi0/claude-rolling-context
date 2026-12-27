@@ -205,7 +205,8 @@ the head or in its own turn (for a file Claude Code itself sent cut: what it sen
 the file read with `cat` does not count. It speaks of the request that went out: what Ferry has mended since is `true` with the next one.
 Claude Code writes its record a moment after the request, so Ferry looks twice, 1.5 seconds apart. Never text.
 
-- **To switch it on for a mind:** first the check in 1. Then `"carry_instructions": true` in the `ferry` block of
+- **To switch it on for a mind:** first let the mind unpin every page that shows its CLAUDE.md, rules or MEMORY.md (`ferry_tag.py ls`, then `unpin`):
+  one that it read itself (`cat`) stays as old as it was, and is read after the new text. Then the check in 1. Then `"carry_instructions": true` in the `ferry` block of
   `~/preferences.json` (the JSON value `true`; anything else, `"true"` too, is off) and `ferry-restart`. Then the
   checks in 2 and 3. Watch the first mind for a day before the next one.
   1. **Before: the frame.** After one turn, `/health` `carry.frame` (also at the end of `ferry-canary`'s OK line): system prompt + tools + one copy of
