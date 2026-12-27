@@ -1,0 +1,468 @@
+#!/usr/bin/env python3
+"""A private mark is on the page of the one who asked, at once, and what `status` says is so (review of 3663f99; Hark, 2026-12-27).
+
+  WHO     a helper (subagent) shares the mind's session id: its op is refused, never put on the mind's turn, whichever of the two speaks first.
+          Two conversations with the same label: only the one that asked is marked. The proof is the command's own answer in the history: not a
+          helper's report that quotes it, not the answer to `status`. Hidden output: refused after 15 minutes, never guessed. An operator's
+          terminal: --session. Another conversation's words wait in the queue, in no other file.
+  NOW     a page curated before the mark: its words leave the index at the next message (--later: at the next curation), and the first
+          line of `status` says what stands in the stored prefixes, looked up; the second, that the provider has had the words.
+  QUEUE   a queue Ferry would not read: the command says so and queues nothing; the alarm stands until it is mended.
+  FERRY   this conversation's Ferry is asked, not the one that was started last; a conversation switched off is still so after a restart.
+  RULE    a rule named like a built-in kind (`Doorbell_Ring`) is an error of the config, not an extra to be left out.
+  REAL    with FERRY_REAL_CLAUDE=<claude binary>: Claude Code itself, a helper and the mind, both marking the same label.
+
+Controls: 3663f99, from history. Synthetic text only. Private temp root.
+"""
+import importlib.util
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tests"))
+import _tags_proxy as tp  # noqa: E402
+import _tags_fixtures as fx  # noqa: E402
+from _isolate import home_env  # noqa: E402
+from _tags_s3 import Checker, asst, user, work  # noqa: E402
+
+check = Checker()
+root = Path(tempfile.mkdtemp(prefix="ferry-tags-whose-")).resolve()
+PROCS, EXTRA = [], [0]
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+rec = tp.Recorder(tokens_for_body=lambda ms: 2000 + EXTRA[0])
+MINE, OTHER, AGENT = "sess-mine-0001", "sess-other-0002", {"x-claude-code-agent-id": "a1bedb21fd6cc69dc"}
+LABEL = "KEEP-CORE-01"
+
+
+class Ferry:
+    """One proxy; conversations are plain lists; `run` is ferry_tag.py in the Bash of the one who speaks in `hist`."""
+
+    def __init__(self, name, tree=REPO, block=None, data=None, **kw):
+        self.name, self.tree = name, Path(tree)
+        self.block = {"enabled": True, "kill_switch": str(root / f"{name}-switch"), "capacity_margin_tokens": 500, "pin_budget_tokens": 4000, **(block or {})}
+        self.kw = dict(trigger=30000, target=16000, extra_env={"ROLLING_CONTEXT_MIN_INTERVAL": "0", "ROLLING_CONTEXT_MAX_CYCLES": "50"}, **kw)
+        self.px = tp.start_proxy(root, name, self.block, rec.port, PROCS, tree=tree, data=data, **self.kw)
+        self.data = self.px.data
+
+    def restart(self):
+        self.px.stop()
+        self.px = tp.start_proxy(root, self.name, self.block, rec.port, PROCS, tree=self.tree, data=self.data, **self.kw)
+
+    def send(self, hist, session=MINE, agent=False):
+        tp.send(self.px.port, fx.payload(hist), session=session, extra_headers=AGENT if agent else None)
+        return rec.last["messages"]
+
+    def cli(self, *args, session=MINE, base=None):
+        env = {k: v for k, v in os.environ.items() if k != "FERRY_DATA"}
+        env.update(home_env(root / self.name / "home"))
+        if session:
+            env.update(CLAUDE_CODE_SESSION_ID=session, ANTHROPIC_BASE_URL=base or f"http://127.0.0.1:{self.px.port}")
+        r = subprocess.run([sys.executable, str(self.tree / "proxy" / "ferry_tag.py"), "--data", str(self.data), *args],
+                           capture_output=True, text=True, timeout=60, env=env)
+        return r.returncode, r.stdout + r.stderr
+
+    def run(self, hist, *args, session=MINE, base=None):
+        """-> (the op id, exit code, output, the history with the call and its answer)."""
+        rc, out = self.cli(*args, session=session, base=base)
+        return tp.queued_id(out), rc, out, hist + tp.ran(out)
+
+    def store(self):
+        p = self.data / "tags.json"
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+
+    def private(self):
+        return sorted(k for k, b in (self.store().get("bindings") or {}).items() if b.get("private") and not b.get("alias_of"))
+
+    def alarm(self):
+        return tp.health(self.px.port).get("alarm") or {}
+
+    def curate(self, hist, session=MINE, agent=False):
+        log = root / self.name / "debug.log"
+        n = log.read_text(errors="replace").count("[BG] Compression ready")
+        EXTRA[0] = 30000
+        try:
+            self.send(hist, session, agent)
+        finally:
+            EXTRA[0] = 0
+        return tp.wait_until(lambda: log.read_text(errors="replace").count("[BG] Compression ready") > n, timeout=30)
+
+
+def first(out):
+    return out.strip().splitlines()[0] if out.strip() else ""
+
+
+def index(wire):
+    c = wire[0]["content"]
+    c = c if isinstance(c, str) else "".join(b.get("text", "") for b in c)
+    return c if "[ROLLING_CONTEXT_SUMMARY]" in c else ""
+
+
+def more(h, text="on"):
+    return h + [asst("k"), user(text)]
+
+
+def keys_of(hist):
+    sys.path.insert(0, str(REPO / "proxy"))
+    from pagekey import hash_messages, page_keys
+    del hash_messages
+    return page_keys(hist)
+
+
+MIND = work(4, "mind") + [user(f"{LABEL} the mind's own"), asst("kept")] + work(1, "later") + [user("go")]
+OTHERS = work(4, "other") + [user(f"{LABEL} of another conversation"), asst("kept too")] + work(1, "later") + [user("go")]
+HELPER = [user(f"You are a helper. {LABEL} what only the helper was told. Do it.")]
+MARK = ("add", "private", "--grep", LABEL)
+
+
+def helper(name, tree, mind_first):
+    """The helper marks "its" page. -> what became of it."""
+    f = Ferry(name, tree)
+    f.send(MIND)
+    op, rc, out, h = f.run(HELPER, *MARK)
+    if mind_first:
+        f.send(more(MIND))
+    f.send(h, agent=True)
+    alarm = f.alarm().get("ops", "")
+    st = f.cli("status", op)
+    f.send(more(MIND, "a report came"))
+    after = f.cli("status", op)
+    o = {"asked": rc, "status": (st[0], first(st[1])), "later": (after[0], first(after[1])), "private": len(f.private()), "alarm": alarm}
+    f.px.stop()
+    return o
+
+
+def two(name, tree):
+    f = Ferry(name, tree)
+    f.send(MIND)
+    f.send(OTHERS, OTHER)
+    op, _rc, _out, h = f.run(OTHERS, *MARK, session=OTHER)
+    f.send(more(MIND))                                    # the first that speaks is not the one that asked
+    o = {"after mine": (f.cli("status", op)[0], len(f.private()))}
+    f.send(h, OTHER)
+    o["after the other's"] = (f.cli("status", op)[0], f.private() == sorted(keys_of(OTHERS)[8:10]), f.private() == sorted(keys_of(MIND)[8:10]))
+    f.px.stop()
+    return o
+
+
+def late(name, tree, *flags):
+    """The page is curated first, then marked."""
+    f = Ferry(name, tree)
+    h = [user(f"{LABEL} SECRETWORDS of mine"), asst("SECRETWORDS kept")] + work(28, "w", chars=900) + [user("go")]
+    f.send(h)
+    o = {"curated": f.curate(more(h))}
+    h = more(more(h))
+    o["before"] = "SECRETWORDS" in index(f.send(h))
+    op, _rc, _out, h = f.run(h, *MARK, *flags)
+    w = f.send(h)
+    st = f.cli("status", op)
+    o["next message"], o["status"] = "SECRETWORDS" in index(w), (st[0], st[1].strip().splitlines())
+    o["in proxy-state.json"] = "SECRETWORDS" in (f.data / "proxy-state.json").read_text(encoding="utf-8")
+    heads = [json.dumps(w[0])] + [json.dumps(f.send(h + [asst("k"), user(f"on {i}")])[0]) for i in range(2)]
+    o["the prefix stands"] = len(set(heads)) == 1
+    o["curated again"] = f.curate(h + [asst("k")] + work(14, "x", chars=900) + [user("go on")])
+    o["after it"] = "SECRETWORDS" in index(f.send(h + [asst("k")] + work(14, "x", chars=900) + [user("go on"), asst("k"), user("on")]))
+    o["status later"] = first(f.cli("status", op)[1])
+    f.px.stop()
+    return o
+
+
+def queue_file(name, tree):
+    f = Ferry(name, tree)
+    f.send(MIND)
+    op, _rc, _out, h = f.run(MIND, *MARK)
+    sp = f.data / "tags.ops.jsonl"
+    os.chmod(sp, 0o644)
+    was = sp.read_bytes()
+    o = {"again": f.cli("pin", "--grep", LABEL), "status": f.cli("status", op)}
+    o["nothing added"] = sp.read_bytes() == was
+    for i in range(3):
+        f.send(h := more(h, f"good {i}"))
+    o["alarm after three good turns"] = f.alarm().get("kind")
+    os.chmod(sp, 0o600)
+    f.send(more(h))
+    o["mended"] = (f.cli("status", op)[0], f.alarm().get("kind"))
+    f.px.stop()
+    return o
+
+
+def load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def real(claude, tree, name, before=False):
+    """Claude Code itself behind this Ferry, over a scripted model. The last prompt's lines say what the model does."""
+    f = Ferry(name, tree)
+    home = root / name / "cc"
+    (home / "work").mkdir(parents=True)
+    tag = f"python3 {tree}/proxy/ferry_tag.py --data {f.data}"
+    lock, n = threading.Lock(), [0]
+
+    def words(m):
+        c = m.get("content")
+        return c if isinstance(c, str) else "\n".join(b.get("text", "") for b in c if b.get("type") == "text")
+
+    def model(body, _path):
+        with lock:
+            n[0] += 1
+            k = n[0]
+        ms, tools = body.get("messages") or [], [t.get("name") for t in body.get("tools") or []]
+        at = max((i for i, m in enumerate(ms) if m.get("role") == "user" and re.search(r"^(RUN|HELPER): ", words(m), re.M)), default=None)
+        plain = max((i for i, m in enumerate(ms) if m.get("role") == "user" and re.sub(r"<system-reminder>.*?</system-reminder>", "", words(m), flags=re.S).strip()), default=None)
+        block = None
+        if at is not None and at == plain and tools:
+            steps = re.findall(r"^(RUN|HELPER): (.*)$", words(ms[at]), re.M)
+            done = sum(1 for m in ms[at + 1:] if m.get("role") == "assistant" and any(b.get("type") == "tool_use" for b in m["content"] if isinstance(b, dict)))
+            if done < len(steps):
+                kind, arg = steps[done]
+                block = {"name": "Bash", "input": {"command": arg.replace("$T", tag), "description": "d"}} if kind == "RUN" else {
+                    "name": "Agent" if "Agent" in tools else "Task", "input": {"description": "sub", "subagent_type": "general-purpose", "prompt": arg.replace(" / ", "\n")}}
+        head = {"type": "message_start", "message": {"id": f"msg_{k}", "type": "message", "role": "assistant", "model": body.get("model"), "content": [],
+                                                     "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 2000, "output_tokens": 1}}}
+        if block:
+            mid = [{"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": f"toolu_{k:06d}", "name": block["name"], "input": {}}},
+                   {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}}]
+        else:
+            mid = [{"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                   {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": f"done {k}"}}]
+        return [head, *mid, {"type": "content_block_stop", "index": 0}, {"type": "message_delta", "delta": {
+            "stop_reason": "tool_use" if block else "end_turn", "stop_sequence": None}, "usage": {"output_tokens": 5}}, {"type": "message_stop"}]
+
+    sid = [None]
+
+    def say(prompt):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC", "FERRY", "ROLLING"))}
+        env.update(home_env(home), CLAUDE_CONFIG_DIR=str(home / ".claude"), ANTHROPIC_BASE_URL=f"http://127.0.0.1:{f.px.port}", ANTHROPIC_API_KEY="test-key",
+                   DISABLE_AUTOUPDATER="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
+        r = subprocess.run([claude, "-p", "--model", "claude-opus-4-8", "--permission-mode", "default", "--allowedTools", "Bash", "Task", "Agent", "--output-format", "json",
+                            *(["--resume", sid[0]] if sid[0] else [])], input=prompt, capture_output=True, text=True, timeout=180, env=env, cwd=home / "work")
+        sid[0] = json.loads(r.stdout[r.stdout.index("{"):])["session_id"]
+    was, rec.events_for = rec.events_for, model
+    n0 = len(rec.got)
+    try:
+        for i in range(3):
+            say(f"turn {i}")
+        say(f"{LABEL} the mind's own words")
+        say("turn 5")
+        say(f"HELPER: {LABEL} what only the helper was told / RUN: $T add private --grep {LABEL} / RUN: $T receipts 3")
+        say("turn 6")
+        o = {"after the helper": len(f.private()), "receipts": [(r.get("tag"), str(r.get("outcome")).split(" ")[0]) for r in tp_receipts(f.data)]}
+        seen = json.dumps([g["messages"] for g in rec.got[n0:]])
+        o["the helper could read it"] = "refused:subagent" in seen
+        if not before:
+            say(f"RUN: $T add private --grep \"{LABEL} the\"")
+            say("turn 7")
+            say("turn 8")
+            o["after the mind"] = len(f.private())
+            o["receipts"] = [(r.get("tag"), str(r.get("outcome")).split(" ")[0]) for r in tp_receipts(f.data)]
+    finally:
+        rec.events_for = was
+        f.px.stop()
+    return o
+
+
+def tp_receipts(data):
+    p = Path(data) / "tags.receipts.jsonl"
+    return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+
+
+try:
+    before, sha = tp.history_tree_before(root, "before", "refused:subagent", "proxy/ferry_tags.py")
+    check(f"control setup: the tree before, from history ({str(sha)[:10]})", before is not None, sha)
+
+    print("WHO")
+    for mind_first in (True, False):
+        o = helper(f"helper-{mind_first}", REPO, mind_first)
+        check(f"a helper marks \"its\" page, {'the mind' if mind_first else 'the helper'} speaks first: refused at the helper's own next request, nothing of the mind's is private, an alarm",
+              o["asked"] == 0 and o["status"] == o["later"] and o["status"][0] == 3 and "the page is NOT private. A helper (subagent) cannot" in o["status"][1] and o["private"] == 0
+              and "refused:subagent" in o["alarm"], o)
+    o = helper("helper-before", before, True)
+    check("CONTROL (must FAIL it): before, the MIND's turn was marked, and the helper read `applied: 1 turn`", o["status"][0] == 0 and o["status"][1].startswith("applied: 1 turn") and o["private"] == 2, o)
+    o = two("two", REPO)
+    check("two conversations with one label: only the one that asked decides, and its own turn is private", o == {"after mine": (1, 0), "after the other's": (0, True, False)}, o)
+    o = two("two-before", before)
+    check("CONTROL (must FAIL it): before, the first that spoke was marked", o["after mine"] == (0, 2) and o["after the other's"][2], o)
+
+    f = Ferry("proof")
+    f.send(MIND)
+    op, _rc, out, h = f.run(MIND, *MARK)
+    quoted = {"a helper's report that quotes it": tp.ran(f"I ran it: {out}", tool="Agent"), "the answer to `status <op id>`": tp.ran(f.cli("status", op)[1], f"python3 ferry_tag.py status {op}"),
+              "a receipt": tp.ran(json.dumps({"op_id": op, "outcome": "queued"})), "my own words": [asst(f"it said queued {op}: NOT applied yet"), user("on")]}
+    got = {}
+    for what, pages in quoted.items():
+        f.send(more(MIND + pages))
+        got[what] = (f.cli("status", op)[0], len(f.private()))
+    check("no proof that this conversation ran the command: " + ", ".join(quoted), set(got.values()) == {(1, 0)}, got)
+    sp = f.data / "tags.ops.jsonl"
+    was = (sp.stat().st_ino, sp.stat().st_mtime_ns, sp.read_bytes())
+    f.send(OTHERS, OTHER)
+    check("it waits in the queue file, which is not written again for it; its words stand in no other file", (sp.stat().st_ino, sp.stat().st_mtime_ns, sp.read_bytes()) == was
+          and not [p.name for p in f.data.rglob("*") if p.is_file() and p != sp and LABEL.encode() in p.read_bytes()], [p.name for p in f.data.rglob("*") if p.is_file() and LABEL.encode() in p.read_bytes()])
+    op2, _rc, _out, h2 = f.run(OTHERS, "pin", "--grep", LABEL, session=OTHER)
+    f.send(h2, OTHER)
+    left = [json.loads(x)["op_id"] for x in sp.read_text(encoding="utf-8").splitlines()]
+    check("two ops of two conversations in it: the one is applied, the other still waits, once", f.cli("status", op2)[0] == 0 and left == [op] and f.cli("status", op)[0] == 1, left)
+    f.send(more(MIND + [asst("k"), user(f"<bash-input>ferry_tag</bash-input><bash-stdout>{out}</bash-stdout>")]))
+    check("what a human's own `!` command printed is proof", f.cli("status", op)[0] == 0 and f.private() == sorted(keys_of(MIND)[8:10]), f.cli("status", op))
+    op, _rc, _out, _h = f.run(MIND, "add", "private", "--grep", "later")
+    line = json.loads(sp.read_text(encoding="utf-8"))
+    n = len(f.private())
+    f.send(more(MIND, "its output was hidden"))
+    one = f.cli("status", op)[0]
+    sp.write_text(json.dumps(dict(line, ts="2026-12-27T00:00:00Z")) + "\n", encoding="utf-8")
+    f.send(more(MIND, "its output was hidden, still"))
+    st = f.cli("status", op)
+    check("a command whose output was hidden: it waits, and after 15 minutes it has failed, with an alarm; nothing was guessed", one == 1 and st[0] == 2
+          and "failed:asker-unknown" in first(st[1]) and "NOT private" in first(st[1]) and len(f.private()) == n and "asker-unknown" in f.alarm().get("ops", ""), (one, st, f.alarm()))
+    rc, out = f.cli(*MARK, session=None)
+    check("an operator's terminal, and Ferry knows two conversations: exit 2, nothing queued, both named", rc == 2 and MINE in out and OTHER in out and not sp.exists(), (rc, out))
+    op, rc, out, _h = f.run([], "add", "note", "--grep", LABEL, "--session", MINE, session=None)
+    f.send(more(OTHERS), OTHER)
+    one = f.cli("status", op)[0]
+    f.send(more(MIND))
+    check("... with --session: that one decides it", (rc, one, f.cli("status", op)[0]) == (0, 1, 0), (rc, one, out))
+    f.px.stop()
+
+    print("NOW")
+    o = late("late", REPO)
+    check("curated first, marked then: the words are out of the index and of proxy-state.json at the next message, by one change of the prefix", o["curated"] and o["before"]
+          and not o["next message"] and not o["in proxy-state.json"] and o["the prefix stands"] and o["curated again"] and not o["after it"], o)
+    check("... `status`, first line: no index line has a word of them; second: the provider has had them", o["status"][0] == 0 and o["status"][1][0].endswith("private; no index line has a word of them")
+          and "went to 127.0.0.1 with the conversation" in o["status"][1][1], o["status"])
+    o = late("later", REPO, "--later")
+    check("--later: they stand there until the next curation, and the first line says THAT", o["next message"] and o["in proxy-state.json"] and "2 index lines STILL SAY their first words" in o["status"][1][0]
+          and o["curated again"] and not o["after it"] and o["status later"].endswith("no index line has a word of them"), o)
+    o = late("late-before", before)
+    check("CONTROL (must FAIL it): before, they went out with every request, and the first line said only `private`", o["next message"] and o["in proxy-state.json"]
+          and o["status"][1][0].endswith("characters, private"), o)
+
+    print("QUEUE")
+    if os.name != "nt":
+        o = queue_file("queue", REPO)
+        check("the queue file has mode 0644: exit 4, NOT PINNED, how to mend it, and nothing is added", o["again"][0] == 4 and "NOT queued, NOT PINNED" in o["again"][1] and "chmod 600" in o["again"][1]
+              and o["nothing added"], o)
+        check("... `status` of an op that waits in it: NOT PROTECTED, exit 5", o["status"][0] == 5 and first(o["status"][1]).startswith("NOT PROTECTED: Ferry does not read its queue"), o["status"])
+        check("... the alarm stands over three good turns, and ends when it is mended; then the op is applied", o["alarm after three good turns"] == "tags-spool" and o["mended"] == (0, None), o)
+        o = queue_file("queue-before", before)
+        check("CONTROL (must FAIL it): before, `queued`, exit 0, and no alarm after a good turn", o["again"][0] == 0 and not o["nothing added"] and o["alarm after three good turns"] is None, o)
+        sys.path.insert(0, str(REPO / "proxy"))
+        cli = load(REPO / "proxy" / "ferry_tag.py", "ferry_tag_whose")
+        d = root / "uid"
+        d.mkdir()
+        (d / "tags.json").write_text("{}", encoding="utf-8")
+        (d / "tags.ops.jsonl").write_text("", encoding="utf-8")
+        os.chmod(d / "tags.ops.jsonl", 0o600)
+        stat_, me = os.lstat, os.geteuid()
+
+        def of_another(p, *a, **k):
+            s = stat_(p, *a, **k)
+            return s if not str(p).endswith("tags.ops.jsonl") else os.stat_result([*s[:4], me + 1, *s[5:10]])
+        ok = cli.spool_fault(str(d))
+        cli.os.lstat = of_another
+        theirs = cli.spool_fault(str(d))
+        cli.os.lstat = stat_
+        uid_, cli.os.geteuid = os.geteuid, lambda: me + 1
+        run_as = cli.spool_fault(str(d))
+        cli.os.geteuid = uid_
+        check("a queue of another uid, and a command run as another uid than Ferry's: said, with what to do", ok is None and f"belongs to uid {me + 1}" in theirs[0] and f"runs as uid {me + 1}" in run_as[0], (ok, theirs, run_as))
+
+    print("FERRY")
+
+    def ferries(name, tree):
+        """This conversation's Ferry has its tags off; another, started later on the same data dir, has them on."""
+        a = Ferry(name + "-a", tree, block={"enabled": False})
+        b = Ferry(name + "-b", tree, data=a.data)
+        o = {"off here": a.cli(*MARK, base=f"http://127.0.0.1:{a.px.port}"), "on here": b.cli(*MARK, base=f"http://127.0.0.1:{b.px.port}")}
+        a.px.stop()
+        a = Ferry(name + "-c", tree, data=b.data)          # both on now; the file names this one
+        o["two"] = b.cli(*MARK, base=f"http://127.0.0.1:{b.px.port}")
+        c = Ferry(name + "-other", tree)
+        o["another data dir"] = b.cli(*MARK, base=f"http://127.0.0.1:{c.px.port}")
+        o["no Ferry"] = b.cli(*MARK, base="https://api.example.com")
+        for x in (a, b, c):
+            x.px.stop()
+        return o
+    o = ferries("ferries", REPO)
+    check("two Ferries on one data dir: the one ANTHROPIC_BASE_URL names is asked, so its tags are off: NOT PROTECTED, exit 5", o["off here"][0] == 5 and first(o["off here"][1]).startswith("NOT PROTECTED: tags are off")
+          and o["on here"][0] == 0, o)
+    check("... both on: queued, and a note that there are two", o["two"][0] == 0 and "TWO Ferries run on this data dir" in o["two"][1], o["two"])
+    check("the conversation's Ferry has another data dir: NOT PROTECTED, it never reads this queue, exit 5; it goes to no Ferry here: CANNOT TELL, exit 6",
+          o["another data dir"][0] == 5 and "never reads this queue" in first(o["another data dir"][1]) and o["no Ferry"][0] == 6 and "goes to api.example.com" in first(o["no Ferry"][1]), o)
+    o = ferries("ferries-before", before)
+    check("CONTROL (must FAIL it): before, every one of them said `queued`, exit 0", {k: v[0] for k, v in o.items()} == dict.fromkeys(o, 0), {k: v[0] for k, v in o.items()})
+
+    def switched(name, tree):
+        import switch
+        f = Ferry(name, tree)
+        h = MIND + [asst("k"), user(f"<local-command-stdout>{switch.MARKER_OFF}</local-command-stdout>")]
+        f.send(h)
+        o = [f.cli(*MARK)[0]]
+        f.restart()
+        r = f.cli(*MARK)
+        o += [r[0], first(r[1])]
+        f.send(h + [asst("k"), user(f"<local-command-stdout>{switch.MARKER_ON}</local-command-stdout>")])
+        o.append(f.cli(*MARK)[0])
+        f.restart()
+        o.append(f.cli(*MARK)[0])
+        f.px.stop()
+        return o
+    sys.path.insert(0, str(REPO / "proxy"))
+    o = switched("switched", REPO)
+    check("a conversation switched off, then Ferry restarted: still NOT PROTECTED, exit 5; switched on again: nothing is said, also after a restart", (o[0], o[1], o[3], o[4]) == (5, 5, 0, 0)
+          and "Ferry is off for this conversation" in o[2], o)
+    o = switched("switched-before", before)
+    check("CONTROL (must FAIL it): before, after the restart it said nothing", o[:2] == [5, 0], o)
+
+    print("RULE")
+    NEAR = ("doorbell_ring", "Doorbell-Ring", "doorbell-ring ", " DOORBELL RING", "doorbellring", "Chassis_Canary", "chassis launch")
+
+    def rules(tree):
+        fc = load(Path(tree) / "hooks" / "ferry_config.py", f"fc_{secrets.token_hex(3)}")
+        out = {}
+        for n in (*NEAR, "doorbell-ring", "Keepalive_Check", "my-bell"):
+            for r in ({"name": n, "found_markers": ["urgent"]}, {"name": n, "kind": "builtin", "found_markers": ["urgent"]}):
+                left, bad, err = fc.tags_usable(json.dumps({"enabled": True, "rules": [r]}), 30000, 16000)
+                out[n, "kind" in r] = "refused" if err else "left out" if bad else "taken"
+        return out
+    o = rules(REPO)
+    check(f"{', '.join(map(repr, NEAR))}: the config is refused", all(o[n, k] == "refused" for n in NEAR for k in (True, False)), o)
+    check("... the exact name is taken; a misspelt keepalive-check, which only adds something, is left out alone, and so is an unknown one", o["doorbell-ring", False] == o["doorbell-ring", True] == "taken"
+          and o["Keepalive_Check", False] == o["my-bell", False] == "left out", o)
+    oc = rules(before)
+    check("CONTROL (must FAIL it): before, each was left out, and the built-in kind acted by its defaults", all(oc[n, False] == "left out" for n in NEAR), oc)
+
+    claude = os.environ.get("FERRY_REAL_CLAUDE")
+    if claude:
+        print("REAL")
+        v = subprocess.run([claude, "--version"], capture_output=True, text=True).stdout.strip()
+        o = real(claude, REPO, "real")
+        check(f"Claude Code {v}: a helper marks: refused, it reads so itself, nothing of the mind's is private; then the mind marks its own turn: applied to that",
+              o["after the helper"] == 0 and o["the helper could read it"] and o["receipts"] == [("private", "refused:subagent"), ("private", "applied")] and o["after the mind"] >= 2, o)
+        o = real(claude, before, "real-before", before=True)
+        check("CONTROL (must FAIL it): before, the helper's command marked the mind's turn", o["after the helper"] >= 2 and o["receipts"] == [("private", "applied")], o)
+    else:
+        print("REAL not run: set FERRY_REAL_CLAUDE to a claude binary")
+except tp.CouldNotLook as e:
+    print(f"COULD-NOT-LOOK: {e}")
+    check("the proxies came up", False, e)
+finally:
+    tp.stop_all(PROCS)
+    if check.failed or not check.passed:
+        print(f"(kept {root} for inspection: {check.failed} failed)")
+    else:
+        shutil.rmtree(root, ignore_errors=True)
+
+print(f"\n{check.passed} passed, {check.failed} failed")
+sys.exit(1 if check.failed or not check.passed else 0)
