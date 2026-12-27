@@ -1245,7 +1245,7 @@ class _NoMetrics:
 class Tags:
     def __init__(self, block, data_dir, *, log=None, metrics=None, tag_row=None, raise_alarm=None,
                  is_turn_path=None, api_form=None, chassis=None, flush_seconds=None,
-                 trigger=None, target=None, clear_alarm=None, alarm_kind=None,
+                 trigger=None, target=None, end_alarm=None, alarm_stands=None,
                  curation_busy=None, prefix_text=None, scrub_prefixes=None, upstream=None,
                  curation_in_flight=None, is_main=None, stored_acks=None, window=None,
                  recurate_prune=None):
@@ -1317,8 +1317,9 @@ class Tags:
         else:
             self.pin_budget, self.pin_set_by = None, "unknown: no trigger (every pin is refused)"
         self.margin = self.block.get("capacity_margin_tokens", DEFAULT_CAPACITY_MARGIN)
-        self._clear_alarm = clear_alarm or (lambda: None)
-        self._alarm_kind = alarm_kind or (lambda: None)
+        # by kind, wherever it stands: a worse one may have the slot (server.py _ALARM_RANKS)
+        self._end_alarm = end_alarm or (lambda kind: None)
+        self._stands = alarm_stands or (lambda kind: False)
         self._terminal = None                             # op ids with a refused/failed receipt (lazy)
         self._starve_at = 0.0
         self._starve_detail = {}
@@ -1614,7 +1615,7 @@ class Tags:
     def _store_alarm(self, bad):
         try:
             why = TAG_STORE_MISSING if bad[0] == "missing" else TAG_STORE_UNREADABLE
-            held = self._alarm_kind() == STORE_ALARM_KIND
+            held = self._stands(STORE_ALARM_KIND)
             if not held or not self._store_alarm_at or time.monotonic() - self._store_alarm_at >= self.alarm_rearm:
                 self._alarm(why, kind=STORE_ALARM_KIND, reason=bad[1], sidecar=self.path,
                             step=("tags are OFF and no gist is written while this holds: restore the newest "
@@ -5225,7 +5226,7 @@ class Tags:
         self._log("warning", f"[TAGS] {why}: never stored, never sent; the next cycle curates again "
                              f"(ack_blocks={ack_blocks} lines={lines}; consecutive discards {n})")
         self._row("gate", f"{DISCARD_NOTE}; consecutive={n}; ack_blocks={ack_blocks}; gist_lines={lines}")
-        if n >= DISCARD_STRIKES and self._alarm_kind() != DISCARD_ALARM_KIND:
+        if n >= DISCARD_STRIKES and not self._stands(DISCARD_ALARM_KIND):
             self._alarm(f"tags: {n} consecutive curations discarded (private while in flight): curation is starving",
                         kind=DISCARD_ALARM_KIND, consecutive=n, strikes=DISCARD_STRIKES,
                         step="pages are being tagged private while every curation runs; tag them before the "
@@ -5247,8 +5248,7 @@ class Tags:
             n, self._discards = self._discards, 0
             self.persist(force=True)                      # the counter is durable (F6)
             self._log("info", f"[TAGS] a curation was promoted after {n} consecutive discard(s)")
-            if self._alarm_kind() == DISCARD_ALARM_KIND:
-                self._clear_alarm()
+            self._end_alarm(DISCARD_ALARM_KIND)
         return None
 
     # -- private-recurate: a late private after promotion (see RECURATE_* above) ----------------
@@ -5287,10 +5287,10 @@ class Tags:
         system, tools and messages) exceeds the ruler (recurate_ruler: the provider window when
         known, review F2)."""
         try:
-            kind = self._alarm_kind()
+            up = self._stands("raw-size")
         except Exception:
-            kind = None
-        if kind == "raw-size":
+            up = False
+        if up:
             return "the raw-size alarm is up"
         tok, how = self.recurate_ruler()
         if tok and isinstance(raw_bytes, int) and raw_bytes // 4 > tok:
@@ -5419,7 +5419,7 @@ class Tags:
                              f"private turn a stored ack carries: message {before}; attempt "
                              f"{st.get('attempts')}; consecutive {n})")
         self._row("gate", f"private-recurate: forced re-curation; consecutive={n}")
-        if n >= DISCARD_STRIKES and self._alarm_kind() != DISCARD_ALARM_KIND:
+        if n >= DISCARD_STRIKES and not self._stands(DISCARD_ALARM_KIND):
             self._alarm(f"tags: {n} consecutive curations discarded or forced (late private): curation is starving",
                         kind=DISCARD_ALARM_KIND, consecutive=n, strikes=DISCARD_STRIKES,
                         step="pages are being tagged private after their curation landed; no further "
@@ -5468,8 +5468,7 @@ class Tags:
             self._log("info", f"[TAGS] private-recurate: landed; {removed} stored prefix(es) carrying a private "
                               f"tool_use removed")
             self._row("gate", f"private-recurate: landed; removed={removed}")
-            if self._alarm_kind() == RECURATE_IMPOSSIBLE_KIND:
-                self._clear_alarm()
+            self._end_alarm(RECURATE_IMPOSSIBLE_KIND)
         return bool(st)
 
     def _recurate_health(self):
@@ -5493,7 +5492,7 @@ class Tags:
         try:
             if d is None or d.live or d.reason != "off:kill-switch":
                 return False
-            if self._alarm_kind() != STARVATION_KIND:
+            if not self._stands(STARVATION_KIND):
                 return False
             self._alarm(f"{STARVATION_ALARM} (suspended: kill switch)", kind=STARVATION_SUSPENDED,
                         suspended="kill switch", switch_path=self.kill_switch, **self._starve_detail,
@@ -5640,18 +5639,17 @@ class Tags:
             keys = d.keys if (d is not None and getattr(d, "live", False) and d.keys) else None
             with self.lock:
                 pinned = self._pinned_est(keys)           # the pins resolving in THIS history (fix 2)
-            kind = self._alarm_kind()
-            held = kind in (STARVATION_KIND, STARVATION_SUSPENDED)
+            stands = self._stands(STARVATION_KIND)
             if not pinned or not self.target:
-                if held:
-                    self._clear_alarm()
+                self._end_alarm(STARVATION_KIND)
+                self._end_alarm(STARVATION_SUSPENDED)
                 return False
             floor = frame_est(payload)
             line = self.target - self.margin
             if pinned + floor >= line:
                 # A suspended alarm (the kill switch was on) is RESTORED here, at the first
                 # live check after the switch lifts, if the condition still holds (review S1).
-                if kind != STARVATION_KIND or time.monotonic() - self._starve_at >= self.alarm_rearm:
+                if not stands or time.monotonic() - self._starve_at >= self.alarm_rearm:
                     self._starve_detail = dict(pinned_est=pinned, floor_est=floor, target=self.target,
                                                margin=self.margin, pin_budget=self.pin_budget)
                     self._alarm(STARVATION_ALARM, kind=STARVATION_KIND, where=where, **self._starve_detail,
@@ -5659,8 +5657,8 @@ class Tags:
                                      "curation cannot land below target")
                     self._starve_at = time.monotonic()
                 return True
-            if held:
-                self._clear_alarm()
+            self._end_alarm(STARVATION_KIND)
+            self._end_alarm(STARVATION_SUSPENDED)
             return False
         except Exception as e:
             self._log("error", f"[TAGS] starvation check failed: {type(e).__name__}: {e}")

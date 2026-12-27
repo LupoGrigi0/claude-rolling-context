@@ -115,7 +115,8 @@ import http.client, json, os
 c = http.client.HTTPConnection("127.0.0.1", int(os.environ["ROLLING_CONTEXT_PORT"]), timeout=10)
 c.request("GET", "/health")
 a = json.loads(c.getresponse().read()).get("alarm") or {}
-if a.get("kind") == "raw-size":
+a = next((x for x in [a, *(a.get("others") or [])] if x.get("kind") == "raw-size"), {})      # (a worse one may have the slot)
+if a:
     try:
         rearm = int(json.loads(os.environ.get("FERRY_TAGS_JSON") or "{}").get("alarm_rearm_seconds") or 0)
     except (TypeError, ValueError, AttributeError):

@@ -918,14 +918,13 @@ def _lockout_detail(r):
 def _show_lockout(take=False):
     """The alarm says what is locked out now. `take`: also from another alarm (a lockout that is new,
     or whose conversation is back)."""
-    locked, a = _locked_conversations(), _alarm
-    kind = (a or {}).get("kind")
+    locked, a = _locked_conversations(), _alarm_of("thrash")
     if not locked:
-        if kind == "thrash":
+        if a is not None:
             _clear_alarm(a)
         return
     d = _lockout_detail(locked[0])
-    if take or a is None or (kind == "thrash" and any(a.get(k) != v for k, v in d.items())):
+    if take or a is None or any(a.get(k) != v for k, v in d.items()):
         _raise_alarm(NOT_CONVERGING, **d)
 
 
@@ -1070,9 +1069,7 @@ def _thrash_maybe_clear(total_input, log, withheld_est=0, who=None, loop=True):
                  + (f" (+{int(withheld_est):,} withheld)" if withheld_est else "")
                  + f", below target {TARGET_TOKENS:,} -- clearing thrash lockout")
         r["locked_out"] = False
-        a = _alarm
-        if a and a.get("kind") == "thrash":
-            _clear_alarm(a)
+        _end_alarm("thrash")
         r["strikes"] = 0
         r["lockout_note"] = None
         return
@@ -1086,9 +1083,7 @@ def _thrash_maybe_clear(total_input, log, withheld_est=0, who=None, loop=True):
                  f"{floor:,} floor we locked out at -- there is new evictable "
                  f"material, retrying curation once")
         r["locked_out"] = False
-        a = _alarm
-        if a and a.get("kind") == "thrash":
-            _clear_alarm(a)
+        _end_alarm("thrash")
         r["strikes"] = 0
         r["lockout_note"] = None
 # Empty = native mode compresses with the session's own model (prompt-cache
@@ -1901,7 +1896,7 @@ try:
         with open(os.path.join(_ferry_data, "status.json"), encoding="utf-8") as _sf:
             _st = json.load(_sf)
         if _st.get("ok") is False and _st.get("alarm"):
-            _alarm = {k: v for k, v in _st.items() if k != "ok"}
+            _alarm = {k: v for k, v in _st.items() if k not in ("ok", "others", "tags_off")}
             # Say it may be stale: an idle mind keeps it until its next turn (Forge).
             _alarm["carried_over"] = ("raised while this proxy was not running; clears "
                                       "on the next successful turn -- may be stale")
@@ -1947,6 +1942,56 @@ def _write_status(state):
         log.error(f"[FERRY] could not write status.json: {e}")
 
 
+# WHO HAS THE SLOT: THE WORST ONE (2026-12-27). It was whoever spoke last: raw-size, said again every 300 s, stood over a
+# lockout; and a refused pin took the slot from `curation-failing` and went with the next good turn: nothing was shown any
+# more, and curation went on failing. Now each kind has a rank, and all the others that stand are in the one that has the
+# slot, whole, in `others`, the worst first. docs/ALARMS.md has the table. Three groups are not in `others`, they have
+# their own words in it: curation-not-landing (`also`), the tags that are off (`tags_off`), and within a rank the newest is first.
+_ALARM_RANKS = (
+    (9, (None, "key-file")),                                                 # requests fail: the mind gets no answer
+    (8, ("off-over-trigger", "curation-failing", "thrash", "private-discard-starvation")),     # it is not curated: it grows to its wall
+    (7, ("tags-op-undone", "tags-reset-private", "tags-private-provider", "tags-store", "private-recurate-impossible")),    # private pages
+    (6, ("raw-size", "pin-starvation", "pin-starvation-suspended")),         # that is coming (and 8 for a subagent)
+    (4, ("model-leak",)), (3, ("carry",)), (2, ("curation-not-landing",)), (1.5, ("carry-agent",)),
+    (1, ("tags-config", "tags-module", "tags-rule", "tags-kill-switch")))    # (5: every other kind, tags-* as a rule)
+
+
+def _alarm_rank(a):
+    if a.get("carried_over"):
+        return 0                               # of an earlier process: perhaps not true any more
+    kind = a.get("kind")
+    rank = next((n for n, kinds in _ALARM_RANKS if kind in kinds), 5)
+    return 6 if rank == 8 and (a.get("agent") or a.get("lane", "main") != "main") else rank
+
+
+def _alarms(a):
+    """Every alarm that stands, the worst first. `a`: the slot, read once."""
+    return [] if a is None else [a, *(a.get("others") or ())]
+
+
+def _alarm_of(kind, lane=None):
+    return next((x for x in _alarms(_alarm) if x.get("kind") == kind and lane in (None, x.get("lane", "main"))), None)
+
+
+def _in_order(alarms):
+    """-> what the slot holds when these stand (newest first). Caller holds _alarm_swap."""
+    if not alarms:
+        return None
+    top, *rest = sorted(alarms, key=_alarm_rank, reverse=True)
+    off = next((x["tags_off"] for x in alarms if x.get("tags_off")), None) or next((x["alarm"] for x in rest if x.get("kind") in TAGS_STANDING), None)
+    for x in alarms:
+        for k in ("others", "also", "also_detail", "tags_off"):
+            x.pop(k, None)
+    rest, standing = [x for x in rest if x.get("kind") not in (NOT_LANDING, *TAGS_STANDING)], _standing
+    if rest:
+        top["others"] = rest
+    if standing is not None and top.get("kind") != NOT_LANDING:
+        top.update(also=NOT_LANDING, also_detail=standing)
+    if off and top.get("kind") not in TAGS_STANDING:
+        top["tags_off"] = off
+    return top
+
+
 # THE ALARM IS READ ONCE, then the copy is used: `_alarm` is one slot for all requests, and another one can clear it between
 # two reads (2026-12-27: two requests answered at the same moment, and one client got a 502 instead of its good answer).
 _alarm_swap = threading.Lock()         # for the one step in which it is looked at and taken; never held over a write
@@ -1957,6 +2002,20 @@ _alarm_swap = threading.Lock()         # for the one step in which it is looked 
 # Meanwhile the other one carries a line about it (`tags_off`), so neither hides the other.
 TAGS_STANDING = ("tags-config", "tags-module", "tags-rule", "tags-kill-switch")
 _tags_fault = None             # (why, detail): what was wrong with the tags at the start of this proxy
+
+
+def _end_alarm(kind, lane=None):
+    """What this kind says is not so any more. It need not be the one that has the slot."""
+    a = _alarm_of(kind, lane)
+    if a is not None:
+        _clear_alarm(a)
+
+
+def _good_turn(seen):
+    """An answered turn ends what stood when it came in (`seen`), unless that has an end of its own."""
+    for a in seen:
+        if a.get("kind") not in _PERSISTENT_ALARMS:
+            _clear_alarm(a)
 
 
 def _tags_off_now():
@@ -1993,40 +2052,45 @@ def _tags_watch():
 
 
 def _raise_alarm(why, **detail):
+    """One of a kind stands (curation-failing: one of each lane); it takes the slot if none is worse."""
     global _alarm
-    a, standing = dict(alarm=why, at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **detail), _standing
-    if standing is not None and detail.get("kind") != NOT_LANDING:
-        a.update(also=NOT_LANDING, also_detail=standing)
+    a = dict(alarm=why, at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **detail)
+
+    def same(x):
+        k = [str(y.get("kind") or y.get("alarm")).replace("-suspended", "") for y in (a, x)]
+        return k[0] == k[1] and a.get("lane") == x.get("lane")
     with _alarm_swap:                          # (else it could be taken away as the one before it: _clear_alarm)
-        _alarm = a
+        top = _alarm = _in_order([a, *(x for x in _alarms(_alarm) if not same(x))])
     log.error(f"[FERRY] ALARM: {why} {detail}")
-    _write_status({"ok": False, **a})
+    _write_status({"ok": False, **top})
     if _metrics:
         _metrics.row("alarm", note=f"{why}; " + "; ".join(f"{k}={v}" for k, v in detail.items()))
 
 
 def _clear_alarm(seen=None):
-    """`seen`: the alarm the caller decided about; another one that was raised since stays."""
+    """`seen`: the alarm the caller decided about, wherever it stands; another one that was raised since stays.
+    Without it: the one in the slot."""
     global _alarm
     with _alarm_swap:
-        was = _alarm
-        if was is None or seen is not None and was is not seen:
+        stood = _alarms(_alarm)
+        was = next((x for x in stood if seen is None or x is seen), None)
+        if was is None:
             return
-        _alarm = None
+        _alarm = _in_order([x for x in stood if x is not was])
     if was is not None:
         log.info(f"[FERRY] alarm cleared (was: {was.get('alarm')})")
         _write_status({"ok": True, "cleared": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                        "previous_alarm": was})
         now = _alarm
-        if now is not None:                    # raised while that was written: status.json must say so
+        if now is not None:                    # another stands, or was raised while that was written: status.json must say so
             _write_status({"ok": False, **now})
-            return
-        # One alarm slot: if another alarm overwrote a thrash lockout that is still
-        # in force, it comes back now rather than going invisible (Forge, 12-13); so
-        # does that of another conversation, when this one's has ended.
+        # A lockout still in force that is not shown (that of another conversation, when this one's has ended) is
+        # raised now rather than going invisible (Forge, 12-13).
         locked = _locked_conversations()
-        if locked:
+        if locked and _alarm_of("thrash") is None:
             _raise_alarm(NOT_CONVERGING, **_lockout_detail(locked[0]))
+            return
+        if now is not None:
             return
         standing = _standing
         if standing is not None:
@@ -2234,14 +2298,14 @@ def _check_raw_size(raw_chars):
         return                                         # instrument OFF (default until T41)
     global _raw_size_raised_at
     try:
-        a = _alarm or {}
+        a = _alarm_of("raw-size")
         if raw_chars > RAW_SIZE_ALARM_CHARS:
-            held = a.get("kind") == "raw-size"
+            held = a is not None
             if not held or time.monotonic() - _raw_size_raised_at >= ALARM_REARM_SECONDS:
                 _raise_alarm("raw-size", kind="raw-size", raw_chars=raw_chars,
                              limit=RAW_SIZE_ALARM_CHARS)
                 _raw_size_raised_at = time.monotonic()
-        elif a.get("kind") == "raw-size":
+        elif a is not None:
             _clear_alarm(a)
     except Exception as e:
         log.error(f"[FERRY] raw-size check failed: {upstream_errors.safe(e)}")
@@ -2275,9 +2339,8 @@ def _check_model_leak(model, agent_id, n_tools, streaming, session_id):
         m = str(model or "").lower()
         if not (m.startswith("claude-") or m.startswith("anthropic/claude")):
             _model_leak_clean += 1
-            a = _alarm or {}
-            if a.get("kind") == "model-leak" and _model_leak_clean >= MODEL_LEAK_CLEAN_N:
-                _clear_alarm(a)
+            if _model_leak_clean >= MODEL_LEAK_CLEAN_N:
+                _end_alarm("model-leak")
             return
         _model_leak_clean = 0
         stream, _ = classify_stream(agent_id, n_tools, streaming, session_id, model)
@@ -2285,11 +2348,7 @@ def _check_model_leak(model, agent_id, n_tools, streaming, session_id):
         if _metrics:
             _metrics.row("alarm", session=session_id, model=model, window=_window,
                          note=f"model-leak request: model={model}; stream={stream}")
-        # One alarm slot: never overwrite another kind; raised at the next leak once free. Except
-        # the carry's: those can stand for good, and the next main request raises them again. And
-        # curation-not-landing, which is then shown beside this one.
-        a = _alarm
-        if a is None or a.get("kind") in ("carry", "carry-agent", NOT_LANDING, *TAGS_STANDING):
+        if _alarm_of("model-leak") is None:      # raised once, while it stands
             _raise_alarm("model-leak", kind="model-leak", model=model, stream=stream,
                          step="pin ANTHROPIC_DEFAULT_HAIKU_MODEL / _SONNET_MODEL / _OPUS_MODEL and "
                               "CLAUDE_CODE_SUBAGENT_MODEL, or declare ferry.allow_claude_models "
@@ -2493,8 +2552,8 @@ if (ferry_tags is not None and _ferry_curation and _tags_err is None
                                   tag_row=(metrics.tag_row if metrics else None),
                                   raise_alarm=_raise_alarm, is_turn_path=_is_turn_path,
                                   trigger=TRIGGER_TOKENS, target=TARGET_TOKENS,
-                                  clear_alarm=_clear_alarm,
-                                  alarm_kind=lambda: (_alarm or {}).get("kind"),
+                                  end_alarm=_end_alarm,
+                                  alarm_stands=lambda kind: _alarm_of(kind) is not None,
                                   # stage 3 (§4 H8): set ops wait while a curation thread lives or its
                                   # result has not landed
                                   curation_busy=lambda: store.any_unlanded(),
@@ -2847,8 +2906,7 @@ def _curation_failed(lane, e):
     no alarm). Persistent until a curation succeeds; raised again after each failure. A helper's does not take the
     slot from the mind's own."""
     lane["failures"] += 1
-    a = _alarm or {}
-    if lane["failures"] >= 2 and not (lane is _helpers and a.get("kind") == "curation-failing" and a.get("lane", "main") == "main"):
+    if lane["failures"] >= 2:
         _raise_alarm(f"curation{' of subagents' if lane is _helpers else ''} failing repeatedly ({lane['failures']}x): "
                      f"{upstream_errors.safe(e)[:200]}",
                      kind="curation-failing", failures=lane["failures"], lane=lane["name"])
@@ -2981,9 +3039,8 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
                                        ack_ids=_ack_tool_ids(prefix), raw=messages)
         else:
             _land(private.get("ptrs") if private else None)
-        a = _alarm or {}
-        if lane["failures"] and a.get("kind") == "curation-failing" and a.get("lane", "main") == lane["name"]:
-            _clear_alarm(a)
+        if lane["failures"]:
+            _end_alarm("curation-failing", lane["name"])
         lane["failures"] = 0
         log.info(
             f"[BG] Compression ready: "
@@ -3120,18 +3177,17 @@ def _carry_frame(payload, messages, total_input, sent_chars):
 
 
 def _carry_alarm():
-    """One slot for all alarms. The carry takes it when it is free, or its own, or curation-not-landing's (which is then
-    shown beside it); what an agent lost only when it is free, never from the mind's own or from curation-not-landing."""
-    now, a = time.monotonic(), _alarm
+    """What an agent lost is said only when the mind's own files are well, and not beside curation-not-landing."""
+    now, a = time.monotonic(), _alarm_of("carry") or _alarm_of("carry-agent")
     broken = sorted({x[1] for x in list(_carry_broken.values()) if now - x[0] < 3600 or _carry is None})
     why, kind, is_ = broken + _carry_why["files"] + _carry_why["frame"], "carry", (a or {}).get("kind")
     if not why:
         why, kind = [] if _standing is not None else _carry_why["agents"], "carry-agent"
-    if why and (a is None or is_ in ("carry", "carry-agent", NOT_LANDING, *TAGS_STANDING)) and (is_, (a or {}).get("files")) != (kind, why):
+    if a is not None and is_ != (kind if why else None):
+        _clear_alarm(a)
+    if why and (is_, (a or {}).get("files")) != (kind, why):
         _raise_alarm("carry: the instruction files need a look" if kind == "carry" else "carry: the instruction files of a subagent need a look",
                      kind=kind, files=why, step="look at /health carry (RUNBOOK section 4b)")
-    elif not why and is_ in ("carry", "carry-agent"):
-        _clear_alarm(a)
 
 
 if _carry_on:
@@ -3583,7 +3639,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # /health.alarm null 2 ms after the refusal -- cleared by the same turn.
         # Only an alarm that PREDATES the request is cleared by its 200 below.
         _tags_watch()
-        _alarm_at_entry = _alarm
+        _alarms_at_entry = _alarms(_alarm)
         _tdec = (_tagger.classify(messages, msg_hashes, self.path, self.headers, payload)
                  if _tagger is not None else None)
         if _tdec is not None:
@@ -4091,15 +4147,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                  f"upstream {resp.status} TWICE: once raw, once curated -- needs a human",
                                  messages=len(messages), retried_messages=len(retry),
                                  chars=msg_chars, tokens=est)
-                elif (resp.status == 200 and _alarm_at_entry is not None
-                      and _alarm_at_entry.get("kind") not in _PERSISTENT_ALARMS):
+                elif resp.status == 200:
                     # Same rule as the plain 200 below (Crossing, PR #9 review): a success clears
                     # only an alarm that PREDATES this request. An overlay refused earlier in THIS
                     # request must survive its own curated retry.
-                    _clear_alarm(_alarm_at_entry)
-            elif (resp.status == 200 and _alarm_at_entry is not None
-                  and _alarm_at_entry.get("kind") not in _PERSISTENT_ALARMS and _is_turn_path(self.path)):
-                _clear_alarm(_alarm_at_entry)
+                    _good_turn(_alarms_at_entry)
+            elif resp.status == 200 and _is_turn_path(self.path):
+                _good_turn(_alarms_at_entry)
 
             _answered = True                   # from here on nothing but this answer goes to the client
             self.send_response(resp.status)
@@ -4405,9 +4459,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                      scope=scope, tokens=total_input)
             elif _off_over_trigger:
                 _off_over_trigger = 0
-                a = _alarm or {}
-                if a.get("kind") == "off-over-trigger":
-                    _clear_alarm(a)
+                _end_alarm("off-over-trigger")
             if disabled:
                 pass
             elif _is_min:

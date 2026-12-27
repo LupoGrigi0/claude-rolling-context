@@ -491,8 +491,8 @@ field in the `"ferry"."tags"` block of `~/preferences.json` (`enabled` true or
 false; `raw_size_alarm_chars` a positive whole number; `kill_switch` an
 absolute path), then `ferry-restart`. The state is read at start, so a 200 turn
 clears the alarm slot but the state stays `config-error` until the restart.
-The alarm stands until tags are on again; a good turn does not end it. It is the lowest one in the single alarm slot: any other
-takes the slot and then has the field `tags_off`.
+The alarm stands until tags are on again; a good turn does not end it. It has the lowest rank in the alarm slot (docs/ALARMS.md, "Who has the slot"): any other
+has the slot before it, and then the field `tags_off`.
 
 While tags are off, this way or by the kill switch (alarm `tags-kill-switch`): pages that WERE private stay private in
 every curation (the store is read, nothing is written). **A page marked private meanwhile is NOT**: the op waits, and a curation puts the
