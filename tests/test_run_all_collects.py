@@ -9,11 +9,13 @@
   CONTROL (must fail the claim), from HISTORY: run_all.py at the parent of the commit that
      brought `def collect(` in (git log -S, never HEAD or a branch name), run on the same throwaway
      repo, exits 0: it never looked in core/.
+  K  the run names a file with the output of each suite that is not GREEN, one that hangs too; none for a green one.
   S  `run_all.py --self-test` exits 0: every planted no-verdict shape is refused.
 
 Private temp root, removed at exit unless a check failed. Hark, 2026-12-24.
 """
 import importlib.util
+import os
 import re
 import shutil
 import subprocess
@@ -37,7 +39,7 @@ def check(desc, cond, ctx=None):
         print(f"  FAIL {desc}" + (f"  ({str(ctx)[:500]})" if ctx is not None else ""))
 
 
-def run_on(name, runner_src, core):
+def run_on(name, runner_src, core, keep=None):
     """A throwaway repo: `runner_src` as tests/run_all.py, one green tests/ suite, `core` = {file: body}.
     -> (exit code, stdout)."""
     repo = root / name
@@ -47,7 +49,9 @@ def run_on(name, runner_src, core):
     (repo / "tests" / "test_green.py").write_text("print('2 passed, 0 failed')\n", encoding="utf-8")
     for f, body in core.items():
         (repo / "core" / f).write_text(body, encoding="utf-8")
-    r = subprocess.run([sys.executable, str(repo / "tests" / "run_all.py")], capture_output=True, text=True, timeout=120)
+    env = {k: v for k, v in os.environ.items() if k != "FERRY_RUN_ALL_KEEP"}
+    env.update({"TMPDIR": str(root), "TEMP": str(root), "TMP": str(root)}, **({"FERRY_RUN_ALL_KEEP": str(keep)} if keep else {}))
+    r = subprocess.run([sys.executable, str(repo / "tests" / "run_all.py")], capture_output=True, text=True, timeout=120, env=env)
     return r.returncode, r.stdout + r.stderr
 
 
@@ -88,6 +92,14 @@ try:
     check("core suites that cannot START (a syntax error, a failing import) are NOT GREEN, by name, and the run exits "
           "non-zero", rc != 0 and sorted(named) == ["core/test_import.py", "core/test_syntax.py"]
           and "2 NOT green" in out, (rc, named))
+    kept = {n: Path(f) for n, f in re.findall(r"NOT GREEN: (\S+) .*its output: (.+)", out)}
+    check("K: each of them with a file that holds what it said, in a directory of this user's only", sorted(kept) == sorted(named) and "SyntaxError" in kept["core/test_syntax.py"].read_text(encoding="utf-8")
+          and "no_such_module_t25" in kept["core/test_import.py"].read_text(encoding="utf-8") and (os.name == "nt" or kept["core/test_import.py"].parent.stat().st_mode & 0o077 == 0), kept)
+    hangs = "import time\nprint('before it hung', flush=True)\ntime.sleep(60)\n"
+    rc, out = run_on("hangs", src.replace("TIMEOUT = 900 ", "TIMEOUT = 2 ", 1), {"test_hangs.py": hangs}, keep=root / "kept")
+    f = root / "kept"
+    check("K: one that hangs too, in FERRY_RUN_ALL_KEEP; nothing is kept of a green one", rc != 0 and "timed out after 2s; its output: " in out and [
+        "before it hung" in p.read_text(encoding="utf-8") for p in f.iterdir()] == [True], out)
     old, sha = runner_before()
     check(f"control setup: run_all.py from history ({sha}) has no collect()", bool(old) and "def collect(" not in old, sha)
     rc, out = run_on("before", old, broken)

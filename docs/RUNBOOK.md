@@ -282,7 +282,8 @@ the head or in its own turn (for a file Claude Code itself sent cut: what it sen
 the file read with `cat` does not count. It speaks of the request that went out: what Ferry has mended since is `true` with the next one.
 Claude Code writes its record a moment after the request, so Ferry looks twice, 1.5 seconds apart. Never text.
 
-- **To switch it on for a mind:** first the check in 1. Then `"carry_instructions": true` in the `ferry` block of
+- **To switch it on for a mind:** first let the mind unpin every page that shows its CLAUDE.md, rules or MEMORY.md (`ferry_tag.py ls`, then `unpin`):
+  one that it read itself (`cat`) stays as old as it was, and is read after the new text. Then the check in 1. Then `"carry_instructions": true` in the `ferry` block of
   `~/preferences.json` (the JSON value `true`; anything else, `"true"` too, is off) and `ferry-restart`. Then the
   checks in 2 and 3. Watch the first mind for a day before the next one.
   1. **Before: the frame.** After one turn, `/health` `carry.frame` (also at the end of `ferry-canary`'s OK line): system prompt + tools + one copy of
@@ -333,7 +334,9 @@ Claude Code writes its record a moment after the request, so Ferry looks twice, 
   - "Claude Code writes its record ... in a form Ferry does not know": a new client. Files are not carried until Ferry
     knows the new form: tell the maintainers, with the client's version.
   - "<path>: this session has it, and it is neither on the wire nor carried": Claude Code's record says that it sent the file, and its
-    text is in no message of the history. `/compact` sends all files again. If the alarm comes back, tell the maintainers: the history has
+    text is in no message of the history. (Before 2026-12-27 this also came, wrongly or rightly, for whoever was gone on with behind a tool
+    result, mostly subagents that had handed in their report: Claude Code puts the files INTO that result, where Ferry did not look. An
+    upgrade and `ferry-restart` give them back with the second request.) `/compact` sends all files again. If the alarm comes back, tell the maintainers: the history has
     a shape Ferry does not know.
   - "the carry failed: <error> in <step>": a fault in Ferry. Requests and curations go on (a fault in every function of the carry was
     tried), but until that step works again the files may be missing: read the mind's CLAUDE.md to it, or switch the carry off. It stays
@@ -359,7 +362,8 @@ Claude Code writes its record a moment after the request, so Ferry looks twice, 
   writable. That file (per head: a record's uuid, paths, lengths and SHA-256 hashes, and a checksum, never a file's text) can be deleted; a damaged entry is chosen again. `carry-verified.json` and `carry-transcripts.json` are
   of an older Ferry and can be deleted too.
 - **Outdated text and no word about it**, until the next resume: a file edited while the session runs, which Claude Code
-  announces only at a resume.
+  announces only at a resume. For a subagent that is the first message to it after Claude Code itself was started again (measured on 2.1.285):
+  as long as the same Claude Code runs, it keeps the text it was sent, however often it is written to.
 - **Switch it off** again: take `"carry_instructions"` out of the `ferry` block of `~/preferences.json` (or set it to
   `false`), then `ferry-restart`. An alarm of kind `carry` or `carry-agent` ends with it.
 - **Other people's text.** Nothing of it is ever carried, but the mind READS it where it stands, and a block in Claude Code's own form

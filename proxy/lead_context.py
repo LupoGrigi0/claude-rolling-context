@@ -60,13 +60,34 @@ def shown(path):
     return path if len(path) <= 160 else path[:159] + "…"
 
 
-def _texts(message):
-    """The texts of a user or system message, wherever they stand in it; no tool results."""
+_BEHIND = re.compile(r"(?:\A|\n\n)(?=<system-reminder>\n)")
+
+
+def _folded(result):
+    """The end of a tool's result, if it is as Claude Code makes it. MEASURED on 2.1.285 and 2.1.353: where the history ends with a tool result
+    (an agent that handed in its report, or came to its maxTurns) and is gone on with, its blocks go INTO that result: behind a string and an
+    empty line, or as further texts of a list. A tool's own output can end just so, and nobody can tell. So this may make Ferry look for a
+    file, from the record; it is no sign that there is one, and none of its words are used. (From the FIRST such place on, not the last
+    reminder only: a CLAUDE.md may hold a whole one itself.)"""
+    c = result.get("content")
+    if isinstance(c, str):
+        m = _BEHIND.search(c) if c.endswith((CLOSE, CLOSE + "\n")) else None
+        return [c[m.end():]] if m else []
+    return [x["text"] for x in c if isinstance(x, dict) and isinstance(x.get("text"), str) and x["text"].startswith("<system-reminder>\n")] if isinstance(c, list) else []
+
+
+def _texts(message, folded=True):
+    """The texts of a user or system message, wherever they stand in it; `folded`: what may be Claude Code's at the end of a tool result too."""
     content = message.get("content") if isinstance(message, dict) and message.get("role") in ("user", "system") else None
     if isinstance(content, str):
         return [content]
-    return [b["text"] for b in content if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
-            ] if isinstance(content, list) else []
+    out = []
+    for b in content if isinstance(content, list) else ():
+        if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str):
+            out.append(b["text"])
+        elif folded and isinstance(b, dict) and b.get("type") == "tool_result":
+            out += _folded(b)
+    return out
 
 
 def names(message, path):
@@ -75,16 +96,16 @@ def names(message, path):
     return any(f"Contents of {path} (" in t for t in _texts(message))
 
 
-def shows_files(messages):
-    """Do these messages hold a file as Claude Code sends one, whichever?"""
-    return any(_SECTION.search(t) for m in messages for t in _texts(m))
+def shows_files(messages, folded=False):
+    """Do these messages hold a file as Claude Code sends one, whichever? `folded`: or may they, at the end of a tool result?"""
+    return any(_SECTION.search(t) for m in messages for t in _texts(m, folded))
 
 
 def newest_chars(messages):
     """About the size of one copy of every instruction file in `messages`: for the plan and the frame, nothing else."""
     size = {}
     for m in messages or []:
-        for t in _texts(m):
+        for t in _texts(m, False):
             if t.lstrip().startswith("<system-reminder>") and "Contents of " in t:
                 found = list(_SECTION.finditer(t))
                 for f, end in zip(found, [*(x.start() for x in found[1:]), len(t)]):
@@ -105,8 +126,7 @@ def place(wire, first, head, messages, end):
     """-> (wire, chars added). `first`: the injected prefix's own first message, which replaced messages[:end]; only a wire
     that starts with that very object is touched, and what changes is COPIED (stored prefixes are shared between threads).
     The blocks go in front of it. Where an older message that names one of these files is on the wire again (a pinned page,
-    re-inserted after the ack), they go to the first user message of the kept turns, behind its tool results: later than the older
-    text, before anything newer. A file of which the last word there is this very text, however Claude Code opened that block, is not sent twice."""
+    re-inserted after the ack), they go right behind the last such: later than the older text, before anything newer. A file of which the last word there is this very text, however Claude Code opened that block, is not sent twice."""
     if first is None or not wire or wire[0] is not first or not head or not head.blocks:
         return wire, 0
     early, files = {id(m) for m in messages[:end]}, [p for p, _of in head.files]
@@ -121,13 +141,17 @@ def place(wire, first, head, messages, end):
             blocks = [opening + close, *blocks]              # (Claude Code's first line: a re-read refers to it)
         if not blocks:
             return wire, 0
-    for i in range(said[-1][0] + 1, len(wire)) if said else ():
-        if id(wire[i]) not in early and (wire[i].get("role") == "user" or any(names(wire[i], p) for p in files)):
-            at = i if wire[i].get("role") == "user" else 0          # (a newer text in a system message comes first: in front of all)
-            break
+    behind = 0
+    if said and wire[said[-1][0]].get("role") == "user":
+        at, behind = said[-1][0], None                       # (its end)
+    elif said:                                               # a system message: into the next user message, behind its tool results
+        at = next((i for i in range(said[-1][0] + 1, len(wire)) if wire[i].get("role") == "user" or any(names(wire[i], p) for p in files)), 0)
+        if wire[at].get("role") != "user" or any(names(wire[at], p) and not any(f"Contents of {p} (" in t for t in _texts(wire[at], False)) for p in files):
+            at = 0                                           # (what is newer comes first there: in front of all)
+        behind = sum(isinstance(b, dict) and b.get("type") == "tool_result" for b in wire[at].get("content") or [])
     content = wire[at].get("content")
     content = content if isinstance(content, list) else [{"type": "text", "text": content}]
-    behind = max((k + 1 for k, b in enumerate(content) if isinstance(b, dict) and b.get("type") == "tool_result"), default=0)
+    behind = len(content) if behind is None else behind
     out = list(wire)
     out[at] = dict(wire[at], content=[*content[:behind], *({"type": "text", "text": t} for t in blocks), *content[behind:]])
     return out, sum(map(len, blocks))

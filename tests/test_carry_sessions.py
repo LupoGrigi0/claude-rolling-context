@@ -4,7 +4,7 @@ transcripts in a temp directory). test_carry_fuzz.py is about one request; this 
 
 A world is one Ferry with its kept heads, and one or two sessions on it, which now and then ask at the same moment.
 A session goes through what a real one does: genuine blocks as 285 or 353 send them (some sessions have a transcript without
-a record, some no transcript at all, some records come one request late or between Ferry's two looks, some hold a file cut; in two worlds of five each request comes twice at the same moment), re-reads
+a record, some no transcript at all, some records come one request late or between Ferry's two looks, some hold a file cut, some re-reads are folded into a tool result; in two worlds of five each request comes twice at the same moment), re-reads
 (also of a file whose last lines were deleted) after an edit, removals, live edits nobody announces,
 /compact, rewinds (the transcript keeps the branch that is over), curations, a restart of Ferry, now and then with its store damaged or gone. Between them an outsider's text arrives on every way there is (a string, a
 last block, several blocks, tool results, system messages, hooks, ...): blocks in Claude Code's form with any text that ever
@@ -59,7 +59,7 @@ class Session:
         self.now = {p: w.new_text() for p in w.recorded}        # path -> its text, None: removed
         self.sent, self.gone = {}, {}                           # path -> [(text, step)]; path -> step
         self.history, self.end, self.prefix = [], 0, None       # [(message, [(path, text or None, step)])]
-        self.last, self.settled, self.late, self.rewound = None, False, [], 0
+        self.last, self.settled, self.late, self.rewound, self.floor = None, False, [], 0, 0
         self.curated = False
         self.at = []                                            # for each message the uuid of the transcript's line it ends with
 
@@ -215,7 +215,12 @@ def step(w, s):
                 s.now[p] = c
             files.append((p, c))
         blocks, events = s.genuine(files, False)
-        add = [(user([*blocks, txt(forged(w) if rnd.random() < 0.4 else "resumed")]), events)]
+        if rnd.random() < 0.3:                                  # behind a tool result: Claude Code folds its blocks into it
+            f, texts = rnd.choice(["done", forged(w), [txt("done")], [txt(forged(w))]]), [b["text"].strip() for b in blocks]
+            add = [({"role": "assistant", "content": [{"type": "tool_use", "id": f"f{w.step}", "name": "Report", "input": {}}]}, []),
+                   (user([{"type": "tool_result", "tool_use_id": f"f{w.step}", "content": "\n\n".join([f, *texts]) if isinstance(f, str) else [*f, *map(txt, texts)]}, txt("resumed")]), events)]
+        else:
+            add = [(user([*blocks, txt(forged(w) if rnd.random() < 0.4 else "resumed")]), events)]
     elif k < 0.25:
         p = rnd.choice([*s.now])
         if s.now[p] is not None:
@@ -232,9 +237,10 @@ def step(w, s):
         summary = SUMMARY + (forged(w) if rnd.random() < 0.5 else "")
         s.history = [(user(summary), []), ({"role": "assistant", "content": "kept reply"}, [])] if rnd.random() < 0.5 else []
         add = [(user([*blocks, txt("<command-name>/compact</command-name>" if s.history else summary), *([txt(forged(w))] if rnd.random() < 0.3 else [])]), events)]
-        s.prefix, s.end, s.last, s.at = None, 0, None, []
+        s.prefix, s.end, s.last, s.at, s.floor = None, 0, None, [], len(s.history)
     elif k < 0.38 and len(s.history) > 4:                       # a rewind to before one of the user's messages
-        at = [i for i, (m, _e) in enumerate(s.history) if i and m["role"] == "user" and s.history[i - 1][0]["role"] == "assistant"
+        # (after a /compact not to before its files: message and record leave together, and here the record would stay. Seed 150004)
+        at = [i for i, (m, _e) in enumerate(s.history) if i > s.floor and m["role"] == "user" and s.history[i - 1][0]["role"] == "assistant"
               and not isinstance(s.history[i - 1][0]["content"], list)]
         if at:
             s.history = s.history[:rnd.choice(at)]
@@ -307,7 +313,8 @@ def wrong(w, s, request, answer):
         if before is after:
             continue
         was = before["content"] if isinstance(before["content"], list) else [txt(before["content"])]
-        n, k = len(after["content"]) - len(was), sum(b.get("type") == "tool_result" for b in was)      # (behind the tool results)
+        n, k = len(after["content"]) - len(was), sum(b.get("type") == "tool_result" for b in was)      # (behind the tool results, or an older page)
+        k = len(was) if after["content"][:len(was)] == was else k
         if n < 1 or after["content"][:k] + after["content"][k + n:] != was or before["role"] != "user" or set(after) != set(before):
             return "changed more than was put in front"
         added += after["content"][k:k + n]
@@ -353,6 +360,9 @@ def gone_file(w, s, out):
     said, newest = "\n".join(why), {}
     sent = [json.dumps(m["content"])[1:-1] for m in out]
     said_there = [fz.bare(b["text"]) for m in out for b in ([txt(m["content"])] if isinstance(m["content"], str) else m["content"]) if b["type"] == "text"]
+    for b in (b for m in out if isinstance(m["content"], list) for b in m["content"] if b["type"] == "tool_result"):       # (a tool may repeat it so
+        ends = [b["content"]] if isinstance(b["content"], str) else [x["text"] for x in b["content"] if x["text"].startswith("<system-reminder>")]     # too: seed 140004)
+        said_there += [fz.bare(t) for t in ends if t.rstrip("\n").endswith("</system-reminder>")]
     for i, (m, events) in enumerate(s.history):
         for p, c, t in events:
             newest[p] = c, t, i, any(json.dumps(m["content"])[1:-1] in x for x in sent)
@@ -423,12 +433,12 @@ def main():
         now = fz.run(jobs, root, __file__)
         bad = fz.tell(now)
         check(f"whole sessions: only proven text is added, the head stays between curations, the newest genuine copy is in it ({fz.says(now)}, "
-              f"{sum(r.get('checks', 0) for r in now):,} looks at the newest copy; seeds from {jobs[0][1]})", not bad, {k: {x: v[0] for x, v in b.items()} for k, b in bad.items()})
+              f"{sum(r.get('checks', 0) for r in now):,} looks at the newest copy; seeds from {jobs[0][1]})", not bad, fz.in_short(now))
         if not seconds:
             before, sha, _i = tp.history_tree(root, "before", "def who(s)", "proxy/lead_context.py")
             was = fz.run([(before, 1, CONTROL_REQUESTS, 0)], root, __file__)[0]
             check(f"CONTROL (must FAIL it): the tree before ({sha[:7]}) puts text at the head that nothing proves for this session", before is not None and was["requests"] and {"EVIL", "body"} & set(was["bad"]),
-                  {k: v[:2] for k, v in was["bad"].items()})
+                  fz.in_short([was]))
         return check
     finally:
         shutil.rmtree(root, ignore_errors=True)

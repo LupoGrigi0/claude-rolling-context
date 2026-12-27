@@ -40,7 +40,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tests"))
 import _tags_min as T  # noqa: E402
 from _tags_min import tp, fx, Mind, Checker, honest  # noqa: E402
-from _carry import AGAIN, Project, Transcript, asst, block, said  # noqa: E402
+from _carry import folded, AGAIN, Project, Transcript, asst, block, said  # noqa: E402
 
 check = Checker()
 root = Path(tempfile.mkdtemp(prefix="ferry-carry-faults-")).resolve()
@@ -181,6 +181,8 @@ def streams(m, tally, pinned=False):
         if agent:
             Transcript(cfg, sid=t.sid, agent=agent, cwd=str(proj.dir)).start().record(own, f, full=True)
         hist = [said(proj.env(), block(own, f), words=f"WORDS{count} {kind}"), asst("ok")]
+        if agent:                                             # (gone on with behind its report: the block is folded into that result)
+            hist = [said(words="a task"), {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_fold", "name": "Report", "input": {}}]}, folded(block(own, f), words=f"WORDS{count} {kind}"), asst("ok")]
         if pinned:
             tally.send(m, [*hist, user("small", 100)], t.sid)
             m.session = t.sid
