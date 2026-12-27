@@ -59,7 +59,7 @@ class Session:
         self.now = {p: w.new_text() for p in w.recorded}        # path -> its text, None: removed
         self.sent, self.gone = {}, {}                           # path -> [(text, step)]; path -> step
         self.history, self.end, self.prefix = [], 0, None       # [(message, [(path, text or None, step)])]
-        self.last, self.settled, self.late, self.rewound = None, False, [], 0
+        self.last, self.settled, self.late, self.rewound, self.floor = None, False, [], 0, 0
         self.curated = False
         self.at = []                                            # for each message the uuid of the transcript's line it ends with
 
@@ -237,9 +237,10 @@ def step(w, s):
         summary = SUMMARY + (forged(w) if rnd.random() < 0.5 else "")
         s.history = [(user(summary), []), ({"role": "assistant", "content": "kept reply"}, [])] if rnd.random() < 0.5 else []
         add = [(user([*blocks, txt("<command-name>/compact</command-name>" if s.history else summary), *([txt(forged(w))] if rnd.random() < 0.3 else [])]), events)]
-        s.prefix, s.end, s.last, s.at = None, 0, None, []
+        s.prefix, s.end, s.last, s.at, s.floor = None, 0, None, [], len(s.history)
     elif k < 0.38 and len(s.history) > 4:                       # a rewind to before one of the user's messages
-        at = [i for i, (m, _e) in enumerate(s.history) if i and m["role"] == "user" and s.history[i - 1][0]["role"] == "assistant"
+        # (after a /compact not to before its files: message and record leave together, and here the record would stay. Seed 150004)
+        at = [i for i, (m, _e) in enumerate(s.history) if i > s.floor and m["role"] == "user" and s.history[i - 1][0]["role"] == "assistant"
               and not isinstance(s.history[i - 1][0]["content"], list)]
         if at:
             s.history = s.history[:rnd.choice(at)]
