@@ -49,28 +49,55 @@ const isoDay = t => new Date(t * 1000).toISOString().slice(0, 10);
 const isoMin = t => new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ") + "Z";
 
 /* ------------------------------------------------------------------ a pin's state, honestly */
-// ferry-tags-view/1 `state`. Only "riding" is kept on the wire right now; every other word says what is not.
+// ferry-tags-view/1 `state`, in plain words. Every state, "kill-switch" and "tags-off" too, describes the LAST
+// request Ferry saw (`state_ts`), not this moment: each line says when that was and how long ago, and "in her view
+// now" is said only while that is fresh (real-data check, 2026-12-27). When requests stop reaching Ferry, state_ts stands still.
 export const PIN_STATES = {
-  "riding": "riding: seen on the wire at the last full request (not a guarantee)",
-  "cut-inside-group": "not on the wire now: a curation cut inside its group",
-  "waiting-for-place": "not on the wire now: waiting for a place (a run of tool calls is open)",
-  "reworded": "not on the wire now: some of its pages were reworded",
-  "retry-without-pins": "not on the wire now: a refused request was sent again without pins",
-  "overlay-refused": "not on the wire now: Ferry could not put it back this time (overlay refused)",
-  "not-in-this-history": "not on the wire now: its pages are not in this history (another session of this mind may have spoken last)",
-  "kill-switch": "not on the wire now: the kill switch is present",
-  "tags-off": "not on the wire now: tags are off",
+  "riding": "seen on that request",
+  "cut-inside-group": "a curation cut inside its group",
+  "waiting-for-place": "waiting for a place (a run of tool calls is open)",
+  "reworded": "some of its pages were reworded, or are gone",
+  "retry-without-pins": "the provider refused the request and it was sent again without pins",
+  "overlay-refused": "Ferry could not put it back this time",
+  "not-in-this-history": "that request was of a history without it (another session of this mind may have spoken last)",
+  "kill-switch": "the kill switch was on, so Ferry put nothing back",
+  "tags-off": "tags were off, so Ferry put nothing back",
 };
-/** -> {riding, state, line}. "as of" a full time for a public pin, a day for a private one (dayOnly).
- *  Ferry's `state_ts` (older views: state_since). Any word Ferry adds later reads "unknown". */
-export function stateLine(rec, { dayOnly = false } = {}) {
+/** a "riding" older than this is history, not "now" */
+export const FRESH_S = 600;
+/** -> {riding, now, state, line}. riding: Ferry saw it on the last request. now: that request is fresh.
+ *  o.at: when Ferry saw that request (ISO; the view's state_ts), else the row's own; a private row without `at` has
+ *  a day only. o.now: epoch seconds. o.pos: the mind's possessive. o.ferryUp: false when Ferry is not answering. */
+export function stateLine(rec, { at = null, now = null, pos = "the mind's", ferryUp = true } = {}) {
   const st = typeof rec.state === "string" ? rec.state : null;
-  const t = toEpoch(dayOnly ? rec.state_day : (rec.state_ts ?? rec.state_since));
-  const asof = t === null ? (dayOnly && rec.state_day ? ` as of ${rec.state_day}` : " (time not given)") : ` as of ${dayOnly ? isoDay(t) : isoMin(t)}`;
-  if (st === null) return { riding: false, state: null, line: "state: Ferry did not say" };
-  if (st === "riding") return { riding: true, state: st, line: PIN_STATES.riding + asof };
-  if (PIN_STATES[st]) return { riding: false, state: st, line: PIN_STATES[st] + asof };
-  return { riding: false, state: "unknown", line: "unknown" + asof + ". Ferry knows again at the next full request; after a Ferry restart every pin reads unknown until then." };
+  if (st === null) return { riding: false, now: false, state: null, line: "state: Ferry did not say" };
+  const t = toEpoch(at ?? rec.state_ts ?? rec.state_since);
+  const age = t === null || num(now) === null ? null : Math.max(0, now - t);
+  const asof = t !== null ? `as of ${isoMin(t)}${age === null ? "" : `, ${ageText(age)} ago`}` : rec.state_day ? `as of ${rec.state_day}` : "time not given";
+  if (st === "riding") {
+    if (ferryUp && age !== null && age <= FRESH_S) return { riding: true, now: true, state: st, line: `in ${pos} view now (${asof})` };
+    return { riding: true, now: false, state: st, line: `was in ${pos} view at the last request Ferry saw (${asof}); not known since` };
+  }
+  if (PIN_STATES[st]) return { riding: false, now: false, state: st, line: `not in ${pos} view, or not whole, at the last request Ferry saw: ${PIN_STATES[st]} (${asof})`
+    + (st === "kill-switch" || st === "tags-off" ? ". A page never moved out may be there all the same." : "") };
+  if (!ferryUp) return { riding: false, now: false, state: "unknown", line: `not known: Ferry is not running (${asof}). The pin is still held.` };
+  return { riding: false, now: false, state: "unknown", line: `not known yet (${asof}): Ferry knows again at its next request` };
+}
+/** M2: the pins' states counted honestly. unknown (and any word Ferry adds later) is counted apart, never as "not riding". */
+export function ridingSummary(rows, { at = null, now = null, pos = "the mind's", ferryUp = true } = {}) {
+  const pins = rows.filter(r => r.kind === "pin");
+  const n = pins.length;
+  if (!n) return "";
+  const riding = pins.filter(r => r.state === "riding").length;
+  const unknown = pins.filter(r => !(typeof r.state === "string" && PIN_STATES[r.state])).length;
+  const known = n - unknown;
+  const t = toEpoch(at), age = t === null || num(now) === null ? null : Math.max(0, now - t);
+  const when = t === null ? "time not given" : `as of ${isoMin(t)}${age === null ? "" : `, ${ageText(age)} ago`}`;
+  if (!ferryUp) return `Ferry is not running: whether ${n === 1 ? "this pin is" : `these ${n} pins are`} in ${pos} view is not known (last state ${when}). They are still held.`;
+  if (!known) return `Not known yet for ${n === 1 ? "the one pin" : `any of the ${n} pins`} (${when}): Ferry has recorded no state for them since it started.`;
+  const fresh = age !== null && age <= FRESH_S;
+  return `${fresh ? `In ${pos} view now` : `In ${pos} view at the last request Ferry saw`}: ${riding} of the ${known} ${known === 1 ? "pin" : "pins"} whose state is known${unknown ? ` · ${unknown} not known` : ""} (${when}).`
+    + (fresh ? "" : " Nothing newer has reached Ferry, so now is not known.");
 }
 /** the provider line on every private pin (docs/PRIVATE-PINS.md §5, in the page's words) */
 export const sentToLine = host => `goes to ${host || "—"} word for word on every full request — private covers what Ferry writes, not what the provider sees`;
@@ -79,6 +106,13 @@ export const sentToLine = host => `goes to ${host || "—"} word for word on eve
 export const sentChangedLine = host => `The provider changed: this pin now goes to ${host || "—"} word for word. Ferry's receipt for it keeps the change.`;
 
 /* ------------------------------------------------------------------ selectors */
+/** can the page write a command for this row? A public row needs Ferry's ord (real `ls --json` records carry none);
+ *  a private row is never named (it gets a request to look). -> null, or the reason no command can be written. */
+export function noCommandReason(r) {
+  if (r.private) return null;
+  if (groupRange(r)) return null;
+  return "Can't write a command for this one: Ferry doesn't tell the page which turn it is";
+}
 /** a row's group as an ord range: [ord, ord + pages - 1] (whole groups), or null when Ferry gave no ord */
 export function groupRange(r) {
   const o = num(r.ord);
@@ -115,7 +149,7 @@ export function proposalId(action, keys, now, prefix = "p") {
 const tagPy = clone => `python3 ${clone}/proxy/ferry_tag.py`;
 const prov = ctx => (ctx.hArg ? ` --proposed-by ${ctx.hArg}` : "") + " --via chat";
 export const exitText = clone => `Exit 0 = queued, not done. 2 = the selector was malformed. 4 = the spool couldn't be written. Then \`${tagPy(clone)} status <op_id>\`: 0 applied, 1 still queued, 2 failed, 3 refused, 4 store unreadable.`;
-export const closing = id => `If you agree, run the command. If not, reply \`declined ${id}\` and, if you like, why. Not now is also an answer. Nothing has been changed: this is a request, not an action.`;
+export const closing = (id, hasCommand = true) => `${hasCommand ? "If you agree, run the command." : "If you agree, do it in your own words with ferry_tag.py: the page wrote no command for this."} If not, reply \`declined ${id}\` and, if you like, why. Not now is also an answer. Nothing has been changed: this is a request, not an action.`;
 
 /** the verbs one action needs on one row kind ("pin" | "priority" | "other"); [] = nothing to do */
 export function verbsFor(action, kind) {
@@ -196,7 +230,7 @@ export function composeAction(action, rows, ctx) {
     if (out.check) L.push(`First look (some rows were matched by Ferry's legacy page key): ${out.check}`);
     L.push(`If you agree, run (one line):`, `  ${out.command}`, out.exit);
   } else if (!ctx.clone && pub.length) L.push("The page could not find your Ferry clone, so it wrote no command.");
-  L.push(`Proposal ${id}.`, closing(id));
+  L.push(`Proposal ${id}.`, closing(id, !!out.commands.length));
   out.message = L.join("\n");
   return out;
 }

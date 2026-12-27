@@ -2,13 +2,14 @@
 Pinned tab says what Ferry says, honestly, and fits a phone.
 
 SYNTHETIC, headless Chrome, phone 384x694 + desktop 1440x900, mode show:
-  - a pin's state: "riding: ..." only when Ferry says riding; every other row reads "not on the wire now: ...",
-    "unknown as of <t>" or "state: Ferry did not say", and NO row says "kept"; one fixture row per state Ferry
+  - a pin's state: "was in <pos> view at the last request Ferry saw" only when Ferry says riding (the fixture's
+    state_ts is old, so never "now"); every other row reads "not in <pos> view, or not whole, ...", "not known yet (as of <t>)" or "state: Ferry did not say", and NO row says "kept" but for its
+    "kept since <day>"; one fixture row per state Ferry
     names, plus a future word (it reads "unknown"); a pin whose provider changed carries the warning, with "—" for a
     null provider, and the page does not crash on a null pointer;
   - every private pin carries "goes to <host> word for word on every full request — private covers what Ferry
     writes, not what the provider sees", N of N;
-  - the mind's label: "<Name> calls this: <label>" exactly where Ferry sent one, nowhere else, HTML-escaped
+  - the mind's label leads its card, exactly where Ferry sent one, nowhere else, HTML-escaped
     (a label holding "<b>" shows the characters, never a bold element);
   - every [data-basis=est] element carries the estimate mark (hatch / dotted), N of N;
   - rows that do not sum to Ferry's quota print both numbers; a budget Ferry did not send reads "did not report";
@@ -65,8 +66,9 @@ class PF7PinsPage(unittest.TestCase):
             for i, st in enumerate(K.ALL_STATES):
                 key = "pub:pin:%016x.1" % (0xabc000 + i)
                 line = (pub.get(key) or {}).get("state") or ""
-                want = "riding: seen on the wire" if st == "riding" else "unknown as of" if st in ("unknown", "a-future-word") else "not on the wire now: "
-                if not line.startswith(want) or "as of 2026-11-30 00:02Z" not in line:
+                want = ("was in their view at the last request Ferry saw" if st == "riding" else "not known yet (as of" if st in ("unknown", "a-future-word")
+                        else "not in their view, or not whole, at the last request Ferry saw: ")
+                if not line.startswith(want) or "(as of 2026-11-30 00:02Z, " not in line:
                     bad.append("%s %s: %r" % (vn, st, line))
             chg = [r for r in m["states"] if r["priv"]]
             if len(chg) != 2 or "goes to — word for word" not in " ".join(r["sent"] or "" for r in chg):
@@ -89,13 +91,15 @@ class PF7PinsPage(unittest.TestCase):
         for vn, m in self.dom.items():
             for r in m["states"]:
                 st = r["state"] or ""
-                if re.search(r"\bkept\b", r["text"], re.I):
+                if re.search(r"\bkept\b(?! since \d{4}-\d\d-\d\d)", r["text"], re.I):
                     bad.append("%s %s: says kept" % (vn, r["rid"]))
-                if st.startswith("riding"):
+                if "view now" in st:
+                    bad.append("%s %s: an old state read as now: %r" % (vn, r["rid"], st))
+                if st.startswith("was in their view at the last request Ferry saw (as of "):
                     continue
-                if not re.match(r"^(not on the wire now: .* as of |unknown as of |state: Ferry did not say)", st):
+                if not re.match(r"^(not in their view, or not whole, at the last request Ferry saw: .* \(as of |not known yet \(as of |state: Ferry did not say)", st):
                     bad.append("%s %s: state line %r" % (vn, r["rid"], st))
-            n_riding = sum(1 for r in m["states"] if (r["state"] or "").startswith("riding"))
+            n_riding = sum(1 for r in m["states"] if (r["state"] or "").startswith("was in their view"))
             want = sum(1 for p in self.view["pins"] + self.view["priority"] if p.get("state") == "riding")
             if n_riding != want:
                 bad.append("%s: %d rows read riding, Ferry says %d" % (vn, n_riding, want))
@@ -112,7 +116,7 @@ class PF7PinsPage(unittest.TestCase):
             if len(ok) != len(pins) or not pins:
                 bad.append("%s: provider line on %d of %d private pins" % (vn, len(ok), len(pins)))
             names = [r for r in m["states"] if r["name"]]
-            want = {"Kestrel calls this: first question", "Kestrel calls this: letter draft", "Kestrel calls this: " + LABEL_HTML}
+            want = {"first question", "letter draft", LABEL_HTML}
             if {r["name"] for r in names} != want:
                 bad.append("%s: labels %s" % (vn, sorted(r["name"] for r in names)))
             esc = [r for r in names if LABEL_HTML in r["name"]]

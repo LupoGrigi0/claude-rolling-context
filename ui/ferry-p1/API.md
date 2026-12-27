@@ -647,3 +647,18 @@ null, privacy_mode, privacy_mode_source}`.
   median_est, points: [[ts, tokens_est|null]]}, minimal: {<rule>: {...}}}`. Main is `stream == "main"`
   EXACTLY; a lane is `stream == "main:minimal:<rule>"` exactly. `tokens_est = raw_chars / 4`, stamped in `basis`.
   No saving, relief or "instead of" field exists: whether a minimal answer paid off is not measured (v2 #36).
+
+## Ferry's private marks (server 0.8.0)
+
+`/meta`, `/events`, `/window`, `/archive`, `/voice` and `/tags` carry `ferry_marks`: `{state, why, enabled_by, via, groups, pages,
+placed, unplaced, elsewhere, pages_here, pages_elsewhere, records_withheld}` (counts and a reason; never a key or a line).
+
+| `state` | meaning |
+|---|---|
+| `off` | tags are off and nothing is marked: the Observatory's own rules only |
+| `ok` | Ferry's marks were read; every record of a private page is `private: true` on every route |
+| `closed` | tags are on and the marks could not be read, or a private group could not be placed: EVERY record is private; `why` says which |
+
+`/tags`: `privacy_mode_source` may be `undeclared` (nothing declared: withhold). `tags_view.state_ts` is when Ferry saw the
+request that every pin's `state` describes; `tags_view.carried` says which lists the source has at all (`ls --json`: pins only);
+`ferry.answering` is false when Ferry's `/health` did not answer. A private row adds `pinned_day` (a day, no time).

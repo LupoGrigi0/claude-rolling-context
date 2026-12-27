@@ -645,6 +645,9 @@ async function canary() {
   const pv = r.ok && r.data ? r.data.privacy : null;
   const pban = pv && pv.fail_closed ? [`<div class="banner" role="alert">${C.esc(pv.message || "privacy rules could not be read — withholding")}${pv.why ? ": " + C.esc(pv.why) : ""}</div>`]
     : pv && pv.degraded ? [`<div class="banner" role="status">${C.esc(pv.message || "privacy rules could not be read; this mind has no declared privacy, showing")}${pv.why ? ": " + C.esc(pv.why) : ""}</div>`] : [];
+  // M1: Ferry's private marks bind every tab; when they cannot be read, every event is withheld, and the page says so
+  const fm = r.ok && r.data ? r.data.ferry_marks : null;
+  if (fm && fm.state === "closed") pban.push(`<div class="banner" role="alert" data-ferry-closed>Ferry's private marks could not be read, so every event is withheld (size only)${fm.why ? ": " + C.esc(fm.why) : ""}.</div>`);
   $("banners").innerHTML = pban.concat(errs.map(e => `<div class="banner">${C.esc(e.message)}</div>`)).join("");
   await refreshStatus(r);
 }

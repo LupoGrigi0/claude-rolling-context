@@ -81,6 +81,20 @@ No authentication: per-mind tools rely on the fleet-wide HACS authentication pla
   does not serve `common.js` or `tabs/*.js`; the page then shows "The page shell did not start" rather
   than going blank. Restart the server with the same flags.
 
+### Pinned, and Ferry's private marks (server 0.8.0)
+
+- **The Pinned tab needs Ferry 751c742 or later.** Before it, a page made private while an emergency curation was
+  running could keep a few of its words in Ferry's own index line; this page cannot see that from outside.
+- **A page Ferry holds private is private on every tab** (Now, Events, Yeeted, Voice, Pinned): size only. The server reads
+  Ferry's marks (`GET /tags/view`, else `<clone>/proxy/ferry_tag.py ls --json`, and the keys in `<data-dir>/tags.json`)
+  and finds the pages in the transcript with the page keys of the mind's own Ferry clone (`--ferry-repo`).
+- **It fails closed.** Tags on, but the marks unreadable (Ferry not answering, no `ls --json`, the store unreadable, a
+  private group not found in this transcript): every event is withheld and a banner says why. With tags off, pages the
+  store still marks private stay private; the rest follows the mind's own `"observatory"` rules.
+- **The default is withhold** when Ferry's tags are on and the mind declared nothing in `~/preferences.json` `"observatory"`.
+- **A pin's state describes the last request Ferry saw, not this moment.** The page prints its time and age, and says "in her
+  view now" only while that request is under 10 minutes old.
+
 ## What's new in v0.4
 
 From Lupo's desktop (L-07) and phone (L-08) reviews of v0.3.2. Everything he praised stays: the

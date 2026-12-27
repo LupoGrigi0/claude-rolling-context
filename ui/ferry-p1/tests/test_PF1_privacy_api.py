@@ -80,8 +80,9 @@ class PF1PrivacyAPI(unittest.TestCase):
     def test_b_corrupt_fails_closed(self):
         self.check_closed("corrupt", "fail-closed")
 
-    def test_c_absent_fails_closed(self):
-        self.check_closed("absent", "fail-closed")
+    def test_c_absent_withholds_undeclared(self):
+        # nothing declared is not a rule that failed: withhold, said as "undeclared" (real-data check, 2026-12-26)
+        self.check_closed("absent", "undeclared")
 
     def test_d_show_positive_half(self):
         view, tags, traw, _, _ = self.w["show"]

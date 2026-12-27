@@ -2,7 +2,7 @@
 the "needs a newer Ferry" line, never zeros.
 
 SYNTHETIC: the stand-in Ferry answers /tags/view with 404 and /health with a tags block; the clone is THIS
-checkout, so the server really runs today's `proxy/ferry_tag.py ls --json` (read-only) and gets text. API: view
+clone's `proxy/ferry_tag.py ls --json` is an older CLI's (a fake clone): it prints text. API: view
 "unavailable", the reason line (both sources named), the summary numbers passed through. Page: the reason line and those numbers
 (pinned 51,234; 3 pinned pages), and no number drawn as 0. Second scenario: Ferry not answering at all ->
 view "could-not-look" and the page says so with no numbers. COULD-NOT-RUN without Chrome (the API half runs).
@@ -23,7 +23,7 @@ TAGS = {"state": "on", "pinned_est": 51234, "pin_budget": 150000, "priority_est"
 class K3Fallback(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        with F.Tmp() as d, K.World(d, lambda x: {"view": None, "health": K.health(TAGS)}) as w:
+        with F.Tmp() as d, K.World(d, lambda x: {"view": None, "health": K.health(TAGS)}, repo=K.fake_clone(d, None)) as w:
             cls.api, cls.raw = w.api()
             try:
                 cls.dom = w.dom()["results"]
@@ -33,7 +33,8 @@ class K3Fallback(unittest.TestCase):
         dead = socket.socket()
         dead.bind(("127.0.0.1", 0))
         try:
-            with F.Tmp() as d, K.World(d, lambda x: {}, ferry=False,
+            # an older CLI too (no ls --json to read the store without Ferry): nothing can be looked at
+            with F.Tmp() as d, K.World(d, lambda x: {}, ferry=False, repo=K.fake_clone(d, None),
                                        extra_args=["--ferry-port", str(dead.getsockname()[1])]) as w:
                 cls.down, _ = w.api()
                 try:

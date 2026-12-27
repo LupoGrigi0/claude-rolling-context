@@ -8,7 +8,7 @@ SYNTHETIC, no browser:
       served (public rows joined by page key); no spool, tags.json or receipt written in the data dir; the CLI was
       called with exactly `ls --json` (any other verb would leave the canary file).
   (c) ls exits 4: could-not-look, "Ferry's tag store is unreadable".
-  (d) ls prints text (today's master CLI, this checkout): unavailable, "needs a newer Ferry", /health summary.
+  (d) ls prints text (an older CLI, in a fake clone): unavailable, "needs a newer Ferry", /health summary.
   (e) field names: tokens_est, pinned_ts, pointer present on public rows; est_tokens, pinned_at, ptr absent.
 CONTROL PF4: the ls --json source is never asked (every missing /tags/view reads as "needs a newer Ferry").
 """
@@ -45,8 +45,10 @@ class PF4Source(unittest.TestCase):
             repo = K.fake_clone(d, None, rc=4)
             with K.World(d, no_view, repo=repo) as w:
                 cls.r["c"] = w.api()[0]
-        with F.Tmp() as d, K.World(d, lambda x: {"view": None, "health": K.health()}) as w:
-            cls.r["d"] = w.api()[0]
+        with F.Tmp() as d:
+            repo = K.fake_clone(d, None)                 # an older CLI: `ls` prints text (master's own has --json now)
+            with K.World(d, lambda x: {"view": None, "health": K.health()}, repo=repo) as w:
+                cls.r["d"] = w.api()[0]
 
     def test_a_view_first(self):
         a, ran = self.r["a"]

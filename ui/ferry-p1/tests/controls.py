@@ -97,6 +97,15 @@ DESCRIPTION = {
     "K4": "the discard rows say \"yeeted at the door\" instead of the whole-mind line",
     "K5": "the tab ignores the off state and draws the quota (zeros) anyway",
     "K6": "the legacy page-key function is not looked for (pins under the legacy key stop joining)",
+    # the real-Ferry check (2026-12-26): Ferry's private marks bind every tab; the Pinned tab says what is true
+    "PF9": "Ferry's private marks are not laid over the transcript (the Observatory's own rules only: the leak that check found)",
+    "PF9-open": "Ferry's marks that cannot be read are treated as \"tags off\" (fail open)",
+    "PF10": "the riding line counts unknown as not riding again (\"Seen riding: 0 of 5 pins\")",
+    "PF10-now": "a riding state reads \"in her view now\" however old it is",
+    "PF9-turn": "a private group covers only as many records as Ferry counts pages (the turn's tail shows)",
+    "PF10-bidi": "text-direction controls are no longer stripped from a pin's name",
+    "PF10-cmd": "a public pin with no ord offers the action box again (a command that never comes)",
+    "PF10-said": "\"Nothing is kept longer\" on a source that carries no priority list",
 }
 # extra controls: (control id, the row module it must make FAIL)
 EXTRA = [("PF5-human", "test_PF5_filters"), ("PF7-sent", "test_PF7_pins_page"), ("PF7-name", "test_PF7_pins_page"),
@@ -114,7 +123,9 @@ EXTRA = [("PF5-human", "test_PF5_filters"), ("PF7-sent", "test_PF7_pins_page"), 
          ("P2-required", "test_P2_fail_closed"), ("P2-seen", "test_P2_fail_closed"),
          ("P2-blank", "test_P2_fail_closed"),
          ("P3-crossfile", "test_P3_archive"), ("P3-nocwd", "test_P3_archive"),
-         ("P4-ctime", "test_P4_retroactive"), ("P5-archive", "test_P5_mark_event")]
+         ("P4-ctime", "test_P4_retroactive"), ("P5-archive", "test_P5_mark_event"),
+         ("PF9-open", "test_PF9_ferry_marks"), ("PF9-turn", "test_PF9_ferry_marks"), ("PF10-now", "test_PF10_reads_like_a_person"), ("PF10-bidi", "test_PF10_reads_like_a_person"),
+         ("PF10-cmd", "test_PF10_reads_like_a_person"), ("PF10-said", "test_PF10_reads_like_a_person")]
 
 
 def _sub(path, old, new, count=1):
@@ -523,11 +534,11 @@ def apply(row, server):
         import re as _re
         server.FLEET_SENDER_RE = _re.compile(r".+")
     elif row == "PF7":
-        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "pins-core.js"), 'if (st === "riding") return', 'if (st) return'))
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "pins-core.js"), 'if (st === "riding") {', 'if (st) {'))
     elif row == "PF7-sent":
-        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), '${r.kind === "pin" || r.sent_to ? `<div class="kp-sent"', '${false ? `<div class="kp-sent"'))
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), '${r.private && (r.kind === "pin" || r.sent_to) ? `<div class="kp-sent"', '${false ? `<div class="kp-sent"'))
     elif row == "PF7-name":
-        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), "calls this: ${esc(r.name)}", "calls this: ${r.name}"))
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), "<b class=\"kp-title\" data-name>${esc(nm)}</b>", "<b class=\"kp-title\" data-name>${nm}</b>"))
     elif row == "PF7-hatch":
         _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), "class: `kp-est kp-blk", "class: `kp-blk"))
     elif row == "PF8":
@@ -555,6 +566,51 @@ def apply(row, server):
                                         "if (false && isOff(V.state, V.enabled)) {"))
     elif row == "K6":
         server.PAGEKEY_LEGACY_NAMES = ()
+    elif row == "PF9":
+        server.TranscriptEvents._overlay = lambda self, st, d, marks, mod: None
+    elif row == "PF9-open":
+        orig = server.FerryMarks._read
+
+        def rd(self):
+            v = orig(self)
+            return {"state": "off", "why": "treated as off"} if v.get("state") == "closed" else v
+        server.FerryMarks._read = rd
+    elif row == "PF10":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "pins-core.js"),
+                                        'export function ridingSummary(rows, { at = null, now = null, pos = "the mind\'s", ferryUp = true } = {}) {',
+                                        'export function ridingSummary(rows, { at = null, now = null, pos = "the mind\'s", ferryUp = true } = {}) {\n'
+                                        '  return `Seen riding at the last full request: ${rows.filter(r => r.kind === "pin" && r.state === "riding").length} of ${rows.filter(r => r.kind === "pin").length} pins.`;'))
+    elif row == "PF9-turn":
+        orig = server.TranscriptEvents._place_marks
+
+        def pm(self, d, maps, marks):
+            class _All:                       # every record "opens a turn": the span ends with the counted records
+                def __contains__(self, x):
+                    return True
+            self.TURN_OPENERS = _All()
+            first = [r for r in d["chain"] if r["rt"] == "user"]
+            keep = [(r, r.get("tids")) for r in first]
+            try:
+                for r in first:
+                    r.pop("tids", None)
+                return orig(self, d, maps[:1], dict(marks, store_groups={}, pages=[]))
+            finally:
+                for r, t in keep:
+                    if t is not None:
+                        r["tids"] = t
+        server.TranscriptEvents._place_marks = pm
+    elif row == "PF10-now":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "pins-core.js"), "export const FRESH_S = 600;", "export const FRESH_S = 1e12;"))
+    elif row == "PF10-bidi":
+        import re as _re
+        server._BIDI_RE = _re.compile("(?!x)x")
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), 'const nm = typeof r.name === "string" ? r.name.replace(BIDI, "") : "";',
+                                        'const nm = typeof r.name === "string" ? r.name : "";'))
+    elif row == "PF10-cmd":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), "    const why = P.noCommandReason(r);\n", "    const why = null;\n"))
+    elif row == "PF10-said":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), 'const reported = kind === "pin" || !carried || carried.priority !== false;',
+                                        "const reported = true;"))
     elif row == "TA":
         orig = server._build_events_core
 
