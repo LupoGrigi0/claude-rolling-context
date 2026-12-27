@@ -497,7 +497,7 @@ def story(name, tree, late, extra=14000, cycles=3):
         m.hist += [asst("ok")] + work(48, f"n{c}", chars=4400) + [user("go")]
     rows = [[x for x in tp.marks(r) if x.startswith(("landing=", "late="))] for r in tp.request_rows(m.data)]
     o = {"landed": landed, "marks": [x for x in rows if x], "locked": tp.health(m.px.port).get("curation_locked_out"),
-         "held": sum("already running" in (g["note"] or "") for g in m.rows("gate")), "ready": log_of(name).count("[BG] Compression ready"),
+         "held": sum(any(x in (g["note"] or "") for x in ("already running", "has not landed yet")) for g in m.rows("gate")), "ready": log_of(name).count("[BG] Compression ready"),
          "strikes": [ln.split("] ", 1)[-1].strip()[:170] for ln in log_of(name).splitlines() if "-- strike " in ln]}
     m.stop()
     return o

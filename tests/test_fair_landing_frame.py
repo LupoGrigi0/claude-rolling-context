@@ -131,7 +131,7 @@ def combo():
     m.hist += [asst("ok")] + work(240, "old", chars=4400) + [user("go")]
     out = cycles(m, sid, 22000, 48)
     health = tp.health(m.px.port)
-    held = sum("already running" in (g["note"] or "") for g in m.rows("gate"))
+    held = sum(any(x in (g["note"] or "") for x in ("already running", "has not landed yet")) for g in m.rows("gate"))
     pin = m.status(oid)[1].get("outcome")
     m.stop()
     seen = [(honest(w) + EXTRA, k) for w, k in out]
