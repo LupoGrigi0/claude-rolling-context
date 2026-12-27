@@ -308,8 +308,8 @@ try:
     # the raw body 400 with a size-shaped error, so F13 curates NOW and retries; the retry gets 200.
     SIZE_400 = (b'{"type":"error","error":{"type":"invalid_request_error",'
                 b'"message":"prompt is too long: 900000 tokens > 800000 maximum"}}')
-    NEW_RETRY_CLEAR = ('                elif (resp.status == 200 and _alarm is not None and _alarm is _alarm_at_entry\n'
-                       '                      and _alarm.get("kind") not in _PERSISTENT_ALARMS):\n')
+    NEW_RETRY_CLEAR = ('                elif (resp.status == 200 and _alarm_at_entry is not None\n'
+                       '                      and _alarm_at_entry.get("kind") not in _PERSISTENT_ALARMS):\n')
     OLD_RETRY_CLEAR = ('                elif resp.status == 200 and (_alarm or {}).get("kind") not in _PERSISTENT_ALARMS:\n'
                        '                    # PLANTED: the pre-review unconditional clear at the curated-retry site\n')
 
