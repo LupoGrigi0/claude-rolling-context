@@ -1245,7 +1245,9 @@ def proxy_matches(port):
     req = urllib.request.Request(f"http://127.0.0.1:{port}/health",
                                  headers={"X-Ferry-Canary": "hookreuse"})
     try:
-        with urllib.request.urlopen(req, timeout=3) as r:
+        # 10 s, not 3: whoever does not answer is not reused, and the hook then points the mind AWAY from Ferry.
+        # A proxy on a busy machine is slow, not wrong (Claude Code gives the hook 30 s).
+        with urllib.request.urlopen(req, timeout=10) as r:
             up = json.load(r).get("upstream_url", "")
             data = r.headers.get("X-Ferry-Data", "")
     except Exception as e:
