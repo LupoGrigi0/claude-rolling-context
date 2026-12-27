@@ -52,7 +52,8 @@ only writer of both -- with ONE exception, the operator's `reset --confirm` belo
                                       is forgotten: the old file (if any) is set aside as
                                       tags.json.reset.<ts>, an empty store is written (0600) and
                                       one `reset` receipt appended. Without --confirm: exit 2.
-      selector   := --ord A[-B] | --last N | --grep TEXT | --line N | --set NAME | --from-find R-ID
+      selector   := --ord A[-B] | --last N | --grep TEXT | --key KEY | --line N | --set NAME | --from-find R-ID
+                    (--key: the whole turn that holds this page, <hash16>.<n> as `ls --json` prints it. In several turns: refused, with the count)
                     (--last N: the last N COMPLETED turns before the current one, from the
                      history Ferry last recorded: the turn running this command is never
                      counted, nor a turn whose only tool calls were ferry_tag.py, nor one
@@ -122,7 +123,7 @@ PINS_NAME, PINS_SCHEMA = "tags.pins.json", "ferry-tags-pins/1"      # proxy/ferr
 KEY_RE = re.compile(r"^[0-9a-f]{16}\.[0-9]+$")
 OP_VERBS = ("pin", "unpin", "name", "withdraw", "add", "rm", "yeet", "set-open", "set-close", "ka-thunk", "re-thunk")
 READS = ("status", "receipts", "quota", "ls", "health", "sets", "set show", "kill-switch")
-SELECTORS = {"--ord": "ord", "--last": "last", "--grep": "grep", "--line": "line", "--set": "set",
+SELECTORS = {"--key": "key", "--ord": "ord", "--last": "last", "--grep": "grep", "--line": "line", "--set": "set",
              "--from-find": "from_find"}
 ADMIN = ("reset",)
 BUDGET_RE = re.compile(r"^[1-9][0-9]*[kKmM]?$")
@@ -275,6 +276,8 @@ def parse_op(verb, args):
     elif k == "set":
         if "/" in v or not v:
             die(EXIT_MALFORMED, f"malformed set name {v!r}")
+    elif k == "key" and not KEY_RE.match(v):
+        die(EXIT_MALFORMED, f"malformed --key {v!r} (<16 hex digits>.<number>, as `ls --json` prints it)")
     elif k == "grep" and not v:
         die(EXIT_MALFORMED, "--grep needs text")
     op["selector"] = sel
@@ -644,7 +647,10 @@ def plainly(r, st, op_id):
         if out == "refused:subagent":
             return f"NOT applied: {what}. A helper (subagent) cannot mark a page, neither its own nor the mind's: what it was told and said gets an index line like any other."
         why = out.partition(" ")[0]
-        said = {"failed:no-match": "No finished turn has these words (a turn is finished when the next message to you comes), nor has the turn this was asked in, "
+        said = {"refused:ambiguous-key": f"{re.sub(r'[^0-9]', '', out.partition('(')[2].partition(' ')[0]) or 'Several'} turns hold a page with this very text, and Ferry does not guess. "
+                                         "Take the key of another page of the turn you mean, or --grep with words that stand in it alone.",
+                "failed:no-such-key": "No turn of this conversation holds that page.",
+                "failed:no-match": "No finished turn has these words (a turn is finished when the next message to you comes), nor has the turn this was asked in, "
                                    "beside the command. Look at the label and ask again. (A turn in which ferry_tag.py ran is not searched: --last finds it.)"
                 }.get(why, "That turn was broken off before its last reply, and only whole turns can be marked: write the page once more, in a new turn, and mark "
                            "that." if why.startswith("failed:not-closed-group") else "Ask for it again once that is gone.")
@@ -657,6 +663,8 @@ def plainly(r, st, op_id):
     if r.get("op") in ("name", "withdraw"):
         return f"applied: {r.get('note')}"
     fp = [g for g in r.get("fp") or [] if isinstance(g, dict)]
+    if r.get("op") == "unpin" and not fp and r.get("note"):
+        return f"applied: {r['note']}"
     if r.get("op") not in ("pin", "unpin", "add", "rm") or not fp:
         return f"applied: {r.get('op')} {r.get('set') or r.get('tag') or ''}".rstrip()
     n = len(fp) + int(r.get("fp_more") or 0)

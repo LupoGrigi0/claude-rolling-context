@@ -11,7 +11,7 @@
   NOW     a page curated before the mark: its words leave the index at the next message (--later: at the next curation), and the first
           line of `status` says what stands in the stored prefixes, looked up; the second, that the provider has had the words.
   STANDS  the alarm about a private mark that was not put stands over good turns and a restart, until the same is asked again and put, the page is
-          private or gone, or `withdraw`; one of a helper ends after a day.
+          private or gone, or `withdraw`; one of a helper is another alarm, low, for an hour. What both say.
   LANES   two curations at once, a helper's and the mind's: the words of a page marked meanwhile leave at the next message whichever runs; the
           forced re-curation is the mind's lane's and does not wait for a helper's.
   QUEUE   a queue Ferry would not read: the command says so and queues nothing; the alarm stands until it is mended.
@@ -589,8 +589,42 @@ try:
         got.append(kinds(f))
         f.px.stop()
         return got
-    o = [aged("aged-6", 6, False), aged("aged-8", 8, False), aged("aged-h0", 0.5, True), aged("aged-h2", 2, True)]
-    check("nobody has spoken of it: it stands for 7 days, a helper's for one, then it ends", o == [[[U], [U]], [[U], []], [[U], [U]], [[U], []]], o)
+    o = [aged("aged-6", 6, False), aged("aged-8", 8, False), aged("aged-h0", 0.02, True), aged("aged-h2", 0.1, True)]
+    HU = "tags-helper-undone"
+    check("nobody has spoken of it: it stands for 7 days; a helper's, an alarm of its own kind, for an hour; then it ends", o == [[[U], [U]], [[U], []], [[HU], [HU]], [[HU], []]], o)
+
+    # what the alarms say for each op, and where (the Observatory reads it)
+    f = Ferry("fields")
+    f.send(MIND)
+    slip, _rc, _out, h = f.run(MIND, *MISS)
+    f.send(h)
+    h = h + [asst("k"), user("TWOFOLD in a turn that was interrupted"), {"role": "assistant", "content": [fx.tool_use("toolu_x", "Bash", command="x")]}, user("on")]
+    f.send(h)
+    known, _rc, _out, h = f.run(h, "add", "private", "--grep", "TWOFOLD")
+    f.send(h)
+    hop, _rc, _out, hh = f.run(HELPER, *MARK)
+    f.send(hh, agent=True)
+    lost, _rc, _out, _h = f.run(MIND, "add", "private", "--grep", "later")
+    sp = f.data / "tags.ops.jsonl"
+    queued = [json.loads(x) for x in sp.read_text(encoding="utf-8").splitlines()]
+    sp.write_text("".join(json.dumps(dict(x, ts="2026-12-27T00:00:00Z") if x["op_id"] == lost else x) + "\n" for x in queued), encoding="utf-8")
+    f.send(more(h))
+    al = f.alarm()
+    st = json.loads((f.data / "status.json").read_text(encoding="utf-8"))
+    low = next((x for x in al.get("others") or [] if x.get("kind") == HU), {})
+    got = [(x["op_id"], x["whose"], x["why"], x["pages"]) for x in al.get("open") or []]
+    check("the alarm, for each op: its id, whose, why, how many pages are known or null; a helper's is not among them but in its own, which stands below",
+          al.get("kind") == U and [x[:2] + x[3:] for x in got] == [(lost, "unknown", None), (known, "mind", 2), (slip, "mind", None)] and al.get("open_total") == 3
+          and got[0][2] == "failed:asker-unknown" and got[1][2].startswith("failed:not-closed-group") and got[2][2] == "failed:no-match"
+          and [(x["op_id"], x["whose"], x["why"]) for x in low.get("open") or []] == [(hop, "helper", "refused:subagent")], (al, got))
+    check("... status.json says the same", st.get("open") == al.get("open") and [x.get("open") for x in st.get("others") or []] == [x.get("open") for x in al.get("others") or []], st)
+    und = f.store()["private_undone"]
+    all_keys = {k for x in und.values() for k in x["keys"]}
+    said = json.dumps([al, st]) + (f.data / "metrics.csv").read_text(encoding="utf-8") + (root / "fields" / "debug.log").read_text(encoding="utf-8", errors="replace")
+    check("tags.json `private_undone`: the seven names of the contract; the page keys stand there, and in no alarm, row or log line",
+          all(set(x) >= {"helper", "keys", "session", "why", "ts", "seen", "asked"} for x in und.values()) and [und[o_]["helper"] for o_ in (slip, known, hop, lost)] == [False, False, True, False]
+          and len(und[known]["keys"]) == 2 and und[slip]["keys"] == [] and not any(k in said for k in all_keys), und)
+    f.px.stop()
     f, _h, _op, o = stands("stands-before", before)
     f.px.stop()
     check("CONTROL (must FAIL it): before, it was gone with the next good turn", o[0] == 2 and o[2] == [] and o[4] == [], o)

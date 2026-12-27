@@ -180,11 +180,16 @@ SPOOL_ALARM_KIND = "tags-spool"
 # subagent's carries its agent id. So a request decides an op only if its own history holds the command's answer (_asker).
 # A PRIVATE MARK THAT WAS NOT PUT (`tags-private-undone`): the alarm stands until that is not so any more (_undone_check). What it is about
 # stands in tags.json `private_undone`, {op id: when, why, whose, page keys if known}: no words. At most so many, the oldest go.
+# A CONTRACT (the Observatory reads it, docs/PRIVATE-PINS.md section 7): helper, keys ([]: no page known), session, why, ts, seen, asked. Names and meanings
+# stay; fields may be added. The keys are HERE (0600) and not in the alarm: /health answers every login of the machine, and a key is a hash of the page's text.
+# A HELPER'S refusal has an alarm of its own, low and for an hour: nothing of the mind's is open that she believes private, and the helper was told.
 UNDONE_KIND, UNDONE_MAX = "tags-private-undone", 50
-UNDONE_DAYS, UNDONE_HELPER_DAYS = 7.0, 1.0   # after so long without its conversation (or, no page known, at all) it is about nobody any more
+UNDONE_HELPER_KIND, UNDONE_SHOWN, UNDONE_KEYS = "tags-helper-undone", 10, 1000
+UNDONE_DAYS, UNDONE_HELPER_DAYS = 7.0, 1 / 24   # after so long without its conversation (or, no page known, at all) it is about nobody any more
 ASKER_WAIT = 900.0                        # s; the longest foreground command of Claude Code is 600 s. Then the op fails, and says so
 ASKER_UNKNOWN = ("failed:asker-unknown (15 minutes, and the answer of this command is in no request of the conversation it was typed in: was its "
                  "output hidden, or cut away? Run it again and let it print; or say whose turn is meant with --session ID)")
+PAGE_KEY_RE = re.compile(r"[0-9a-f]{16}\.[1-9][0-9]*")
 COMMAND_TOOLS = ("Bash", "PowerShell")
 BANG_IN = re.compile(r"\s*<bash-input>(.*?)</bash-input>\s*", re.S)
 BANG_OUT = re.compile(r"\s*<bash-stdout>(.*)</bash-stdout>\s*(?:<bash-stderr>.*</bash-stderr>\s*)?", re.S)
@@ -1419,7 +1424,7 @@ class Tags:
         self.state = self._load()
         self._load_views()
         self._start_pin_states()
-        self._undone_said = None
+        self._undone_said = {}
         self._undone_alarm()                              # a restart does not end it
 
     @property
@@ -4346,12 +4351,13 @@ class Tags:
     # -- a private mark that was not put stands as an alarm until that is not so any more --------------------------------
     @staticmethod
     def _asked(d, op):
-        """What an `add private` was asked for, as a fingerprint: the same words in the same conversation. Not for a place (--last, --ord):
-        the next time that is another page."""
+        """What an `add private` was asked for, as a fingerprint: the same words, or the same page (--key), in the same conversation. Not for a
+        place (--last, --ord): the next time that is another page."""
         sel = op.get("selector") if isinstance(op.get("selector"), dict) else {}
-        if not isinstance(sel.get("grep"), str):
+        what = sel.get("grep") or sel.get("key")
+        if not isinstance(what, str):
             return op.get("asked")                        # (held: _own_turn)
-        return hashlib.sha256(utf8(f"{op.get('session') or d.session}\0{sel['grep']}")).hexdigest()[:16]
+        return hashlib.sha256(utf8(f"{op.get('session') or d.session}\0{what}")).hexdigest()[:16]
 
     def _note_undone(self, d, op, r, asked):
         """After each decided op: an `add private` that failed is written down, one that was applied ends those that asked for the same.
@@ -4368,11 +4374,13 @@ class Tags:
         if not out.startswith(("failed", "refused")) or op["op_id"] in und:
             return False
         keys, sel = [], op.get("selector") if isinstance(op.get("selector"), dict) else {}
-        if not d.agent and ("grep" in sel or op.get("own_turn")) and not out.startswith("failed:asker-unknown"):
+        if not d.agent and ("grep" in sel or "key" in sel or op.get("own_turn")) and not out.startswith("failed:asker-unknown"):
             idxs, why = self._select(d, sel)              # a turn that is not finished, say: which pages it was about is known
-            keys = [] if why else [d.keys[i] for i in idxs][:200]
+            # The WHOLE turns, not only the pages with the words: that is what would have been private, and what a viewer withholds.
+            turns = [] if why else [(s, e) for (s, e) in self._segs(d) if any(s <= i < e for i in idxs)]
+            keys = [k for (s, e) in turns for k in d.keys[s:e]] or ([] if why else [d.keys[i] for i in idxs])
         und[op["op_id"]] = {"ts": _now(), "seen": _now(), "why": out.split(" ")[0], "session": op.get("session") or d.session or None,
-                            "helper": bool(d.agent), "asked": asked, "keys": keys}
+                            "helper": bool(d.agent), "asked": asked, "keys": keys[:UNDONE_KEYS], **({"more": len(keys) - UNDONE_KEYS} if len(keys) > UNDONE_KEYS else {})}
         for o in list(und)[:-UNDONE_MAX]:
             del und[o]
         return True
@@ -4408,20 +4416,27 @@ class Tags:
             self._undone_alarm()
 
     def _undone_alarm(self):
-        """The alarm says what `private_undone` holds: raised when that changes, ended when it is empty. Never raises."""
+        """The alarms say what `private_undone` holds: raised when that changes, ended when it is empty. Never raises."""
         try:
-            und = self.state.get("private_undone") or {}
-            if not und:
-                self._undone_said = None
-                self._end_alarm(UNDONE_KIND)
-                return
-            newest = list(und.items())[::-1]
-            said = "; ".join(f"{o} {'(a helper) ' if x.get('helper') else ''}add private: {x.get('why')}" for o, x in newest[:5])
-            said += f"; and {len(newest) - 5} more" if len(newest) > 5 else ""
-            if said != self._undone_said or not self._stands(UNDONE_KIND):
-                self._undone_said = said
-                self._alarm("tags: a page is NOT private: `add private` was not applied", kind=UNDONE_KIND, ops=said, since=newest[-1][1].get("ts"),
-                            step="`ferry_tag.py status <op id>` says why. Ask for it again; or, if it is not needed any more, `ferry_tag.py withdraw <op id>`")
+            und = list((self.state.get("private_undone") or {}).items())[::-1]           # the newest first
+            for kind, helper, what, step in (
+                    (UNDONE_KIND, False, "tags: a page is NOT private: `add private` was not applied",
+                     "`ferry_tag.py status <op id>` says why. Ask for it again; or, if it is not needed any more, `ferry_tag.py withdraw <op id>`"),
+                    (UNDONE_HELPER_KIND, True, "tags: a helper (subagent) asked for a page to be private, and was refused; nothing of the mind's was asked for",
+                     "none for Ferry: a helper cannot mark a page. If the mind had told it to, the mind must mark the page itself. Ends an hour after the refusal")):
+                mine = [(o, x) for o, x in und if bool(x.get("helper")) is helper]
+                if not mine:
+                    self._undone_said.pop(kind, None)
+                    self._end_alarm(kind)
+                    continue
+                # `pages`: how many are known, null for none. WHICH: tags.json, by the op id. Nobody knows who asked when the answer was seen nowhere.
+                shown = [{"op_id": o, "whose": "helper" if helper else "unknown" if str(x.get("why")).startswith("failed:asker-unknown") else "mind",
+                          "why": x.get("why"), "pages": len(x.get("keys") or []) or None, "ts": x.get("ts")} for o, x in mine]
+                if shown != self._undone_said.get(kind) or not self._stands(kind):
+                    self._undone_said[kind] = shown
+                    said = "; ".join(f"{x['op_id']} {'(a helper) ' if helper else ''}add private: {x['why']}" for x in shown[:5])
+                    self._alarm(what, kind=kind, ops=said + (f"; and {len(mine) - 5} more" if len(mine) > 5 else ""), open=shown[:UNDONE_SHOWN], open_total=len(mine),
+                                since=mine[-1][1].get("ts"), step=step)
         except Exception as e:
             self._log("error", f"[TAGS] the alarm about private marks was not brought up to date: {type(e).__name__}: {e}")
 
@@ -4544,6 +4559,8 @@ class Tags:
     def _target_str(sel):
         """The receipt's target, never the --grep text itself (no content: §5)."""
         sel = sel or {}
+        if "key" in sel:
+            return f"key:{sel['key']}"                    # (_no_position takes it out for a private page)
         if "ord" in sel:
             return f"ords:{sel['ord']}"
         if "grep" in sel:
@@ -4597,6 +4614,8 @@ class Tags:
             return (hits, None) if hits else (None, "no-match (the pages it was asked for are not in this history)")
         if "last" in sel:
             return self._select_last(d, sel)
+        if "key" in sel:
+            return self._select_key(d, sel["key"])
         if "set" in sel:
             return self._select_set(d, sel["set"])
         for k in ("line", "from_find"):
@@ -4713,6 +4732,8 @@ class Tags:
         if why:
             r["outcome"] = f"failed:history-changed ({self._no_position(why) if quiet else why})"
             return r
+        if verb == "unpin" and self._unpin_by_record(d, r, op.get("selector")):
+            return r
         idxs, why = self._select(d, op.get("selector"))
         if why == "no-match" and verb in ("pin", "private"):
             s = self._own_turn(d, op)
@@ -4725,7 +4746,7 @@ class Tags:
                 r.update(outcome="queued", note=OWN_TURN)
                 return r
         if why:
-            r["outcome"] = f"failed:{why}"
+            r["outcome"] = why if why.startswith("refused:") else f"failed:{why}"
             return r
         groups, why = self._whole_groups(d.messages, idxs)
         if why:
@@ -4760,6 +4781,8 @@ class Tags:
         ex = op.get("expect") if isinstance(op.get("expect"), dict) else {}
         named = {ex.get("key"), ex.get("end_key")}
         sel = op.get("selector") if isinstance(op.get("selector"), dict) else {}
+        if isinstance(sel.get("key"), str):               # every copy of that page: the number in the key may have moved
+            named |= {k for k in d.keys or [] if k.partition(".")[0] == sel["key"].partition(".")[0]} | {sel["key"]}
         m = re.fullmatch(r"([1-9][0-9]*)(?:-([1-9][0-9]*))?", str(sel.get("ord", "")))
         if m:
             named.update((d.keys or [])[int(m.group(1)) - 1:int(m.group(2) or m.group(1))])
@@ -4980,27 +5003,42 @@ class Tags:
                 f"private covers what Ferry writes, not what the provider sees")
 
     def _op_unpin(self, d, r, groups, tag=None):
-        pins = self.state.setdefault("pins", {})
-        bindings = self.state.setdefault("bindings", {})
-        gone = 0
-        for (s, e) in groups:
-            gid = d.keys[s]
-            p = pins.pop(gid, None)
-            if p is None:
-                continue
-            gone += 1
-            for k in p.get("keys", []):
-                b = bindings.get(k)
-                if not b:
-                    continue
-                if "pinned" in b.get("tags", []):
-                    b["tags"].remove("pinned")
-                b.pop("pin", None)
-                if not b["tags"] and not b.get("private"):   # unpinned, never un-privated
-                    del bindings[k]
+        pins, pos, gone = self.state.setdefault("pins", {}), self._pos(d), 0
+        for (s, e) in groups:                             # by its key, or where it is found now (a copy before it went: another number)
+            for gid in [g for g, p in pins.items() if g == d.keys[s] or self._locate(pos, p.get("keys"), p.get("sys") or []) == (s, e)]:
+                self._forget_pin(gid)
+                gone += 1
         r.update(outcome="applied", groups=gone, pinned_est=self._pinned_est(), pin_budget=self.pin_budget,
                  applied_ts=d.ts, applied_at_ord=d.n)
         return r
+
+    def _unpin_by_record(self, d, r, sel):
+        """`unpin --key` of a recorded pin whose turn is not found here (gone, or its numbers moved): the record itself is what is meant, and
+        it can be let go. -> True: decided. A pin that is here goes the ordinary way, with its size in the receipt."""
+        gids = self._pins_of(sel["key"]) if isinstance(sel, dict) and isinstance(sel.get("key"), str) else []
+        if len(gids) != 1:
+            return False
+        p = self.state["pins"][gids[0]]
+        if self._locate(self._pos(d), p.get("keys"), p.get("sys") or []):
+            return False
+        if not self._private_here(d).isdisjoint(p.get("keys") or []):
+            r["target"] = self._no_position(r["target"])
+        self._forget_pin(gids[0])
+        r.update(outcome="applied", groups=1, pinned_est=self._pinned_est(), pin_budget=self.pin_budget, applied_ts=d.ts, applied_at_ord=d.n,
+                 note="that pin's turn was not found in this conversation; the pin is gone")
+        return True
+
+    def _forget_pin(self, gid):
+        bindings = self.state.setdefault("bindings", {})
+        for k in self.state["pins"].pop(gid).get("keys", []):
+            b = bindings.get(k)
+            if not b:
+                continue
+            if "pinned" in b.get("tags", []):
+                b["tags"].remove("pinned")
+            b.pop("pin", None)
+            if not b["tags"] and not b.get("private"):    # unpinned, never un-privated
+                del bindings[k]
 
     # -- private (design §6.6; card T20, U4) --------------------------------------------
     def _op_private(self, d, r, groups, tag=None):
@@ -6575,6 +6613,29 @@ class Tags:
     def _near(self, name):
         import difflib
         return difflib.get_close_matches(name, list((self.state.get("sets") or {}).keys()), n=3, cutoff=0.5)
+
+    def _pins_of(self, key):
+        """The recorded pins that hold the page `key`, by their ids."""
+        pins = self.state.get("pins") or {}
+        return [key] if key in pins else [g for g, p in pins.items() if key in (p.get("keys") or [])]
+
+    def _select_key(self, d, key):
+        """--key <hash16>.<n>: the whole turn that holds this page. What a viewer reads (`ls --json`) can be given back, and says nothing.
+        A pin is found by ALL its pages. Any other key by its text alone, for the number counts copies and moves when an earlier one goes:
+        in several turns it is refused, never guessed."""
+        if not isinstance(key, str) or not PAGE_KEY_RE.fullmatch(key):
+            return None, "malformed-selector"
+        pinned = self._pins_of(key)
+        if len(pinned) == 1:
+            p = self.state["pins"][pinned[0]]
+            loc = self._locate(self._pos(d), p.get("keys"), p.get("sys") or [])
+            if loc:
+                return list(range(*loc)), None
+        text, lists = key.partition(".")[0], d.key_lists()
+        turns = [(s, e) for (s, e) in self._segs(d) if any(ks[i].partition(".")[0] == text for ks in lists for i in range(s, e))]
+        if len(turns) > 1:
+            return None, f"refused:ambiguous-key ({len(turns)} turns hold a page with this text)"
+        return (list(range(*turns[0])), None) if turns else (None, "no-such-key (no turn of this conversation holds that page)")
 
     def _select_set(self, d, name):
         st = (self.state.get("sets") or {}).get(name)

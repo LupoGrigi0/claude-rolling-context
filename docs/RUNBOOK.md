@@ -406,7 +406,7 @@ never restarts on it: a restart cannot shrink a transcript.
 2. If the mind does not need it any more (a slip in the label, say, and the page was marked under the right one since): `ferry_tag.py withdraw <op id>`, from
    any conversation of the mind or from a terminal; it takes effect at the mind's next request. It ends the alarm, it does not make the page private.
 3. By itself: when the pages it was about are private or no longer in their conversation (a /compact, a rewind); when that conversation has been
-   silent for 7 days; when no page is known (no turn had the words), 7 days after it was asked; and one of a helper after a day.
+   silent for 7 days; when no page is known (no turn had the words), 7 days after it was asked.
 What went into an index meanwhile leaves it with the mark, at the mind's next message; what went to the provider cannot be called back.
 
 **Two Ferries on one data dir** (`ferry_tag.py` prints a note): both write its stores, and `proxy-live.json` names whichever started last.

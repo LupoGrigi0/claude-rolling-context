@@ -172,6 +172,20 @@ provider, Anthropic included. The mind is told:
 
 ## 7. What a viewer may show (`ferry_tag.py ls --json`)
 
+**From a viewer back to Ferry.** The `key` of a record is a selector: `unpin --key <key>`, and `pin`, `add TAG`, `rm TAG`, `yeet` with `--key`, for
+the key of any page: the whole turn that holds it. A pin is found by all its pages, also when its turn is no longer in the conversation (`unpin`
+only). Any other key is found by the text it stands for: in several turns it is `refused:ambiguous-key`, with the count, never guessed; the key of
+another page of that turn will do. The mind runs the command in its own Bash (or `--session ID` says whose turn is meant).
+
+**Private marks that were not put** stand in tags.json, `private_undone`: `{op id: {helper, keys, session, why, ts, seen, asked}}`. These names and
+meanings are frozen since 2026-12-27; fields may be added.
+- `helper`: true when a subagent asked. It is refused, nothing of the mind's is open by it, and the entry is gone after an hour.
+- `keys`: every page of the turns it was about; `[]` when none is known (no turn had the words). At most 1,000; then `more` says how many are left out.
+- `why`: the outcome's first word. With `failed:asker-unknown` nobody knows who asked, a helper perhaps, and `helper` is false.
+- `session`, `ts`: whose, and when it was decided. `seen`: when that conversation last spoke. `asked`: a fingerprint, to know a repeat by.
+
+The alarm `tags-private-undone` has the same ops, without the keys (ALARMS.md).
+
 Read-only: no op, no lock, no write. It must run as the mind's own user (the files are 0600). One object on stdout:
 `{"schema": "ferry-tags-view/1", "at": "...Z", "pins": [record, ...]}`, oldest pin first. When it cannot look, there is NO object: exit 4 and
 the reason on stderr (no data dir, a store that does not read, a store that is gone although files beside it say that there was one).

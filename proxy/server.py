@@ -1904,7 +1904,7 @@ _PERSISTENT_ALARMS = ("off-over-trigger", "curation-failing", "thrash", "raw-siz
                       "model-leak", "carry", "carry-agent", "curation-not-landing",
                       # (the lowest: they end when tags are on again, _tags_watch)
                       "tags-config", "tags-module", "tags-rule", "tags-kill-switch",
-                      "tags-private-undone",  # ends when the mark is put, not needed, or about nothing any more (_undone_check)
+                      "tags-private-undone", "tags-helper-undone",  # ends when the mark is put, not needed, or about nothing any more (_undone_check)
                       "tags-spool")           # ends when the queue of tag ops can be read again (ferry_tags._spool_fine)
 # "curation-not-landing" (_note_raw): a 200 is what a raw request gets too; an injected prefix clears it.
 # It never displaces another alarm: while one holds the slot that one says `also: curation-not-landing`
@@ -1981,7 +1981,7 @@ _ALARM_RANKS = (
     (7, ("off-over-trigger", "curation-failing", "thrash")),                 # it is not curated: it grows to its wall
     (6, ("raw-size", "pin-starvation", "pin-starvation-suspended")),         # that is coming (and 7 for a subagent)
     (5, ("tags-config", "tags-module", "tags-spool", "tags-op-undone")),                   # (and every kind that is not here, tags-* as a rule)
-    (4, ("model-leak",)), (3, ("carry",)), (2, ("curation-not-landing",)), (1.5, ("carry-agent",)),
+    (4, ("model-leak",)), (3, ("carry",)), (2, ("curation-not-landing",)), (1.5, ("carry-agent", "tags-helper-undone")),
     (1, ("tags-rule", "tags-kill-switch")))                                  # one rule; and what a human did on purpose
 
 
