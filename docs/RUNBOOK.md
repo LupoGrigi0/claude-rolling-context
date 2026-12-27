@@ -214,7 +214,8 @@ mind's own curation, and at most two curations run at once. Two main sessions on
 share the main lane. Gate rows of the helpers' lane end in `[subagents]`. An error row
 `lane reservation: ... taken away` should never be seen: a request that was about to start a curation
 kept its lane for 120 s or ended without giving it back. Curation goes on by itself; file it.
-`curation not started: ...`: a fault in the plan; the next request tries again. `held: a side call`: a call
+`curation not started: ...`: a fault in the plan; the next request tries again. `after the answer was begun: ...`: the client had its
+answer, or the provider broke off in the middle of it; Ferry closed the connection. `held: a side call`: a call
 without the tools is over the trigger; the conversation's next own turn starts the curation, or the
 fourth such call in a row.
 
