@@ -585,8 +585,8 @@ try:
     # Card T34a: "A yeet-policy kind archives every instance with a slug (stage 2)". The module
     # does not build one (proxy/ferry_tags.py build_rules: built-ins and keepalive-check only),
     # so a `policy: yeet` rule is REFUSED by ferry_config, never accepted and silently ignored
-    # (was a printed FINDING). The proxy given the block stays up: tags off + alarm, like any
-    # invalid block. Control from HISTORY: the parent of the commit that brought
+    # (was a printed FINDING). The proxy given the block leaves that rule out, says so (alarm, /health
+    # bad_rules), and runs the rest (2026-12-27; tags off as a whole before). Control from HISTORY: the parent of the commit that brought
     # TAGS_NOT_IMPLEMENTED into hooks/ferry_config.py (git log -S) accepts the block, and a proxy
     # from that tree runs tags ON with the rule deciding nothing.
     yblk = fx.block_for(root, rules=[fx.block_for(root)["rules"][0],
@@ -605,12 +605,12 @@ try:
         hy = px.health(py.port)
         raw_y = slab(3) + ring_group("yr1") + ring_group("yr2") + event("go")
         px.send(py.port, payload(raw_y), session="sess-yeet")
-        al_y = [r for r in px.rows_of(py.data) if r["event"] == "alarm" and "tags config invalid" in r["note"]]
-        check("the proxy given that block stays UP: /health 200, tags.state config-error naming the field, tags off, "
-              "an alarm (row and /health), and the request goes through raw (no ring removed)",
-              hy["tags"].get("state") == "config-error" and hy["tags"].get("enabled") is False
-              and "junk-yeet" in (hy["tags"].get("reason") or "") + json.dumps(hy.get("alarm"))
-              and hy.get("alarm") and al_y and rec_y.last and rec_y.last["n"] == len(raw_y),
+        al_y = [r for r in px.rows_of(py.data) if r["event"] == "alarm" and "rule(s) left out" in r["note"]]
+        check("the proxy given that block leaves the rule out: tags on, bad_rules and an alarm (row and /health) name it, "
+              "and the other rules work (the older ring is removed)",
+              hy["tags"].get("state") == "on" and YWHY in "".join(hy["tags"].get("bad_rules") or [])
+              and (hy.get("alarm") or {}).get("kind") == "tags-rule" and "junk-yeet" in json.dumps(hy.get("alarm"))
+              and al_y and rec_y.last and rec_y.last["n"] < len(raw_y),
               (hy["tags"], hy.get("alarm"), al_y[:1], rec_y.last and rec_y.last["n"]))
         py.stop()
     except px.CouldNotLook as e:
