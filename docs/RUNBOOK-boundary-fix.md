@@ -58,3 +58,13 @@ the wrong session (Hark, 2026-12-11).
    request that matched nothing while the session's main chain is matching.
 3. Ordinary curation does not dedupe by pointer (produce -> _archive_turns); stage 3's
    archive_with_dedupe covers sets/yeets only. Use it for curation too.
+
+## On Windows (PowerShell)
+Stop the mind's Claude Code session first (the tool refuses a live one, and Windows may lock
+the file). Then, as that user:
+
+    $J = (Get-ChildItem "$env:USERPROFILE\.claude\projects\*\*.jsonl" | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+    python "$env:USERPROFILE\repos\claude-rolling-context\tools\ferry-boundary" --jsonl $J --ferry-data "$env:USERPROFILE\ferry-data"
+    # then the same with --write
+
+The tool writes LF line endings on every OS and never calls os.kill (on Windows that kills).

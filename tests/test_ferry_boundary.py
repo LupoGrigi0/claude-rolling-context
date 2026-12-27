@@ -85,6 +85,26 @@ with open(j2, "a") as f:
 r = run("--jsonl", str(j2), "--ferry-data", str(data2), "--write")
 check("a half-written last line is refused (stop the session first)", r.returncode == 2 and "incomplete" in r.stderr, r.stderr)
 
+# Lodestone (Windows review): LF on every OS, and a last line with no "\n" is not glued.
+j5, data5, _ = make(root / "e")
+raw = j5.read_bytes()
+j5.write_bytes(raw.rstrip(b"\n"))                      # a valid last record, no final newline
+r = run("--jsonl", str(j5), "--ferry-data", str(data5), "--write")
+out = j5.read_bytes()
+recs = []
+bad = 0
+for ln in out.split(b"\n"):
+    if ln.strip():
+        try:
+            recs.append(json.loads(ln))
+        except ValueError:
+            bad += 1
+check("no final newline: written, and every line still parses (nothing glued)",
+      r.returncode == 0 and bad == 0 and recs[-2].get("subtype") == "compact_boundary", (r.returncode, bad, r.stderr[-200:]))
+check("...the appended lines end in LF, never CRLF", out.endswith(b"}\n") and b"\r\n" not in out[len(raw) - 1:])
+check("the liveness probe is Ferry's Windows-safe one (no os.kill call in the tool)",
+      "os.kill(" not in (REPO / "tools" / "ferry-boundary").read_text().split("# NEVER os.kill")[0])
+
 # Forge: a RUNNING session with a complete last line must be refused too.
 j4, data4, _ = make(root / "d")
 sess = root / "d" / ".claude" / "sessions"; sess.mkdir(parents=True)

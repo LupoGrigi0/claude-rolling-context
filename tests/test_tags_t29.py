@@ -79,6 +79,7 @@ TYPED = {
     "state": lambda v: isinstance(v, str) and bool(STATES.match(v)),
     "enabled": lambda v: v is True,
     "rules": lambda v: isinstance(v, list) and all(isinstance(x, str) for x in v),
+    "bad_rules": lambda v: v == [],
     "pinned_est": lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0,
     "pin_budget": lambda v: isinstance(v, int) and not isinstance(v, bool) and v > 0,
     "priority_est": lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0,
@@ -172,7 +173,7 @@ try:
             print(f"COULD-NOT-LOOK: {e}"); teardown(); sys.exit(3)
         cp = key_type_problems(px.health(old.port).get("tags") or {})
         check(f"CONTROL (must FAIL it): {hsha[:10]} on the same data dir carries none of the three",
-              sorted(k for k, _ in cp) == ["last_op_at", "last_rule_fire_at", "schema"], cp)
+              sorted(k for k, _ in cp if k != "bad_rules") == ["last_op_at", "last_rule_fire_at", "schema"], cp)     # (bad_rules came later)
         old.stop()
 
     needle_prio = '"spool_trust": self.spool_trust(), "sets": sets, "priority_est": prio,'
