@@ -10,7 +10,7 @@ Lossless by construction:
 Usage:  tools/ferry-boundary --jsonl SESSION.jsonl --ferry-data ~/ferry-data [--write]
 Without --write it only reports what it would do (sizes, never content).
 The session MUST be stopped: nothing else may be writing the transcript.
-Measured on Claude Code 2.1.285 only; refuses any other version.
+Measured on Claude Code 2.1.285 and 2.1.358 only; refuses any other version.
 """
 import argparse
 import datetime
@@ -23,7 +23,7 @@ import uuid
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "proxy"))
 from tmpfiles import pid_alive  # noqa: E402  Ferry's own, Windows-safe (OpenProcess, never os.kill)
 
-TESTED = {"2.1.285"}
+TESTED = {"2.1.285", "2.1.358"}
 # A new Claude Code version needs ONE rehearsal on a copy (see docs/RUNBOOK-boundary-fix.md)
 # before it is trusted; the steward can name versions they have rehearsed:
 TESTED |= {v.strip() for v in os.environ.get("FERRY_BOUNDARY_VERSIONS", "").split(",") if v.strip()}

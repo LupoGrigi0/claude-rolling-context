@@ -45,7 +45,9 @@ the wrong session (Hark, 2026-12-11).
 **Undo:** copy the backup back over the transcript.
 
 ## Limits
-- Claude Code 2.1.285 only (the tool refuses other versions until re-verified).
+- Claude Code 2.1.285 and 2.1.358 only (the tool refuses other versions until re-verified; it goes by the version
+  in the transcript). 2.1.358 was rehearsed on lab sessions, not yet on a mind.
+- On 2.1.358 set `ENABLE_TOOL_SEARCH=false` before the relaunch (RUNBOOK.md, "Tool search").
 - Needs a Ferry curation to have happened (an archive and a stored prefix).
 - If a mind has hit the wall WITHOUT any Ferry curation yet, the tool refuses: call Crossing.
 

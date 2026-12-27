@@ -98,8 +98,23 @@ curl -s 127.0.0.1:<port>/health | grep -oE '"(curation_mode|trigger_tokens|targe
 `curation_mode` must be `"ferry"`. Anything else **summarises** (paraphrases).
 
 ### Changing models on a long session
-**The only pair measured safe is claude-opus-5-5 <-> claude-opus-5-6.** For any other change:
-a boundary (`tools/ferry-boundary`) or a fresh session FIRST, then change. What Claude Code
+**The only pair measured safe is claude-opus-5-5 <-> claude-opus-5-6, and on older Claude Code only
+with a condition** (measured 2026-12-27; `claude --version`):
+
+| Claude Code | opus-5-5 <-> opus-5-6 |
+|---|---|
+| 2.1.358 | the stored prefix matched in every case tried |
+| 2.1.353 | **not safe once `/effort` was used in the session** |
+| 2.1.285 | **not safe after a `/compact` or a boundary** |
+
+In the two unsafe cases a small effort message near the start of the history comes or goes with the
+model. A prefix that begins there is lost. After a `/compact` on 2.1.285: with two or more curations since,
+the newest prefix still matched; with only one, the full raw history went out once. If that is larger than
+the window, Ferry catches the 400, curates and retries inside the same request. So: wait for two curations
+after the `/compact` or boundary (on 2.1.353: after the last `/effort`; there two is assumed, not measured),
+and change the model then.
+
+For any other change: a boundary (`tools/ferry-boundary`) or a fresh session FIRST, then change. What Claude Code
 2.1.353 does to the history it already holds depends on the model it sends it to:
 
 | from opus-5-5 to | what changes in the old messages | stored prefix |
@@ -456,9 +471,61 @@ stays UP in every case.
 - Don't remove or disable a tool that the session has used.
 - On Claude Code 2.1.285, after a restart, wait until the MCP servers are connected before the first prompt, and never pass the
   first prompt on the command line.
-- Don't downgrade Claude Code.
+- Don't downgrade Claude Code. (From 2.1.358 back to 2.1.285 there is a way, with conditions: next section.)
 
 After any of these Claude Code sends some old tool inputs in another form, and the stored prefix no longer matches: the full raw history goes out.
+
+## Updating a mind to Claude Code 2.1.358 (measured 2026-12-27)
+
+Real clients through a real Ferry to a stub, synthetic sessions on opus-5-5, opus-5-6 and opus-4-8, Linux only.
+2.1.358 sends the old messages of a 2.1.285 session unchanged, so the stored prefix matches. One exception: step 3.
+Also one real session, a copy of Hark's (48 MB, opus-5-6, against a stub): curated from the first request on, and through a curation.
+
+**Before**
+1. **Update Ferry first**, `ferry-restart`, `ferry-canary` clean. Then Claude Code, never both at once.
+2. **Switch tool search off**, before the first start on 2.1.358: in `~/.claude/settings.json`, `env`:
+   `"ENABLE_TOOL_SEARCH": "false"`. Why: see "Tool search" below. Costs about 1,900 tokens more than on 2.1.285 (84 tools).
+3. **On opus-5-6, if the session ever had a `/compact` or a boundary:** wait until two curations have happened
+   since. Otherwise the full raw history goes out once (2.1.358 adds a small effort message at position 1).
+4. **Stop the session and copy its transcript**; keep the copy until the mind has been well for some days:
+   ```sh
+   J=$(ls -t ~/.claude/projects/*/*.jsonl | head -1)    # check that it is the live session's id
+   cp -p "$J" "$J.pre-358"
+   ```
+
+**Order:** one mind first, for a day. Then the others, one at a time.
+
+**After the first turn**
+- The mind's newest `main` row in `metrics.csv` says `injected`, `/health` has no alarm.
+- On opus-5-6: the default effort is now medium, it was high. Want high: `/effort high`.
+- After the first curation, ask the mind to name one of its MCP tools. If it can't, step 2 did not take effect.
+
+**Way back to 2.1.285**
+- Tool search was off the whole time (step 2): stop the session, install 2.1.285, resume. Measured clean on
+  sessions that came from 2.1.285.
+- The session has searched for tools, or `/effort` was used on opus-5-6: 2.1.285 sends some old messages in another
+  form, and the full raw history may go out. Go back only if a curation has passed those turns, or put the copy
+  of step 4 back. **With the copy, the turns since the update are missing from the session**, so keep the newer
+  transcript too (Ferry's archive has only the turns that were curated).
+
+### Tool search (`ENABLE_TOOL_SEARCH`)
+
+2.1.358 has it on by default, also behind Ferry. (On 2.1.285 it is off behind Ferry, so all tools are always declared.)
+With it on, the mind sees only the NAMES of its MCP tools and of some built-in ones, in one message near the start,
+and the definition of a tool once it has searched for it, in the message with the search result.
+
+**A curation takes those messages off the wire, and nothing brings them back.** After it the mind does not know which
+tools exist, and has lost the definitions it had loaded. Nothing fails and no alarm is raised: the API accepts
+such a request (two real requests, 2026-12-27, haiku-4-5). The tools still run when called and a new search finds them,
+but the mind must know that they are there.
+
+- **Every mind behind Ferry on 2.1.358: `"ENABLE_TOOL_SEARCH": "false"`.** Then every tool is declared in every request,
+  and no curation can touch that.
+- A session taken over from 2.1.285 keeps all its tools until its first `/compact`; then tool search switches itself
+  on. So a mind can look well for weeks without the setting. Set it anyway.
+- Don't change the setting in a session that has already searched: its old search results are sent in another form.
+- **A mind that has lost its tools:** have it call ToolSearch with a word from the tool's name or purpose, or with
+  `select:<full tool name>`.
 
 ## Switching a mind to a new model (Forge's wording, Hark's measurement, 2026-12-24)
 
