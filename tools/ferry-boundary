@@ -103,7 +103,10 @@ if busy:
 if not os.path.isdir("/proc"):
     print("note: no /proc here: only Claude Code's session records were checked for a live session")
 
-lines = [l for l in open(a.jsonl, encoding="utf-8") if l.strip()]
+try:
+    lines = [l for l in open(a.jsonl, encoding="utf-8") if l.strip()]
+except OSError as e:                                  # Windows: a transcript locked exclusively (Lantern)
+    die(f"cannot read the transcript ({type(e).__name__}: {e}) -- is the session stopped?")
 recs, bad = [], 0
 for i, l in enumerate(lines):
     try:
@@ -209,7 +212,7 @@ import shutil
 backup = f"{a.jsonl}.pre-boundary.{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
 try:
     shutil.copy2(a.jsonl, backup)
-    with open(backup, "rb") as bf:
+    with open(backup, "r+b") as bf:                 # fsync needs a WRITE handle on Windows (Lantern: EBADF on "rb")
         os.fsync(bf.fileno())
 except OSError as e:
     die(f"could not write the backup {backup}: {e}")
