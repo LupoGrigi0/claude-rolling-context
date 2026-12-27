@@ -101,8 +101,9 @@ def settle(m, row=None):
     if row is not None:
         tp.wait_until(lambda: T.nrows(m) > row, timeout=10)
     time.sleep(0.12)
-    tp.wait_until(lambda: (t := log_of(m)).count("[BG] Starting compression") <= t.count("[BG] Compression ready") + t.count("Not enough old messages")
-                  + t.count("[BG] Compression failed"), timeout=30)
+    # (It is announced before its thread says that it starts: 0.17 s apart on a busy machine.)
+    tp.wait_until(lambda: (t := log_of(m)).count("Compressing in background...") <= t.count("[BG] Starting compression") <= t.count(
+        "[BG] Compression ready") + t.count("Not enough old messages") + t.count("[BG] Compression failed"), timeout=30)
 
 
 def silent(body):
