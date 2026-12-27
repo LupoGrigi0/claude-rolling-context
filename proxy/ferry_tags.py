@@ -439,6 +439,15 @@ def _archive_lock():
         return None
 
 
+def _ledger_run():
+    """{"run": this process} for a ledger entry, as curation writes it; {} without that module."""
+    try:
+        import curation as _cur
+        return {"run": _cur.RUN_ID}
+    except Exception:
+        return {}
+
+
 def is_private(group, private_keys):
     """A set group holds a private page: any of its page keys is bound `private` (stage
     2b, Tags._private_here()). Stage 3 counts it in a ka-thunk / yeet receipt's
@@ -1948,7 +1957,7 @@ class Tags:
             try:                                          # ledger AFTER the bytes are durable (curation's order)
                 with open(path + ".batches", "a", encoding="utf-8") as f:
                     f.write(json.dumps({"sha256": self.batch_digest(records), "first": first, "last": last,
-                                        "batch_chars": batch_chars, "ts": _now(),
+                                        "batch_chars": batch_chars, "ts": _now(), **_ledger_run(),
                                         "by": f"tags-example:{kind or '-'}"}) + "\n")
                     f.flush()
                     os.fsync(f.fileno())

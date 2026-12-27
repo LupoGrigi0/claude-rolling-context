@@ -261,6 +261,11 @@ plan has the index as `index_est`.
 - **Recovery compares with the lane's last curation, whosever it was.** Two conversations of different
   size in one lane can make each other look as if they were shrinking, and so pass the cap. It should
   compare within one conversation.
+- **After a crash the archive can hold some turns twice**: when the curation is made again it may cut the history at
+  another place, or after midnight in another file, and then it is another batch. Nothing is lost. A copy no index
+  line points to is not found by a later `add private`: its record carries no mark (the mark in `tags.json` is what counts).
+- **A page made private after it was archived keeps its first record without the mark**, also when a crash makes Ferry archive that
+  batch again: the turns are found there and not written a second time. As it always was (docs/PRIVATE-PINS.md).
 - **The plan does not count the index** (above). It should take it off before it decides what to keep.
 
 ## 4b. Instruction files (CLAUDE.md) after a curation

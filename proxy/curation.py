@@ -23,6 +23,7 @@ Crossing-2d23 <crossing-2d23@smoothcurves.nexus>, 2026-08-11. Stdlib only.
 import base64
 import collections
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -30,6 +31,7 @@ import re
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 
 log = logging.getLogger("rolling-context")
@@ -214,9 +216,10 @@ def _now():
 # _read_last_batches result for a ledger that exists but cannot be read/parsed
 # (distinct from None, which means absent).
 UNREADABLE = object()
-# How many of the last batches a replay after a crash is compared with (_archive_turns_locked).
+# How many of the last batches of an EARLIER run a replay after a crash is looked for in (_replay_of).
 REPLAY_BATCHES = 4
-
+RUN_ID = uuid.uuid4().hex[:12]           # this process, in every ledger entry it writes
+_replays = {}                            # archive path -> what this run has found again in it (_replay_of)
 
 
 def _json_text(obj, **kw):
@@ -349,6 +352,69 @@ class FerryCurationProducer:
                         "duplicate check")
             return UNREADABLE
 
+    def _replay_of(self, recent, digest, path):
+        """-> the ledger entry whose lines this batch already stands in, or None: write it. An archive does not
+        decide what was worth saying twice (review of d52aab7: "status?" and "all well", said and hidden twice,
+        stood there once). So a batch is dropped only as the replay of one that was archived already:
+
+          this run       the last entry alone, as ever: the same curation tried again. What was found
+                         again just now counts as the last;
+          an earlier run one of the last REPLAY_BATCHES. Two curations can be unfinished at a crash (the two
+                         lanes), and the tags layer's batches stand between them. A replay is a batch whose INDEX was lost: no
+                         stored prefix and no set names its lines (_named). A genuine repeat comes after one that
+                         is named. And each can be replayed once;
+          no run in it   an older Ferry's entry: the last one alone, as then.
+
+        And the archive must still HAVE the lines the entry names (_still_holds): a file that was cut or
+        restored beside its ledger would lose the words for good. In every doubt: written."""
+        if recent is UNREADABLE or not recent:
+            return None
+        mine = _replays.setdefault(str(path), {"used": set(), "last": None})
+        tail, again = recent[-1] if isinstance(recent[-1], dict) else {}, mine["last"]
+        if again is not None and again[1] == tail.get("last"):       # (nothing was written since it was found)
+            tail = again[0]
+        same = tail if tail.get("sha256") == digest and (again and tail is again[0] or tail.get("run") in (None, RUN_ID)) else None
+        if same is None:
+            same = next((b for b in reversed(recent) if isinstance(b, dict) and b.get("sha256") == digest
+                         and b.get("run") not in (None, RUN_ID) and b.get("first") not in mine["used"]
+                         and not self._named(path.name, b)), None)
+        if same is None:
+            return None
+        if not self._still_holds(path, same, digest):
+            log.warning(f"[FERRY] archive: the ledger names L{same.get('first')}-L{same.get('last')} of {path.name} for this "
+                        f"batch, and they are not there (any more): written again")
+            return None
+        if same.get("run") not in (None, RUN_ID):
+            mine["used"].add(same["first"])
+            mine["last"] = same, recent[-1].get("last") if isinstance(recent[-1], dict) else None
+        return same
+
+    def _named(self, fname, entry):
+        """Does anything durable point at a line of this batch: a stored prefix's index, a set, a pin? A
+        promotion saves proxy-state.json at once, and a set op tags.json. A file that is there and cannot be read: yes."""
+        first, last = int(entry["first"]), int(entry["last"])
+        want = re.compile(re.escape(fname) + r"#L(\d+)(?:-L(\d+))?")
+        for name in ("proxy-state.json", "tags.json"):
+            try:
+                text = (self.data_dir / name).read_text(encoding="utf-8")
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError):
+                return True
+            if any(int(m[1]) <= last and int(m[2] or m[1]) >= first for m in want.finditer(text)):
+                return True
+        return False
+
+    def _still_holds(self, path, entry, digest):
+        """Do the lines this entry names stand in the file, and say what the batch says?"""
+        try:
+            first, last = int(entry["first"]), int(entry["last"])
+            with open(path, encoding="utf-8") as f:
+                records = [json.loads(ln) for ln in itertools.islice(f, first - 1, last)]
+            return len(records) == last - first + 1 and self._batch_digest(records) == digest
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+
     def _archive_turns(self, turns, private=None):
         """Append evicted turns verbatim (media externalized), under ARCHIVE_LOCK.
         See `_archive_turns_locked`."""
@@ -444,13 +510,8 @@ class FerryCurationProducer:
         already occupies, so the replayed index points at the ORIGINAL lines.
         The archive stops growing duplicates and the slug index heals itself.
 
-        Only the last REPLAY_BATCHES batches are compared, on purpose: matching any-batch-anywhere
-        would silently dedupe genuinely repeated content, which would be a different lie. It was
-        the TRAILING one alone while only one curation could be unfinished at a crash. Since the
-        two lanes (2026-12-26) there can be two, and what the tags layer archives stands between
-        them: the first one's replay was written again, and a page of it made private later kept a
-        second copy that no mark named. A replay further back than this is still written twice;
-        nothing is lost by it.
+        Which entries are compared, and when one is a replay: _replay_of. Matching any-batch-
+        anywhere would silently dedupe genuinely repeated content, which would be a different lie.
         """
         fname = f"archive_{time.strftime('%Y%m%d', time.gmtime())}.jsonl"
         path = self.archive_dir / fname
@@ -469,8 +530,7 @@ class FerryCurationProducer:
         # Dedupe: an unreadable ledger is treated as no prior batch, exactly as
         # before (we lose idempotence for this cycle, not the turns). Only the
         # torn-tail heal below distinguishes it.
-        same = next((b for b in reversed(recent) if isinstance(b, dict) and b.get("sha256") == digest),
-                    None) if recent is not UNREADABLE else None
+        same = self._replay_of(recent, digest, path)
         if same:
             log.info(
                 f"[FERRY] archive: batch {digest[:12]} already durable at "
@@ -520,7 +580,7 @@ class FerryCurationProducer:
             with open(ledger, "a", encoding="utf-8") as f:
                 f.write(json.dumps({"sha256": digest, "first": first,
                                     "last": last, "batch_chars": batch_chars,
-                                    "ts": _now()}) + "\n")
+                                    "ts": _now(), "run": RUN_ID}) + "\n")
                 f.flush()
                 os.fsync(f.fileno())
         except OSError as e:
