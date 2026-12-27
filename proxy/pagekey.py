@@ -207,8 +207,15 @@ def hash_message(msg: dict, version=PAGE_KEY_VERSION) -> str:
     return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:16]
 
 
+class Hashes(list):
+    """The hashes of one message list. It remembers what the older versions made of the SAME list (_older): one request asks four times,
+    and each time some thousand pages were read again (2026-12-27, card T26). It holds no message: a stored chain can keep such a list
+    for days."""
+    __slots__ = ("older",)
+
+
 def hash_messages(messages: list) -> list:
-    return [hash_message(m) for m in messages]
+    return Hashes(hash_message(m) for m in messages)
 
 
 # What a message with nothing in it but reminders (or thinking) hashes to: see VERSIONS above.
@@ -222,27 +229,38 @@ def has_thinking(msg) -> bool:
     return isinstance(c, list) and any(_is_thinking(b) for b in c)
 
 
-def _may_differ(msg, version):
-    """Only for these messages can the hash of `version` be another than today's."""
+def _may_differ(msg):
+    """-> (can the version 2 hash be another than today's, can the version 1 hash, is it one text and nothing else: then those two are the same)."""
     c = msg.get("content") if isinstance(msg, dict) else None
     if not isinstance(c, list):
-        return False
+        return False, False, False
     lone = len(c) == 1 and isinstance(c[0], dict) and c[0].get("type") == "text"
-    return ((version < 2 and has_thinking(msg)) or (lone and msg.get("role") != "assistant")
-            or any(_only_reminders(b) or (isinstance(b, dict) and isinstance(b.get("content"), list)
-                                          and any(_only_reminders(x) for x in b["content"])) for b in c))
+    v2 = ((lone and msg.get("role") != "assistant")
+          or any(_only_reminders(b) or (isinstance(b, dict) and isinstance(b.get("content"), list)
+                                        and any(_only_reminders(x) for x in b["content"])) for b in c))
+    return v2, v2 or has_thinking(msg), lone and "content" not in c[0]
 
 
 def _older(messages, hashes, version):
-    out = hashes
-    for i, m in enumerate(messages):
-        if _may_differ(m, version):
-            h = hash_message(m, version)
-            if h != out[i]:
-                if out is hashes:
-                    out = list(hashes)
-                out[i] = h
-    return out
+    """`hashes` as `version` (1 or 2) computed them, or `hashes` itself when no message differs."""
+    known = getattr(hashes, "older", None)
+    if known is None or known[0] != id(messages):
+        out = {1: None, 2: None}                          # None: the same as today's (never `hashes` itself: that would be a cycle)
+        for i, m in enumerate(messages):
+            v2, v1, lone = _may_differ(m)
+            if not v1:
+                continue
+            h2 = hash_message(m, 2) if v2 else hashes[i]
+            h1 = h2 if lone else hash_message(m, 1)       # (thinking can also stand inside a tool's result)
+            for v, h in ((2, h2), (1, h1)):
+                if h != hashes[i]:
+                    if out[v] is None:
+                        out[v] = list(hashes)
+                    out[v][i] = h
+        known = (id(messages), out)
+        if isinstance(hashes, Hashes):
+            hashes.older = known
+    return hashes if known[1][version] is None else known[1][version]
 
 
 def legacy_hash_message(msg: dict) -> str:
