@@ -10,7 +10,7 @@ Lossless by construction:
 Usage:  tools/ferry-boundary --jsonl SESSION.jsonl --ferry-data ~/ferry-data [--write]
 Without --write it only reports what it would do (sizes, never content).
 The session MUST be stopped: nothing else may be writing the transcript.
-Measured on Claude Code 2.1.285 only; refuses any other version.
+Measured on Claude Code 2.1.285 and 2.1.358 only; refuses any other version.
 """
 import argparse
 import datetime
@@ -23,7 +23,7 @@ import uuid
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "proxy"))
 from tmpfiles import pid_alive  # noqa: E402  Ferry's own, Windows-safe (OpenProcess, never os.kill)
 
-TESTED = {"2.1.285"}
+TESTED = {"2.1.285", "2.1.358"}
 # A new Claude Code version needs ONE rehearsal on a copy (see docs/RUNBOOK-boundary-fix.md)
 # before it is trusted; the steward can name versions they have rehearsed:
 TESTED |= {v.strip() for v in os.environ.get("FERRY_BOUNDARY_VERSIONS", "").split(",") if v.strip()}
@@ -103,7 +103,10 @@ if busy:
 if not os.path.isdir("/proc"):
     print("note: no /proc here: only Claude Code's session records were checked for a live session")
 
-lines = [l for l in open(a.jsonl, encoding="utf-8") if l.strip()]
+try:
+    lines = [l for l in open(a.jsonl, encoding="utf-8") if l.strip()]
+except OSError as e:                                  # Windows: a transcript locked exclusively (Lantern)
+    die(f"cannot read the transcript ({type(e).__name__}: {e}) -- is the session stopped?")
 recs, bad = [], 0
 for i, l in enumerate(lines):
     try:
@@ -209,7 +212,7 @@ import shutil
 backup = f"{a.jsonl}.pre-boundary.{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
 try:
     shutil.copy2(a.jsonl, backup)
-    with open(backup, "rb") as bf:
+    with open(backup, "r+b") as bf:                 # fsync needs a WRITE handle on Windows (Lantern: EBADF on "rb")
         os.fsync(bf.fileno())
 except OSError as e:
     die(f"could not write the backup {backup}: {e}")

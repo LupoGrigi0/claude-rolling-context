@@ -126,5 +126,12 @@ check("an untested Claude Code version is refused", r.returncode == 2 and "9.9.9
 r = run("--jsonl", str(j3), "--ferry-data", str(data3), env={"FERRY_BOUNDARY_VERSIONS": "9.9.9"})
 check("...unless the steward names it (FERRY_BOUNDARY_VERSIONS)", "matches found: 1" in r.stdout, r.stdout + r.stderr)
 
+for n, (v, ok) in enumerate((("2.1.358", True), ("2.1.353", False))):      # rehearsed 2026-12-27 / never
+    jv, dv, _ = make(root / f"v{n}", version=v)
+    r = run("--jsonl", str(jv), "--ferry-data", str(dv), env={"FERRY_BOUNDARY_VERSIONS": ""})
+    check(f"{v} is {'accepted' if ok else 'refused'} with nothing named by the steward",
+          (r.returncode == 0 and "matches found: 1" in r.stdout) if ok else (r.returncode == 2 and v in r.stderr),
+          r.stdout + r.stderr)
+
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

@@ -136,10 +136,10 @@ the output.** A refusal names its reason and changes nothing.
 > *tool search* (deferred tool loading) OFF whenever `ANTHROPIC_BASE_URL` points anywhere but
 > Anthropic, so installing Ferry loads every tool definition up front, on every request.
 > Measured 2026-12-02 on two minds on 2.1.285: ~+77k tokens of tool definitions (`/context`:
-> nothing deferred after install). Ferry's floor and curation numbers include them. Fix: Claude
-> Code >= 2.1.305 (tool search on behind a gateway, with its own fallback). `ENABLE_TOOL_SEARCH`
-> on an older version is untested with Ferry: tool-search blocks live inside messages, and
-> curation has not been tested against them.
+> nothing deferred after install). Ferry's floor and curation numbers include them. **Do not
+> get rid of them with tool search** (on by default on newer versions, measured on 2.1.358): its
+> tool names and definitions live inside messages, and the first curation takes them away
+> (RUNBOOK.md, "Tool search"). On 2.1.358 set `"ENABLE_TOOL_SEARCH": "false"`.
 
 > **A model switch can cross the trigger by itself.** Measured 2026-12-09 (one mind, inferred
 > from metrics.csv, not a tokenizer): switching Opus 4.8 -> 5.5 counted the same context ~13% higher
