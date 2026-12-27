@@ -1395,7 +1395,6 @@ def _tags_off_now():
 
 def _tags_watch():
     """At every request and every look at /health. Never raises."""
-    global _alarm
     try:
         now, a = _tags_off_now(), _alarm
         kind = (a or {}).get("kind")
@@ -1405,9 +1404,13 @@ def _tags_watch():
             elif now is not None and kind != now[1]["kind"]:
                 _raise_alarm(now[0], **now[1])
         elif a.get("tags_off") != (now[0] if now else None):
-            a = {k: v for k, v in a.items() if k != "tags_off"}
-            _alarm = dict(a, tags_off=now[0]) if now else a
-            _write_status({"ok": False, **_alarm})
+            # In the alarm itself, never a copy put in its place: another request may have cleared it since, and it would be back.
+            if now:
+                a["tags_off"] = now[0]
+            else:
+                a.pop("tags_off", None)
+            if _alarm is a:
+                _write_status({"ok": False, **a})
     except Exception as e:
         log.error(f"[FERRY] the state of the tags was not checked: {upstream_errors.safe(e)}")
 

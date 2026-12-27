@@ -258,8 +258,10 @@ def alarm(before):
     trail = [kind()]
     srv._carry_why["files"] = ["CLAUDE.md is not carried"]
     srv._carry_alarm()
+    same = srv._alarm
     srv._tags_watch()
     trail.append(kind())
+    check("the line about the tags goes into the alarm that stands, not into a copy (which could bring back one that was cleared meanwhile)", srv._alarm is same, srv._alarm)
     check("`carry` takes the slot from it, and carries a line about the tags", trail == ["tags-config", "carry"] and "tags config invalid" in srv._alarm.get("tags_off", ""), srv._alarm)
     srv._tags_watch()
     srv._carry_alarm()
