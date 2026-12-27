@@ -694,6 +694,7 @@ class SessionToggleStore:
 
 
 session_toggles = SessionToggleStore()
+_off_for = OrderedDict()       # session id -> why Ferry (and so its tags) was off at its last request: /health, ferry_tag.py
 
 
 def _session_disabled(messages: list):
@@ -1314,7 +1315,9 @@ _curation_failures = 0   # consecutive failed curations (an alarm at 2)
 # private tool_use; a 200 changes nothing, a clean curation landing clears it.
 _PERSISTENT_ALARMS = ("off-over-trigger", "curation-failing", "thrash", "raw-size", "pin-starvation", "pin-starvation-suspended",
                       "private-discard-starvation", "private-recurate-impossible",
-                      "model-leak", "carry", "carry-agent")
+                      "model-leak", "carry", "carry-agent",
+                      # (below: they end when tags are on again, _tags_watch)
+                      "tags-config", "tags-module", "tags-rule", "tags-kill-switch")
 _last_session = None   # the main session last seen (not subagents)
 # An alarm written while this proxy was NOT running (ferry_config's DEAF, a
 # previous process's F13) is adopted at start, so the next successful turn
@@ -1371,6 +1374,44 @@ def _write_status(state):
         log.error(f"[FERRY] could not write status.json: {e}")
 
 
+# TAGS ARE DECLARED, AND OFF (or one rule is). The alarm stands for as long as that is so (2026-12-27: `tags-config` went with
+# the first good turn, and a mind then marked pages private that nothing protected). There is ONE slot, and this is the lowest
+# kind in it: it takes it only when it is free, every other alarm takes it from this one, and when that ends this comes back.
+# Meanwhile the other one carries a line about it (`tags_off`), so neither hides the other.
+TAGS_STANDING = ("tags-config", "tags-module", "tags-rule", "tags-kill-switch")
+_tags_fault = None             # (why, detail): what was wrong with the tags at the start of this proxy
+
+
+def _tags_off_now():
+    """-> (why, detail) of the alarm about the tags that should stand now, or None."""
+    if _tags_fault is not None and _tags_fault[1]["kind"] != "tags-rule":
+        return _tags_fault
+    if _tagger is not None and _tagger.kill_switch_on():
+        return ("tags are off: the kill switch is on. A page marked private now is NOT protected",
+                {"kind": "tags-kill-switch", "reason": f"the file {_tagger.kill_switch} exists",
+                 "step": "when whoever set it agrees: python3 proxy/ferry_tag.py kill-switch off"})
+    return _tags_fault
+
+
+def _tags_watch():
+    """At every request and every look at /health. Never raises."""
+    global _alarm
+    try:
+        now, a = _tags_off_now(), _alarm
+        kind = (a or {}).get("kind")
+        if a is None or kind in TAGS_STANDING:
+            if now is None and a is not None:
+                _clear_alarm()
+            elif now is not None and kind != now[1]["kind"]:
+                _raise_alarm(now[0], **now[1])
+        elif a.get("tags_off") != (now[0] if now else None):
+            a = {k: v for k, v in a.items() if k != "tags_off"}
+            _alarm = dict(a, tags_off=now[0]) if now else a
+            _write_status({"ok": False, **_alarm})
+    except Exception as e:
+        log.error(f"[FERRY] the state of the tags was not checked: {upstream_errors.safe(e)}")
+
+
 def _raise_alarm(why, **detail):
     global _alarm
     _alarm = dict(alarm=why, at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **detail)
@@ -1382,9 +1423,9 @@ def _raise_alarm(why, **detail):
 
 def _clear_alarm():
     global _alarm
-    if _alarm is not None:
-        log.info(f"[FERRY] alarm cleared (was: {_alarm.get('alarm')})")
-        was = _alarm
+    was = _alarm                 # read once: another request may clear it at the same moment
+    if was is not None:
+        log.info(f"[FERRY] alarm cleared (was: {was.get('alarm')})")
         _write_status({"ok": True, "cleared": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                        "previous_alarm": was})
         _alarm = None
@@ -1393,6 +1434,8 @@ def _clear_alarm():
         if was.get("kind") != "thrash" and _convergence.get("locked_out"):
             _raise_alarm("NOT CONVERGING -- curation disabled (thrash lockout)", kind="thrash",
                          floor=_convergence.get("floor_at_lockout"), target=TARGET_TOKENS)
+        if _alarm is None and was.get("kind") not in TAGS_STANDING:
+            _tags_watch()                    # it stood below that one
 
 
 # ---------------------------------------------------------------------------
@@ -1458,15 +1501,18 @@ def _tags_health():
         t["switch_dir_exists"] = False
     return t
 if _tags_err:
+    _tags_fault = (f"tags config invalid: {_tags_err[0]}", dict(
+        kind="tags-config", reason=_tags_err[1], step="fix the ferry block in ~/preferences.json, then restart"))
     try:
         _raise_alarm(f"tags config invalid: {_tags_err[0]}", kind="tags-config",
                      reason=_tags_err[1], step="fix the ferry block in ~/preferences.json, then restart")
     except Exception as _e:      # the alarm failing must not do what the alarm exists to prevent
         log.error(f"[FERRY] tags config invalid: {_tags_err} -- and raising the alarm failed: {_e!r}")
 elif _tags["bad_rules"]:
+    _tags_fault = (f"tags: {len(_tags['bad_rules'])} rule(s) left out, the rest of the tags layer is on", dict(
+        kind="tags-rule", reason="; ".join(_tags["bad_rules"]), step="fix the rule in the ferry block of ~/preferences.json, then restart"))
     try:
-        _raise_alarm(f"tags: {len(_tags['bad_rules'])} rule(s) left out, the rest of the tags layer is on", kind="tags-rule",
-                     reason="; ".join(_tags["bad_rules"]), step="fix the rule in the ferry block of ~/preferences.json, then restart")
+        _raise_alarm(_tags_fault[0], **_tags_fault[1])
     except Exception as _e:
         log.error(f"[FERRY] tags rules left out: {_tags['bad_rules']} -- and raising the alarm failed: {_e!r}")
 
@@ -1605,7 +1651,7 @@ def _check_model_leak(model, agent_id, n_tools, streaming, session_id):
                          note=f"model-leak request: model={model}; stream={stream}")
         # One alarm slot: never overwrite another kind; raised at the next leak once free. Except
         # the carry's: those can stand for good, and the next main request raises them again.
-        if _alarm is None or _alarm.get("kind") in ("carry", "carry-agent"):
+        if (_alarm or {}).get("kind") in (None, "carry", "carry-agent", *TAGS_STANDING) and (_alarm is None or _alarm.get("kind")):
             _raise_alarm("model-leak", kind="model-leak", model=model, stream=stream,
                          step="pin ANTHROPIC_DEFAULT_HAIKU_MODEL / _SONNET_MODEL / _OPUS_MODEL and "
                               "CLAUDE_CODE_SUBAGENT_MODEL, or declare ferry.allow_claude_models "
@@ -1829,10 +1875,11 @@ if (ferry_tags is not None and _ferry_curation and _tags_err is None
         _tags["sidecar"] = _tagger.path
     except Exception as _e:
         _tags["state"], _tags["enabled"] = "module-error", False
+        _tags_fault = ("tags module failed to start", dict(
+            kind="tags-module", reason=f"{type(_e).__name__}: {_e}",
+            step="fix the ferry block or the fixtures under tests/fixtures/tags, then restart"))
         try:
-            _raise_alarm("tags module failed to start", kind="tags-module",
-                         reason=f"{type(_e).__name__}: {_e}",
-                         step="fix the ferry block or the fixtures under tests/fixtures/tags, then restart")
+            _raise_alarm(_tags_fault[0], **_tags_fault[1])
         except Exception as _e2:
             log.error(f"[FERRY] tags module failed ({_e!r}) and the alarm failed too: {_e2!r}")
 
@@ -2401,7 +2448,7 @@ def _carry_alarm():
     why, kind, is_ = broken + _carry_why["files"] + _carry_why["frame"], "carry", (_alarm or {}).get("kind")
     if not why:
         why, kind = _carry_why["agents"], "carry-agent"
-    if why and (_alarm is None or is_ in ("carry", "carry-agent")) and (is_, (_alarm or {}).get("files")) != (kind, why):
+    if why and (_alarm is None or is_ in ("carry", "carry-agent", *TAGS_STANDING)) and (is_, (_alarm or {}).get("files")) != (kind, why):
         _raise_alarm("carry: the instruction files need a look" if kind == "carry" else "carry: the instruction files of a subagent need a look",
                      kind=kind, files=why, step="look at /health carry (RUNBOOK section 4b)")
     elif not why and is_ in ("carry", "carry-agent"):
@@ -2740,6 +2787,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _handle_health(self):
+        _tags_watch()
         active = sum(
             1 for e in store.compressions
             if e["thread"] is not None and e["thread"].is_alive()
@@ -2785,7 +2833,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             # Ferry tags (design §9/§11 stage 0; card T29 scaffold): state
             # absent | off | scaffold | config-error, the kill-switch path this
             # proxy would check, the raw-size alarm limit. Read at import.
-            "tags": _tags_health(),
+            "tags": dict(_tags_health(), off_for=dict(_off_for.copy())),
         }
         if os.environ.get("FERRY_TEST_HOOKS") == "1":
             # card T18's instrument (review F6): how many archive writers were ever
@@ -2846,6 +2894,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # alarm reports. T5 (tests/test_tags_failopen.py, 2026-12-13) measured
         # /health.alarm null 2 ms after the refusal -- cleared by the same turn.
         # Only an alarm that PREDATES the request is cleared by its 200 below.
+        _tags_watch()
         _alarm_at_entry = _alarm
         _tdec = (_tagger.classify(messages, msg_hashes, self.path, self.headers, payload)
                  if _tagger is not None else None)
@@ -2929,6 +2978,12 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 disabled, scope = not switch.config_default_enabled(), "config default"
             else:
                 disabled = session_state
+        if not _is_agent_req and session_id:
+            _off_for.pop(session_id, None)
+            if disabled:
+                _off_for[session_id] = scope
+                while len(_off_for) > 64:
+                    _off_for.popitem(last=False)
         if disabled:
             log.info(
                 f"[MSG] rolling-context is OFF ({scope}) — passing through "
@@ -3803,6 +3858,22 @@ class ThreadedHTTPServer(HTTPServer):
             self.shutdown_request(request)
 
 
+def _say_where():
+    """<data dir>/proxy-live.json: which process on which port serves this data dir. ferry_tag.py asks THAT one whether tags
+    are on; the preferences say only what was meant. Written once the port is ours, never by whoever merely imports this."""
+    if not _ferry_curation:
+        return
+    path = os.path.join(_ferry_data, "proxy-live.json")
+    try:
+        import tmpfiles
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), "proc": tmpfiles.process_id(os.getpid()), "port": LISTEN_PORT,
+                       "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, f)
+        os.replace(path + ".tmp", path)
+    except Exception as e:
+        log.error(f"[FERRY] could not write proxy-live.json: {e}")
+
+
 def main():
     from compressor import (NATIVE_MODE, NATIVE_FALLBACK, SUMMARIZER_BASE_URL,
                             SUMMARIZER_FORMAT)
@@ -3843,6 +3914,7 @@ def main():
 
     server = ThreadedHTTPServer(("127.0.0.1", LISTEN_PORT), ProxyHandler)
     store.save_conversion()      # the port is ours: no other proxy writes this data dir
+    _say_where()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

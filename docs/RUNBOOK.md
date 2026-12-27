@@ -410,10 +410,14 @@ field in the `"ferry"."tags"` block of `~/preferences.json` (`enabled` true or
 false; `raw_size_alarm_chars` a positive whole number; `kill_switch` an
 absolute path), then `ferry-restart`. The state is read at start, so a 200 turn
 clears the alarm slot but the state stays `config-error` until the restart.
-While tags are off this way: pages that WERE private stay private in every curation (the store is
-read, nothing is written). **A page marked private meanwhile is NOT**: the op waits for a start with
-tags on, `status` says `pending`, and a curation puts the page's first words into the index. Pins are not on the wire, and
-hidden sets are back on it. All of it returns at the next start with a good block; words that got into
+The alarm stands until tags are on again; a good turn does not end it. It is the lowest one in the single alarm slot: any other
+takes the slot and then has the field `tags_off`.
+
+While tags are off, this way or by the kill switch (alarm `tags-kill-switch`): pages that WERE private stay private in
+every curation (the store is read, nothing is written). **A page marked private meanwhile is NOT**: the op waits, and a curation puts the
+page's first words into the index. `ferry_tag.py` asks the running Ferry and says so first, `NOT PROTECTED: tags are off
+in the running Ferry (...)`, exit 5; `status` too. The same for `pin`, `yeet` and `ka-thunk`; exit 6 when no Ferry answers. Pins are
+not on the wire, and hidden sets are back on it. All of it returns at the next start with a good block; words that got into
 the index leave it at the next curation, or at once with `add private ... --now`.
 
 **`tags: N rule(s) left out, the rest of the tags layer is on`** [tags-rule]: a rule that only adds

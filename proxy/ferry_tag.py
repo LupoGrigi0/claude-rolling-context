@@ -63,6 +63,10 @@ Exit codes, two tables because the transport is asynchronous (§10):
   status <op_id>  0 applied, 1 still queued, 2 failed, 3 refused, 4 tag store unreadable
                   (COULD-NOT-LOOK, never a silent 0)
   the reads       0 read, 4 store unreadable
+  5 and 6         `add private`, `pin`, `yeet`, `ka-thunk`, and `status` of one of them that waits: 5 = TAGS ARE OFF in the
+                  running Ferry (whatever the reason: a bad config, the kill switch, Ferry switched off, tags not
+                  enabled). The op stays in the queue, but NOTHING is protected, pinned or hidden until tags are on
+                  again. 6 = nobody could be asked whether they are on. Never a silent 0. (Other ops: a line, exit 0.)
 
 Provenance is DECLARED, never verified: `--proposed-by lupo --via hacs:<id>` is what
 the mind says happened, recorded as `declared:` in the receipt.
@@ -121,6 +125,9 @@ ORD_RE = re.compile(r"^[1-9][0-9]*(-[1-9][0-9]*)?$")
 TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._@+-]{0,127}$")
 EXIT_QUEUED, EXIT_MALFORMED, EXIT_UNWRITABLE = 0, 2, 4
 ST_APPLIED, ST_QUEUED, ST_FAILED, ST_REFUSED, ST_UNREADABLE = 0, 1, 2, 3, 4
+EXIT_TAGS_OFF, EXIT_NOBODY_ASKED = 5, 6
+LIVE_NAME = "proxy-live.json"           # proxy/server.py _say_where: the process and the port that serve this data dir
+ASK_SECONDS = 10                        # a proxy on a busy machine is slow, not gone
 
 try:
     import fcntl
@@ -576,8 +583,27 @@ def plainly(r, st, op_id):
     return f"{size}, {' and '.join(is_)}" + (f"; no longer {' and '.join(gone)} now" if gone else "")
 
 
+def waiting_op(ddir, op_id):
+    """The op as it stands in the queue, or None. Never exits: for a warning ahead of an error."""
+    for sp in spool_paths(ddir):
+        try:
+            with open(sp, encoding="utf-8") as f:
+                for line in f:
+                    if op_id in line and json.loads(line).get("op_id") == op_id:
+                        return json.loads(line)
+        except (OSError, ValueError, AttributeError):
+            continue
+    return None
+
+
 def status(ddir, op_id):
-    st = read_store(ddir)
+    try:
+        st = read_store(ddir)
+    except SystemExit:                             # it cannot be read: then nothing is applied either
+        op, off = waiting_op(ddir, op_id), tags_off(ddir)
+        if op and off:
+            sys.exit(warn_off(op, off) or ST_UNREADABLE)
+        raise
     rows = [r for r in read_receipts(ddir) if r.get("op_id") == op_id]
     if not rows:                                   # the sidecar ring (if the file append failed)
         rows = [r for r in st.get("receipts", []) if r.get("op_id") == op_id]
@@ -586,7 +612,15 @@ def status(ddir, op_id):
         if r.get("sent_to") and not still_pinned(st, op_id):
             r["sent_to"] = "nobody any more: what this op was about is not pinned now"
         out = str(r.get("outcome", ""))
-        print(plainly(r, st, op_id))
+        waits = out != "applied" and not out.startswith(("refused", "failed"))
+        off = tags_off(ddir) if waits or out == "applied" and at_stake(r) else None
+        if waits and off:
+            code = warn_off(r, off)
+            print(json.dumps(r, ensure_ascii=False))
+            sys.exit(code or ST_QUEUED)
+        now = ("" if not off or off[0] != "off" else f"; tags are off NOW ({off[1]}): "
+               + ("curations still honour this mark" if is_private_op(r) else "it is not in effect until they are on again"))
+        print(plainly(r, st, op_id) + now)
         print(json.dumps(r, ensure_ascii=False))
         if out == "applied":
             sys.exit(ST_APPLIED)
@@ -598,9 +632,12 @@ def status(ddir, op_id):
             with open(sp, encoding="utf-8") as f:
                 for line in f:
                     try:
-                        if json.loads(line).get("op_id") == op_id:
-                            print(f"queued {op_id}: pending: waiting for a full-history request")
-                            sys.exit(ST_QUEUED)
+                        op = json.loads(line)
+                        if op.get("op_id") == op_id:
+                            off = tags_off(ddir)
+                            code = warn_off(op, off) if off else 0
+                            print(f"queued {op_id}: pending: waiting for a full-history request" + (" with tags on" if off and off[0] == "off" else ""))
+                            sys.exit(code or ST_QUEUED)
                     except (ValueError, AttributeError):
                         continue
         except FileNotFoundError:
@@ -803,6 +840,8 @@ def kill_switch(args, ddir):
             die(EXIT_UNWRITABLE, f"cannot create the kill switch {path} ({e}); the directory {d} must exist")
         print(f"tags are now STOPPED for this mind (kill switch {path}); effective at the next request")
         print("  other minds' Ferries are not affected; run this once per mind to stop several")
+        print("  what is private already stays private. A page marked private FROM NOW ON is not protected, pins are not on the wire, "
+              "hidden sets are back on it")
         sys.exit(0)
     if action == "off":
         try:
@@ -917,6 +956,95 @@ def is_private_op(op):
     return op.get("op") == "add" and op.get("tag") == "private"
 
 
+# ---- are tags ON in the Ferry that runs? (2026-12-27) --------------------------------------------------------------
+# With tags off an op is not even read. `queued ... NOT applied yet`, exit 0, and a day later `pending`: a mind that marked a page
+# private believed it, and the page's first words went into the index of the next curation and to the provider. Only the
+# RUNNING proxy knows (a config it refused, a kill switch, a conversation switched off), so it is asked.
+
+def ask_proxy(ddir):
+    """-> (/health of the proxy that serves this data dir, None) or (None, why not)."""
+    import http.client
+    ports, why = [], f"{LIVE_NAME} is missing: a Ferry from before 2026-12-27 runs, or none"
+    live = read_json(os.path.join(ddir, LIVE_NAME))
+    if isinstance(live.get("pid"), int) and isinstance(live.get("port"), int):
+        if tmpfiles.pid_alive(live["pid"]) and live.get("proc") == tmpfiles.process_id(live["pid"]):
+            ports.append(live["port"])
+        else:
+            why = f"no Ferry runs: process {live['pid']}, the last one here, is gone"
+    prefs = _prefs_ferry()
+    if not ports and str(prefs.get("port") or "").isdigit() and os.path.realpath(data_dir([])) == os.path.realpath(ddir):
+        ports.append(int(prefs["port"]))                  # (an older Ferry leaves no file)
+    for port in ports:
+        try:
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=ASK_SECONDS)
+            c.request("GET", "/health")
+            h = json.loads(c.getresponse().read())
+            if isinstance(h, dict) and h.get("data_dir") and os.path.realpath(h["data_dir"]) == os.path.realpath(ddir):
+                return h, None
+            why = f"port {port} is served by a Ferry with another data dir"
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            why = f"Ferry on port {port} did not answer ({type(e).__name__})"
+    return None, why
+
+
+def tags_off(ddir):
+    """-> None: on. ("off", why, what to do), or ("unknown", why, what to do)."""
+    h, why = ask_proxy(ddir)
+    look = "`ferry-canary` says whether it runs; ask `status` again afterwards"
+    if h is None:
+        return "unknown", why, look
+    t = h.get("tags") if isinstance(h.get("tags"), dict) else {}
+    state, sess = str(t.get("state") or "?"), os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+    here = t.get("off_for") if isinstance(t.get("off_for"), dict) else {}
+    if h.get("enabled") is False:
+        return "off", "Ferry itself is switched off for this user", "/rolling-context:on --global"
+    if state == "off:kill-switch":
+        return "off", f"the kill switch is on, {t.get('switch_path')}", "ask whoever set it; then `ferry_tag.py kill-switch off`"
+    if state == "config-error":
+        return "off", f"its tags config is refused: {t.get('reason')}", 'fix that in the "ferry"."tags" block of ~/preferences.json, then bin/ferry-restart'
+    if state in ("absent", "off", "scaffold"):
+        return "off", "they are not enabled for this mind", 'set "ferry"."tags"."enabled" to true in ~/preferences.json, then bin/ferry-restart'
+    if state != "on":
+        return "off", f"state {state}{': ' + str(t['reason']) if t.get('reason') else ''}", "docs/RUNBOOK.md section 6 has the step for this state"
+    if sess in here:
+        return "off", f"Ferry is off for this conversation ({here[sess]})", "/rolling-context:on"
+    if here and not sess:
+        return "unknown", "Ferry is off for some conversations, and this command cannot tell which one it runs in (CLAUDE_CODE_SESSION_ID is unset)", look
+    return None
+
+
+def at_stake(op):
+    """What an op was to do, when the answer matters: (the word that is NOT true, what happens instead). Else None."""
+    if is_private_op(op):
+        return "PROTECTED", "the next curation writes the first words of these pages into the index, and they go out with every request"
+    if op.get("op") == "pin":
+        return "PINNED", "the next curation can take these pages out of your context"
+    if op.get("op") in ("yeet", "ka-thunk"):
+        return "HIDDEN", "these pages go out with every request, as before"
+    return None
+
+
+def warn_off(op, off):
+    """The first lines, before anything else is said. -> the exit code."""
+    (how, why, step), stake = off, at_stake(op)
+    if how == "off":
+        print(f"NOT {stake[0] if stake else 'DONE'}: tags are off in the running Ferry ({why})."
+              + (f" Until they are on again and this op is applied, {stake[1]}." if stake else " Nothing happens until they are on again."))
+        print(f"What to do: {step}. The op stays in the queue.")
+    elif stake:
+        print(f"CANNOT TELL whether this is {stake[0].lower()}: {why}. If tags are off, {stake[1]}. Do not rely on it until `status` says applied.")
+        print(f"What to do: {step}.")
+    return EXIT_QUEUED if not stake else EXIT_TAGS_OFF if how == "off" else EXIT_NOBODY_ASKED
+
+
+def queue_and_say(ddir, op, given, owner=None):
+    """-> the exit code."""
+    op_id, off = queue(ddir, op, owner), tags_off(ddir)
+    code = warn_off(op, off) if off else EXIT_QUEUED
+    say_queued(op_id, op, given)
+    return code
+
+
 def say_queued(op_id, op, given):
     """`queued` is not `applied`, and a mind that does not ask never hears of a failure: say so, with the command to ask."""
     print(f"queued {op_id}: NOT applied yet. Ferry decides it at your next message, and it can fail. In your next turn run:")
@@ -947,15 +1075,14 @@ def main(argv):
     if verb in ("set-open", "set-close", "ka-thunk", "re-thunk"):
         op = parse_set_op(verb, args)
         op.setdefault("via", "cli")
-        say_queued(queue(ddir, op), op, given)
-        return EXIT_QUEUED
+        return queue_and_say(ddir, op, given)
     if verb == "name":
         op = parse_name(args)
         op.setdefault("via", "cli")
-        say_queued(queue(ddir, op), op, given)
+        code = queue_and_say(ddir, op, given)
         if not op.get("clear"):
             print("This name is visible to anyone who can read your Observatory; Ferry does not hide it, also for a private page.")
-        return EXIT_QUEUED
+        return code
     if verb in OP_VERBS:
         owner = None
         if "--owner" in args:
@@ -966,10 +1093,10 @@ def main(argv):
             del args[i:i + 2]
         op = parse_op(verb, args)
         op.setdefault("via", "cli")
-        say_queued(queue(ddir, op, owner), op, given)
+        code = queue_and_say(ddir, op, given, owner)
         for n in NOTES:
             print(n)
-        return EXIT_QUEUED
+        return code
     if verb == "status":
         if len(args) != 1:
             die(EXIT_MALFORMED, "status needs exactly one op_id")
