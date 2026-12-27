@@ -197,6 +197,7 @@ def _regex_error(field, pattern):
 
 
 _REGEX_WHY = {}
+_regex_spent = [0.0]                           # seconds by the clock, of the block that is being checked
 
 
 def _time_regex(pattern):
@@ -204,14 +205,17 @@ def _time_regex(pattern):
     on a busy machine (many minds restarted at once) a good regex took 226 ms by the clock, was called
     invalid, and the mind ran without its tags until the next restart (2026-12-27). The hard limit is CPU
     time too, set by the child on itself, so a catastrophic pattern dies after 2 s of work wherever it
-    runs. By the clock there is only a backstop, for a child that is given no time at all; without
-    RLIMIT_CPU (Windows) the clock is the limit, as it was."""
+    runs. By the clock there is only a backstop, one for ALL regexes of a block together: each for itself
+    could hold the start past the time the hook waits for the port. A regex that got no time within it is
+    not called bad, but it is not used either: one that hangs would hang the proxy. Without RLIMIT_CPU
+    (Windows) the clock is the limit for each, as it was."""
     try:
         from resource import RLIMIT_CPU  # noqa: F401
         by_cpu = True
     except ImportError:
         by_cpu = False
-    wall = TAGS_REGEX_WALL_S if by_cpu else TAGS_REGEX_PROBE_TIMEOUT_S
+    wall = max(0.05, TAGS_REGEX_WALL_S - _regex_spent[0]) if by_cpu else TAGS_REGEX_PROBE_TIMEOUT_S
+    began = time.monotonic()
     endless = (f"did not finish within {TAGS_REGEX_PROBE_TIMEOUT_S:g} s on a 100k-char string "
                f"(budget {TAGS_REGEX_BUDGET_S * 1000:.0f} ms): catastrophic backtracking")
     try:
@@ -219,10 +223,12 @@ def _time_regex(pattern):
                            capture_output=True, text=True, timeout=wall)
     except subprocess.TimeoutExpired:
         return endless if not by_cpu else (
-            f"could not be timed: the machine gave the probe no time within {wall:g} s. The regex may be fine: "
-            f"restart Ferry when the machine is calmer")
+            f"could not be timed: the machine gave the probes no time within {TAGS_REGEX_WALL_S:g} s. The regex may be "
+            f"fine: restart Ferry when the machine is calmer")
     except OSError as e:
         return f"could not be timed ({type(e).__name__}): refusing an unmeasured regex"
+    finally:
+        _regex_spent[0] += time.monotonic() - began
     if r.returncode < 0:                       # SIGXCPU: the limit it set itself
         return endless
     try:
@@ -235,7 +241,7 @@ def _time_regex(pattern):
 
 
 TAGS_REGEX_PROBE_TIMEOUT_S = 2.0               # of CPU time
-TAGS_REGEX_WALL_S = 6.0                        # by the clock: hooks/start-proxy.sh waits some 15 s for the port
+TAGS_REGEX_WALL_S = 6.0                        # by the clock, all of a block's together: the hook waits some 15 s for the port
 
 # --- stage-4 review M3: a minimal loop's command predicate must not admit a second command ---
 # `command_regex: [^;&|]*` admitted a newline, $( ), backticks and redirection, so `hacs read`
@@ -523,6 +529,7 @@ def tags_error(raw, trigger=None, target=None):
     captured version). Unknown keys are not refused."""
     if raw in (None, ""):
         return None
+    _regex_spent[0] = 0.0
     try:
         block = json.loads(raw)
     except ValueError as e:
@@ -594,6 +601,7 @@ def tags_usable(raw, trigger=None, target=None):
     if not isinstance(rules, list):
         return raw, [], tags_error(raw, trigger, target)
     good, bad, seen = [], [], set()
+    _regex_spent[0] = 0.0
     for i, r in enumerate(rules):
         name = r.get("name") if isinstance(r, dict) and isinstance(r.get("name"), str) else None
         e = _rule_error(i, r) or ((f"tags.rules[{name}]", "named twice") if name in seen else None)
