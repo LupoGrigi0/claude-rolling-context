@@ -147,6 +147,7 @@ class Driver:
         self.px = tp.start_proxy(root, name, block, up.port, PROCS, tree=tree, trigger=trigger, target=target)
         self.up, self.data, self.root = up, self.px.data, Path(root)
         self.lat, self.bad, self.writes, self.max_side = [], [], {}, 0
+        self.typed_in = None                              # the conversation cli() is run in, once there are several
         self.csv, self.side = self.data / "metrics.csv", self.data / "tags.json"
         self.quiet, self.new = [], b""                             # writes on a request whose rows show no decision
         self.sig, self.t0, self.off = self._sig(), time.monotonic(), 0
@@ -209,8 +210,9 @@ class Driver:
         return ms
 
     def cli(self, *args):
-        r = subprocess.run([sys.executable, str(REPO / "proxy" / "ferry_tag.py"), "--data", str(self.data), *args],
-                           capture_output=True, text=True, encoding="utf-8", timeout=120)
+        argv, env = tp.typed_in(REPO, self.typed_in, args) if self.typed_in else (args, None)
+        r = subprocess.run([sys.executable, str(REPO / "proxy" / "ferry_tag.py"), "--data", str(self.data), *argv],
+                           capture_output=True, text=True, encoding="utf-8", timeout=120, env=env)
         return tp.queued_id(r.stdout) if r.returncode in (0, 5, 6) else None      # (5: the kill switch is on just then)
 
     def rows(self):
@@ -335,6 +337,7 @@ def slab_run(root, name, cfg, tags, tree=REPO):
     def main():
         d.send("main", hist, sess, tools=tools, system=system)
 
+    d.typed_in = sess
     main()                                                         # the full starting history: RSS is counted from here
     o["rss0"] = d.rss_mb()
     ids = []

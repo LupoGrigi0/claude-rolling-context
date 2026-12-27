@@ -16,9 +16,10 @@ only writer of both -- with ONE exception, the operator's `reset --confirm` belo
                                                          your own label for one pin (<key>: from `ls`), for whoever looks at
                                                          your pins: visible, also for a private page; at most 40 characters
     ferry_tag.py add TAG <selector> | rm TAG <selector>  a tag is a set (D-15); kind groups skipped
-    ferry_tag.py add private <selector> [--now]          no gist anywhere; late private: the gist
-                                                         leaves at the next curation, or (--now) at
-                                                         the next request (§6.6). A page may be private
+    ferry_tag.py add private <selector> [--later]        no words of it in any index line: one that is there
+                                                         already goes at your next message (which then costs a
+                                                         full cache write), or with --later at the next
+                                                         curation (§6.6). A page may be private
                                                          AND pinned (docs/PRIVATE-PINS.md): the pin rides
                                                          your own wire, and nothing Ferry writes says a word
     ferry_tag.py add priority <selector>                retained after the ack within its budget (§6.3)
@@ -54,6 +55,9 @@ only writer of both -- with ONE exception, the operator's `reset --confirm` belo
                      counted, nor a turn whose only tool calls were ferry_tag.py, nor one
                      already withheld; stamped like --ord, so a moved history fails closed)
       provenance := [--proposed-by NAME] [--agreed-with NAME] [--via cli|chat|hacs:<id>]
+      --session ID   whose turn is meant: that conversation's. Default: the one this command runs in, and only that one decides
+                     the op. A helper (subagent) shares the mind's session id, so Ferry looks for this command's own answer in the
+                     conversation: an op of a helper is refused (`refused:subagent`), never put on a turn of the mind's
       --owner OWNER  stamp --ord/--last from that owner's recorded view (default: this session's)
       --data DIR overrides $FERRY_DATA (else preferences ferry.data_dir, else ~/ferry-data, as the proxy resolves it)
 
@@ -65,7 +69,7 @@ Exit codes, two tables because the transport is asynchronous (§10):
   the reads       0 read, 4 store unreadable
   5 and 6         `add private`, `pin`, `yeet`, `ka-thunk`, and `status` of one of them that waits: 5 = TAGS ARE OFF in the
                   running Ferry (whatever the reason: a bad config, the kill switch, Ferry switched off, tags not
-                  enabled). The op stays in the queue, but NOTHING is protected, pinned or hidden until tags are on
+                  enabled), or the Ferry of this conversation does not read this queue. The op stays in the queue, but NOTHING is protected, pinned or hidden until tags are on
                   again. 6 = nobody could be asked whether they are on. Never a silent 0. (Other ops: a line, exit 0.)
 
 Provenance is DECLARED, never verified: `--proposed-by lupo --via hacs:<id>` is what
@@ -80,9 +84,8 @@ those pages there (a /compact rewrite, say), and applies it only at a request of
 that owner, or of the same session and agent under another model / tool count (any other
 stream leaves it queued: `pending-owner`). The session is
 CLAUDE_CODE_SESSION_ID (Claude Code sets it in the Bash tool's environment); when it
-is unset, or Ferry has recorded no history for that session yet, the CLI falls back
-to the most recent MAIN owner's view and SAYS SO, on stdout and in the receipt
-(`stamped_from`). `--owner OWNER` names the owner explicitly (an exact key from
+is unset (an operator's terminal), the one conversation Ferry has recorded is meant, said on
+stdout and in the receipt (`stamped_from`); with several, --session is required. `--owner OWNER` names the owner explicitly (an exact key from
 tags.view.json `views`). Every applied receipt lists the groups it landed on
 (`fp`: page key, role, pages, chars). --grep is resolved by content and needs no stamp.
 
@@ -228,12 +231,16 @@ def parse_op(verb, args):
                 die(EXIT_MALFORMED, f"{a} needs a value")
             v = args.pop(0)
             sel[SELECTORS[a]] = v
+        elif a == "--later":
+            if verb != "add" or op.get("tag") != "private":
+                die(EXIT_MALFORMED, "--later applies to `add private <selector>` only")
+            op["now"] = False
         elif a == "--now":
             # Late private (design §6.6, §10): the gist leaves the stored prefix at the next
-            # request instead of the next curation. Only `add private` takes it.
+            # request instead of the next curation. The default since 2026-12-27; still accepted.
             if verb != "add" or op.get("tag") != "private":
                 die(EXIT_MALFORMED, "--now applies to `add private <selector>` only")
-            op["now"] = True
+            op.setdefault("now", True)
         elif a in PROVENANCE:
             if not args:
                 die(EXIT_MALFORMED, f"{a} needs a value")
@@ -245,6 +252,8 @@ def parse_op(verb, args):
             op[PROVENANCE[a]] = v
         else:
             die(EXIT_MALFORMED, f"malformed selector {a!r} (known: {', '.join(SELECTORS)})")
+    if is_private_op(op) and op.setdefault("now", True) is False:
+        del op["now"]                                     # --later
     if len(sel) != 1:
         die(EXIT_MALFORMED, f"exactly one selector is required, got {len(sel)}")
     k, v = next(iter(sel.items()))
@@ -311,13 +320,14 @@ def parse_set_op(verb, args):
 NOTES = []                              # lines printed after the `queued` line (a fallback)
 
 
-def pick_view(st, owner=None):
+def pick_view(st, owner=None, session=None):
     """-> (view, how): the recorded view (pin-rollout fix 1) an --ord / --last op is
     counted in. `st` = read_views(): one view per owner (`views`, most recently noted last);
     a store written before that has only the global `view`. In order:
       --owner OWNER            that owner's view, exactly (exit 2 if none);
-      CLAUDE_CODE_SESSION_ID   the most recent view of THIS session (main first);
-      else                     the most recent MAIN owner's view, and `how` says so.
+      CLAUDE_CODE_SESSION_ID   the most recent view of THIS session (main first), or none;
+      else                     the most recent MAIN owner's view, and `how` says so (stamp_session has seen to it that
+                               there is only one conversation).
     -> (None, why) when nothing is recorded."""
     views = st.get("views") if isinstance(st.get("views"), dict) else {}
     cands = [v for v in views.values() if isinstance(v, dict) and isinstance(v.get("keys"), list) and v["keys"]]
@@ -339,18 +349,17 @@ def pick_view(st, owner=None):
             die(EXIT_MALFORMED, f"--owner {owner!r}: Ferry has recorded no history for that owner "
                                 f"(owners: {', '.join(str(v.get('owner')) for v in cands)})")
         return mine[-1], "--owner"
-    sess = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+    sess = session or os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
     if sess:
         mine = [v for v in cands if v.get("session") == sess
                 or str(v.get("owner") or "").startswith(sess + "|")]
         if mine:
-            return latest(mine), f"this session ({sess[:8]}, CLAUDE_CODE_SESSION_ID)"
-        return latest(cands), (f"most recent main owner: Ferry has recorded no history for this "
-                               f"session ({sess[:8]}) yet")
+            return latest(mine), f"--session {sess[:8]}" if session else f"this session ({sess[:8]}, CLAUDE_CODE_SESSION_ID)"
+        return None, f"no history for this session, {sess[:8]}"
     return latest(cands), "most recent main owner: CLAUDE_CODE_SESSION_ID unset, the CLI cannot tell its session"
 
 
-def stamp_ord(ddir, op, owner=None):
+def stamp_ord(ddir, op, owner=None, session=None):
     """An --ord / --last op is stamped with the history it was counted in (review M4):
     the recorded view OF THE OWNER THIS COMMAND RUNS IN (pick_view) gives the page
     count, the page keys at the range's start and end, and the owner. At consume the
@@ -363,7 +372,7 @@ def stamp_ord(ddir, op, owner=None):
     if ("last" not in sel and "ord" not in sel) or "expect" in op:
         return op
     what = "--last counts turns" if "last" in sel else "--ord counts pages"
-    v, how = pick_view(read_views(ddir), owner)
+    v, how = pick_view(read_views(ddir), owner, session)
     if v is None:
         die(EXIT_MALFORMED, f"{what} of a history Ferry has not recorded yet ({how}); "
                             f"use --grep, or retry after one")
@@ -385,11 +394,69 @@ def stamp_ord(ddir, op, owner=None):
     return op
 
 
-def queue(ddir, op, owner=None):
+def stamp_session(ddir, op, owner=None, session=None):
+    """WHOSE TURN IS MEANT (2026-12-27). A --grep op said nothing of that, and the first conversation that spoke decided it: with the
+    same label in two of them, or from a helper, the mark landed on another page, and `status` said applied. Now every op has a
+    `session`, and only that conversation decides it. `named`: it was said here, on the command line or because there is only
+    one; else the proxy asks for the proof that this conversation ran the command (ferry_tags._asker: a helper has the same id)."""
+    said = session or (owner.split("|")[0] if owner and "|" in owner else None)
+    if said:
+        op.update(session=said, named=True)
+        return
+    here = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+    if here:
+        op["session"] = here
+        return
+    st = read_json(os.path.join(ddir, SIDECAR_NAME))
+    views = (st if isinstance(st.get("views"), dict) else read_json(os.path.join(ddir, VIEW_NAME))).get("views")
+    known = list(dict.fromkeys(str(v.get("session") or str(v.get("owner") or "").split("|")[0]) for v in (views or {}).values()
+                               if isinstance(v, dict) and v.get("main", True)))
+    if len(known) > 1:
+        die(EXIT_MALFORMED, f"NOT queued: whose turn is meant? CLAUDE_CODE_SESSION_ID is unset, and Ferry knows {len(known)} conversations of this "
+                            f"mind. Run this from the mind's own Bash, or add --session with one of: {', '.join(known[-8:])}")
+    if known and known[0] not in ("", "-"):
+        op.update(session=known[0], named=True)
+        NOTES.append(f"note: CLAUDE_CODE_SESSION_ID unset: the only conversation Ferry knows is meant, {known[0][:8]}")
+
+
+def spool_fault(ddir):
+    """-> (why Ferry does not read the queue, what to do), or None. The proxy's own rule (ferry_tags._untrusted): it ignores the WHOLE file
+    when it is not a regular one, not the proxy's, or open to others. Whose the proxy is, its own files say."""
+    if os.name == "nt":
+        return None
+    uid = None
+    for f in (LIVE_NAME, SIDECAR_NAME, "metrics.csv"):
+        try:
+            uid = os.lstat(os.path.join(ddir, f)).st_uid
+            break
+        except OSError:
+            continue
+    for p in reversed(spool_paths(ddir)):
+        try:
+            st = os.lstat(p)
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            return f"{p} is not a regular file", f"look at it, then remove it: rm {shlex.quote(p)}"
+        if uid is not None and st.st_uid != uid:
+            return f"{p} belongs to uid {st.st_uid}, and Ferry runs as uid {uid}", f"as its owner or root: rm {shlex.quote(p)}, then ask again as the mind's own user"
+        if st.st_mode & 0o077:
+            return (f"{p} has mode {st.st_mode & 0o777:04o}, others can write or read it", f"look whether every line in it is yours, then: chmod 600 {shlex.quote(p)}")
+    if uid is not None and hasattr(os, "geteuid") and os.geteuid() != uid:
+        return f"this command runs as uid {os.geteuid()}, and Ferry as uid {uid}: it would not read what is written here", "run it as the mind's own user"
+    return None
+
+
+def queue(ddir, op, owner=None, session=None):
     """Append one line to the spool: O_APPEND + flock + fsync, 0600. -> op_id."""
     if not os.path.isdir(ddir):
         die(EXIT_UNWRITABLE, f"spool unwritable: no data dir {ddir} (is Ferry installed for this mind?)")
-    op = stamp_ord(ddir, op, owner)
+    fault = spool_fault(ddir)
+    if fault:
+        stake = at_stake(op)
+        die(EXIT_UNWRITABLE, f"NOT queued{f', NOT {stake[0]}' if stake else ''}: Ferry does not read its queue: {fault[0]}. What to do: {fault[1]}")
+    stamp_session(ddir, op, owner, session)
+    op = stamp_ord(ddir, op, owner, session)
     op_id = f"op-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{secrets.token_hex(4)}"
     line = dict(op_id=op_id, ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **op)
     path = os.path.join(ddir, SPOOL_NAME)
@@ -563,6 +630,8 @@ def plainly(r, st, op_id):
     out = str(r.get("outcome", ""))
     if out.startswith(("refused", "failed")):
         what = "the page is NOT private" if is_private_op(r) else "the page is NOT pinned" if r.get("op") == "pin" else "nothing changed"
+        if out == "refused:subagent":
+            return f"NOT applied: {what}. A helper (subagent) cannot mark a page, neither its own nor the mind's: what it was told and said gets an index line like any other."
         return f"NOT applied: {what}. The reason: {out.partition(' ')[0]}. Ask for it again once that is gone."
     if out != "applied":
         return "queued: not decided yet" + (", the page is NOT private" if is_private_op(r) else "")
@@ -581,6 +650,36 @@ def plainly(r, st, op_id):
         ["private"] if is_private_op(r) and r.get("private_n") and not any(b.get("private") and b.get("private_op") == op_id
                                                                          for b in (st.get("bindings") or {}).values()) else [])
     return f"{size}, {' and '.join(is_)}" + (f"; no longer {' and '.join(gone)} now" if gone else "")
+
+
+def still_said(ddir, r, st, op_id):
+    """Is a word of these pages in an index line NOW? Looked up, not concluded: every stored prefix (proxy-state.json) is searched for
+    the archive lines of the pages; the receipt only says what was meant to happen."""
+    marked = [b for b in (st.get("bindings") or {}).values() if isinstance(b, dict) and b.get("private")]
+    ptrs = {p for b in ([b for b in marked if b.get("private_op") == op_id] or marked) for p in b.get("pointers") or []}
+    left, state = 0, None
+
+    def lines(x):
+        if isinstance(x, str):
+            yield from x.split("\n")
+        elif isinstance(x, (list, dict)):
+            for v in x.values() if isinstance(x, dict) else x:
+                yield from lines(v)
+    try:
+        with open(os.path.join(ddir, "proxy-state.json"), encoding="utf-8") as f:
+            state = json.load(f)
+        left = len({ln for ln in lines(state) if ln.startswith("- [") and not ln.startswith(("- [private", "- [archived]", "- [set:")) and ln.rpartition("→ ")[2].strip() in ptrs})
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        return "; whether an index line still has their first words could not be looked up (proxy-state.json)"
+    if left:
+        return (f"; {left} index line{'s' if left != 1 else ''} STILL SAY their first words and go out with every request, until the next curation; "
+                "`add private` once more, without --later, takes them out at your next message")
+    gone = str(r.get("gist_removed_at") or "")
+    if "in flight" in gone and "(done" not in gone:
+        return "; a curation is running and may still write their first words down; it takes them out before it is used. Ask again after your next message"
+    return "; no index line has a word of them"
 
 
 def waiting_op(ddir, op_id):
@@ -620,7 +719,11 @@ def status(ddir, op_id):
             sys.exit(code or ST_QUEUED)
         now = ("" if not off or off[0] != "off" else f"; tags are off NOW ({off[1]}): "
                + ("curations still honour this mark" if is_private_op(r) else "it is not in effect until they are on again"))
-        print(plainly(r, st, op_id) + now)
+        first = plainly(r, st, op_id)
+        still = still_said(ddir, r, st, op_id) if out == "applied" and is_private_op(r) and "no longer" not in first else ""
+        print(first + still + now)
+        if still:
+            print(f"The words themselves went to {r.get('already_sent') or 'the provider'} with the conversation, before this mark; no mark takes that back.")
         print(json.dumps(r, ensure_ascii=False))
         if out == "applied":
             sys.exit(ST_APPLIED)
@@ -964,6 +1067,24 @@ def is_private_op(op):
 def ask_proxy(ddir):
     """-> (/health of the proxy that serves this data dir, None) or (None, why not)."""
     import http.client
+    from urllib.parse import urlsplit
+
+    def ask(port, host="127.0.0.1"):
+        c = http.client.HTTPConnection(host, port, timeout=ASK_SECONDS)
+        c.request("GET", "/health")
+        h = json.loads(c.getresponse().read())
+        return h if isinstance(h, dict) else {}
+
+    def ours(h):
+        return bool(h.get("data_dir")) and os.path.realpath(h["data_dir"]) == os.path.realpath(ddir)
+    # The Ferry of THIS conversation is where Claude Code sends it; the file in the data dir names whichever was started last.
+    base, mine = os.environ.get("ANTHROPIC_BASE_URL") or "", None
+    if base and os.environ.get("CLAUDE_CODE_SESSION_ID"):
+        try:
+            u = urlsplit(base)
+            mine = (u.port or (443 if u.scheme == "https" else 80), u.hostname) if u.hostname else None
+        except ValueError:
+            mine = None
     ports, why = [], f"{LIVE_NAME} is missing: a Ferry from before 2026-12-27 runs, or none"
     live = read_json(os.path.join(ddir, LIVE_NAME))
     if isinstance(live.get("pid"), int) and isinstance(live.get("port"), int):
@@ -974,12 +1095,28 @@ def ask_proxy(ddir):
     prefs = _prefs_ferry()
     if not ports and str(prefs.get("port") or "").isdigit() and os.path.realpath(data_dir([])) == os.path.realpath(ddir):
         ports.append(int(prefs["port"]))                  # (an older Ferry leaves no file)
+    if mine and mine[1] not in ("127.0.0.1", "localhost", "::1"):
+        return None, f"this conversation goes to {mine[1]}, not to a Ferry on this machine"
+    if mine and mine[0] not in ports:
+        try:
+            h = ask(*mine)
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            return None, f"this conversation goes to port {mine[0]}, and nothing there answers as Ferry ({type(e).__name__})"
+        if not h.get("data_dir"):
+            return None, f"this conversation goes to port {mine[0]}, and that is no Ferry with a data dir"
+        if not ours(h):
+            return None, f"this conversation is served by the Ferry on port {mine[0]}, whose data dir is {h['data_dir']}, not {ddir}: it never reads this queue"
+        for port in ports:
+            try:
+                if ours(ask(port)):
+                    h["_two"] = f"TWO Ferries run on this data dir, ports {mine[0]} (this conversation's) and {port}"
+            except (OSError, ValueError, http.client.HTTPException):
+                pass
+        return h, None
     for port in ports:
         try:
-            c = http.client.HTTPConnection("127.0.0.1", port, timeout=ASK_SECONDS)
-            c.request("GET", "/health")
-            h = json.loads(c.getresponse().read())
-            if isinstance(h, dict) and h.get("data_dir") and os.path.realpath(h["data_dir"]) == os.path.realpath(ddir):
+            h = ask(port)
+            if ours(h):
                 return h, None
             why = f"port {port} is served by a Ferry with another data dir"
         except (OSError, ValueError, http.client.HTTPException) as e:
@@ -988,11 +1125,15 @@ def ask_proxy(ddir):
 
 
 def tags_off(ddir):
-    """-> None: on. ("off", why, what to do), or ("unknown", why, what to do)."""
+    """-> None: on. ("off", why, what to do), ("blocked", why, what to do): on or off, this op does not reach the Ferry that would have
+    to read it; or ("unknown", why, what to do)."""
+    fault = spool_fault(ddir)
+    if fault:
+        return "blocked", f"Ferry does not read its queue: {fault[0]}", fault[1]
     h, why = ask_proxy(ddir)
     look = "`ferry-canary` says whether it runs; ask `status` again afterwards"
     if h is None:
-        return "unknown", why, look
+        return ("blocked" if why.startswith("this conversation is served by") else "unknown"), why, look
     t = h.get("tags") if isinstance(h.get("tags"), dict) else {}
     state, sess = str(t.get("state") or "?"), os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
     here = t.get("off_for") if isinstance(t.get("off_for"), dict) else {}
@@ -1006,6 +1147,8 @@ def tags_off(ddir):
         return "off", "they are not enabled for this mind", 'set "ferry"."tags"."enabled" to true in ~/preferences.json, then bin/ferry-restart'
     if state != "on":
         return "off", f"state {state}{': ' + str(t['reason']) if t.get('reason') else ''}", "docs/RUNBOOK.md section 6 has the step for this state"
+    if h.get("_two"):
+        NOTES.append(f"note: {h['_two']}. Both write its stores. Stop the one that no conversation uses (docs/RUNBOOK.md section 6)")
     if sess in here:
         return "off", f"Ferry is off for this conversation ({here[sess]})", "/rolling-context:on"
     if here and not sess:
@@ -1027,19 +1170,22 @@ def at_stake(op):
 def warn_off(op, off):
     """The first lines, before anything else is said. -> the exit code."""
     (how, why, step), stake = off, at_stake(op)
-    if how == "off":
+    if how == "blocked":
+        print(f"NOT {stake[0] if stake else 'DONE'}: {why}." + (f" As long as that is so, {stake[1]}." if stake else ""))
+        print(f"What to do: {step}.")
+    elif how == "off":
         print(f"NOT {stake[0] if stake else 'DONE'}: tags are off in the running Ferry ({why})."
               + (f" Until they are on again and this op is applied, {stake[1]}." if stake else " Nothing happens until they are on again."))
         print(f"What to do: {step}. The op stays in the queue.")
     elif stake:
         print(f"CANNOT TELL whether this is {stake[0].lower()}: {why}. If tags are off, {stake[1]}. Do not rely on it until `status` says applied.")
         print(f"What to do: {step}.")
-    return EXIT_QUEUED if not stake else EXIT_TAGS_OFF if how == "off" else EXIT_NOBODY_ASKED
+    return EXIT_QUEUED if not stake else EXIT_TAGS_OFF if how in ("off", "blocked") else EXIT_NOBODY_ASKED
 
 
-def queue_and_say(ddir, op, given, owner=None):
+def queue_and_say(ddir, op, given, owner=None, session=None):
     """-> the exit code."""
-    op_id, off = queue(ddir, op, owner), tags_off(ddir)
+    op_id, off = queue(ddir, op, owner, session), tags_off(ddir)
     code = warn_off(op, off) if off else EXIT_QUEUED
     say_queued(op_id, op, given)
     return code
@@ -1072,14 +1218,26 @@ def main(argv):
         if args[0] == "show":
             set_show(ddir, args[1])
         verb, args = f"set-{args[0]}", args[1:]
+    session = None
+    if verb in OP_VERBS and "--session" in args:
+        i = args.index("--session")
+        if i + 1 >= len(args) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", args[i + 1]):
+            die(EXIT_MALFORMED, "--session needs the id of a conversation")
+        session = args[i + 1]
+        del args[i:i + 2]
     if verb in ("set-open", "set-close", "ka-thunk", "re-thunk"):
         op = parse_set_op(verb, args)
         op.setdefault("via", "cli")
-        return queue_and_say(ddir, op, given)
+        code = queue_and_say(ddir, op, given, session=session)
+        for n in NOTES:
+            print(n)
+        return code
     if verb == "name":
         op = parse_name(args)
         op.setdefault("via", "cli")
-        code = queue_and_say(ddir, op, given)
+        code = queue_and_say(ddir, op, given, session=session)
+        for n in NOTES:
+            print(n)
         if not op.get("clear"):
             print("This name is visible to anyone who can read your Observatory; Ferry does not hide it, also for a private page.")
         return code
@@ -1093,7 +1251,7 @@ def main(argv):
             del args[i:i + 2]
         op = parse_op(verb, args)
         op.setdefault("via", "cli")
-        code = queue_and_say(ddir, op, given, owner)
+        code = queue_and_say(ddir, op, given, owner, session)
         for n in NOTES:
             print(n)
         return code

@@ -151,6 +151,8 @@ class Mind:
     def cli(self, *args):
         r = subprocess.run([sys.executable, str(self.tree / "proxy" / "ferry_tag.py"), "--data", str(self.data), *args],
                            capture_output=True, text=True, timeout=60)
+        if os.environ.get("CLAUDE_CODE_SESSION_ID") and args[0] != "status" and "\nqueued op-" in "\n" + r.stdout:
+            self.hist += tp.ran(r.stdout)                 # a suite that says which conversation it is in: the answer stands in it
         return r.returncode, r.stdout + r.stderr
 
     def queue(self, *args):

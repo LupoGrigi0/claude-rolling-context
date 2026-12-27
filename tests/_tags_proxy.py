@@ -138,6 +138,28 @@ def unasked(args, rc, out):
     return (1 if args and args[0] == "status" else 0, out[at:]) if rc == 6 and at >= 0 else (rc, out)
 
 
+def typed_in(tree, session, args):
+    """-> (args, env) for a ferry_tag.py call whose turn is meant in `session`, for a suite that is not about who asked: --session, or for a CLI
+    from before 2026-12-27 the variable Claude Code sets."""
+    ops = ("pin", "unpin", "name", "add", "rm", "yeet", "set", "ka-thunk", "re-thunk")
+    known = "--session" in (Path(tree) / "proxy" / "ferry_tag.py").read_text(encoding="utf-8")
+    if known and args and args[0] in ops and args[:2] != ("set", "show"):
+        return (*args, "--session", session), dict(os.environ)
+    return args, dict(os.environ, CLAUDE_CODE_SESSION_ID=session)
+
+
+_RAN = [0]
+
+
+def ran(out, command="python3 ferry_tag.py ...", tool="Bash"):
+    """The two pages Claude Code adds when the one who speaks in a history has run ferry_tag.py: the call, and its answer `out`. Ferry finds
+    out by that answer whose op it is (a helper has the mind's session id)."""
+    _RAN[0] += 1
+    tid = f"toolu_ran_{_RAN[0]:04d}"
+    return [{"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": tool, "input": {"command": command}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": out}]}]
+
+
 def free_port():
     s = socket.socket()
     s.bind(("127.0.0.1", 0))

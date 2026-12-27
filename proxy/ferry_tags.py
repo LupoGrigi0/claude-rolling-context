@@ -75,6 +75,7 @@ call site. With no block, `enabled: false`, the flag file present or the sidecar
 unusable this module decides NOTHING and the wire is master's (T1, T28, T30).
 """
 import base64
+import calendar
 import hashlib
 import json
 import os
@@ -173,6 +174,15 @@ STARVATION_ALARM = "pin_starvation"      # design §6.4: the alarm's name
 STARVATION_KIND = "pin-starvation"       # its kind (server.py keeps it until the condition clears)
 STARVATION_SUSPENDED = "pin-starvation-suspended"   # the same alarm while the kill switch is on (review S1)
 SPOOL_UNTRUSTED = "spool-untrusted"
+SPOOL_ALARM_KIND = "tags-spool"
+# WHO ASKED (2026-12-27). A subagent's Bash has the very environment of the mind's, session id included (measured, Claude Code 2.1.285
+# and 2.1.353). But the command prints a random op id, and that answer comes to Ferry in the next request of whoever ran it: a
+# subagent's carries its agent id. So a request decides an op only if its own history holds the command's answer (_asker).
+ASKER_WAIT = 900.0                        # s; the longest foreground command of Claude Code is 600 s. Then the op fails, and says so
+ASKER_UNKNOWN = ("failed:asker-unknown (15 minutes, and the answer of this command is in no request of the conversation it was typed in: was its "
+                 "output hidden, or cut away? Run it again and let it print; or say whose turn is meant with --session ID)")
+SUBAGENT_WHY = ("a helper (subagent) asked for this. A helper cannot mark a page: its own conversation is one turn that is not finished, and "
+                "Ferry does not take the mind's turn for it. What the helper was told and said gets an index line like any other")
 REJECTED_NAME = "tags.ops.rejected"      # spool lines that are not ops, kept verbatim (review S2)
 # Opening the spool never follows a symlink (a link to any same-uid 0600 file had its
 # target read and, in v1, truncated) and never blocks on a FIFO. 0 where unsupported.
@@ -3037,10 +3047,11 @@ class Tags:
         if self._save_owed:
             return []
         out = [f"op {h.get('op_id')}" for h in self.state.get("held_ops") or [] if self._owner_matches(d, h)]
+        elsewhere = self._not_ours(d, self._spool_ops(self.spool_path))
         for p in (self.spool_path, self.spool_path + ".consuming"):
             try:
                 st = os.lstat(p)
-                if self._untrusted(st) is None:
+                if self._untrusted(st) is None and not (elsewhere and p == self.spool_path):
                     out.append(f"spool {st.st_ino}:{st.st_size}")
             except OSError:
                 continue
@@ -3555,6 +3566,8 @@ class Tags:
         full-history request (§3.7's guard; there is no --owner in 2a). Under the kill
         switch or `disabled` the decision is null and this is never called: the spool
         is not read (T30). Never raises; -> the number of ops decided, or None."""
+        if d is not None and d.live and d.agent and d.shape != "PROBE":
+            self._refuse_for_agent(d)
         if d is None or not d.live or d.shape != "FULL" or d.agent:
             return None
         self._warm_records(d)
@@ -3861,12 +3874,124 @@ class Tags:
         stamped pages, or if it is the main stream (so a /compact there still fails closed as
         history-changed). Any other session, or a side call of this one with another
         history, leaves it queued."""
+        sess = op.get("session")
+        if isinstance(sess, str) and sess and (d.agent or d.session and d.session != sess):
+            return False
         so = Tags._stamped_owner(op)
         if not so or so == d.owner:
             return True
         if not d.session or not so.startswith(f"{d.session}|{d.agent or '-'}|"):
             return False
         return bool(d.main) or Tags._history_changed(d, op) is None
+
+    @staticmethod
+    def _answer_here(d, oid):
+        """Does this request's history hold the answer of the very command that queued op `oid`? In a tool's result, or in what a
+        human's own `!` command printed. Not in the report of a helper, which may quote it, and not in the answer to a command that
+        named the id itself (`status <op id>`)."""
+        said = (f"queued {oid}:", f"status {oid}")
+        uses = None
+        for m in reversed(d.messages or []):
+            if m.get("role") != "user":
+                continue
+            for b in _blocks(m):
+                if b.get("type") == "tool_result":
+                    c = b.get("content")
+                    t = c if isinstance(c, str) else "\n".join(str(x.get("text") or "") for x in c or () if isinstance(x, dict))
+                    if not any(x in t for x in said):
+                        continue
+                    if uses is None:
+                        uses = {u.get("id"): u for p in d.messages for u in _blocks(p) if u.get("type") == "tool_use"}
+                    u = uses.get(b.get("tool_use_id")) or {}
+                    if u.get("name") not in ("Agent", "Task") and oid not in json.dumps(u.get("input") or {}):
+                        return True
+                elif b.get("type") == "text" and "<bash-stdout>" in str(b.get("text")):
+                    if any(x in t for t in re.findall(r"<bash-stdout>(.*?)</bash-stdout>", b["text"], re.S) for x in said):
+                        return True
+        return False
+
+    def _asker(self, d, op):
+        """May this request decide `op`? None: yes. "wait": another conversation's, or not proven yet. "unknown": nobody can be found who
+        asked. An op without `session` (an older CLI) has only the owner's stamp to go by. `named`: the command said whose turn it means."""
+        sess = op.get("session")
+        if not isinstance(sess, str) or not sess or op.get("proven") is True:
+            return None if self._owner_matches(d, op) or not sess else "wait"
+        if d.agent or d.session and d.session != sess:
+            return "wait"
+        if op.get("named") is True:
+            return None if d.main else "wait"
+        if self._answer_here(d, op["op_id"]):
+            return None
+        try:
+            age = time.time() - calendar.timegm(time.strptime(str(op.get("ts")), "%Y-%m-%dT%H:%M:%SZ"))
+        except ValueError:
+            age = 0
+        return "unknown" if age > ASKER_WAIT else "wait"
+
+    def _spool_ops(self, path):
+        """The ops in the spool as it stands, read only: [] when it is not there, None when it cannot be read or holds a line that is no op."""
+        try:
+            fd = os.open(path, os.O_RDONLY | _O_SAFE)
+        except FileNotFoundError:
+            return []
+        except OSError:
+            return None
+        try:
+            if self._untrusted(os.fstat(fd)):
+                return None
+            with os.fdopen(os.dup(fd), "rb") as f:
+                ops = [json.loads(ln) for ln in f.read().split(b"\n") if ln.strip()]
+            return ops if all(isinstance(o, dict) and isinstance(o.get("op_id"), str) for o in ops) else None
+        except (OSError, ValueError):
+            return None
+        finally:
+            os.close(fd)
+
+    def _not_ours(self, d, ops):
+        """Is there nothing in `ops` that this request can decide or clear away?"""
+        done = set(self.state.get("applied_ops") or [])
+        if self._terminal is None:
+            self._terminal = self._load_terminal()
+        return bool(ops) and all(o["op_id"] not in done and o["op_id"] not in self._terminal and self._asker(d, o) == "wait" for o in ops)
+
+    def _spool_again(self, ops):
+        """Ops of other conversations go back into the spool, where they came from: their --grep words may stand in no other file."""
+        have = {o["op_id"] for o in self._spool_ops(self.spool_path) or []}
+        data = "".join(json_text(o) + "\n" for o in ops if o["op_id"] not in have).encode("utf-8")
+        if not data:
+            return
+        fd = os.open(self.spool_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | _O_SAFE, 0o600)
+        try:
+            _flock(fd, True)
+            os.write(fd, data)
+            os.fsync(fd)
+        finally:
+            _flock(fd, False)
+            os.close(fd)
+
+    def _refuse_for_agent(self, d):
+        """A subagent's request: an op that ITS command queued is refused, at once, so that its next `status` says so. The line stays
+        in the spool; the mind's next request finds the op decided and clears it away. Never raises."""
+        try:
+            with self.lock:
+                if not os.path.lexists(self.spool_path):
+                    return
+                ops = [o for o in self._spool_ops(self.spool_path) or [] if o.get("session") and o.get("named") is not True
+                       and (not d.session or o["session"] == d.session)]
+                if self._terminal is None:
+                    self._terminal = self._load_terminal()
+                results = [{"ts": _now(), "op_id": o["op_id"], "op": o.get("op"), "tag": o.get("tag"), "by": "declared:subagent", "agreed": None,
+                            "via": "cli", "provenance": "declared:cli:subagent", "owner": d.owner, "target": self._target_str(o.get("selector")),
+                            "outcome": "refused:subagent", "why": SUBAGENT_WHY}
+                           for o in ops if o["op_id"] not in self._terminal and self._answer_here(d, o["op_id"])]
+                if not results or not self._append_receipts(results):
+                    return
+                self._terminal.update(r["op_id"] for r in results)
+                self._say_undone(results)
+                for r in results:
+                    self.tag(d.session, op=r["op"], op_id=r["op_id"], owner=d.owner, outcome=r["outcome"], provenance=r["provenance"])
+        except Exception as e:
+            self._log("error", f"[TAGS] a subagent's op was not refused: {type(e).__name__}: {e}")
 
     def _untrusted(self, st):
         """-> why the spool must not be read, or None. Not a regular file (a symlink, a
@@ -3901,10 +4026,15 @@ class Tags:
         return out
 
     def _untrusted_alarm(self, why, path):
-        if time.monotonic() - self._untrusted_at >= self.alarm_rearm or not self._untrusted_at:
-            self._alarm(SPOOL_UNTRUSTED, kind="tags-spool", spool=path, reason=why,
+        if time.monotonic() - self._untrusted_at >= self.alarm_rearm or not self._untrusted_at or self._alarm_kind() is None:
+            self._alarm(SPOOL_UNTRUSTED, kind=SPOOL_ALARM_KIND, spool=path, reason=why,
                         step="the spool is ignored whole: chmod 600 it as the mind's user, or remove it")
             self._untrusted_at = time.monotonic()
+
+    def _spool_fine(self):
+        """The alarm about the queue stands until it can be read again (server.py keeps it over good turns)."""
+        if self._alarm_kind() == SPOOL_ALARM_KIND:
+            self._clear_alarm()
 
     def _consume(self, d, payload):
         """Consume by RENAME (review M2). Under the sidecar lock the spool is renamed to
@@ -3935,7 +4065,11 @@ class Tags:
             if os.path.lexists(consuming):                # a previous consume did not finish
                 return self._consume_path(d, payload, consuming)
             if not os.path.lexists(self.spool_path):
+                self._spool_fine()
                 return 0
+            if self._not_ours(d, self._spool_ops(self.spool_path)):
+                self._spool_fine()
+                return 0                                  # it waits where it is, for the conversation that asked
             if _fcntl is not None:
                 try:
                     fd = os.open(self.spool_path, os.O_RDWR | _O_SAFE)
@@ -4012,6 +4146,7 @@ class Tags:
                 rejected.append(ln)
                 continue
             op.pop("holds", None)                         # ours to count (_re_thunk), never the spool's
+            op.pop("proven", None)
             ops.append(op)
         # Lines that are not ops are MOVED to tags.ops.rejected (0600, verbatim), never
         # cut away with the spool (review S2): before any op is applied, so a failure
@@ -4020,6 +4155,14 @@ class Tags:
             return None
         if self._terminal is None:
             self._terminal = self._load_terminal()
+        later = [o for o in ops if self._not_ours(d, [o])]
+        if later:                                         # first: a crash after it leaves them twice, and decided once
+            try:
+                self._spool_again(later)
+            except OSError as e:
+                self._log("error", f"[TAGS] ops of another conversation not put back, nothing decided: {type(e).__name__}: {e}")
+                return None
+            ops = [o for o in ops if o not in later]
         # ALL OR NOTHING: whatever stops this before tags.json is on disk (a write that fails, an exception
         # anywhere below) puts the state back as it was, so `.consuming` is decided again at the next
         # request. Without that an op stayed "applied" in memory only: its replay read as done, the spool
@@ -4098,6 +4241,7 @@ class Tags:
             # and their receipts are in the sidecar's ring, which `status` also reads.
             return None
         os.unlink(consuming)                              # ONLY after persist + receipts
+        self._spool_fine()
         if results:
             self._log("info", f"[TAGS] spool: {len(results)} op(s) decided: "
                               + ", ".join(f"{r['op_id']}={r['outcome']}" for r in results))
@@ -4342,6 +4486,11 @@ class Tags:
              "agreed": f"declared:{via}:{agreed_with}" if agreed_with else None, "via": via,
              "provenance": f"declared:{via}:{who or 'mind'}", "owner": d.owner,
              "target": target}
+        if self._asker(d, op) == "unknown":
+            r["outcome"] = ASKER_UNKNOWN
+            return r
+        if op.get("session"):
+            op["proven"] = True                           # (if it is held now, the proof may be gone when it is decided)
         if verb not in OP_VERBS:
             r["outcome"] = f"failed:unknown-op ({verb!r}; this stage knows {', '.join(OP_VERBS)})"
             return r
@@ -4733,7 +4882,7 @@ class Tags:
             self._alias_private(d, range(s, e))
         r.update(outcome="applied", groups=len(groups), n=sum(e - s for (s, e) in groups), private_n=n_new,
                  applied_ts=d.ts, applied_at_ord=d.n, gist_lines=len(gisted), pinned_kept=len(kept),
-                 transcript_note=TRANSCRIPT_NOTE, files=GIST_FILES)
+                 transcript_note=TRANSCRIPT_NOTE, files=GIST_FILES, already_sent=self.upstream or "the provider")
         if kept:
             r.update(pinned_est=self._pinned_est(), sent_to=self._sent_to())
         self._recurate_on_op(d, r, op_tids)

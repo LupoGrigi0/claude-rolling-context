@@ -119,7 +119,7 @@ try:
     # a NEW Claude Code conversation: the set's pages are not in this history at all
     m.hist = work(3, "fresh") + [user("a new conversation")]
     m.send(session="sess-new")
-    o_rt2, _ = m.queue("re-thunk", "lore")
+    o_rt2, _ = m.queue("re-thunk", "lore", "--session", "sess-new")
     m.send(session="sess-new")
     rc2, r2 = m.status(o_rt2)
     ptrs = r2.get("unplaced_pointers") or []

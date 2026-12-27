@@ -752,7 +752,8 @@ try:
             ("        if rejected and not self._reject_lines(rejected, d):\n", "        if False:  # PLANTED\n")],
         "proxy/ferry_tag.py": [
             ('| os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)', '| os.O_CREAT, 0o600)  # PLANTED'),
-            ("        if not stat.S_ISREG(os.fstat(fd).st_mode):\n", "        if False:  # PLANTED\n")]})
+            ("        if not stat.S_ISREG(os.fstat(fd).st_mode):\n", "        if False:  # PLANTED\n"),
+            ("    fault = spool_fault(ddir)\n    if fault:\n        stake", "    fault = None  # PLANTED\n    if fault:\n        stake")]})
     r12p = s12_run(tree_s2, load_ft(tree_s2), "s12-plant")
     check("CONTROL (must FAIL S12): without O_NOFOLLOW / S_ISREG / the rejected file, the symlink is followed "
           "(read, removed; the CLI appends to its target) and the junk lines vanish",

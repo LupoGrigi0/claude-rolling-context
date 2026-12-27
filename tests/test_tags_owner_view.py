@@ -7,7 +7,7 @@ CLI stamped the op from the PREVIOUS session's history).
   V1  two sessions on one proxy, A (9 pages) and B (7 pages), A's request noted LAST.
       A CLI running in B (CLAUDE_CODE_SESSION_ID=B) stamps `pin --last 1` from B's view
       (the spool line's expect.owner is B's owner, expect.n == 7), never from A's. A
-      request of A consumes first: the op stays queued (status 1, `pending-owner`), A's
+      request of A consumes first: the op stays queued (status 1), A's
       pins untouched. B's next request applies it to B's last group (status 0), the
       receipt's stamped_from names B's owner.
   V2  CLAUDE_CODE_SESSION_ID unset: the CLI says on stdout that it fell back to the most
@@ -103,7 +103,7 @@ def v1_run(name, tree):
     tp.send(px.port, payload(HA), session=SA)             # A consumes first
     s_after_a = cli(tree, px.data, "status", oid) if oid else (None, "")
     pins_after_a = dict(store(px.data).get("pins") or {})
-    tp.send(px.port, payload(HB), session=SB)             # then B
+    tp.send(px.port, payload(HB + tp.ran(out)), session=SB)    # then B, with the answer of its command
     s_after_b = cli(tree, px.data, "status", oid) if oid else (None, "")
     pins = store(px.data).get("pins") or {}
     views = tp.views_of(px.data)
@@ -136,8 +136,8 @@ try:
           str(ex.get("owner") or "").startswith(SB + "|") and ex.get("n") == len(HB), ex)
     check("V1: the stamp says how the owner was chosen (this session, CLAUDE_CODE_SESSION_ID)",
           "this session" in str(ex.get("owner_from")), ex)
-    check("V1: a request of A consumes first: the op stays QUEUED (status 1, pending-owner), nothing pinned",
-          r["s_a"][0] == 1 and "pending-owner" in r["s_a"][1] and not r["pins_a"], (r["s_a"], r["pins_a"]))
+    check("V1: a request of A consumes first: the op stays QUEUED (status 1), nothing pinned",
+          r["s_a"][0] == 1 and "pending" in r["s_a"][1] and not r["pins_a"], (r["s_a"], r["pins_a"]))
     check("V1: B's next request applies it (status 0, no history-changed)",
           r["s_b"][0] == 0 and '"outcome": "applied"' in r["s_b"][1], r["s_b"])
     check("V1: exactly one pin, on B's last group (the one pair over 4,000 chars)",
@@ -159,8 +159,8 @@ try:
     check("V2: applied at B (the only owner), the receipt's stamped_from says most recent main owner",
           s[0] == 0 and "most recent main owner" in s[1], s)
     rc_s, _o, out_s = queue(REPO, px.data, "pin", "--last", "1", session="sess-NEVER-seen")
-    check("V2: a session Ferry has no history for: queued, the fallback said (no silent cross-session stamp)",
-          rc_s == 0 and "no history for this session" in out_s, out_s)
+    check("V2: a session Ferry has no history for: exit 2, nothing queued (until 2026-12-27: counted in ANOTHER conversation, with a note)",
+          rc_s == 2 and "no history for this session" in out_s and not spool_lines(px.data), out_s)
 
     print("V3 --owner")
     owner_b = next(k for k in tp.views_of(px.data) if k.startswith(SB + "|"))
@@ -181,8 +181,8 @@ try:
         p4 = tp.start_proxy(root, name, {"enabled": True, "kill_switch": str(root / name / "ks"),
                                          "flush_seconds": 3600}, rec4.port, PROCS, tree=tree)
         tp.send(p4.port, payload(HB), session=SB)
-        _rc, o4, _out = queue(tree, p4.data, "pin", "--last", "1", session=SB)
-        more = dict(payload(HB), tools=TOOLS + [dict(TOOLS[0], name="Read")])
+        _rc, o4, out4_ = queue(tree, p4.data, "pin", "--last", "1", session=SB)
+        more = dict(payload(HB + tp.ran(out4_)), tools=TOOLS + [dict(TOOLS[0], name="Read")])
         for _ in range(2):
             tp.send(p4.port, more, session=SB)
         st4 = cli(tree, p4.data, "status", o4)

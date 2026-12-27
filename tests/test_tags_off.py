@@ -125,16 +125,17 @@ def last_request_row(data):
     return rows[-1] if rows else {}
 
 
-def cli(data, *args, tree=REPO):
-    r = subprocess.run([sys.executable, str(Path(tree) / "proxy" / "ferry_tag.py"), "--data", str(data), *args],
-                       capture_output=True, text=True, timeout=30)
+def cli(data, *args, tree=REPO, session=None):
+    argv, env = px.typed_in(tree, session, args) if session else (args, None)
+    r = subprocess.run([sys.executable, str(Path(tree) / "proxy" / "ferry_tag.py"), "--data", str(data), *argv],
+                       capture_output=True, text=True, timeout=30, env=env)
     return r.returncode, r.stdout + r.stderr
 
 
-def queue_op(data, tree=REPO, text="turn 1:"):
+def queue_op(data, session, tree=REPO, text="turn 1:"):
     """One `add notes --grep` op through the real CLI -> op_id (None when not queued). An add
     changes nothing on the wire, so the ring counts below still read the overlay alone."""
-    rc, out = cli(data, "add", "notes", "--grep", text, tree=tree)
+    rc, out = cli(data, "add", "notes", "--grep", text, tree=tree, session=session)
     return px.queued_id(out) if rc == 0 else None         # (tags off: a line about that comes first; test_tags_off_said.py)
 
 
@@ -242,7 +243,7 @@ try:
             ("machine-wide flag", "sess-F", lambda: (flag.parent.mkdir(parents=True, exist_ok=True),
                                                     flag.write_text("x\n")), HIST, lambda: flag.unlink(), HIST)):
         set_off()
-        op = queue_op(live.data)
+        op = queue_op(live.data, sess)
         sp0, s_side = spool_bytes(live.data), px.sha(live.data / "tags.json")
         px.send(live.port, payload(req_off), session=sess)
         n_off = rec.last["n"]
@@ -264,7 +265,7 @@ try:
     #    nothing of Ferry's runs, so the measurable claim is the proxy's: its sidecar and spool are
     #    untouched meanwhile, and the first request BACK through it is an ordinary FULL request (the
     #    overlay is back, the op applies, no history-reset / -rewrite receipt locks the owner).
-    op = queue_op(live.data)
+    op = queue_op(live.data, "sess-G")
     sp0, s_side, r0 = spool_bytes(live.data), px.sha(live.data / "tags.json"), resets(live.data)
     HIST_GAP = HIST + [assistant("go: done")] + slab(1, "z", 80) + event("go again")
     px.send(rec.port, payload(HIST_GAP), session="sess-G")             # straight to the upstream
@@ -341,7 +342,7 @@ try:
             print(f"COULD-NOT-LOOK: {e}"); teardown(); sys.exit(3)
         px.send(ctl.port, payload(HIST), session="sess-C")
         base_ok = rec.last["n"] == WIRE_N
-        cop = queue_op(ctl.data, tree=tree)
+        cop = queue_op(ctl.data, "sess-C", tree=tree)
         px.send(ctl.port, payload(HIST_OFF), session="sess-C")
         check("CONTROL (must fail the claim): through the planted proxy an op queued while off is CONSUMED by the "
               "marker request (status exit 0, not 1)", cop is not None and status(ctl.data, cop, tree=tree) == 0,

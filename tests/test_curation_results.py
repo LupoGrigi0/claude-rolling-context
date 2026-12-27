@@ -98,6 +98,17 @@ class Two:
             FLAG["over"] = False
         return [g["messages"] for g in rec.got[n:] if "count_tokens" not in g["path"]][-1]
 
+    def ask(self, who, hist, *args):
+        """ferry_tag.py, run in that conversation. -> (the op, its history with the answer)."""
+        if "--later" not in (self.m.tree / "proxy" / "ferry_tag.py").read_text(encoding="utf-8"):
+            args = [a for a in args if a != "--later"]     # (the default then)
+        os.environ["CLAUDE_CODE_SESSION_ID"], self.m.hist = self.sess[who], []
+        try:
+            oid, (_rc, out) = self.m.queue(*args)
+        finally:
+            del os.environ["CLAUDE_CODE_SESSION_ID"]
+        return oid, hist + tp.ran(out)
+
     def ready(self):
         return (root / self.m.name / "debug.log").read_text(encoding="utf-8", errors="replace").count("Compression ready")
 
@@ -154,7 +165,7 @@ def overlap(name, tree, how):
     n = t.ready()
     t.send("A", A, over=True)                             # A's ordinary curation, on its own trigger
     o["setup"].append(t.reached("after", "A"))
-    op = t.m.queue("add", "private", "--grep", "PRIVSEL")[0]
+    op, A = t.ask("A", A, "add", "private", "--grep", "PRIVSEL", "--later")
     A = more(A, "CONVA-3")
     t.send("A", A)                                        # in the window: the page is private from here on
     o["op"] = t.m.status(op)[0]
@@ -190,7 +201,7 @@ def overlap(name, tree, how):
         o["curated again"].append(ok)
     o["wire later"], o["state later"] = sum(beacon in ln for ln in index_of(w)), t.state().count(beacon)
     o["set lines"] = sum("[set:lore]" in ln for ln in index_of(w))
-    again = t.m.queue("add", "private", "--grep", "PRIVSEL", "--now")[0]     # the way out for one whom it has hit
+    again, A = t.ask("A", A, "add", "private", "--grep", "PRIVSEL", "--now")     # the way out for one whom it has hit
     A = more(A, "CONVA-7")
     w = t.send("A", A)
     o["asked again, --now"] = (t.m.status(again)[0], sum(beacon in ln for ln in index_of(w)), t.state().count(beacon))

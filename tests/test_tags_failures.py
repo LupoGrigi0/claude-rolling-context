@@ -219,9 +219,9 @@ class Mind:
         return str(r[-1]["outcome"]) if r else None
 
     def cli(self, *args, sess="S"):
-        r = subprocess.run([sys.executable, str(Path(self.mod.TREE) / "proxy" / "ferry_tag.py"), "--data", str(self.d), *args],
-                           capture_output=True, text=True, encoding="utf-8", timeout=60,
-                           env=dict(os.environ, CLAUDE_CODE_SESSION_ID=sess))
+        argv, env = tp.typed_in(self.mod.TREE, sess, args)
+        r = subprocess.run([sys.executable, str(Path(self.mod.TREE) / "proxy" / "ferry_tag.py"), "--data", str(self.d), *argv],
+                           capture_output=True, text=True, encoding="utf-8", timeout=60, env=env)
         return tp.unasked(args, r.returncode, r.stdout + r.stderr)
 
     def alarmed(self, text):
@@ -735,9 +735,10 @@ try:
         oid = out.split()[1].rstrip(":") if rc == 0 else None
         m.req(ha + [u("n2")], sess="SA")
         first = (m.outcome(oid), of(m, m.t._private_keys()), m.disk().get("page_keys"), "unkeyed" in m.disk())
+        waits = oid in (m.d / "tags.ops.jsonl").read_text(encoding="utf-8")
         va = [v for o, v in m.disk("tags.view.json")["views"].items() if o.startswith("SA|")]
         check("K: the first request (session A) moves A's private mark to today's key, on disk, and notes A's view with "
-              "today's keys; B's op waits for B", first == ("queued", ["A ask", "A reply"], NOW.PAGE_KEY_VERSION, False)
+              "today's keys; B's op waits for B", first == (None, ["A ask", "A reply"], NOW.PAGE_KEY_VERSION, False) and waits
               and [v["keys"] for v in va] == [m.dec.keys], (rc, out[:200], first))
         bare = [x if x != think("A reply") else think("A reply", False) for x in ha] + [u("n2")]
         got = m.t.curation_private(bare, hash_messages(bare), bare) or {}

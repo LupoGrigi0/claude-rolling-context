@@ -697,6 +697,30 @@ session_toggles = SessionToggleStore()
 _off_for = OrderedDict()       # session id -> why Ferry (and so its tags) was off at its last request: /health, ferry_tag.py
 
 
+def _keep_off_for():
+    """<data dir>/off-for.json (0600): a proxy started anew does not know which conversations are switched off until each of them
+    speaks, and ferry_tag.py would tell one of them that all is well. Only what is SAID of it: the switch itself is read from the
+    conversation. Never raises."""
+    if not _ferry_curation:
+        return
+    path = os.path.join(_ferry_data, "off-for.json")
+    try:
+        fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(dict(_off_for.copy()), f)
+        os.replace(path + ".tmp", path)
+    except Exception as e:
+        log.error(f"[FERRY] could not write off-for.json: {type(e).__name__}: {e}")
+
+
+def _load_off_for():
+    try:
+        with open(os.path.join(_ferry_data, "off-for.json"), encoding="utf-8") as f:
+            _off_for.update((str(k), str(v)) for k, v in list(json.load(f).items())[-64:])
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
 def _session_disabled(messages: list):
     """Newest /rolling-context session marker in this conversation.
 
@@ -1317,7 +1341,8 @@ _PERSISTENT_ALARMS = ("off-over-trigger", "curation-failing", "thrash", "raw-siz
                       "private-discard-starvation", "private-recurate-impossible",
                       "model-leak", "carry", "carry-agent",
                       # (below: they end when tags are on again, _tags_watch)
-                      "tags-config", "tags-module", "tags-rule", "tags-kill-switch")
+                      "tags-config", "tags-module", "tags-rule", "tags-kill-switch",
+                      "tags-spool")           # ends when the queue of tag ops can be read again (ferry_tags._spool_fine)
 _last_session = None   # the main session last seen (not subagents)
 # An alarm written while this proxy was NOT running (ferry_config's DEAF, a
 # previous process's F13) is adopted at start, so the next successful turn
@@ -2982,11 +3007,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
             else:
                 disabled = session_state
         if not _is_agent_req and session_id:
-            _off_for.pop(session_id, None)
+            _was_off = _off_for.pop(session_id, None)
             if disabled:
                 _off_for[session_id] = scope
                 while len(_off_for) > 64:
                     _off_for.popitem(last=False)
+            if _was_off != (scope if disabled else None):
+                _keep_off_for()
         if disabled:
             log.info(
                 f"[MSG] rolling-context is OFF ({scope}) — passing through "
@@ -3917,6 +3944,7 @@ def main():
 
     server = ThreadedHTTPServer(("127.0.0.1", LISTEN_PORT), ProxyHandler)
     store.save_conversion()      # the port is ours: no other proxy writes this data dir
+    _load_off_for()
     _say_where()
     try:
         server.serve_forever()

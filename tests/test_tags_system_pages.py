@@ -514,7 +514,7 @@ try:
         return o
     o = recipe("recipe", REPO)
     check("the recipe: applied; the size is the file's and a little more", o["status"] == [0, 0] and len(FILE) < (o["chars"] or 0) < len(FILE) + 900, (o, len(FILE)))
-    check("`status` says it in one plain line first", o["plain"] == [f"applied: 1 turn, {o['chars']:,} characters, private", f"applied: 1 turn, {o['chars']:,} characters, private and pinned"], o["plain"])
+    check("`status` says it in one plain line first", o["plain"] == [f"applied: 1 turn, {o['chars']:,} characters, private; no index line has a word of them", f"applied: 1 turn, {o['chars']:,} characters, private and pinned"], o["plain"])
     check("over two curations, a restart and a refused request the page is there, whole and once, and every body is one the API takes",
           o["curated"] == [True, True] and o["on"] == [True] * 3 and not o["faults"] and o["more"] == 1, o)
     check("its words, the hook's quote of them in the system page included, are in no file but private archive records", not o["leaks"], o["leaks"])

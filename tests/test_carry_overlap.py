@@ -132,7 +132,7 @@ def overlap(name, tree, how):
     o["setup"].append(reached("after", "A"))
     ops = []
     for c in (a, b):                                       # the window: a page of each is private from here on
-        ops.append(m.queue("add", "private", "--grep", f"PRIV{c.who}")[0])
+        ops.append(m.queue(*tp.typed_in(m.tree, c.t.sid, ("add", "private", "--grep", f"PRIV{c.who}"))[0])[0])
         c.more("w").send()
     o["ops"] = [m.status(x)[0] for x in ops]
     if how == "first":
