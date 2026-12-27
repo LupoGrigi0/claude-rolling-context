@@ -362,7 +362,9 @@ try:
         FLAG["over"] = True
         m.send()                                         # consume applies the yeet, then curation starts
         FLAG["over"] = False
-        out["swept_done"] = tp.wait_until(lambda: m.curations() >= 2, timeout=30)
+        # The prefix is ready some ms AFTER the archive row: a request in between goes out with the old one, rightly.
+        log = root / name / "debug.log"
+        out["swept_done"] = tp.wait_until(lambda: m.curations() >= 2 and log.read_text(encoding="utf-8", errors="replace").count("[BG] Compression ready") >= 2, timeout=30)
         m.hist += [asst("r"), user("landed")]
         w = m.send()
         out["other"] = m.status(oid2)
