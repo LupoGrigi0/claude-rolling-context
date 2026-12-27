@@ -48,6 +48,7 @@ ending clears them. The others clear on the next successful turn. An alarm left 
 | `archive-torn-tail` | The archive ends in a torn line the batch ledger names, or the ledger is unreadable: the archive write was skipped, no curation this cycle | Look at the archive file's tail; do not hand-edit without a backup | no |
 | *(no kind)* `upstream 400 ... could not shrink` / `upstream 400 TWICE` | The provider refused the request and Ferry's emergency curation could not make it fit | The mind needs a human: usually a boundary fix, or a model switch to undo | no |
 | *(no kind)* `DEAF ...` | Written by `ferry_config`/`ferry-restart` when a key-file mind's Ferry is down: the mind cannot reach its model | Restart Ferry (`bin/ferry-restart`) | carried |
+| `tags-rule` | One rule of `ferry.tags.rules` is bad and left out; the rest of the tags layer is on. `/health.tags.bad_rules` keeps saying so after the alarm has cleared | Fix the rule in `~/preferences.json`, restart | -- |
 | `tags-*` | A tags-layer problem (config, module, sidecar, spool, pins, sets, overlay, minimal, ring rule). Tags are off by default | See RUNBOOK §6; `ferry_tag.py kill-switch on` turns tags off for this mind | most |
 
 When a kind is added, add it here.

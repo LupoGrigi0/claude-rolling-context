@@ -410,10 +410,20 @@ field in the `"ferry"."tags"` block of `~/preferences.json` (`enabled` true or
 false; `raw_size_alarm_chars` a positive whole number; `kill_switch` an
 absolute path), then `ferry-restart`. The state is read at start, so a 200 turn
 clears the alarm slot but the state stays `config-error` until the restart.
-A rule the module does not act on (a non-builtin `text_prefix` / `text_regex`
-discard rule, any `policy: yeet` kind) is refused the same way, with the
-reason `not implemented in this Ferry: <rule> (would be silently ignored)`:
-remove the rule.
+While tags are off this way: pages that WERE private stay private in every curation (the store is
+read, nothing is written). **A page marked private meanwhile is NOT**: the op waits for a start with
+tags on, `status` says `pending`, and a curation puts the page's first words into the index. Pins are not on the wire, and
+hidden sets are back on it. All of it returns at the next start with a good block; words that got into
+the index leave it at the next curation, or at once with `add private ... --now`.
+
+**`tags: N rule(s) left out, the rest of the tags layer is on`** [tags-rule]: a rule that only adds
+something (a minimal rule, `keepalive-check`) is bad; it is off, everything else works.
+`/health.tags.bad_rules` names it and says why, `ferry-canary` too. Fix the rule, then `ferry-restart`.
+A rule that overrides a built-in kind still turns the whole layer off: without it the built-in kind
+would act by its defaults and might discard what the rule keeps. `ferry-install` refuses either.
+A rule the module does not act on (a non-builtin `text_prefix` / `text_regex` discard rule, a
+`policy: yeet` kind) is left out with the reason `not implemented in this Ferry: <rule> (would be
+silently ignored)`: remove the rule.
 
 **The other tags alarm strings** (each is `/health.alarm.alarm`, status.json `ok:false`
 and an `alarm` row unless the row says otherwise; `/health.alarm.kind` is in brackets;

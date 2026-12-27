@@ -184,6 +184,8 @@ def main():
         _why = "; ".join(x for x in ((f"store {_store}" if _store not in (None, "ok") else ""),
                                      str(_tg.get("reason") or (_al or {}).get("reason") or "")) if x)
         warn(_tst, f"{_why or 'no reason given'}")
+    for _br in _tg.get("bad_rules") or []:
+        warn("rule-off", f"this rule is left out, the rest of the tags layer is on: {_br}")
     if _tst == "off:kill-switch":
         print(f"ferry-canary: tags off: kill switch ({_tg.get('switch_path') or 'path not reported'})")
     # The kill switch must be armable BEFORE it is needed (pin-rollout fix 3). The default is
@@ -196,7 +198,7 @@ def main():
         warn("kill-switch-unarmed", f"the kill-switch directory {_sd} does not exist: `touch {_sp}` would "
                                     f"fail and the switch would do nothing. Create that directory, or point "
                                     f"ferry.tags.kill_switch in preferences.json at a writable path")
-    elif isinstance(_al, dict) and str(_al.get("kind") or "").startswith("tags-"):
+    elif isinstance(_al, dict) and str(_al.get("kind") or "").startswith("tags-") and _al["kind"] != "tags-rule":
         warn(str(_al.get("kind")), f"{_al.get('alarm') or _al.get('kind')}"
                               f"{'; ' + str(_al['reason']) if _al.get('reason') else ''}")
     # model-leak (Crossing's guard): a claude-* model going through a non-Anthropic upstream

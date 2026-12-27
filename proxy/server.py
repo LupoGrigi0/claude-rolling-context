@@ -1421,8 +1421,10 @@ def _tags_scaffold():
         import ferry_config
         # Stage 1 (T31): the proxy re-validates the WHOLE block against its own
         # trigger/target (budgets below target, the pin cap at 25% of trigger).
-        return (ferry_config.tags_view(raw, TRIGGER_TOKENS, TARGET_TOKENS, _ferry_data),
-                ferry_config.tags_error(raw, TRIGGER_TOKENS, TARGET_TOKENS))
+        # A bad rule is left out alone where that is safe (2026-12-27, tags_usable).
+        usable, bad, err = ferry_config.tags_usable(raw, TRIGGER_TOKENS, TARGET_TOKENS)
+        return (dict(ferry_config.tags_view(usable, TRIGGER_TOKENS, TARGET_TOKENS, _ferry_data),
+                     bad_rules=[f"{name}: {field} {why}" for name, field, why in bad]), err, usable)
     except Exception as e:                    # the validator itself unusable: still no dead port
         why = f"{type(e).__name__}: {e}"
         if raw == "":
@@ -1432,14 +1434,14 @@ def _tags_scaffold():
             # not exist (stage-0 review finding 3). State absent, the defaults.
             log.error(f"[FERRY] hooks/ferry_config.py unusable ({why}); no tags block, defaults apply")
             return ({"state": "absent", "enabled": False, "switch_path": _DEFAULT_KILL_SWITCH,
-                     "raw_size_alarm_chars": None, "reason": None}, None)
+                     "raw_size_alarm_chars": None, "reason": None, "bad_rules": []}, None, raw)
         return ({"state": "config-error", "enabled": False, "switch_path": _DEFAULT_KILL_SWITCH,
-                 "raw_size_alarm_chars": None,
+                 "raw_size_alarm_chars": None, "bad_rules": [],
                  "reason": f"hooks/ferry_config.py could not validate the block: {why}"},
-                ("tags", f"validator unavailable: {type(e).__name__}"))
+                ("tags", f"validator unavailable: {type(e).__name__}"), raw)
 
 
-_tags, _tags_err = _tags_scaffold()
+_tags, _tags_err, _tags_json = _tags_scaffold()       # (the block without the rules that are left out)
 
 
 def _tags_health():
@@ -1461,6 +1463,12 @@ if _tags_err:
                      reason=_tags_err[1], step="fix the ferry block in ~/preferences.json, then restart")
     except Exception as _e:      # the alarm failing must not do what the alarm exists to prevent
         log.error(f"[FERRY] tags config invalid: {_tags_err} -- and raising the alarm failed: {_e!r}")
+elif _tags["bad_rules"]:
+    try:
+        _raise_alarm(f"tags: {len(_tags['bad_rules'])} rule(s) left out, the rest of the tags layer is on", kind="tags-rule",
+                     reason="; ".join(_tags["bad_rules"]), step="fix the rule in the ferry block of ~/preferences.json, then restart")
+    except Exception as _e:
+        log.error(f"[FERRY] tags rules left out: {_tags['bad_rules']} -- and raising the alarm failed: {_e!r}")
 
 
 # RAW-SIZE ALARM (ferry-tags DESIGN §8 "raw-size", ship card T40; Crossing F-2).
@@ -1506,7 +1514,7 @@ def _tags_int(block, key):
 
 
 try:
-    _tags_block = json.loads(os.environ.get("FERRY_TAGS_JSON") or "{}")
+    _tags_block = json.loads(_tags_json or "{}")
     if not isinstance(_tags_block, dict):
         raise ValueError("not an object")
 except ValueError as _e:
