@@ -40,7 +40,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tests"))
 import _tags_min as T  # noqa: E402
 from _tags_min import tp, fx, Mind, Checker, honest  # noqa: E402
-from _carry import AGAIN, Project, Transcript, asst, block, said  # noqa: E402
+from _carry import folded, AGAIN, Project, Transcript, asst, block, said  # noqa: E402
 
 check = Checker()
 root = Path(tempfile.mkdtemp(prefix="ferry-carry-faults-")).resolve()
@@ -100,7 +100,11 @@ def settle(m, row=None):
     """The curation this request may have started is over. It starts after the request's own row is written, which is after the answer."""
     if row is not None:
         tp.wait_until(lambda: T.nrows(m) > row, timeout=10)
-    time.sleep(0.12)
+    log, size, still = m.root / m.name / "debug.log", -1, 0        # (and the log has said nothing for a quarter of a second: on a busy machine
+    while still < 5:                                              # the curation is started a while after the row, and the next request came first)
+        time.sleep(0.05)
+        now = log.stat().st_size
+        size, still = now, still + 1 if now == size else 0
     tp.wait_until(lambda: (t := log_of(m)).count("[BG] Starting compression") <= t.count("[BG] Compression ready") + t.count("Not enough old messages")
                   + t.count("[BG] Compression failed"), timeout=30)
 
@@ -180,6 +184,8 @@ def streams(m, tally, pinned=False):
         if agent:
             Transcript(cfg, sid=t.sid, agent=agent, cwd=str(proj.dir)).start().record(own, f, full=True)
         hist = [said(proj.env(), block(own, f), words=f"WORDS{count} {kind}"), asst("ok")]
+        if agent:                                             # (gone on with behind its report: the block is folded into that result)
+            hist = [said(words="a task"), {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_fold", "name": "Report", "input": {}}]}, folded(block(own, f), words=f"WORDS{count} {kind}"), asst("ok")]
         if pinned:
             tally.send(m, [*hist, user("small", 100)], t.sid)
             m.session = t.sid
