@@ -62,7 +62,9 @@ def with_pauses(tree):
     s = p.read_text(encoding="utf-8")
     lane = '                    entry["thread"] = threading.current_thread()\n'
     assert s.count(lane) == ("_new_lane" in s)
-    p.write_text(s.replace(lane, ""), encoding="utf-8")
+    s, reserve = s.replace(lane, ""), "if not _reserve_if_free(_gate, EMERGENCY):"
+    assert s.count(reserve) == ("def _reserve_if_free" in s)
+    p.write_text(s.replace(reserve, "if store.any_alive(_gate['name']) and not _reserve_if_free(_gate, EMERGENCY):"), encoding="utf-8")
     return tree
 
 
