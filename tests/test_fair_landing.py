@@ -109,7 +109,7 @@ def detector():
     check(f"T27, traced: 101,914 on the wire is a landing of {net:,}: no third strike, no lockout, strikes back to 0",
           C["strikes"] == 0 and not C["locked_out"] and abs(net - 101914 * (1 - share)) <= 2 and 85000 < net < 93750, (net, C["strikes"]))
     check("... the row's marks carry the net size and what was taken off; the log line both sizes",
-          marks == [f"landing={net}", f"late={101914 - net}"]
+          marks == [f"landing={net}", f"late={101914 - net}", "late_from=estimate(no-count-at-the-start)"]
           and any(f"{net:,} (request 101,914, ~{101914 - net:,} of it" in x for x in said.said), (marks, said.said))
     e = start(strikes=2)
     e["prefix"] = prefix
@@ -475,8 +475,9 @@ def log_of(name):
     return p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
 
 
-def story(name, tree, late, extra=18000, cycles=3):
-    """`cycles` curations; during each, one turn of each size in `late` (tokens) arrives."""
+def story(name, tree, late, extra=14000, cycles=3):
+    """`cycles` curations; during each, one turn of each size in `late` (tokens) arrives. (`extra` was 18,000 until
+    2026-12-27: the first landing was then truly 2,700 over the ceiling, which the estimate passed and the count did not.)"""
     SAY["extra"] = extra
     m = Mind(root, name, None, rec, PROCS, tree=tree, trigger=TRIG, target=TARG,
              env={"FERRY_TEST_HOOKS": "1", "FERRY_TEST_SLOW_CURATION": "4", "ROLLING_CONTEXT_MIN_INTERVAL": "0"})
@@ -549,15 +550,15 @@ try:
     check(f"the control tree is the parent of the change, from history ({str(sha)[:10]})", old_tree is not None, sha)
 
     print("\n2. a real proxy")
-    for name, late, what in (("one", [15000], "one large turn during every curation (the traced shape)"),
-                             ("two", [8000, 8000], "a slow curation, two late turns during each")):
+    for name, late, what in (("one", [18000], "one large turn during every curation (the traced shape)"),
+                             ("two", [9000, 9000], "a slow curation, two late turns during each")):
         o = story(name, REPO, late)
         check(f"{what}: setup, every late turn was held by a running curation and every landing reads over {CEIL:,}",
               o["ready"] == 3 and o["held"] >= 3 * len(late) and all(x > CEIL for x in o["landed"]), o)
         nets = [int(x[0].split("=")[1]) for x in o["marks"]]
         check(f"{what}: zero strikes, no lockout; three landings, net {nets}",
               not o["strikes"] and not o["locked"] and len(nets) == 3 and all(0 < n <= CEIL for n in nets), o)
-    o = story("one-old", old_tree, [15000])
+    o = story("one-old", old_tree, [18000])
     check("CONTROL (the tree before): the same story strikes three times and locks curation out",
           len(o["strikes"]) == 3 and o["locked"] is True, o)
     o = story("over", REPO, [4000], extra=55000)

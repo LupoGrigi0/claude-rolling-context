@@ -3,8 +3,8 @@ the curation thread, and a stub upstream that knows the true tokens of every mes
 the truth is known: how large the request that carries its prefix is without what arrived after it started.
 
 From the adversarial review of the rule (2026-12-26), rewritten for the suite. Run by test_fair_landing_sim.py
-once per tree:  python3 tests/_landing_sim.py <tree> <work dir> [lanes | two]   -> one JSON object on the last
-line. `lanes` and `two` are the stories of test_two_lanes.py.
+once per tree:  python3 tests/_landing_sim.py <tree> <work dir> [lanes | two | counts]   -> one JSON object on the
+last line. `lanes` and `two` are the stories of test_two_lanes.py, `counts` those of test_late_by_count.py.
 
 Message sizes are declared, not counted: each message starts with a mark <stream.number>, and TOK says how
 many tokens it really has. That is how images, thinking and dense text get a size no character shows.
@@ -26,6 +26,8 @@ STORIES = sys.argv[3] if len(sys.argv) > 3 else "landing"
 TRIGGER, TARGET = 40000, 30000
 CEILING = TARGET * 1.25
 TOK = {}                                  # mark -> true tokens
+THOUGHT = {}                              # mark -> how many of them are thinking
+FORGETS = [False]                         # the provider drops the thinking of finished turns (some models do)
 BODIES = []                               # ((session, agent), body) as the upstream received them
 MARK = re.compile(r"<\d+\.\d+>")
 FRAME = re.compile(r"<frame (\d+)>")      # the system text of every request says what it and the tools weigh
@@ -38,8 +40,20 @@ def tokens_of(msg):
     return TOK[m[0]] if m else len(text) // 3
 
 
+def weights(msgs):
+    """The true tokens of each message on this wire."""
+    out = [tokens_of(m) for m in msgs]
+    if FORGETS[0]:
+        begun = max((i for i, m in enumerate(msgs) if m["role"] == "user" and not (
+            isinstance(m["content"], list) and any(b.get("type") == "tool_result" for b in m["content"]))), default=0)
+        for i, m in enumerate(msgs[:begun]):
+            mark = isinstance(m["content"], list) and next((MARK.match(b["text"]) for b in m["content"] if b.get("type") == "text"), None)
+            out[i] -= THOUGHT.get(mark[0], 0) if mark else 0
+    return out
+
+
 def total_of(body):
-    return int(FRAME.match(body["system"][0]["text"])[1]) + sum(map(tokens_of, body["messages"]))
+    return int(FRAME.match(body["system"][0]["text"])[1]) + sum(weights(body["messages"]))
 
 
 class Quiet(BaseHTTPRequestHandler):
@@ -176,7 +190,8 @@ class Stream:
     image in each user turn (low, high), which no character shows."""
     number = 0
 
-    def __init__(self, R, session, agent="", frame=8000, turn=(500, 3000), hidden=(0, 0), density=3.5, roles=("user", "assistant")):
+    def __init__(self, R, session, agent="", frame=8000, turn=(500, 3000), hidden=(0, 0), density=3.5, roles=("user", "assistant"), loop=0.0):
+        self.loop = loop                                  # how many of its turns answer a tool instead of beginning anew
         self.roles = roles                                # whose messages have hidden tokens: an image, thinking
         Stream.number += 1
         self.id, self.R, self.who, self.turn, self.hidden, self.density = Stream.number, R, (session, agent), turn, hidden, density
@@ -191,6 +206,7 @@ class Stream:
         hidden = hidden if role in self.roles else 0
         mark = f"<{self.id}.{self.n}>"
         TOK[mark] = tokens + hidden
+        THOUGHT[mark] = hidden if role == "assistant" else 0
         blocks = [{"type": "text", "text": mark + "word sum " * int(tokens * self.density / 9)}]
         if hidden and role == "user":
             blocks.append({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}})
@@ -204,6 +220,10 @@ class Stream:
         if self.hist:
             self.hist.append(self.message("assistant", self.R.randint(20, 200), self.R.randint(low, high)))
         self.hist.append(self.message("user", self.R.randint(*self.turn), self.R.randint(low, high)))
+        if self.loop and len(self.hist) > 1 and self.R.random() < self.loop:
+            use = f"toolu_{self.id}_{self.n}"
+            self.hist[-2]["content"].append({"type": "tool_use", "id": use, "name": "Bash", "input": {}})
+            self.hist[-1]["content"].insert(0, {"type": "tool_result", "tool_use_id": use, "content": "ok"})
 
 
 TOOLS = [{"name": n, "description": "d", "input_schema": {"type": "object"}} for n in ("Bash", "Read", "Edit")]
@@ -243,7 +263,7 @@ def send(s, seconds):
     c = next((x for x in CURATIONS if x["prefix"] is not None and x["prefix"] == first), None)
     if c is not None and not c["judged"]:
         late = {MARK.match(next(b["text"] for b in m["content"] if b["type"] == "text"))[0] for m in s.hist[c["count"]:]}
-        off = sum(tokens_of(m) for m in wire["messages"] if isinstance(m["content"], list)
+        off = sum(n for m, n in zip(wire["messages"], weights(wire["messages"])) if isinstance(m["content"], list)
                   and any(b.get("type") == "text" and (MARK.match(b["text"]) or [None])[0] in late for b in m["content"]))
         c.update(judged=True, stream=s.id, net=total_of(wire) - off)
     return c
@@ -478,6 +498,78 @@ def worlds(seeds):
     return out
 
 
+# ---- `late` by the provider's counts --------------------------------------------------------------------
+def window(trigger, target):
+    global TRIGGER, TARGET, CEILING
+    TRIGGER, TARGET, CEILING = trigger, target, target * 1.25
+    srv.TRIGGER_TOKENS, srv.TARGET_TOKENS = trigger, target
+    srv.compressor.trigger_tokens, srv.compressor.target_tokens = trigger, target
+
+
+def near(frames, seeds, steps, late=3, **kw):
+    """Landings around the ceiling. -> [[true, judged], ...], and how often `late` was from counts."""
+    pairs = []
+    by = 0
+    for share in frames:
+        for seed in seeds:
+            s = Stream(fresh(seed), "main", **kw)
+            warm([s])
+            s.resize(int(TARGET * share))
+            told = sum(c["judged"] for c in CURATIONS)
+            for _ in range(steps):
+                step(s, late=late)
+                own = srv._conversations[s.who]
+                own.update(strikes=0, locked_out=False)
+                judged = [c for c in CURATIONS if c["judged"]]
+                if len(judged) == told + 1:
+                    pairs.append([int(judged[-1]["net"]), own["last_landing"]])
+                told = len(judged)
+            by += sum("by count)" in x for x in LOG)
+    return {"ceiling": CEILING, "pairs": pairs, "by_count": by}
+
+
+def far(share, seeds, steps, late=3, **kw):
+    """-> for each seed: curations from the moment the frame has this size until the lockout, or None."""
+    out = []
+    for seed in seeds:
+        s = Stream(fresh(seed), "main", **kw)
+        warm([s])
+        s.resize(int(TARGET * share))
+        start = len(CURATIONS)
+        for _ in range(steps):
+            step(s, late=late)
+            if locked(s):
+                break
+        out.append(len(CURATIONS) - start if locked(s) else None)
+    return out
+
+
+def counts():
+    out = {}
+    small = dict(turn=(300, 1500))
+    mid = dict(turn=(800, 4000), loop=0.7)
+    big = dict(turn=(6000, 24000), loop=0.7)
+    think, both = dict(hidden=(500, 3000), roles=("assistant",)), dict(hidden=(500, 4000))
+    window(40000, 30000)
+    out["small, thinking"] = near((.67, .8, .9), (1, 2), 25, **small, **think)
+    out["small, text only"] = near((.9, 1.0, 1.1), (1, 2), 25, **small)
+    window(100000, 75000)
+    out["200k, thinking and images"] = near((.8, .9, 1.0), (1, 2), 25, **mid, **both)
+    FORGETS[0] = True
+    out["200k, thinking that is dropped"] = near((.95, 1.03, 1.1), (1, 2, 3), 25, **mid, **think)
+    out["200k, dropped, far"] = far(1.35, (1, 2), 60, **mid, **think)
+    FORGETS[0] = False
+    out["200k, far"] = far(1.35, (1, 2), 60, **mid, **both)
+    out["200k, healthy"] = far(.3, (1, 2), 60, **mid, **both)
+    window(800000, 600000)
+    large = dict(hidden=(4000, 24000))
+    out["1M, thinking and images"] = near((.8, .9, 1.0), (1,), 24, **big, **large)
+    out["1M, far"] = far(1.35, (1,), 40, **big, **large)
+    out["1M, healthy"] = far(.3, (1,), 40, **big, **large)
+    out["errors"] = sum("Traceback" in x or "Upstream error" in x for x in LOG)
+    return out
+
+
 # ---- two lanes: a main loop and its helpers -------------------------------------------------------------
 def size(s):
     return int(FRAME.match(s.system)[1]) + sum(map(tokens_of, s.hist))
@@ -682,6 +774,8 @@ def two_at_once():
 
 if __name__ == "__main__" and STORIES == "lanes":
     print(json.dumps({"in_the_way": helper_in_the_way(), "side": side_starts()}))
+elif __name__ == "__main__" and STORIES == "counts":
+    print(json.dumps(counts()))
 elif __name__ == "__main__" and STORIES == "two":
     print(json.dumps(two_at_once()))
 elif __name__ == "__main__":
