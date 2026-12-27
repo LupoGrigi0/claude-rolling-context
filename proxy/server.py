@@ -575,8 +575,11 @@ def _late_tokens(total_input, messages, count, payload, plan_wire):
     What has no characters makes the text look dense, and `late` too large: a real thrash took 22 to
     34 curations to be seen (review, 2026-12-26). So images count at IMAGE_TOKENS each, on both
     sides, and never bring the rate below chars/4; and text is never denser than
-    BYTES_PER_TOKEN_MIN. Thinking has no fair estimate (its text is often empty beside a signature):
-    the second bound is what holds it."""
+    BYTES_PER_TOKEN_MIN.
+
+    KNOWN LIMIT: thinking has no fair estimate (its text is often empty beside a signature) and is
+    not taken off. Late thinking stays in the landing, which then reads too large: near the ceiling a
+    good landing can get a strike (measured 2026-12-27, tests/test_fair_landing_sim.py)."""
     on = {id(m) for m in plan_wire}
     new = [m for m in messages[count:] if id(m) in on]
     wire = payload.get("messages") or []

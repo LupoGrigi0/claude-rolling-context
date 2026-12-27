@@ -233,8 +233,11 @@ What no curation can evict counts in `landing` as ever: system, tools, the carri
 files (4b) and the pinned pages. If those are over the target, the lockout is right. A page pinned
 WHILE a curation runs counts too, though that curation could not know it: one false strike at most.
 
-`late` is an estimate from characters. An image counts as 1,500 tokens; thinking has no fair
-estimate, so late text is never taken for more than one token per 2.5 bytes.
+`late` is an estimate from characters. An image counts as 1,500 tokens; late text is never taken for
+more than one token per 2.5 bytes. **Thinking is not taken off**: there is no fair estimate for it. A
+mind with a small window that thinks a lot, and whose landings are just under the ceiling (target x
+1.25), can still get a false strike: the thinking of the turns that arrived during the curation counts
+against it. Compare `landing` with the ceiling before believing a lockout by a few thousand tokens.
 
 ## 4b. Instruction files (CLAUDE.md) after a curation
 
