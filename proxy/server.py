@@ -1904,6 +1904,7 @@ _PERSISTENT_ALARMS = ("off-over-trigger", "curation-failing", "thrash", "raw-siz
                       "model-leak", "carry", "carry-agent", "curation-not-landing",
                       # (the lowest: they end when tags are on again, _tags_watch)
                       "tags-config", "tags-module", "tags-rule", "tags-kill-switch",
+                      "tags-private-undone",  # ends when the mark is put, not needed, or about nothing any more (_undone_check)
                       "tags-spool")           # ends when the queue of tag ops can be read again (ferry_tags._spool_fine)
 # "curation-not-landing" (_note_raw): a 200 is what a raw request gets too; an injected prefix clears it.
 # It never displaces another alarm: while one holds the slot that one says `also: curation-not-landing`

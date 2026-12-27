@@ -15,6 +15,9 @@ only writer of both -- with ONE exception, the operator's `reset --confirm` belo
     ferry_tag.py name <key> "core" | name --grep LABEL "core" | name <key> --clear
                                                          your own label for one pin (<key>: from `ls`), for whoever looks at
                                                          your pins: visible, also for a private page; at most 40 characters
+    ferry_tag.py withdraw <op_id>                        an `add private` that failed is not needed any more: its alarm
+                                                         ends (it stands until the page is private, or gone). The page is NOT
+                                                         private. From any conversation, or a terminal
     ferry_tag.py add TAG <selector> | rm TAG <selector>  a tag is a set (D-15); kind groups skipped
     ferry_tag.py add private <selector> [--later]        no words of it in any index line: one that is there
                                                          already goes at your next message (which then costs a
@@ -117,7 +120,7 @@ VIEW_NAME = "tags.view.json"            # proxy/ferry_tags.VIEW_NAME: the views 
 VIEW_SCHEMA = "ferry-tags-view/1"
 PINS_NAME, PINS_SCHEMA = "tags.pins.json", "ferry-tags-pins/1"      # proxy/ferry_tags: where each pin is (note_wire)
 KEY_RE = re.compile(r"^[0-9a-f]{16}\.[0-9]+$")
-OP_VERBS = ("pin", "unpin", "name", "add", "rm", "yeet", "set-open", "set-close", "ka-thunk", "re-thunk")
+OP_VERBS = ("pin", "unpin", "name", "withdraw", "add", "rm", "yeet", "set-open", "set-close", "ka-thunk", "re-thunk")
 READS = ("status", "receipts", "quota", "ls", "health", "sets", "set show", "kill-switch")
 SELECTORS = {"--ord": "ord", "--last": "last", "--grep": "grep", "--line": "line", "--set": "set",
              "--from-find": "from_find"}
@@ -399,6 +402,8 @@ def stamp_session(ddir, op, owner=None, session=None):
     same label in two of them, or from a helper, the mark landed on another page, and `status` said applied. Now every op has a
     `session`, and only that conversation decides it. `named`: it was said here, on the command line or because there is only
     one; else the proxy asks for the proof that this conversation ran the command (ferry_tags._asker: a helper has the same id)."""
+    if op["op"] == "withdraw" and not session and not os.environ.get("CLAUDE_CODE_SESSION_ID"):
+        return                                            # a human's word about an op, not about a turn: the mind's next request decides it
     said = session or (owner.split("|")[0] if owner and "|" in owner else None)
     if said:
         op.update(session=said, named=True)
@@ -635,7 +640,7 @@ def plainly(r, st, op_id):
         return f"NOT applied: {what}. The reason: {out.partition(' ')[0]}. Ask for it again once that is gone."
     if out != "applied":
         return "queued: not decided yet" + (", the page is NOT private" if is_private_op(r) else "")
-    if r.get("op") == "name":
+    if r.get("op") in ("name", "withdraw"):
         return f"applied: {r.get('note')}"
     fp = [g for g in r.get("fp") or [] if isinstance(g, dict)]
     if r.get("op") not in ("pin", "unpin", "add", "rm") or not fp:
@@ -722,6 +727,11 @@ def status(ddir, op_id):
         first = plainly(r, st, op_id)
         still = still_said(ddir, r, st, op_id) if out == "applied" and is_private_op(r) and "no longer" not in first else ""
         print(first + still + now)
+        und = st.get("private_undone") or {}
+        if op_id in und:
+            print(f"An alarm stands until the page is private, or until you say that it need not be: `withdraw {op_id}`.")
+        elif und and is_private_op(r):
+            print(f"NOT private is still what these asked for: {', '.join(list(und)[-5:])} (`status` of each says why; `withdraw <op id>` if it is not needed).")
         if still:
             print(f"The words themselves went to {r.get('already_sent') or 'the provider'} with the conversation, before this mark; no mark takes that back.")
         print(json.dumps(r, ensure_ascii=False))
@@ -1229,6 +1239,13 @@ def main(argv):
         op = parse_set_op(verb, args)
         op.setdefault("via", "cli")
         code = queue_and_say(ddir, op, given, session=session)
+        for n in NOTES:
+            print(n)
+        return code
+    if verb == "withdraw":
+        if len(args) != 1 or not re.fullmatch(r"op-[A-Za-z0-9-]{1,80}", args[0]):
+            die(EXIT_MALFORMED, "withdraw needs the op id of ONE `add private` that failed")
+        code = queue_and_say(ddir, {"op": "withdraw", "which": args[0], "via": "cli"}, given, session=session)
         for n in NOTES:
             print(n)
         return code

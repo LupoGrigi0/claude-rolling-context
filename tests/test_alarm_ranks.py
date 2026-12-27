@@ -179,9 +179,15 @@ def world(tree, d, STAND):
     a = shown(srv._alarm)
     if ranked:                                            # in one batch: a page that is not private, and two pins
         srv._tagger._say_undone([{"op": v, "tag": t, "op_id": f"op-{n}", "outcome": "failed:no-match"} for n, (v, t) in enumerate((("pin", None), ("add", "private"), ("pin", None)))])
+        srv._tagger.state["private_undone"] = {"op-1": {"why": "failed:no-match"}}      # (that one stands by what is written down)
+        srv._tagger._undone_alarm()
         real["a private that failed, beside pins"] = [shown(srv._alarm), srv._alarm.get("ops")]
         srv._tagger._say_undone([{"op": "pin", "op_id": "op-9", "outcome": "refused:private"}])
         real["... and a later pin"] = shown(srv._alarm)
+        turn()
+        real["... and a good turn"] = shown(srv._alarm)
+        srv._tagger.state["private_undone"] = {}
+        srv._tagger._undone_alarm()
     turn()
     real["a refused pin while curation fails, and a good turn"] = [a, shown(srv._alarm)]
     curate("helper", True), curate("helper", True)
@@ -315,6 +321,7 @@ try:
         k = "a private that failed, beside pins"
         check("an `add private` and two pins fail in one batch while curation fails: private has the slot with its own op, the pins stand below; a later pin does not take its place",
               n[k] == [["tags-private-undone", "curation-failing", "tags-op-undone"], "op-1 add private: failed:no-match"] and n["... and a later pin"] == n[k][0], (n[k], n["... and a later pin"]))
+        check("... it stands over a good turn, which ends the pins'", n["... and a good turn"] == ["tags-private-undone", "curation-failing"], n["... and a good turn"])
         k = "two lanes fail, the mind's own ends first"
         check("the mind's curation and a subagent's both fail: the mind's first, the other below it and then alone", n[k] == [["curation-failing", "curation-failing:agent"],
               ["curation-failing:agent"], []], n[k])

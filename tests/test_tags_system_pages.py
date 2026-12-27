@@ -449,7 +449,7 @@ try:
     check("... and that command works as printed", r.returncode == 6 and "queued" in r.stdout, r.stdout + r.stderr)
     check("a pin's answer does not speak of private", "NOT private" not in cli(REPO, "pin", "--grep", "MARKSEL ask")[1])
     rc, out = cli(REPO, "status", rr[0]["op_id"])
-    check("`status` of a failed one: exit 2, the receipt, and in plain words that the page is NOT private", rc == 2 and json.loads(out.splitlines()[1])["op_id"] == rr[0]["op_id"]
+    check("`status` of a failed one: exit 2, the receipt, and in plain words that the page is NOT private", rc == 2 and json.loads(next(x for x in out.splitlines() if x.startswith("{")))["op_id"] == rr[0]["op_id"]
           and out.startswith("NOT applied: the page is NOT private. The reason: failed:no-match."), out)
     oc = cli(before, "add", "private", "--grep", "MARKSEL ask")
     check("CONTROL (must FAIL it): before, one line that says it applies", "NOT" not in oc[1], oc)

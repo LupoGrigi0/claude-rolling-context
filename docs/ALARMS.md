@@ -79,6 +79,7 @@ stood over a lockout, and a refused pin took the slot from `curation-failing` an
 | `tags-config`, `tags-module` | Tags are declared and OFF: the config is refused, or the module did not start. What is private stays private; a page marked private now is NOT protected | RUNBOOK §6; fix, restart | yes, until then |
 | `tags-kill-switch` | Somebody switched the tags off (`ferry_tag.py kill-switch on`). The same as above for private pages | Ask them; `ferry_tag.py kill-switch off` | yes, until then |
 | `tags-rule` | One rule of `ferry.tags.rules` is bad and left out; the rest of the tags layer is on. `/health.tags.bad_rules` has it | Fix the rule in `~/preferences.json`, restart | yes, until then |
+| `tags-private-undone` | An `add private` failed (`ops`: which, and why): a page that a mind asked to be private is NOT | RUNBOOK §6, "How to end": ask again, or `ferry_tag.py withdraw <op id>` | yes, until it is put, withdrawn, or about nothing any more |
 | `tags-spool` | Ferry does not read the mind's queue of tag ops: wrong mode or owner, or not a file. Nothing asked for is done, a private mark neither; `ferry_tag.py` says so and queues nothing | RUNBOOK §6, `spool-untrusted` | yes, until it can be read |
 | `tags-*` | A tags-layer problem (config, module, sidecar, spool, pins, sets, overlay, minimal, ring rule). Tags are off by default | See RUNBOOK §6; `ferry_tag.py kill-switch on` turns tags off for this mind | most |
 

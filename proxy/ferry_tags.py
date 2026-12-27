@@ -147,7 +147,7 @@ APPLIED_OPS_MAX = 2000
 FP_MAX = 64                              # per-group fingerprints in one receipt (the rest counted)
 # Reversible, lossless ops only (§3.7). 2a: pin / unpin / add / rm. Stage 3: yeet, the
 # named-set verbs (set open / close as `set-open` / `set-close`), ka-thunk, re-thunk.
-OP_VERBS = ("pin", "unpin", "name", "add", "rm", "yeet", "set-open", "set-close", "ka-thunk", "re-thunk")
+OP_VERBS = ("pin", "unpin", "name", "withdraw", "add", "rm", "yeet", "set-open", "set-close", "ka-thunk", "re-thunk")
 # Set ops that MOVE content on or off the wire or write the archive: queued while a
 # curation thread is alive or its result has not landed, and applied after that (design §4 H8, §8; card T18).
 SET_MOVE_VERBS = ("yeet", "set-open", "set-close", "ka-thunk", "re-thunk")
@@ -178,6 +178,10 @@ SPOOL_ALARM_KIND = "tags-spool"
 # WHO ASKED (2026-12-27). A subagent's Bash has the very environment of the mind's, session id included (measured, Claude Code 2.1.285
 # and 2.1.353). But the command prints a random op id, and that answer comes to Ferry in the next request of whoever ran it: a
 # subagent's carries its agent id. So a request decides an op only if its own history holds the command's answer (_asker).
+# A PRIVATE MARK THAT WAS NOT PUT (`tags-private-undone`): the alarm stands until that is not so any more (_undone_check). What it is about
+# stands in tags.json `private_undone`, {op id: when, why, whose, page keys if known}: no words. At most so many, the oldest go.
+UNDONE_KIND, UNDONE_MAX = "tags-private-undone", 50
+UNDONE_DAYS, UNDONE_HELPER_DAYS = 7.0, 1.0   # after so long without its conversation (or, no page known, at all) it is about nobody any more
 ASKER_WAIT = 900.0                        # s; the longest foreground command of Claude Code is 600 s. Then the op fails, and says so
 ASKER_UNKNOWN = ("failed:asker-unknown (15 minutes, and the answer of this command is in no request of the conversation it was typed in: was its "
                  "output hidden, or cut away? Run it again and let it print; or say whose turn is meant with --session ID)")
@@ -1247,6 +1251,14 @@ class Decision:
 # the module
 # ---------------------------------------------------------------------------
 
+def _days_since(ts):
+    """Days since a time as _now() writes it; 0 when it cannot be read."""
+    try:
+        return (time.time() - calendar.timegm(time.strptime(str(ts), "%Y-%m-%dT%H:%M:%SZ"))) / 86400
+    except ValueError:
+        return 0.0
+
+
 class _NoMetrics:
     def row(self, *a, **k):
         pass
@@ -1397,6 +1409,8 @@ class Tags:
         self.state = self._load()
         self._load_views()
         self._start_pin_states()
+        self._undone_said = None
+        self._undone_alarm()                              # a restart does not end it
 
     @property
     def _discards(self):
@@ -1736,7 +1750,7 @@ class Tags:
         mine.pop("unkeyed", None)
         if wait:
             mine["unkeyed"] = {"from": frm or 1, "keys": sorted(wait)}
-        for kind in ("pins", "sets", "priority", "kinds", "bindings"):
+        for kind in ("pins", "sets", "priority", "kinds", "bindings", "private_undone"):
             b0, here, there, out = base.get(kind) or {}, mine.get(kind) or {}, st.get(kind) or {}, {}
             for k in dict.fromkeys([*here, *there]):
                 b, m, t = (x.get(k, ABSENT) for x in (b0, here, there))
@@ -3583,6 +3597,7 @@ class Tags:
         self._warm_records(d)
         try:
             out = self._consume(d, payload)
+            self._undone_check(d)
         except Exception as e:
             self._log("error", f"[TAGS] spool consume failed: {type(e).__name__}: {e}")
             self._row("error", f"tags: spool consume failed: {type(e).__name__}", session=d.session)
@@ -3932,11 +3947,7 @@ class Tags:
             return None if d.main else "wait"
         if self._answer_here(d, op["op_id"]):
             return None
-        try:
-            age = time.time() - calendar.timegm(time.strptime(str(op.get("ts")), "%Y-%m-%dT%H:%M:%SZ"))
-        except ValueError:
-            age = 0
-        return "unknown" if age > ASKER_WAIT else "wait"
+        return "unknown" if _days_since(op.get("ts")) * 86400 > ASKER_WAIT else "wait"
 
     def _spool_ops(self, path):
         """The ops in the spool as it stands, read only: [] when it is not there, None when it cannot be read or holds a line that is no op."""
@@ -3998,6 +4009,11 @@ class Tags:
                     return
                 self._terminal.update(r["op_id"] for r in results)
                 self._say_undone(results)
+                by_id = {o["op_id"]: o for o in ops}
+                if any([self._note_undone(d, by_id[r["op_id"]], r, None) for r in results]):
+                    self._dirty = True
+                    self.persist(force=True)
+                    self._undone_alarm()
                 for r in results:
                     self.tag(d.session, op=r["op"], op_id=r["op_id"], owner=d.owner, outcome=r["outcome"], provenance=r["provenance"])
         except Exception as e:
@@ -4201,8 +4217,10 @@ class Tags:
             if oid in held_ids:
                 continue                                  # already held for a curation (a replay)
             done.add(oid)
+            asked = self._asked(d, op)
             r = self._apply_op(d, op, payload)
             results.append(r)
+            changed = self._note_undone(d, op, r, asked) or changed
             if r["outcome"] == "applied":
                 applied_ops.append(oid)
                 self.state["last_op_at"] = r.get("applied_ts")
@@ -4275,15 +4293,105 @@ class Tags:
         bad = [(w, r) for w, r in bad if w]
         if not bad:
             return
-        # A kind of its own for private (one of a kind stands): a pin that is refused later must not take its place.
-        for private in (False, True):
-            these = [(w, r) for w, r in bad if w.startswith("add private") == private]
-            if these:
-                self._alarm("tags: a page is NOT private: `add private` was not applied" if private else
-                            "tags: a page is NOT pinned: the pin was not applied" if any("pin" in w for w, _r in these) else "tags: an op was NOT applied",
-                            kind="tags-private-undone" if private else "tags-op-undone",
-                            ops="; ".join(f"{r['op_id']} {w}: {str(r['outcome']).split(' ')[0]}" for w, r in these)[:400],
-                            step="`ferry_tag.py status <op id>` says why; ask for it again")
+        # A kind of its own for private, and it stands (_undone_alarm): a pin that is refused later must not take its place.
+        these = [(w, r) for w, r in bad if not w.startswith("add private")]
+        if these:
+            self._alarm("tags: a page is NOT pinned: the pin was not applied" if any("pin" in w for w, _r in these) else "tags: an op was NOT applied",
+                        kind="tags-op-undone",
+                        ops="; ".join(f"{r['op_id']} {w}: {str(r['outcome']).split(' ')[0]}" for w, r in these)[:400],
+                        step="`ferry_tag.py status <op id>` says why; ask for it again")
+
+    # -- a private mark that was not put stands as an alarm until that is not so any more --------------------------------
+    @staticmethod
+    def _asked(d, op):
+        """What an `add private` was asked for, as a fingerprint: the same words in the same conversation. Not for a place (--last, --ord):
+        the next time that is another page."""
+        sel = op.get("selector") if isinstance(op.get("selector"), dict) else {}
+        if not isinstance(sel.get("grep"), str):
+            return None
+        return hashlib.sha256(utf8(f"{op.get('session') or d.session}\0{sel['grep']}")).hexdigest()[:16]
+
+    def _note_undone(self, d, op, r, asked):
+        """After each decided op: an `add private` that failed is written down, one that was applied ends those that asked for the same.
+        Caller holds the lock and saves. -> was anything changed."""
+        tag, out = r.get("tag") if isinstance(r.get("tag"), str) else "", str(r.get("outcome"))
+        if r.get("op") != "add" or "private" not in (tag, tagnames.meant(tag)):
+            return False
+        und = self.state.setdefault("private_undone", {})
+        if out == "applied":
+            ended = [o for o, x in und.items() if asked and x.get("asked") == asked]
+            for o in ended:
+                del und[o]
+            return bool(ended)
+        if not out.startswith(("failed", "refused")) or op["op_id"] in und:
+            return False
+        keys, sel = [], op.get("selector") if isinstance(op.get("selector"), dict) else {}
+        if not d.agent and "grep" in sel and not out.startswith("failed:asker-unknown"):
+            idxs, why = self._select(d, sel)              # a turn that is not finished, say: which pages it was about is known
+            keys = [] if why else [d.keys[i] for i in idxs][:200]
+        und[op["op_id"]] = {"ts": _now(), "seen": _now(), "why": out.split(" ")[0], "session": op.get("session") or d.session or None,
+                            "helper": bool(d.agent), "asked": asked, "keys": keys}
+        for o in list(und)[:-UNDONE_MAX]:
+            del und[o]
+        return True
+
+    def _undone_check(self, d):
+        """At every request of the mind's own: is what the alarm says still so? It ends when the pages it was about are private; when they are
+        gone from their conversation (a /compact, a rewind); when the conversation, or for want of a known page the op, is
+        UNDONE_DAYS old (a helper's: UNDONE_HELPER_DAYS); and by a repeated mark or a `withdraw` (_note_undone, _op_withdraw)."""
+        with self.lock:
+            und = self.state.get("private_undone") or {}
+            if und:
+                priv, here, end = None, None, []
+                for o, x in und.items():
+                    keys = x.get("keys") or []
+                    if keys and d.main and d.session and x.get("session") == d.session:
+                        if priv is None:
+                            priv = {k.partition(".")[0] for k in self._private_here(d)}
+                            here = {k.partition(".")[0] for ks in d.key_lists() for k in ks}
+                        left = {k.partition(".")[0] for k in keys} & here
+                        if left <= priv:                  # (none left: gone from the history)
+                            end.append(o)
+                            continue
+                        if _days_since(x.get("seen")) > 0.01:
+                            x["seen"], self._dirty = _now(), True
+                    if _days_since(x.get("seen")) > (UNDONE_HELPER_DAYS if x.get("helper") else UNDONE_DAYS):
+                        end.append(o)
+                for o in end:
+                    del und[o]
+                if end:
+                    self._dirty = True
+                    self.persist(force=True)
+                    self._log("info", f"[TAGS] a private mark that was not put is no longer open: {', '.join(end)}")
+            self._undone_alarm()
+
+    def _undone_alarm(self):
+        """The alarm says what `private_undone` holds: raised when that changes, ended when it is empty. Never raises."""
+        try:
+            und = self.state.get("private_undone") or {}
+            if not und:
+                self._undone_said = None
+                self._end_alarm(UNDONE_KIND)
+                return
+            newest = list(und.items())[::-1]
+            said = "; ".join(f"{o} {'(a helper) ' if x.get('helper') else ''}add private: {x.get('why')}" for o, x in newest[:5])
+            said += f"; and {len(newest) - 5} more" if len(newest) > 5 else ""
+            if said != self._undone_said or not self._stands(UNDONE_KIND):
+                self._undone_said = said
+                self._alarm("tags: a page is NOT private: `add private` was not applied", kind=UNDONE_KIND, ops=said, since=newest[-1][1].get("ts"),
+                            step="`ferry_tag.py status <op id>` says why. Ask for it again; or, if it is not needed any more, `ferry_tag.py withdraw <op id>`")
+        except Exception as e:
+            self._log("error", f"[TAGS] the alarm about private marks was not brought up to date: {type(e).__name__}: {e}")
+
+    def _op_withdraw(self, d, r, op):
+        """`withdraw <op id>`: the mind, or a human for it, says that a private mark that was not put is not needed any more."""
+        und, which = self.state.get("private_undone") or {}, op.get("which")
+        if not isinstance(which, str) or which not in und:
+            r["outcome"] = "failed:nothing-to-withdraw (no private mark that failed is open under that id: it was put meanwhile, it has ended, or it still waits)"
+            return r
+        del und[which]
+        r.update(outcome="applied", applied_ts=d.ts, note=f"withdrawn: {which}. The page is NOT private", target=f"op:{which}")
+        return r
 
     def _reject_lines(self, lines, d):
         """Append unparseable spool lines to tags.ops.rejected (0600, O_APPEND, never
@@ -4557,6 +4665,8 @@ class Tags:
             return r
         if verb == "name":
             return self._op_name(d, r, op)
+        if verb == "withdraw":
+            return self._op_withdraw(d, r, op)
         why = self._history_changed(d, op)
         if why:
             r["outcome"] = f"failed:history-changed ({self._no_position(why) if quiet else why})"

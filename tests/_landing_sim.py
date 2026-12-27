@@ -725,7 +725,8 @@ def two_at_once():
             send(s, 5)
         together = started()
         lanes = sorted(str(e.get("lane")) for e in srv.store.compressions if e["thread"] is not None and e["thread"].is_alive())
-        r = subprocess.run([sys.executable, TREE + "/proxy/ferry_tag.py", "--data", WORK + "/data", "add", "private", "--grep", "SECRETWORD"],
+        r = subprocess.run([sys.executable, TREE + "/proxy/ferry_tag.py", "--data", WORK + "/data", "add", "private", "--grep", "SECRETWORD", *(
+            ["--session", mind.who[0]] if "--session" in open(TREE + "/proxy/ferry_tag.py", encoding="utf-8").read() else [])],
                            capture_output=True, text=True, timeout=60)
         mind.grow()
         send(mind, 5)                                     # the op is applied, both still running

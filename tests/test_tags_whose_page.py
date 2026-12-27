@@ -7,6 +7,10 @@
           terminal: --session. Another conversation's words wait in the queue, in no other file.
   NOW     a page curated before the mark: its words leave the index at the next message (--later: at the next curation), and the first
           line of `status` says what stands in the stored prefixes, looked up; the second, that the provider has had the words.
+  STANDS  the alarm about a private mark that was not put stands over good turns and a restart, until the same is asked again and put, the page is
+          private or gone, or `withdraw`; one of a helper ends after a day.
+  LANES   two curations at once, a helper's and the mind's: the words of a page marked meanwhile leave at the next message whichever runs; the
+          forced re-curation is the mind's lane's and does not wait for a helper's.
   QUEUE   a queue Ferry would not read: the command says so and queues nothing; the alarm stands until it is mended.
   FERRY   this conversation's Ferry is asked, not the one that was started last; a conversation switched off is still so after a restart.
   RULE    a rule named like a built-in kind (`Doorbell_Ring`) is an error of the config, not an extra to be left out.
@@ -347,6 +351,194 @@ try:
     o = late("late-before", before)
     check("CONTROL (must FAIL it): before, they went out with every request, and the first line said only `private`", o["next message"] and o["in proxy-state.json"]
           and o["status"][1][0].endswith("characters, private"), o)
+
+    print("STANDS")
+    MISS = ("add", "private", "--grep", "KEEP-CORE-02")
+
+    def kinds(f):
+        a = f.alarm()
+        return [x.get("kind") for x in ([a] if a else []) + (a.get("others") or [])]
+
+    def stands(name, tree):
+        """A mark that fails, three good turns, a restart, a good turn."""
+        f = Ferry(name, tree)
+        f.send(MIND)
+        op, _rc, _out, h = f.run(MIND, *MISS)
+        f.send(h)
+        o = [f.cli("status", op)[0], kinds(f)]
+        for i in range(3):
+            f.send(h := more(h, f"good {i}"))
+        o.append(kinds(f))
+        f.restart()
+        o.append([k for k in kinds(f) if not str(k).startswith("carried:")])
+        f.send(h := more(h))
+        o.append(kinds(f))
+        return f, h, op, o
+    f, h, op, o = stands("stands", REPO)
+    U = "tags-private-undone"
+    check("no turn has the words: failed, and the alarm stands, over three good turns, a restart, and a good turn after it", o == [2, [U], [U], [U], [U]], o)
+    side = (f.data / "tags.json").read_text(encoding="utf-8")
+    check("tags.json has it without a word of what was typed", op in side and "KEEP-CORE" not in side, side[-400:])
+    st = f.cli("status", op)[1]
+    ok, _rc, _out, h = f.run(h, *MARK)
+    f.send(h)
+    st2 = f.cli("status", ok)[1]
+    check("`status` of it says that an alarm stands and how to end it; another mark that WAS put does not end it, and names it", f"withdraw {op}" in st and kinds(f) == [U] and op in st2, (st, st2))
+    h = h + [asst("k"), user("KEEP-CORE-02 now it is here"), asst("yes"), user("on")]
+    again, _rc, _out, h = f.run(h, *MISS)
+    f.send(h)
+    check("the same asked again, and put: it ends", f.cli("status", again)[0] == 0 and kinds(f) == [], (f.cli("status", again), kinds(f)))
+    a, _rc, _out, h = f.run(h, "add", "private", "--grep", "NOWHERE-1")
+    f.send(h)
+    b, _rc, _out, h = f.run(h, "add", "private", "--grep", "NOWHERE-2")
+    f.send(h)
+    w, rc, _out, h = f.run(h, "withdraw", a)
+    f.send(h)
+    one = (kinds(f), f.alarm().get("ops"), first(f.cli("status", w)[1]))
+    _w, rc2, _out, _h = f.run([], "withdraw", b, session=None)
+    f.send(more(OTHERS), OTHER)
+    check("`withdraw`: that one ends, the other stands; from a terminal, decided by whichever conversation speaks next", rc == rc2 == 0 and one[0] == [U] and a not in one[1] and b in one[1]
+          and one[2].startswith("applied: withdrawn") and "NOT private" in one[2] and kinds(f) == [], (one, kinds(f)))
+    w, _rc, _out, h = f.run(h, "withdraw", a)
+    f.send(h)
+    check("... of one that is not open: refused, and said", f.cli("status", w)[0] == 2 and "nothing-to-withdraw" in f.cli("status", w)[1], f.cli("status", w))
+    # pages that are known, but could not be marked: the words are in two turns, and one of them was interrupted
+    broken = [asst("k"), user("TWICE in a turn that was interrupted"), {"role": "assistant", "content": [fx.tool_use("toolu_broken", "Bash", command="x")]}]
+    whole = [user("TWICE in a whole turn, ALONE"), asst("yes")]
+    base = h
+    h = h + broken + whole + [user("on")]
+    f.send(h)
+    op, _rc, _out, hh = f.run(h, "add", "private", "--grep", "TWICE")
+    f.send(hh)
+    one = (f.cli("status", op)[1].split("\n")[0], kinds(f))
+    h = base + [asst("k")] + whole + [user("on")]             # a rewind took the broken one away
+    f.send(h)
+    two_ = kinds(f)
+    p, _rc, _out, hh = f.run(h, "add", "private", "--grep", "ALONE")
+    f.send(hh)
+    check("two turns with the words, one of them interrupted: failed, it stands; that one is rewound: it stands for the other; the other is private by other words: it ends",
+          "not-closed-group" in one[0] and one[1] == two_ == [U] and f.cli("status", p)[0] == 0 and kinds(f) == [], (one, two_, f.cli("status", p), kinds(f)))
+    h = hh + broken + [user("on")]
+    f.send(h)
+    op, _rc, _out, h = f.run(h, "add", "private", "--grep", "interrupted")
+    f.send(h)
+    one = kinds(f)
+    f.send(more(OTHERS), OTHER)
+    two_ = kinds(f)
+    f.send([user("This session is being continued from a previous conversation: a summary")] + work(3, "new") + [user("go")])
+    check("the page is gone from its conversation (/compact): it ends; another conversation, which never had it, does not end it", one == two_ == [U] and kinds(f) == [], (one, two_, kinds(f)))
+    f.px.stop()
+
+    def aged(name, days, helper):
+        f = Ferry(name)
+        f.send(MIND)
+        op, _rc, _out, h = f.run(HELPER if helper else MIND, *(MARK if helper else MISS))
+        f.send(h, agent=helper)
+        got = [kinds(f)]
+        f.px.stop()
+        s = f.store()
+        x = s["private_undone"][op]
+        x["ts"] = x["seen"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400))
+        (f.data / "tags.json").write_text(json.dumps(s), encoding="utf-8")
+        f.restart()
+        f.send(more(OTHERS), OTHER)
+        f.send(more(OTHERS), OTHER)
+        got.append(kinds(f))
+        f.px.stop()
+        return got
+    o = [aged("aged-6", 6, False), aged("aged-8", 8, False), aged("aged-h0", 0.5, True), aged("aged-h2", 2, True)]
+    check("nobody has spoken of it: it stands for 7 days, a helper's for one, then it ends", o == [[[U], [U]], [[U], []], [[U], [U]], [[U], []]], o)
+    f, _h, _op, o = stands("stands-before", before)
+    f.px.stop()
+    check("CONTROL (must FAIL it): before, it was gone with the next good turn", o[0] == 2 and o[2] == [] and o[4] == [], o)
+
+    print("LANES")
+    line = '    log.info(f"[BG] Starting compression of {len(messages)} messages...")\n'
+    pause = ("    import json as _j, os as _o, time as _t\n    _c = 'HELPERTALK' if 'HELPERTALK' in _j.dumps(messages) else 'MINDTALK'\n"
+             "    _d, _w = _o.environ['FERRY_DATA'], _t.monotonic()\n    if _o.path.exists(f'{_d}/HOLD-{_c}'):\n        open(f'{_d}/IN-{_c}', 'w').close()\n"
+             "        while _o.path.exists(f'{_d}/HOLD-{_c}') and _t.monotonic() - _w < 90:\n            _t.sleep(0.01)\n")
+    lanes_tree, prob = tp.plant_tree(root, "lanes", {"proxy/server.py": [(line, pause + line)]})
+
+    def start_curation(f, hist, who, **kw):
+        """Begin one and hold it there."""
+        (f.data / f"HOLD-{who}").write_text("", encoding="utf-8")
+        EXTRA[0] = 30000
+        try:
+            f.send(hist, **kw)
+        finally:
+            EXTRA[0] = 0
+        return tp.wait_until(lambda: (f.data / f"IN-{who}").exists(), timeout=30)
+
+    def ready(f):
+        return (root / f.name / "debug.log").read_text(errors="replace").count("[BG] Compression ready")
+
+    def let_go(f, who):
+        n = ready(f)
+        (f.data / f"HOLD-{who}").unlink()
+        (f.data / f"IN-{who}").unlink()
+        return tp.wait_until(lambda: ready(f) > n, timeout=30)
+
+    def words(f, wire):
+        return "SECRETWORDS" in index(wire) or "SECRETWORDS" in (f.data / "proxy-state.json").read_text(encoding="utf-8")
+    A = [user(f"MINDTALK {LABEL} SECRETWORDS of mine"), asst("SECRETWORDS kept")] + work(28, "w", chars=900) + [user("go")]
+    B = [user("HELPERTALK do it")] + [asst("begun")] + work(28, "h", chars=900) + [user("go")]
+    f = Ferry("lane-late", lanes_tree)
+    f.send(A)
+    o = {"curated": f.curate(more(A))}
+    h = more(more(A))
+    o["before"] = "SECRETWORDS" in index(f.send(h))
+    o["helper's runs"] = start_curation(f, B, "HELPERTALK", agent=True)
+    op, _rc, _out, h = f.run(h, *MARK)
+    w = f.send(h)
+    o["gone at once"] = not words(f, w)
+    o["said"] = first(f.cli("status", op)[1])
+    o["landed"] = let_go(f, "HELPERTALK")
+    f.send(more(B), agent=True)
+    o["and after"] = not words(f, f.send(more(h)))
+    f.px.stop()
+    check("a helper's curation runs while the mind marks a page that is in the index already: the words are gone at the mind's next message all the same", not prob
+          and all(o[k] for k in ("curated", "before", "helper's runs", "gone at once", "landed", "and after")), (prob, o))
+    f = Ferry("lane-both", lanes_tree)
+    f.send(A)
+    o = {"both run": [start_curation(f, more(A), "MINDTALK"), start_curation(f, B, "HELPERTALK", agent=True)]}
+    op, _rc, _out, h = f.run(more(A), *MARK)
+    f.send(h)
+    o["asked while both run"] = first(f.cli("status", op)[1])
+    o["the helper's lands first"] = let_go(f, "HELPERTALK")
+    f.send(more(B), agent=True)
+    o["clean"] = [not words(f, f.send(more(h)))]
+    o["then the mind's"] = let_go(f, "MINDTALK")
+    w = f.send(more(more(h)))
+    o["curated"] = bool(index(w))
+    o["clean"].append(not words(f, w))
+    o["status"] = first(f.cli("status", op)[1])
+    f.px.stop()
+    check("both lanes curate, the page is marked in the middle, the helper's lands first: no word in the index the mind's then writes", o["both run"] == [True, True] and o["the helper's lands first"]
+          and o["then the mind's"] and o["curated"] and o["clean"] == [True, True] and o["status"].endswith("no index line has a word of them"), o)
+
+    def run_of_tools(lo, hi):
+        return [m for i in range(lo, hi) for m in ({"role": "assistant", "content": [fx.tool_use(f"toolu_l{i}", "Bash", command=f"step {i} SECRETWORDS {LABEL}")]},
+                                                   {"role": "user", "content": [fx.tool_result(f"toolu_l{i}", "o" * 1200)]})]
+    f = Ferry("lane-forced", lanes_tree)
+    A = [m for m in work(4, "MINDTALK", chars=900)] + [user("start the long task")] + run_of_tools(0, 40)
+    f.send(A)
+    o = {"curated": [f.curate(A)]}
+    A = A + run_of_tools(40, 90)
+    o["curated"].append(f.curate(A))
+    h = A + [asst("the task is done"), user("next")]
+    w = f.send(h)
+    o["a tool call of it is in the stored ack"] = "SECRETWORDS" in json.dumps(w[1])
+    o["helper's runs"] = start_curation(f, B, "HELPERTALK", agent=True)
+    n = ready(f)
+    op, _rc, _out, h = f.run(h, *MARK)
+    w = f.send(h)
+    o["the forced one lands, the helper's still runs"] = tp.wait_until(lambda: ready(f) > n, timeout=30) and (f.data / "HOLD-HELPERTALK").exists()
+    w = f.send(more(h))
+    o["clean"] = bool(index(w)) and "SECRETWORDS" not in json.dumps(w[:2])
+    let_go(f, "HELPERTALK")
+    f.px.stop()
+    check("a tool call of the page is in the stored prefix, so a curation is forced: it runs in the mind's lane and lands while a helper's still runs", all(
+        all(v) if isinstance(v, list) else v for v in o.values()), o)
 
     print("QUEUE")
     if os.name != "nt":
