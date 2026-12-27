@@ -26,10 +26,11 @@ PREDICTED END STATE, per conversation:
   - no body holds a word of another conversation;
   - /health curation_locked_out only when the sick one is a main session; no curation-not-landing alarm;
 and for the proxy: every request 200, no error row but lockouts, the archive whole, memory as in thrash-rig.py: a
-run of 7 hours or more is judged by its last 3 hours (< 2 MB/hour, < 100 MB in all), a shorter one by < 50 MB in all.
+run with some 400 curations or more is judged by what each one still costs once the store is full (< 0.1 MB); a shorter one is not.
 VERDICT: GREEN if all hold; FAIL naming what does not; NO-VERDICT if the rig could not run.
 Hark, 2026-12-26.
 """
+import calendar
 import argparse
 import csv
 import json
@@ -139,8 +140,8 @@ class Conversation:
         half = max(a.step * 2, 60)
         self.n += 1
         if self.hist:
-            self.hist.append({"role": "assistant", "content": [{"type": "text", "text": f"{self.mark} reply {self.n} ".ljust(half, "s")}]})
-        self.hist.append({"role": "user", "content": f"{self.mark} turn {self.n} ".ljust(half, "l")})
+            self.hist.append({"role": "assistant", "content": [{"type": "text", "text": f"{self.mark} g{self.generation} reply {self.n} ".ljust(half, "s")}]})
+        self.hist.append({"role": "user", "content": f"{self.mark} g{self.generation} turn {self.n} ".ljust(half, "l")})
 
     def next_turn(self):
         if self.agent and not self.sick and self.life >= a.agent_life:
@@ -195,6 +196,10 @@ class Upstream(BaseHTTPRequestHandler):
         first = msgs[0]["content"] if msgs else ""
         first = first if isinstance(first, str) else "".join(b.get("text", "") for b in first)
         others = {x.decode() for x in re.findall(rb"@c\d\d@", raw)} - {c.mark}
+        # A subagent's successor has words of its own (g1, g2 ...). Until 2026-12-27 it said the same as the one before: Ferry
+        # rightly matched that one's curation, so no later subagent ever needed one, and a mix-up of the two could not be seen.
+        agent = self.headers.get("x-claude-code-agent-id", "")
+        others |= {f"{c.mark} g{x.decode()}" for x in re.findall(c.mark.encode() + rb" g(\d+) ", raw) if agent and int(x) != int(agent[3:])}
         with lock:
             if "[ROLLING_CONTEXT_SUMMARY]" in first and hash(first) not in c.prefixes:
                 c.prefixes.add(hash(first))
@@ -422,9 +427,17 @@ def pct(v, q):
     return v[int(round(q * (len(v) - 1)))] if v else 0.0
 
 
-tail = [s for s in samples if s[0] >= samples[-1][0] - 3 * 3600] if len(samples) > 60 and samples[-1][0] >= 7 * 3600 else []
-memory = (f"memory {rss0:.0f} -> {rss1:.0f} MB, max {max(s[1] for s in samples):.0f}, {slope(samples):+.1f} MB/hour over {len(samples)} samples"
-          + (f"; last 3 h {slope(tail):+.1f} MB/hour" if tail else ""))
+# MEMORY IS JUDGED PER CURATION, once the store is full. Ferry keeps the last 256 curations (MAX_STORED_COMPRESSIONS), about 0.7 MB
+# each here, so memory climbs until then however long that takes: two 8 h runs (237 and 275 curations, 2026-12-27) were called a
+# leak by their slope, and a fast one stood at 233 to 240 MB from the 400th to the 650th. The leak Forge found in December was 0.27 MB.
+STORE = 256
+curated_at = sorted(calendar.timegm(time.strptime(r["ts_iso"], "%Y-%m-%dT%H:%M:%SZ")) - t0 for r in rows if r["event"] == "curation")
+full = [(sum(c <= x[0] for c in curated_at), x[1]) for x in samples if len(curated_at) > STORE * 1.2 and x[0] >= curated_at[int(STORE * 1.2)]]
+after = full[-1][0] - full[0][0] if full else 0
+growth = slope(full) / 3600 if after >= 100 else None                 # MB per curation: slope() is per 3600 of its x
+memory = (f"memory {rss0:.0f} -> {rss1:.0f} MB, max {max(s[1] for s in samples):.0f}, {len(curated_at)} curations; "
+          + (f"{growth:+.3f} MB per curation over the last {after}, with a full store" if growth is not None
+             else f"NOT JUDGED: a verdict needs about {int(STORE * 1.2) + 100} curations"))
 sick = next(c for c in people if c.sick)
 checks = []
 for c in people:
@@ -452,7 +465,7 @@ checks += [
     (f"every request 200: {len(fails)} failures {fails[:3] or ''}", not fails),
     (f"error rows other than lockouts: {len(other_errors)} {other_errors[:2] or ''}", not other_errors),
     (f"the archive: {lines} lines in {len(archives)} file(s), {bad} unparseable", bad == 0 and lines > 0),
-    (memory, (slope(tail) < 2 and rss1 - rss0 < 100) if tail else rss1 - rss0 < 50),
+    (memory, growth is None or growth < 0.1),
     (f"held for want of a slot: {sum('cycles in the last' in n for n in notes('gate'))} gate rows; for the proxy p50 {pct(latencies, .5):.0f} ms, "
      f"p99 {pct(latencies, .99):.0f} ms; alarm at the end: {(last.get('alarm') or {}).get('kind')}", True),
 ]
