@@ -165,7 +165,7 @@ class Heads:
         elif agent and not (t and t.files and not t.fork):
             missing = [p for p in self.transcripts.current(sid)[0] if asked(p)]
             why += [f"{len(missing)} instruction file(s) left its wire and are not carried: its transcript, or the place it was forked at, is not to be found"] if missing else []
-        elif not agent and shows_files(evicted):
+        elif not agent and shows_files(evicted, folded=not (t and t.files)):      # (a transcript without a record: Claude Code folded nothing)
             state = t.state if t else None
             why.append("instruction files left the wire and are not carried: this session's transcript has no record of them. Resume the session" if t and t.files
                        else f"instruction files cannot be carried: {LOST.get(state, f'this session has {state}')}")
@@ -239,7 +239,7 @@ class Heads:
             waits = [WAIT_KNOWN if key in self.stored else WAIT] if budget is None else budget
             self.choose_aside(waits, sid, agent, first, messages, end, False)
             head = self.heads.get(key)
-        if head is None and shows_files(messages[:end]):
+        if head is None and shows_files(messages[:end], folded=True):             # (nothing is known: better a word too many)
             return self.without(who, [p for p in self.own if any(names(m, p) for m in messages[:end])], time.monotonic() - began)
         self.back(who, began)
         return head

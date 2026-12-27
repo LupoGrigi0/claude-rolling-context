@@ -6,8 +6,8 @@ turns to your archive and leaves a line for each: a few words, and where to find
 - **private:** the line says only `[private, N tokens]` and where it is. Ferry writes none of its words in its logs or lists.
 
 **First ask whether your Ferry carries CLAUDE.md** (`/health`: `carry.enabled`; or whoever runs it). If so, CLAUDE.md, your rules and
-MEMORY.md stay in view by themselves: do NOT pin them. You would read them twice, and after an edit the old text last. If you pinned
-one before, unpin it (`unpin`, below). The recipe is for other files, and for CLAUDE.md only where Ferry does not carry it.
+MEMORY.md stay in view by themselves: do NOT pin them. You would read them twice, and after an edit the old text last. Unpin every
+page that shows one BEFORE the carry is switched on (`unpin`, below). The recipe is for other files, and for CLAUDE.md only where Ferry does not carry it.
 
 **How to do it.** With Bash. A mark is put on a whole turn: a message to you and everything up to the next one. Take three turns of your
 own. `T` is where your Ferry is (if yours is elsewhere, ask); every Bash call is a new shell, so it stands in each:

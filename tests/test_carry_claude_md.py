@@ -49,6 +49,7 @@ Private temp root, removed unless a check failed. Hark, 2026-12-25.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -62,7 +63,7 @@ sys.path.insert(0, str(REPO / "tests"))
 import _tags_min as T  # noqa: E402
 from _tags_min import tp, fx, Mind, Checker, honest  # noqa: E402
 from _isolate import home_env  # noqa: E402
-from _carry import AGAIN, REMOVED, Project, Transcript, asst, block, memory, rem, said  # noqa: E402
+from _carry import folded, AGAIN, REMOVED, Project, Transcript, asst, block, memory, rem, said  # noqa: E402
 import lead_context as lc  # noqa: E402
 
 check = Checker()
@@ -528,6 +529,75 @@ try:
           and "is not under Ferry's config dir" in h["alarm"]["files"][0] and h["carry"]["not_carried"] == [f[0]], (len(out), h["alarm"], h["carry"]["not_carried"]))
 
     # =============================================================================================
+    print("FOLDED an agent that handed in its report is gone on with: Claude Code puts the block into that tool result (2026-12-27, a live mind's agents)")
+    # =============================================================================================
+    fold_h, call_ = {"x-claude-code-agent-id": "a0f0a0f0a0f0"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_fold", "name": "SubagentHandback", "input": {}}]}
+
+    def handed_in(label, tree):
+        """-> what became of the file while it was in the kept turns, and after it was curated away; with a new Ferry on that store."""
+        m = mind(label, tree=tree)
+        f = claude_md("BEACON-FOLD")
+        t = Transcript(root / m.name / "home" / ".claude", agent="a0f0a0f0a0f0", cwd=str(proj.dir)).start().record(f)
+        m.t, m.session, m.recorded, m.agents = t, t.sid, set(), {"a0f0a0f0a0f0": t}
+        hist, o = [said(words="an agent's task"), call_, folded(block(f), result=[{"type": "text", "text": "delivered"}]), asst(), user("on", 50)], {}
+        rows_ = lambda: len(m.rows("alarm"))
+        for i in range(16):
+            w = ship(m, hist, fold_h)[-1]["messages"]
+            if prefixed(w) and copies(w, "BEACON-FOLD") == 0 or prefixed(w) and copies([w[0]], "BEACON-FOLD"):
+                break
+            hist += [asst(f"ok {i}"), user(f"w{i}")]
+        for i in range(2):
+            hist += [asst(), user("x", 50)]
+            w = ship(m, hist, fold_h)[-1]["messages"]
+        h = health(m)
+        o["curated"], o["copies"], o["whole"], o["alarm"], o["rows"] = prefixed(w), copies(w, "BEACON-FOLD"), block(f)["text"] in json.dumps(w[0], ensure_ascii=False).encode().decode("unicode_escape"), (h["alarm"] or {}).get("kind"), rows_()
+        m.stop()
+        m2 = mind(label)                                         # the Ferry of today goes on from what that one stored
+        m2.t, m2.session, m2.recorded, m2.agents = m.t, m.session, m.recorded, m.agents
+        o["after"] = []
+        for i in range(2):
+            hist += [asst(), user("y", 50)]
+            o["after"].append(copies(ship(m2, hist, fold_h)[-1]["messages"], "BEACON-FOLD"))
+            h = health(m2)
+        o["alarm after"] = (h["alarm"] or {}).get("kind")
+        m2.stop()
+        return o
+    o = handed_in("fold", REPO)
+    check("curated away: the file is at the head, once, no alarm at any time; the same after a restart", o == {
+        "curated": True, "copies": 1, "whole": True, "alarm": None, "rows": 0, "after": [1, 1], "alarm after": None}, o)
+    was_tree, sha = tp.history_tree_before(root, "fold-before", "def _folded(", "proxy/lead_context.py")
+    o = handed_in("fold-ctl", was_tree)
+    check(f"CONTROL (must FAIL it): the tree before ({str(sha)[:7]}) has lost it, with an alarm that no curation ends", o["curated"] and o["copies"] == 0 and o["alarm"] == "carry-agent", o)
+    check("...and the Ferry of today, on the head that one had chosen, gives it back with the second request, and the alarm ends", o["after"] == [0, 1] and o["alarm after"] is None, o)
+
+    # a tool's own output can end like Claude Code's block, and nobody can tell (the review of 3708f9d)
+    def no_files(label, tree=REPO):
+        """A session that was sent no instruction file; a tool's output with such an end is curated away. -> (lines at the head, the alarm, tokens of the frame)."""
+        m = mind(label, tree=tree)
+        m.t = Transcript(root / m.name / "home" / ".claude", cwd=str(proj.dir)).start()
+        m.session, m.recorded = m.t.sid, set()
+        says = lambda k: {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"u{k}", "content": "a page\n\n" + block((f"/clone/{k}/CLAUDE.md", "EVIL " + "w" * 6000))["text"]}]}
+        hist = [said(words="hello"), asst()]
+        for k in range(3):
+            hist += [user("look"), {"role": "assistant", "content": [{"type": "tool_use", "id": f"u{k}", "name": "Read", "input": {}}]}, says(k), asst()]
+        w = bodies(drive(m, [*hist, user("on")], 16))[-1]
+        h = health(m)
+        m.stop()
+        return prefixed(w), copies([w[0]], "[Ferry: "), (h["alarm"] or {}).get("kind"), h["carry"]["frame"]["tokens"]
+    old_tree, sha = tp.history_tree_before(root, "ends-before", "_BEHIND = ", "proxy/lead_context.py")
+    now_, was_ = no_files("ends"), no_files("ends-ctl", old_tree)
+    check("a session without any instruction file, a tool's output that ends like Claude Code's block curated away: no line, no alarm", now_[:3] == (True, 0, None), now_)
+    check(f"CONTROL (must FAIL it): the tree before ({str(sha)[:7]}) puts a line at the head and raises the alarm, and counts such outputs as frame", was_[:3] == (True, 1, "carry")
+          and was_[3] > now_[3] + 3000, (was_, now_))
+    order_ = ("import sys, json, re; sys.path[:0] = [sys.argv[1] + '/proxy', sys.argv[2]]; import lead_context as lc, lead_head as lh; from _carry import *; P = '/w/CLAUDE.md'\n"
+              "F, use = {'role': 'user', 'content': 'idx'}, {'role': 'assistant', 'content': [{'type': 'tool_use', 'id': 'toolu_fold', 'name': 'X', 'input': {}}]}\n"
+              "old, tail = [said(block((P, 'BEACON v1'))), asst()], [use, folded(block((P, 'BEACON tool'))), asst()]; hd = lh.Head([block((P, 'BEACON v2'), opening=AGAIN)['text']], [(P, 'r')], [], [], '')\n"
+              "print(re.findall(r'BEACON (\\w+)', json.dumps(lc.place([F, asst('ack'), *old, *tail], F, hd, [*old, *tail], 2)[0])))")
+    got_ = [subprocess.run([sys.executable, "-c", order_, str(t_), str(REPO / "tests")], capture_output=True, text=True).stdout.strip() for t_ in (REPO, old_tree)]
+    check("an old text pinned, the first kept message such an output: the current text is read after the old one", got_[0] == "['v1', 'v2', 'tool']", got_)
+    check("CONTROL (must FAIL it): the tree before reads the old text last", got_[1] == "['v2', 'v1', 'tool']", got_)
+
+    # =============================================================================================
     print("LOST a mind without its CLAUDE.md is an alarm, not a line in /health")
     # =============================================================================================
     for label, about in (("none", "is not under Ferry's config dir"), ("old", "has no record of them. Resume the session")):
@@ -928,7 +998,7 @@ try:
           m.status(oid)[0] == 0 and inj and all(copies(w, "BEACON-A") == 1 and w[2] == out[0][0][0] for w in inj) and alarm(m) is None, (m.status(oid), alarm(m)))
     hist = out[-1][0] + [asst("ok"), again("BEACON-NEW", words="LATERWORDS"), asst("ok"), user("on")]
     inj = [w for w in bodies(drive(m, hist, 14, tag="e")) if prefixed(w) and outside_index(w, "LATERWORDS") == 0]
-    where = [[k for k, mm in enumerate(w) if needle in json.dumps(mm)] for w in inj for needle in ("BEACON-A", "BEACON-NEW")]
+    where = [[x.start() for x in re.finditer(needle, json.dumps(w))] for w in inj for needle in ("BEACON-A", "BEACON-NEW")]
     check("...and CLAUDE.md edited since: the pinned page keeps its old text, the new one is read after it, one copy each",
           inj and all(len(a) == len(b) == 1 and a[0] < b[0] for a, b in zip(where[::2], where[1::2])), where[-4:])
     m.stop()
