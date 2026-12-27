@@ -140,7 +140,7 @@ def without_ctypes(tree, name):
     e = {k: v for k, v in os.environ.items() if not k.startswith(("FERRY_", "ROLLING_", "MALLOC_"))}
     e.update(FERRY_DATA=str(d), ROLLING_CONTEXT_HOME=str(d), ROLLING_CONTEXT_LOG=str(d / "log"))
     r = subprocess.run([sys.executable, "-c", NO_CTYPES, str(tree)], capture_output=True, text=True, env=e, timeout=60)
-    return r.stdout.strip()[-20:] or r.stderr.strip()[-120:]
+    return ((r.stdout if r.returncode == 0 else r.stderr).strip().splitlines() or [""])[-1]
 
 
 def load(tree):
