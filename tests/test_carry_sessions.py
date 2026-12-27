@@ -359,6 +359,9 @@ def gone_file(w, s, out):
     said, newest = "\n".join(why), {}
     sent = [json.dumps(m["content"])[1:-1] for m in out]
     said_there = [fz.bare(b["text"]) for m in out for b in ([txt(m["content"])] if isinstance(m["content"], str) else m["content"]) if b["type"] == "text"]
+    for b in (b for m in out if isinstance(m["content"], list) for b in m["content"] if b["type"] == "tool_result"):       # (a tool may repeat it so
+        ends = [b["content"]] if isinstance(b["content"], str) else [x["text"] for x in b["content"] if x["text"].startswith("<system-reminder>")]     # too: seed 140004)
+        said_there += [fz.bare(t) for t in ends if t.rstrip("\n").endswith("</system-reminder>")]
     for i, (m, events) in enumerate(s.history):
         for p, c, t in events:
             newest[p] = c, t, i, any(json.dumps(m["content"])[1:-1] in x for x in sent)

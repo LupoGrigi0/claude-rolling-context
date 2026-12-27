@@ -49,6 +49,7 @@ Private temp root, removed unless a check failed. Hark, 2026-12-25.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -997,7 +998,7 @@ try:
           m.status(oid)[0] == 0 and inj and all(copies(w, "BEACON-A") == 1 and w[2] == out[0][0][0] for w in inj) and alarm(m) is None, (m.status(oid), alarm(m)))
     hist = out[-1][0] + [asst("ok"), again("BEACON-NEW", words="LATERWORDS"), asst("ok"), user("on")]
     inj = [w for w in bodies(drive(m, hist, 14, tag="e")) if prefixed(w) and outside_index(w, "LATERWORDS") == 0]
-    where = [[k for k, mm in enumerate(w) if needle in json.dumps(mm)] for w in inj for needle in ("BEACON-A", "BEACON-NEW")]
+    where = [[x.start() for x in re.finditer(needle, json.dumps(w))] for w in inj for needle in ("BEACON-A", "BEACON-NEW")]
     check("...and CLAUDE.md edited since: the pinned page keeps its old text, the new one is read after it, one copy each",
           inj and all(len(a) == len(b) == 1 and a[0] < b[0] for a, b in zip(where[::2], where[1::2])), where[-4:])
     m.stop()
