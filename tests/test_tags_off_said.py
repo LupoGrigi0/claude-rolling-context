@@ -277,10 +277,15 @@ def alarm(before):
     srv._tags_watch()
     trail.append(kind())
     check("the line about the tags goes into the alarm that stands, not into a copy (which could bring back one that was cleared meanwhile)", srv._alarm is same, srv._alarm)
-    check("`carry` takes the slot from it, and carries a line about the tags", trail == ["tags-config", "carry"] and "tags config invalid" in srv._alarm.get("tags_off", ""), srv._alarm)
+    check("`carry` stands below it, whole", trail == ["tags-config", "tags-config"] and [x["kind"] for x in srv._alarm.get("others", ())] == ["carry"], srv._alarm)
+    srv._raise_alarm("curation failing", kind="curation-failing")
+    srv._tags_watch()
+    check("a worse one has the slot, with this one in `others` and its sentence in `tags_off`; `carry` stands below both", kind() == "curation-failing"
+          and [x["kind"] for x in srv._alarm["others"]] == ["tags-config", "carry"] and "tags config invalid" in srv._alarm.get("tags_off", ""), srv._alarm)
     srv._tags_watch()
     srv._carry_alarm()
-    check("... it does not take it back while `carry` holds", kind() == "carry")
+    check("... and stays there while that holds", kind() == "curation-failing")
+    srv._end_alarm("curation-failing")
     srv._carry_why["files"] = []
     srv._carry_alarm()
     check("... and is back when that ends", kind() == "tags-config", srv._alarm)

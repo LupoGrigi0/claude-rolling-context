@@ -1945,15 +1945,18 @@ def _write_status(state):
 # WHO HAS THE SLOT: THE WORST ONE (2026-12-27). It was whoever spoke last: raw-size, said again every 300 s, stood over a
 # lockout; and a refused pin took the slot from `curation-failing` and went with the next good turn: nothing was shown any
 # more, and curation went on failing. Now each kind has a rank, and all the others that stand are in the one that has the
-# slot, whole, in `others`, the worst first. docs/ALARMS.md has the table. Three groups are not in `others`, they have
-# their own words in it: curation-not-landing (`also`), the tags that are off (`tags_off`), and within a rank the newest is first.
+# slot, whole, in `others`, the worst first (curation-not-landing: in `also`). docs/ALARMS.md has the table.
+# THE ORDER: prevent what cannot be undone, allow what can. A curation that stopped can be started again; a private page's
+# words that went out cannot be called back: private stands above "not curated" (Crossing's coordinator, 2026-12-27).
 _ALARM_RANKS = (
     (9, (None, "key-file")),                                                 # requests fail: the mind gets no answer
-    (8, ("off-over-trigger", "curation-failing", "thrash", "private-discard-starvation")),     # it is not curated: it grows to its wall
-    (7, ("tags-op-undone", "tags-reset-private", "tags-private-provider", "tags-store", "private-recurate-impossible")),    # private pages
-    (6, ("raw-size", "pin-starvation", "pin-starvation-suspended")),         # that is coming (and 8 for a subagent)
+    (8, ("tags-private-undone", "tags-reset-private", "tags-private-provider", "tags-store",     # words of private pages may
+         "private-discard-starvation", "private-recurate-impossible")),                          # be written or sent
+    (7, ("off-over-trigger", "curation-failing", "thrash")),                 # it is not curated: it grows to its wall
+    (6, ("raw-size", "pin-starvation", "pin-starvation-suspended")),         # that is coming (and 7 for a subagent)
+    (5, ("tags-config", "tags-module", "tags-op-undone")),                   # (and every kind that is not here, tags-* as a rule)
     (4, ("model-leak",)), (3, ("carry",)), (2, ("curation-not-landing",)), (1.5, ("carry-agent",)),
-    (1, ("tags-config", "tags-module", "tags-rule", "tags-kill-switch")))    # (5: every other kind, tags-* as a rule)
+    (1, ("tags-rule", "tags-kill-switch")))                                  # one rule; and what a human did on purpose
 
 
 def _alarm_rank(a):
@@ -1961,7 +1964,7 @@ def _alarm_rank(a):
         return 0                               # of an earlier process: perhaps not true any more
     kind = a.get("kind")
     rank = next((n for n, kinds in _ALARM_RANKS if kind in kinds), 5)
-    return 6 if rank == 8 and (a.get("agent") or a.get("lane", "main") != "main") else rank
+    return 6 if rank == 7 and (a.get("agent") or a.get("lane", "main") != "main") else rank
 
 
 def _alarms(a):
@@ -1973,22 +1976,25 @@ def _alarm_of(kind, lane=None):
     return next((x for x in _alarms(_alarm) if x.get("kind") == kind and lane in (None, x.get("lane", "main"))), None)
 
 
-def _in_order(alarms, was):
-    """-> what the slot holds when these stand (newest first). `was`: what it held. Caller holds _alarm_swap."""
+def _in_order(alarms):
+    """-> what the slot holds when these stand (newest first). Caller holds _alarm_swap."""
+    standing = _standing
+    if standing is not None and not any(x.get("kind") == NOT_LANDING for x in alarms):
+        alarms = [*alarms, dict(alarm=_NOT_LANDING_WHY, at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), kind=NOT_LANDING, **standing)]
     if not alarms:
         return None
     top, *rest = sorted(alarms, key=_alarm_rank, reverse=True)
-    off = (was or {}).get("tags_off") or next((x["alarm"] for x in rest if x.get("kind") in TAGS_STANDING), None)
     for x in alarms:
         for k in ("others", "also", "also_detail", "tags_off"):
             x.pop(k, None)
-    rest, standing = [x for x in rest if x.get("kind") not in (NOT_LANDING, *TAGS_STANDING)], _standing
+    rest = [x for x in rest if x.get("kind") != NOT_LANDING]
     if rest:
         top["others"] = rest
     if standing is not None and top.get("kind") != NOT_LANDING:
         top.update(also=NOT_LANDING, also_detail=standing)
-    if off and top.get("kind") not in TAGS_STANDING:
-        top["tags_off"] = off
+    off = next((x["alarm"] for x in rest if x.get("kind") in TAGS_STANDING), None)
+    if off:
+        top["tags_off"] = off                  # the sentence, for a reader who looks at the slot alone
     return top
 
 
@@ -1997,9 +2003,7 @@ def _in_order(alarms, was):
 _alarm_swap = threading.Lock()         # for the one step in which it is looked at and taken; never held over a write
 
 # TAGS ARE DECLARED, AND OFF (or one rule is). The alarm stands for as long as that is so (2026-12-27: `tags-config` went with
-# the first good turn, and a mind then marked pages private that nothing protected). There is ONE slot, and this is the lowest
-# kind in it: it takes it only when it is free, every other alarm takes it from this one, and when that ends this comes back.
-# Meanwhile the other one carries a line about it (`tags_off`), so neither hides the other.
+# the first good turn, and a mind then marked pages private that nothing protected). One of them at a time.
 TAGS_STANDING = ("tags-config", "tags-module", "tags-rule", "tags-kill-switch")
 _tags_fault = None             # (why, detail): what was wrong with the tags at the start of this proxy
 
@@ -2032,21 +2036,13 @@ def _tags_off_now():
 def _tags_watch():
     """At every request and every look at /health. Never raises."""
     try:
-        now, a = _tags_off_now(), _alarm
-        kind = (a or {}).get("kind")
-        if a is None or kind in TAGS_STANDING:
-            if now is None and a is not None:
-                _clear_alarm(a)
-            elif now is not None and kind != now[1]["kind"]:
-                _raise_alarm(now[0], **now[1])
-        elif a.get("tags_off") != (now[0] if now else None):
-            # In the alarm itself, never a copy put in its place: another request may have cleared it since, and it would be back.
-            if now:
-                a["tags_off"] = now[0]
-            else:
-                a.pop("tags_off", None)
-            if _alarm is a:
-                _write_status({"ok": False, **a})
+        now, stood = _tags_off_now(), [x for x in _alarms(_alarm) if x.get("kind") in TAGS_STANDING]
+        kind = now[1]["kind"] if now else None
+        if now and not any(x["kind"] == kind for x in stood):
+            _raise_alarm(now[0], **now[1])
+        for x in stood:
+            if x["kind"] != kind:
+                _clear_alarm(x)
     except Exception as e:
         log.error(f"[FERRY] the state of the tags was not checked: {upstream_errors.safe(e)}")
 
@@ -2060,7 +2056,7 @@ def _raise_alarm(why, **detail):
         k = [str(y.get("kind") or y.get("alarm")).replace("-suspended", "") for y in (a, x)]
         return k[0] == k[1] and a.get("lane") == x.get("lane")
     with _alarm_swap:                          # (else it could be taken away as the one before it: _clear_alarm)
-        top = _alarm = _in_order([a, *(x for x in _alarms(_alarm) if not same(x))], _alarm)
+        top = _alarm = _in_order([a, *(x for x in _alarms(_alarm) if not same(x))])
     log.error(f"[FERRY] ALARM: {why} {detail}")
     _write_status({"ok": False, **top})
     if _metrics:
@@ -2076,7 +2072,7 @@ def _clear_alarm(seen=None):
         was = next((x for x in stood if seen is None or x is seen), None)
         if was is None:
             return
-        _alarm = _in_order([x for x in stood if x is not was], stood[0])
+        _alarm = _in_order([x for x in stood if x is not was])
     if was is not None:
         log.info(f"[FERRY] alarm cleared (was: {was.get('alarm')})")
         _write_status({"ok": True, "cleared": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -2089,14 +2085,6 @@ def _clear_alarm(seen=None):
         locked = _locked_conversations()
         if locked and _alarm_of("thrash") is None:
             _raise_alarm(NOT_CONVERGING, **_lockout_detail(locked[0]))
-            return
-        if now is not None:
-            return
-        standing = _standing
-        if standing is not None:
-            _raise_alarm(_NOT_LANDING_WHY, kind=NOT_LANDING, **standing)
-        elif was.get("kind") not in TAGS_STANDING:
-            _tags_watch()                    # it stood below that one
 
 
 _NOT_LANDING_WHY = "curations are not landing: two in a row were not used by the conversation they were made for"

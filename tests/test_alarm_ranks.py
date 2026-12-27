@@ -33,8 +33,9 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tests"))
 
 
-def world(tree, d):
-    """In a process of its own: the stories, on one tree. -> one JSON object on the last line."""
+def world(tree, d, STAND):
+    """STAND: which of the alarms about tags that are off plays (one at a time stands): one of rank 5 and one of rank 1.
+    In a process of its own: the stories, on one tree. -> one JSON object on the last line."""
     import importlib.util
     os.environ.update(FERRY_DATA=d + "/data", ROLLING_CONTEXT_CURATION="ferry", ROLLING_CONTEXT_HOME=d + "/rch", ROLLING_CONTEXT_LOG=d + "/log",
                       ROLLING_CONTEXT_TRIGGER="30000", ROLLING_CONTEXT_TARGET="16000", ROLLING_CONTEXT_UPSTREAM="https://example.invalid",
@@ -59,8 +60,11 @@ def world(tree, d):
         """The kinds that a reader of the slot sees, the one in the slot first."""
         if a is None:
             return []
+        below = [name(x) for x in a.get("others") or ()]
         off = [k for k in srv.TAGS_STANDING if a.get("tags_off") == "alarm " + k]
-        return [name(a)] + [name(x) for x in a.get("others") or ()] + ([a["also"]] if a.get("also") else []) + off
+        if ranked and off != [k for k in below if k in srv.TAGS_STANDING]:
+            off = ["tags_off IS WRONG"]
+        return [name(a)] + below + ([a["also"]] if a.get("also") else []) + [k for k in off if k not in below]
 
     def name(a):
         return (a.get("kind") or "400") + (":agent" if a.get("agent") or a.get("lane") == "helper" else "")
@@ -94,12 +98,12 @@ def world(tree, d):
             srv._clear_alarm(srv._alarm)
         srv._tags_watch()
 
-    ONE = ["400", "key-file", "off-over-trigger", "curation-failing", "thrash", "private-discard-starvation", "tags-op-undone", "tags-store", "raw-size",
-           "pin-starvation", "curation-failing:agent", "tags-overlay", "model-leak", "carry", srv.NOT_LANDING, "carry-agent", "tags-config"]
+    ONE = ["400", "key-file", "tags-private-undone", "tags-store", "private-discard-starvation", "off-over-trigger", "curation-failing", "thrash", "raw-size",
+           "pin-starvation", "curation-failing:agent", "tags-op-undone", "model-leak", "carry", srv.NOT_LANDING, "carry-agent", STAND]
     if ranked:
         rank = {k: srv._alarm_rank({"kind": None if k == "400" else k.partition(":")[0], "lane": "helper" if ":" in k else "main"}) for k in ONE}
     else:
-        rank = dict(zip(ONE, (9, 9, 8, 8, 8, 8, 7, 7, 6, 6, 6, 5, 4, 3, 2, 1.5, 1)))
+        rank = dict(zip(ONE, (9, 9, 8, 8, 8, 7, 7, 7, 6, 6, 6, 5, 4, 3, 2, 1.5, 5 if STAND == "tags-config" else 1)))
     out = {"rank": rank, "ranks": [[n, [k for k in ks]] for n, ks in getattr(srv, "_ALARM_RANKS", ())], "pairs": 0, "slot": [], "hidden": [], "disk": [], "left": []}
     for a in ONE:
         for b in ONE:
@@ -131,7 +135,7 @@ def world(tree, d):
                 up(k)
             standing = list(ONE)
             seen = shown(srv._alarm)
-            orders.add(tuple(rank[k] for k in seen if k not in (srv.NOT_LANDING, "tags-config")))
+            orders.add(tuple(rank[k] for k in seen if k != srv.NOT_LANDING))
             if sorted(seen) != sorted(ONE):
                 wrong.append(["all", seen])
             for k in R.sample(ONE, len(ONE) - 1):
@@ -143,7 +147,7 @@ def world(tree, d):
         out["all"] = {"orders": sorted(orders), "wrong": wrong[:5]}
         # ---- TURN
         reset()
-        for k in ("thrash", "tags-op-undone", "400", "raw-size", "tags-overlay", "tags-config"):
+        for k in ("thrash", "tags-op-undone", "400", "raw-size", "tags-overlay", STAND):
             up(k)
         srv._convergence["locked_out"] = True
         at_entry = srv._alarms(srv._alarm)
@@ -173,6 +177,11 @@ def world(tree, d):
                     if a.get("kind") not in srv._PERSISTENT_ALARMS]
     srv._tagger._say_undone([{"op": "pin", "op_id": "op-1", "outcome": "refused:private"}]) if hasattr(srv._tagger, "_say_undone") else up("tags-op-undone")
     a = shown(srv._alarm)
+    if ranked:                                            # in one batch: a page that is not private, and two pins
+        srv._tagger._say_undone([{"op": v, "tag": t, "op_id": f"op-{n}", "outcome": "failed:no-match"} for n, (v, t) in enumerate((("pin", None), ("add", "private"), ("pin", None)))])
+        real["a private that failed, beside pins"] = [shown(srv._alarm), srv._alarm.get("ops")]
+        srv._tagger._say_undone([{"op": "pin", "op_id": "op-9", "outcome": "refused:private"}])
+        real["... and a later pin"] = shown(srv._alarm)
     turn()
     real["a refused pin while curation fails, and a good turn"] = [a, shown(srv._alarm)]
     curate("helper", True), curate("helper", True)
@@ -186,7 +195,7 @@ def world(tree, d):
 
 
 if len(sys.argv) > 1 and sys.argv[1] == "--world":
-    world(*sys.argv[2:4])
+    world(*sys.argv[2:5])
     sys.stdout.flush()
     os._exit(0)
 
@@ -199,9 +208,9 @@ RUNS = []
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))    # interrupted: the `finally` below stops the worlds
 
 
-def run(name, tree):
+def run(name, tree, stand="tags-config"):
     (root / name).mkdir()
-    p = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--world", str(tree), str(root / name)], stdout=open(root / name / "out", "w"),
+    p = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--world", str(tree), str(root / name), stand], stdout=open(root / name / "out", "w"),
                          stderr=open(root / name / "err", "w"), cwd=str(root / name))
     RUNS.append(p)
     p.wait(timeout=300)
@@ -219,8 +228,9 @@ def table():
     out = {}
     for ln in text.splitlines():
         m = re.match(r"\| ([0-9.]+) \| (.*?) \|", ln)
-        if m and "**subagent**" not in m[2].split(";")[0]:
-            out.update({k: float(m[1]) for k in re.findall(r"`([a-z][a-z-]+)`", m[2].split(";")[0])})
+        if m:
+            own = "".join(x for x in m[2].split(";") if "subagent" not in x and "every other" not in x)
+            out.update({k: float(m[1]) for k in re.findall(r"`([a-z][a-z-]+)`", own)})
     return out
 
 
@@ -245,7 +255,7 @@ def seen(before):
     (root / "d").mkdir()
     srv = HTTPServer(("127.0.0.1", 0), Health)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    others = [{"kind": "curation-failing", "alarm": "curation failing repeatedly (3x)"}, {"kind": "tags-op-undone", "alarm": "tags: a page is NOT private"},
+    others = [{"kind": "curation-failing", "alarm": "curation failing repeatedly (3x)"}, {"kind": "tags-private-undone", "alarm": "tags: a page is NOT private"},
               {"kind": "raw-size", "alarm": "raw-size", "raw_chars": 77, "limit": 5}, {"kind": "pin-starvation", "alarm": "pins", "pinned_est": 1},
               {"kind": "model-leak", "alarm": "model-leak", "model": "claude-x"}, {"kind": "carry", "alarm": "carry: look", "files": ["CLAUDE.md"]}]
     Health.body = {"curation_mode": "ferry", "curation_locked_out": False, "tags": {"state": "on"}, "alarm": {
@@ -255,9 +265,9 @@ def seen(before):
         r = subprocess.run([sys.executable, str(Path(tree) / "tools" / "ferry-canary"), "--port", str(srv.server_port), "--data", str(root / "d")],
                            capture_output=True, text=True, timeout=60)
         return r.returncode, r.stdout + r.stderr
-    words = ("upstream 400 TWICE", "curation-failing", "tags-op-undone", "pin-starvation", "model-leak", "carry", "curation-not-landing")
+    words = ("upstream 400 TWICE", "curation-failing", "tags-private-undone", "pin-starvation", "model-leak", "carry", "curation-not-landing")
     rc, out = canary(REPO)
-    check("ferry-canary: a line for each that stands, the worst first; exit 0", rc == 0 and all(w in out for w in words)
+    check("ferry-canary: a line for each that stands; exit 0", rc == 0 and all(w in out for w in words)
           and out.index("upstream 400 TWICE") < out.index("curation-failing") < out.index("ferry-canary: OK"), (rc, out))
     rc, out = canary(before)
     check("CONTROL (must FAIL it): the canary before speaks of the slot alone", sum(w in out for w in words) < 3, out)
@@ -272,8 +282,8 @@ def seen(before):
 try:
     before, sha, _i = tp.history_tree(root, "before", "_ALARM_RANKS = ", "proxy/server.py", dirs=tp.TREE_DIRS + ("tools",))
     check(f"the control tree is the parent of the change, from history ({str(sha)[:10]})", before is not None, sha)
-    new, old = run("new", REPO), run("old", before)
-    if new and old:
+    new, old, low = run("new", REPO), run("old", before), run("low", REPO, "tags-kill-switch")
+    if new and old and low:
         print("TABLE")
         code = {k: float(n) for n, ks in new["ranks"] for k in ks if k and not k.endswith("-suspended")}
         doc = table()
@@ -285,11 +295,16 @@ try:
         check("... when one ends the other has the slot, and nothing is left of the first", not new["left"], new["left"][:4])
         check(f"CONTROL (must FAIL it): before, a worse one lost the slot in {len(old['slot'])} pairs, one was hidden in {len(old['hidden'])}, and one was gone for good when the "
               f"other ended in {len(old['left'])}", len(old["slot"]) > 40 and len(old["hidden"]) > 100 and len(old["left"]) > 80, {k: len(old[k]) for k in ("slot", "hidden", "left")})
+        check("the same with `tags-kill-switch`, the lowest, in the place of `tags-config`", not (low["slot"] or low["hidden"] or low["disk"] or low["left"] or low["all"]["wrong"])
+              and len(low["all"]["orders"]) == 1, (low["slot"][:3], low["hidden"][:3], low["left"][:3], low["all"]))
+        k = new["rank"]
+        check("private above not curated; both above trouble that is coming; tags off above the carry, a kill switch below it", k["tags-private-undone"] > k["curation-failing"]
+              > k["raw-size"] > k["tags-config"] == k["tags-op-undone"] > k["carry"] > low["rank"]["tags-kill-switch"], (k, low["rank"]))
         print("ALL")
         check("17 kinds at once, raised in 40 orders: one order; ended in 40 orders: always the worst of the rest, all the rest shown", len(new["all"]["orders"]) == 1
               and not new["all"]["wrong"], new["all"])
         print("TURN")
-        check("a good turn ends what was not persistent, wherever it stood, and not what was raised during it", new["turn"] == ["thrash", "tags-store", "raw-size", "tags-config"], new["turn"])
+        check("a good turn ends what was not persistent, wherever it stood, and not what was raised during it", new["turn"] == ["tags-store", "thrash", "raw-size", "tags-config"], new["turn"])
         print("REAL")
         n, o = new["real"], old["real"]
         check("raw-size does not cover a lockout", n["raw-size over a lockout"] == ["thrash", "raw-size"] and o["raw-size over a lockout"] == ["raw-size"],
@@ -297,6 +312,9 @@ try:
         k = "a refused pin while curation fails, and a good turn"
         check("curation fails, a pin is refused, a good turn: curation-failing stands (control: before, nothing was shown)",
               n[k] == [["curation-failing", "tags-op-undone"], ["curation-failing"]] and o[k][1] == [], (n[k], "before:", o[k]))
+        k = "a private that failed, beside pins"
+        check("an `add private` and two pins fail in one batch while curation fails: private has the slot with its own op, the pins stand below; a later pin does not take its place",
+              n[k] == [["tags-private-undone", "curation-failing", "tags-op-undone"], "op-1 add private: failed:no-match"] and n["... and a later pin"] == n[k][0], (n[k], n["... and a later pin"]))
         k = "two lanes fail, the mind's own ends first"
         check("the mind's curation and a subagent's both fail: the mind's first, the other below it and then alone", n[k] == [["curation-failing", "curation-failing:agent"],
               ["curation-failing:agent"], []], n[k])

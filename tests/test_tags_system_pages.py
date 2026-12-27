@@ -421,9 +421,11 @@ try:
         do(t, data, h, *ops)
         return alarms.raised, receipts(data), data
     al, rr, data = undone(NOW, op("add", "private", grep=BEACON), op("pin", grep=BEACON))
-    check("an `add private` that failed: ONE alarm that says NOT private, names both ops and why, and none of the words", len(al) == 1
-          and al[0][0].startswith("tags: a page is NOT private") and all(r["op_id"] in al[0][1]["ops"] for r in rr) and "failed:no-match" in al[0][1]["ops"]
-          and BEACON not in json.dumps(al, default=str), al)
+    said_ = {a[1]["kind"]: a for a in al}
+    check("an `add private` and a pin that failed: an alarm each, of kinds of their own, NOT private and NOT pinned, with the op and why, and none of the words",
+          len(al) == 2 and sorted(said_) == ["tags-op-undone", "tags-private-undone"] and said_["tags-private-undone"][0].startswith("tags: a page is NOT private")
+          and said_["tags-op-undone"][0].startswith("tags: a page is NOT pinned") and all("failed:no-match" in a[1]["ops"] for a in al)
+          and all(sum(r["op_id"] in a[1]["ops"] for a in al) == 1 for r in rr) and BEACON not in json.dumps(al, default=str), al)
     al2, _rr, _d = undone(NOW, op("pin", grep=BEACON))
     check("a pin alone: NOT pinned", len(al2) == 1 and al2[0][0].startswith("tags: a page is NOT pinned"), al2)
     al3, _rr, _d = undone(NOW, op("add", "private", grep="MARKSEL ask"), op("pin", grep="MARKSEL ask"))

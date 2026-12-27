@@ -4132,12 +4132,15 @@ class Tags:
         bad = [(w, r) for w, r in bad if w]
         if not bad:
             return
-        said = " ".join(w for w, _r in bad)
-        self._alarm("tags: a page is NOT private: `add private` was not applied" if "add private" in said else
-                    "tags: a page is NOT pinned: the pin was not applied" if "pin" in said else "tags: an op was NOT applied",
-                    kind="tags-op-undone",
-                    ops="; ".join(f"{r['op_id']} {w}: {str(r['outcome']).split(' ')[0]}" for w, r in bad)[:400],
-                    step="`ferry_tag.py status <op id>` says why; ask for it again")
+        # A kind of its own for private (one of a kind stands): a pin that is refused later must not take its place.
+        for private in (False, True):
+            these = [(w, r) for w, r in bad if w.startswith("add private") == private]
+            if these:
+                self._alarm("tags: a page is NOT private: `add private` was not applied" if private else
+                            "tags: a page is NOT pinned: the pin was not applied" if any("pin" in w for w, _r in these) else "tags: an op was NOT applied",
+                            kind="tags-private-undone" if private else "tags-op-undone",
+                            ops="; ".join(f"{r['op_id']} {w}: {str(r['outcome']).split(' ')[0]}" for w, r in these)[:400],
+                            step="`ferry_tag.py status <op id>` says why; ask for it again")
 
     def _reject_lines(self, lines, d):
         """Append unparseable spool lines to tags.ops.rejected (0600, O_APPEND, never

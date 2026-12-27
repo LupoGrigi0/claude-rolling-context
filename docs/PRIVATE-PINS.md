@@ -114,7 +114,7 @@ Not reachable: rows and receipts written before a page became private are append
 
 `system` messages that Claude Code puts into a turn (reminders, text from hooks) belong to it: a private turn's are private too, for
 they can quote it, and a pin brings them back where they stood. Until 2026-12-26 no op was applied to a turn that had one. An op that is
-not applied raises an alarm (`tags-op-undone`) that names it, and the CLI never lets `queued` stand for `applied`.
+not applied raises an alarm (`tags-private-undone`; a pin: `tags-op-undone`) that names it, and the CLI never lets `queued` stand for `applied`.
 
 ## 4. Budget: ONE shared budget (recommended, and built)
 

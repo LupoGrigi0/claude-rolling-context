@@ -42,18 +42,20 @@ at once. Within a rank the newest is first.
 | rank | kinds | what it means for the mind | while a worse one has the slot |
 |---|---|---|---|
 | 9 | *(no kind)* `upstream 400 ...`, `key-file` | its requests fail | `others` |
-| 8 | `off-over-trigger`, `curation-failing`, `thrash`, `private-discard-starvation` | it is not curated and grows towards its wall | `others` |
-| 7 | `tags-op-undone`, `tags-reset-private`, `tags-private-provider`, `tags-store`, `private-recurate-impossible` | something private, or a pin, is not as the mind believes | `others` |
+| 8 | `tags-private-undone`, `tags-reset-private`, `tags-private-provider`, `tags-store`, `private-discard-starvation`, `private-recurate-impossible` | the words of private pages may be written or sent where the mind believes they are not | `others` |
+| 7 | `off-over-trigger`, `curation-failing`, `thrash` | it is not curated and grows towards its wall | `others` |
 | 6 | `raw-size`, `pin-starvation`; `curation-failing` and `thrash` of a **subagent** | trouble that is coming, or not the mind's own | `others` |
-| 5 | every other `tags-*`, and a kind that is not in this table | one thing in the tags layer | `others` |
+| 5 | `tags-config`, `tags-module`; `tags-op-undone`; every other `tags-*`, and a kind that is not in this table | tags are declared and off: a new private mark does not hold; or one thing in the tags layer | `others`; the first two also `tags_off`, the sentence |
 | 4 | `model-leak` | costs money | `others` |
 | 3 | `carry` | an instruction file is missing | `others` |
 | 2 | `curation-not-landing` | its history goes out raw, curation goes on | `also`, and the numbers in `also_detail` |
 | 1.5 | `carry-agent` | a subagent's instruction file | `others`; not raised beside `carry` or `curation-not-landing` |
-| 1 | `tags-config`, `tags-module`, `tags-kill-switch`, `tags-rule` | tags are off (`tags-rule`: one rule is) | `tags_off`, the sentence |
+| 1 | `tags-kill-switch`, `tags-rule` | tags are off because a human wanted it; one rule is off | `others`, and `tags_off`, the sentence |
 | 0 | any with `carried_over` | of an earlier process, perhaps not true any more | `others` |
 
-`curation-not-landing` stands low although it is serious: it is always shown, in `also`, whatever has the slot. A script looks at `kind`,
+The order follows one rule: prevent what cannot be undone, allow what can. A curation that stopped can be started again; words that went
+out cannot be called back. That is why private stands above "not curated". (`private-discard-starvation` covers two cases; in one of them a stored
+prefix still holds a private tool call, so it stands here.) `curation-not-landing` stands low although it is serious: it is always shown, in `also`, whatever has the slot. A script looks at `kind`,
 `others[].kind`, `also` and `tags_off`; `ferry-canary` prints a line for each. An ordinary successful turn ends every alarm that is not
 persistent and stood when the request came in, also the ones in `others`. (Until 2026-12-27 the slot was the last speaker's: `raw-size`
 stood over a lockout, and a refused pin took the slot from `curation-failing` and left it empty.)
