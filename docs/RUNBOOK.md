@@ -258,6 +258,8 @@ plan has the index as `index_est`.
 - **Recovery compares with the lane's last curation, whosever it was.** Two conversations of different
   size in one lane can make each other look as if they were shrinking, and so pass the cap. It should
   compare within one conversation.
+- **Two requests of one lane answered at the same moment can both start a curation** (a few milliseconds,
+  a busy machine; master too). Both land, one of them for nothing. Fixed on the branch `lane-reserve`.
 - **The plan does not count the index** (above). It should take it off before it decides what to keep.
 
 ## 4b. Instruction files (CLAUDE.md) after a curation
