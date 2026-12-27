@@ -424,7 +424,9 @@ try:
         o["cur"] = tp.wait_until(lambda: m.curations() >= 1, timeout=60)
         KS6.touch()
         m.hist += [asst("r"), user("landed under the switch")]
+        n = len(m.rows("request"))
         w = m.send()                                      # the landing: the set back on the wire
+        tp.wait_until(lambda: len(m.rows("request")) > n, timeout=10)     # (it is judged after it is answered)
         KS6.unlink()
         o["landing"] = honest(w)
         o["set_back"] = all(find_run(w, g) is not None for g in BIG[:3])
