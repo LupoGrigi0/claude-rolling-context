@@ -597,18 +597,21 @@ def volatile_page(msg):
     Two ways a key can stand for another text. By construction: another conversation holds the same words with
     another reminder. A PRECAUTION: Claude Code drops or changes a reminder in an old message; that is
     UNOBSERVED (as of 2026-12-25: 10 sessions, about 640 request pairs, 2.1.353 and 2.1.285)."""
-    def has(c):
-        if isinstance(c, str):
-            return VOLATILE_OPEN_RE.search(c) is not None
-        if not isinstance(c, list):
-            return False
-        for b in c:
-            if isinstance(b, dict):
-                t = b.get("text")
-                if (isinstance(t, str) and VOLATILE_OPEN_RE.search(t)) or has(b.get("content")):
-                    return True
+    return _volatile(msg.get("content", ""))
+
+
+def _volatile(c):
+    """(Not inside volatile_page: a function in a function that calls itself is a cycle, one more for each page.)"""
+    if isinstance(c, str):
+        return VOLATILE_OPEN_RE.search(c) is not None
+    if not isinstance(c, list):
         return False
-    return has(msg.get("content", ""))
+    for b in c:
+        if isinstance(b, dict):
+            t = b.get("text")
+            if (isinstance(t, str) and VOLATILE_OPEN_RE.search(t)) or _volatile(b.get("content")):
+                return True
+    return False
 
 
 def _raw_blocks(msg):
@@ -1177,23 +1180,26 @@ class Pos(dict):
 
     A key is a text and how often it came before. Claude Code repeats its notes (`system` pages) word for word, so when
     one EARLIER copy is gone every later one has another number: a pinned turn with such a note was not found any more,
-    and nothing said so (review of 8963768)."""
-    __slots__ = ("d", "ends", "notes")
+    and nothing said so (review of 8963768).
 
-    def __init__(self, d):
-        super().__init__((k, i) for i, k in enumerate(d.keys or []))
-        self.d, self.ends, self.notes = d, None, None
+    It holds the lists it needs, NEVER the decision, which holds it: that was a cycle, and every request's whole history (some MB)
+    stayed until Python's collector came by. Several stood at once: +290 to +345 MB under load, now as before it (2026-12-27, card T26)."""
+    __slots__ = ("raw", "own", "segs", "ends", "notes")
+
+    def __init__(self, messages, keys, segs):
+        super().__init__((k, i) for i, k in enumerate(keys))
+        self.raw, self.own, self.segs, self.ends, self.notes = messages, keys, segs, None, None
 
     def find(self, keys, notes=None):
         """-> (start, end) of the turn here whose user and assistant pages are exactly those of `keys`, or None. `notes`:
         which of `keys` were system pages when recorded (a pin's `sys`): then any system pages may stand in it now, for
         the pages of this request are what is put back. None (a set: pointers go by position): the same texts in the
         same places, only their numbers may differ."""
-        raw, own = self.d.messages or [], self.d.keys or []
+        raw, own = self.raw, self.own
         if len(raw) != len(own):
             return None
         if self.ends is None:
-            self.ends = dict(Tags._segs(self.d))
+            self.ends = dict(self.segs)
             self.notes = {k.partition(".")[0] for k, m in zip(own, raw) if m.get("role") == "system"}
         want = [k for k in keys if k not in (notes or ()) and k.partition(".")[0] not in self.notes]
         s = self.get(want[0]) if want else None
@@ -6019,7 +6025,7 @@ class Tags:
         for p in (self.state.get("pins") or {}).values():
             keys, notes = p.get("keys") or [], p.get("sys") or []
             loc = self._locate(pos, keys, notes) if pos is not None else None
-            out.update(pos.d.keys[loc[0]:loc[1]] if loc else set(keys) - set(notes))
+            out.update(pos.own[loc[0]:loc[1]] if loc else set(keys) - set(notes))
         return out
 
     def _quota(self):
@@ -6078,7 +6084,7 @@ class Tags:
     def _pos(d):
         """{page key: index} of this request's raw history: one per request, read only."""
         if d.pos is None:
-            d.pos = Pos(d)
+            d.pos = Pos(d.messages or [], d.keys or [], Tags._segs(d))
         return d.pos
 
     @staticmethod
