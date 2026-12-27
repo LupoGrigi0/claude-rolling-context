@@ -21,6 +21,7 @@ Crossing-2d23 <crossing-2d23@smoothcurves.nexus>, 2026-08-11. Stdlib only.
 """
 
 import base64
+import collections
 import hashlib
 import json
 import logging
@@ -210,9 +211,11 @@ def _now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-# _read_last_batch result for a ledger that exists but cannot be read/parsed
+# _read_last_batches result for a ledger that exists but cannot be read/parsed
 # (distinct from None, which means absent).
 UNREADABLE = object()
+# How many of the last batches a replay after a crash is compared with (_archive_turns_locked).
+REPLAY_BATCHES = 4
 
 
 
@@ -321,20 +324,24 @@ class FerryCurationProducer:
             h.update(b"\x1e")
         return h.hexdigest()
 
-    def _read_last_batch(self, ledger):
-        """Trailing entry of the batch ledger; None when the ledger is ABSENT
-        (or empty); UNREADABLE when it exists but cannot be read or parsed
-        (bad JSON, permission error). The two are not the same fact: an absent
-        ledger asserts nothing, an unreadable one means we cannot verify it."""
+    def _read_last_batches(self, ledger):
+        """The last REPLAY_BATCHES entries of the batch ledger, the trailing one LAST; [] when
+        the ledger is ABSENT (or empty); UNREADABLE when it exists but cannot be read, or its
+        trailing entry cannot be parsed (bad JSON, permission error). The two are not the same
+        fact: an absent ledger asserts nothing, an unreadable one means we cannot verify it.
+        An earlier entry that cannot be parsed is left out: nothing is concluded from it."""
         if not ledger.exists():
-            return None
-        last = None
+            return []
         try:
             with open(ledger, encoding="utf-8") as f:
-                for line in f:
-                    if line.strip():
-                        last = line
-            return json.loads(last) if last else None
+                lines = collections.deque((ln for ln in f if ln.strip()), maxlen=REPLAY_BATCHES)
+            out = [json.loads(lines.pop())] if lines else []
+            for line in reversed(lines):
+                try:
+                    out.insert(0, json.loads(line))
+                except ValueError:
+                    pass
+            return out
         except (OSError, ValueError):
             # An unreadable ledger must never block a crossing: we lose
             # idempotence for this cycle, not the turns.
@@ -437,9 +444,13 @@ class FerryCurationProducer:
         already occupies, so the replayed index points at the ORIGINAL lines.
         The archive stops growing duplicates and the slug index heals itself.
 
-        Only the TRAILING batch is compared, on purpose: that is the only one
-        a restart can replay, and matching any-batch-anywhere would silently
-        dedupe genuinely repeated content, which would be a different lie.
+        Only the last REPLAY_BATCHES batches are compared, on purpose: matching any-batch-anywhere
+        would silently dedupe genuinely repeated content, which would be a different lie. It was
+        the TRAILING one alone while only one curation could be unfinished at a crash. Since the
+        two lanes (2026-12-26) there can be two, and what the tags layer archives stands between
+        them: the first one's replay was written again, and a page of it made private later kept a
+        second copy that no mark named. A replay further back than this is still written twice;
+        nothing is lost by it.
         """
         fname = f"archive_{time.strftime('%Y%m%d', time.gmtime())}.jsonl"
         path = self.archive_dir / fname
@@ -453,18 +464,21 @@ class FerryCurationProducer:
         } for t in turns]
         digest = self._batch_digest(records)
 
-        prior = self._read_last_batch(ledger)
+        recent = self._read_last_batches(ledger)
+        prior = recent if recent is UNREADABLE else recent[-1] if recent else None
         # Dedupe: an unreadable ledger is treated as no prior batch, exactly as
         # before (we lose idempotence for this cycle, not the turns). Only the
         # torn-tail heal below distinguishes it.
-        if prior is not UNREADABLE and prior and prior.get("sha256") == digest:
+        same = next((b for b in reversed(recent) if isinstance(b, dict) and b.get("sha256") == digest),
+                    None) if recent is not UNREADABLE else None
+        if same:
             log.info(
                 f"[FERRY] archive: batch {digest[:12]} already durable at "
-                f"{fname}#L{prior['first']}-L{prior['last']} — NOT rewriting. "
+                f"{fname}#L{same['first']}-L{same['last']} — NOT rewriting. "
                 f"This is the restart replay healing itself; the index now "
                 f"points at the original lines.")
-            return (fname, int(prior["first"]), int(prior["last"]),
-                    int(prior.get("batch_chars", 0)))
+            return (fname, int(same["first"]), int(same["last"]),
+                    int(same.get("batch_chars", 0)))
 
         # TORN TAIL (reviewer's finding; Crossing's spec, 2026-12-19). A SIGKILL
         # mid-append leaves a partial last line with no "\n". Counting it as a
