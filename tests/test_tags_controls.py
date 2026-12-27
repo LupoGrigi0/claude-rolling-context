@@ -34,9 +34,10 @@ fail them (review F6; card T18, T19; design §3.9).
       decision is null, and curation used to be handed no pointers at all).
       control: the tree before that, from history: under the switch every page is archived twice.
 
-  L1  (T26 "thrash lockouts 0") FINDING (printed, not counted): a request that arrives while a second
-      curation runs still carries the first one's prefix, and is judged as the second one's landing:
-      a strike for a curation that landed well. Not a tags defect: driven with no tags block.
+  L1  (T26 "thrash lockouts 0") a request that arrives while a second curation runs still carries the
+      first one's prefix and is not judged as the second one's landing. (It was: a strike for a
+      curation that landed well.) Not a tags matter: driven with no tags block; the rule itself
+      and its controls are in tests/test_fair_landing.py.
 
   R1  the curation thread is in its store entry before it runs (review F7): H8's busy check
       sees a curation from its first instruction (FERRY_TEST_HOOKS logs it; 5 of 5).
@@ -429,14 +430,15 @@ try:
         landings.append(honest(ml.send()))
         ml.hist += [asst("ok")] + work(60, f"l{c}") + [user("go")]
     held = sum(1 for g in ml.rows("gate") if "already running" in g["note"])
+    tp.wait_until(lambda: sum("landing=" in (x["note"] or "") for x in ml.rows("request")) >= 2, timeout=10)
     ml.stop()
     strikes = [ln.split("] ", 1)[1].strip() for ln in (root / "l1" / "debug.log").read_text(
         encoding="utf-8", errors="replace").splitlines() if "curation landed at" in ln]
     check(f"L1 setup: two curations, a request held during each, and both landings under target x 1.25 ({landings})",
           ml.curations() == 2 and held == 2 and all(x <= TARG * 1.25 for x in landings), (ml.curations(), held, landings))
-    check.finding("L1: no strike is recorded for either of the two good landings", not strikes,
-                  f"{strikes}: the request that arrived while curation 2 ran carried prefix 1, is marked `injected`, and its "
-                  "size is taken for curation 2's landing; three of these in a row lock curation out")
+    judged = [x for r in tp.request_rows(root / "l1" / "ferry-data") for x in tp.marks(r) if x.startswith("landing=")]
+    check(f"L1: no strike is recorded for either of the two good landings, and both were judged ({judged})",
+          not strikes and len(judged) == 2, (strikes, judged))
 
     # =====================================================================================
     print("R1 the curation thread is registered before it runs (H8's busy check sees it from its start)")

@@ -51,6 +51,13 @@ def said(*blocks, words="words"):
     return {"role": "user", "content": [*blocks, {"type": "text", "text": words}]}
 
 
+def folded(*blocks, result="done", words="go on", use="toolu_fold"):
+    """What an agent gets that is resumed behind a tool result: Claude Code's blocks are folded into it, behind a string, or as texts of a list."""
+    texts = [b["text"].strip() for b in blocks]
+    content = "\n\n".join([result, *texts]) if isinstance(result, str) else [*result, *({"type": "text", "text": t} for t in texts)]
+    return {"role": "user", "content": [{"type": "tool_result", "tool_use_id": use, "content": content}, {"type": "text", "text": words}]}
+
+
 def asst(text="ok"):
     return {"role": "assistant", "content": [{"type": "text", "text": text}]}
 

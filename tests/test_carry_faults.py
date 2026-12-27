@@ -40,7 +40,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tests"))
 import _tags_min as T  # noqa: E402
 from _tags_min import tp, fx, Mind, Checker, honest  # noqa: E402
-from _carry import AGAIN, Project, Transcript, asst, block, said  # noqa: E402
+from _carry import folded, AGAIN, Project, Transcript, asst, block, said  # noqa: E402
 
 check = Checker()
 root = Path(tempfile.mkdtemp(prefix="ferry-carry-faults-")).resolve()
@@ -101,8 +101,9 @@ def settle(m, row=None):
     if row is not None:
         tp.wait_until(lambda: T.nrows(m) > row, timeout=10)
     time.sleep(0.12)
-    tp.wait_until(lambda: (t := log_of(m)).count("[BG] Starting compression") <= t.count("[BG] Compression ready") + t.count("Not enough old messages")
-                  + t.count("[BG] Compression failed"), timeout=30)
+    # (It is announced before its thread says that it starts: 0.17 s apart on a busy machine.)
+    tp.wait_until(lambda: (t := log_of(m)).count("Compressing in background...") <= t.count("[BG] Starting compression") <= t.count(
+        "[BG] Compression ready") + t.count("Not enough old messages") + t.count("[BG] Compression failed"), timeout=30)
 
 
 def silent(body):
@@ -180,6 +181,8 @@ def streams(m, tally, pinned=False):
         if agent:
             Transcript(cfg, sid=t.sid, agent=agent, cwd=str(proj.dir)).start().record(own, f, full=True)
         hist = [said(proj.env(), block(own, f), words=f"WORDS{count} {kind}"), asst("ok")]
+        if agent:                                             # (gone on with behind its report: the block is folded into that result)
+            hist = [said(words="a task"), {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_fold", "name": "Report", "input": {}}]}, folded(block(own, f), words=f"WORDS{count} {kind}"), asst("ok")]
         if pinned:
             tally.send(m, [*hist, user("small", 100)], t.sid)
             m.session = t.sid
@@ -331,8 +334,8 @@ try:
           t.lost == 0 and t.after400 < 4 and len(t.bodies) == 2 and t.bodies[1] < t.bodies[0] and t.longest < 14 and t.line and t.at_once and "Compression failed" not in t.log and t.threads < 90
           and any("does the disk answer" in x for x in t.alarm.get("files") or []), (t.lost, getattr(t, "why", ""), t.after400, t.bodies, t.longest, t.threads, t.line, t.at_once, t.alarm))
 
-    full, prob = tp.plant_tree(root, "full", {"proxy/server.py": [("def _raise_alarm(why, **detail):\n    global _alarm\n",
-                                                                  "def _raise_alarm(why, **detail):\n    global _alarm\n    raise OSError(28, 'No space left on device')\n")]})
+    full, prob = tp.plant_tree(root, "full", {"proxy/server.py": [("def _raise_alarm(why, **detail):\n",
+                                                                  "def _raise_alarm(why, **detail):\n    raise OSError(28, 'No space left on device')\n")]})
     plant(full)
     for name in ("Heads.check", "Heads.head", "Heads.why"):
         fault(name)

@@ -6,8 +6,8 @@ turns to your archive and leaves a line for each: a few words, and where to find
 - **private:** the line says only `[private, N tokens]` and where it is. Ferry writes none of its words in its logs or lists.
 
 **First ask whether your Ferry carries CLAUDE.md** (`/health`: `carry.enabled`; or whoever runs it). If so, CLAUDE.md, your rules and
-MEMORY.md stay in view by themselves: do NOT pin them. You would read them twice, and after an edit the old text last. If you pinned
-one before, unpin it (`unpin`, below). The recipe is for other files, and for CLAUDE.md only where Ferry does not carry it.
+MEMORY.md stay in view by themselves: do NOT pin them. You would read them twice, and after an edit the old text last. Unpin every
+page that shows one BEFORE the carry is switched on (`unpin`, below). The recipe is for other files, and for CLAUDE.md only where Ferry does not carry it.
 
 **How to do it.** With Bash. A mark is put on a whole turn: a message to you and everything up to the next one. Take three turns of your
 own. `T` is where your Ferry is (if yours is elsewhere, ask); every Bash call is a new shell, so it stands in each:
@@ -112,7 +112,7 @@ Not reachable: rows and receipts written before a page became private are append
 
 `system` messages that Claude Code puts into a turn (reminders, text from hooks) belong to it: a private turn's are private too, for
 they can quote it, and a pin brings them back where they stood. Until 2026-12-26 no op was applied to a turn that had one. An op that is
-not applied raises an alarm (`tags-op-undone`) that names it, and the CLI never lets `queued` stand for `applied`.
+not applied raises an alarm (`tags-private-undone`; a pin: `tags-op-undone`) that names it, and the CLI never lets `queued` stand for `applied`.
 
 **Whose page (2026-12-27).** An op is decided only by the conversation it was typed in. The session id does not say enough: a subagent's Bash has
 the very environment of the mind's (measured: Claude Code 2.1.285 and 2.1.353; not one variable differs). But the command prints a random

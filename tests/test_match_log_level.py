@@ -146,13 +146,15 @@ for n_stale in (0, 1, 8, 82, 300):
 # naming a file -- my first draft asserted against server.py and three of the
 # four live elsewhere or are split across f-string lines. A contract test that
 # encodes where I think the code is tests my memory, not the code.
-EMERGENCIES = ("NOT CONVERGING", "over trigger but curation is",
+EMERGENCIES = ("*** NOT CONVERGING", "over trigger but curation is",
                "-- strike {", "TARGET UNREACHABLE")
 # NOTE on "-- strike {": the bare "-- strike " ALSO matches a log.info at
 # server.py:339 ("strike count reset") and the first draft of this test failed
 # on it. The ambiguity was in my phrase, not in the code. Left as a comment
 # because it is the same species as everything else in this file: a search
 # that returns a plausible wrong hit and reads as a finding.
+# The same again for "NOT CONVERGING": without the stars it first finds the
+# alarm's text, a constant that nobody logs by itself (Hark, 2026-12-27).
 SOURCES = sorted((HERE.parent / "proxy").glob("*.py"))
 check("there are proxy sources to scan", len(SOURCES) > 0, True)
 

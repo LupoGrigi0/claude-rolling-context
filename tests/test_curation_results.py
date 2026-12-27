@@ -6,7 +6,7 @@ curation while another runs, but the emergency curation after a provider's 400 (
 and the first read the second's results, or none.
 
   OVERLAP  a real proxy, two conversations. B's request is refused (400) and its emergency curation runs while A's ordinary one is between its
-           own work and the reading of its results. In that window a page of A is made private. (A tree with PAUSES planted, nothing else.)
+           own work and the reading of its results. In that window a page of A is made private. (A tree with PAUSES planted, and the lane open: with_pauses.)
              other's   B finishes in the window: A used to read B's archive batch;
              none      B has only begun: A used to read "no batch".
            Then: is the page's line in A's prefix, on the wire, in proxy-state.json; what does `status` say; does a line of B lose its words; does
@@ -66,6 +66,15 @@ def with_pauses(tree):
         s = p.read_text(encoding="utf-8")
         assert s.count(needle) == 1, (rel, place, s.count(needle))
         p.write_text(s.replace(needle, " " * ind + PAUSE.format(i=" " * ind, place=place) + needle), encoding="utf-8")
+    # Since the two lanes (2026-12-26) an emergency curation fills its lane and an ordinary one waits for it. They can still
+    # overlap, across the lanes and after F13's 60 s; here the second is let through, so that the claim keeps its test.
+    p = Path(tree) / "proxy" / "server.py"
+    s = p.read_text(encoding="utf-8")
+    lane = '                    entry["thread"] = threading.current_thread()\n'
+    assert s.count(lane) == ("_new_lane" in s)
+    s, reserve = s.replace(lane, ""), "if not _reserve_if_free(_gate, EMERGENCY):"
+    assert s.count(reserve) == ("def _reserve_if_free" in s)
+    p.write_text(s.replace(reserve, "if store.any_alive(_gate['name']) and not _reserve_if_free(_gate, EMERGENCY):"), encoding="utf-8")
     return tree
 
 
