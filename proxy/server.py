@@ -4421,6 +4421,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     # Registered BEFORE it runs (review F7): curation_busy (H8) reads
                     # e["thread"].is_alive(), so a thread started first and stored after
                     # was invisible to it for its first instructions.
+                    # (A request that hangs for RESERVED_FOR between the check above and here can still start a second one.)
                     entry["thread"] = t
                     t.start()
                     _release_lanes()             # from here on its live thread fills the lane
