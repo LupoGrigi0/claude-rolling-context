@@ -461,10 +461,11 @@ def _conv(who, make=False):
 
 
 @_one_at_a_time
-def _watch_landing(entry, msg_hashes, who):
+def _watch_landing(entry, msg_hashes, who, count=None):
     """A curation started (or F13 made one): its landing is the next thing to judge in this
     conversation. Remembered: the store entry it produces, how many messages the client's history
-    had, and its first message. -> the watch.
+    had, and its first message. `count` (_count_of): what the provider counted for the request that
+    started it, or None. -> the watch.
 
     `awaiting` and `watch` are two things. `awaiting` only holds the lane's NEXT curation back and keeps
     its own exits (any injected request of the lane, a discard, LANDING_TIMEOUT). `watch` never holds anything back,
@@ -476,6 +477,9 @@ def _watch_landing(entry, msg_hashes, who):
         _conversations.move_to_end(who)
     r["watch"] = {"entry": entry, "count": r["count"], "who": who, "head": r["head"],
                   "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "missed": False,
+                  "tail": msg_hashes[-1] if msg_hashes else None,
+                  "counts": {"start": _count_kept(count, count["wire"]) if count else None, "last": None, "closed": None,
+                             "off": "" if count else "no-count-at-the-start"},
                   "overlay_at_plan": None, "landing_deferrals": 0}
     return r["watch"]
 
@@ -578,8 +582,8 @@ def _late_tokens(total_input, messages, count, payload, plan_wire):
     BYTES_PER_TOKEN_MIN.
 
     KNOWN LIMIT: thinking has no fair estimate (its text is often empty beside a signature) and is
-    not taken off. Late thinking stays in the landing, which then reads too large: near the ceiling a
-    good landing can get a strike (measured 2026-12-27, tests/test_fair_landing_sim.py)."""
+    not taken off: it stays in the landing. So the provider's own counts come first (_late), and this
+    is for what they do not cover: the last turn, and all of it where there is no count."""
     on = {id(m) for m in plan_wire}
     new = [m for m in messages[count:] if id(m) in on]
     wire = payload.get("messages") or []
@@ -595,16 +599,111 @@ def _late_tokens(total_input, messages, count, payload, plan_wire):
     return min(total_input, round(late))
 
 
+# WHAT ARRIVED DURING A CURATION, BY THE PROVIDER'S OWN COUNTS (Crossing's coordinator, 2026-12-27). Characters say
+# nothing of thinking and little of images: near the ceiling 62 of 100 good landings got a strike for the
+# thinking of the turns that arrived meanwhile. But the provider counts every request. While the curation runs the
+# conversation goes on with the prefix it had, so between the request that started it and the last one before the
+# landing nothing grows but the messages that arrived: the difference of the two counts IS them. What comes after that
+# last one (the reply to it and the next turn) is estimated as before.
+#
+# A count that is too large would hide a thrash, so it is used only while everything else on the wire stood still:
+# the same model, tools, system prompt, carried files, and the same older messages (a pin that comes or goes, a page
+# hidden or back); the history goes on from the same message; no count is smaller than the one before it. Anything
+# else, and the estimate stands, and the row says which it was: `late_from=count` or `late_from=estimate(<why>)`.
+SAME_WIRE_CHARS = 400          # how much the rest of the wire may differ and still be the same: ~100 tokens
+
+
+def _count_of(total, model, payload, plan_wire, placed):
+    """A request's size as the provider counted it, and what it was counted on."""
+    system, tools, n = scaffolding_chars(payload)
+    return {"total": total, "model": model, "tools": n, "frame": system + tools + placed, "wire": plan_wire}
+
+
+def _count_kept(count, base):
+    """The numbers of it that a watch keeps; `base`: its messages without those that arrived. No text, no messages."""
+    return dict({k: count[k] for k in ("total", "model", "tools", "frame")}, base=(len(base), compressor._count_chars(base)))
+
+
+def _counted_alike(a, b):
+    """-> why two counts cannot be compared, or ""."""
+    return ("model" if a["model"] != b["model"] else "tools" if a["tools"] != b["tools"]
+            else "frame" if abs(a["frame"] - b["frame"]) > SAME_WIRE_CHARS else "")
+
+
+def _is_prompt(m):
+    """A user turn that is no answer to a tool: with it the turns before it are finished."""
+    c = m.get("content")
+    return m.get("role") == "user" and not (isinstance(c, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in c))
+
+
+def _has_thinking(messages):
+    return any(isinstance(b, dict) and b.get("type") in ("thinking", "redacted_thinking")
+               for m in messages if isinstance(m.get("content"), list) for b in m["content"])
+
+
+@_one_at_a_time
+def _note_count(who, count, messages, msg_hashes, entry):
+    """An answered turn of a conversation's own loop, with `entry`'s prefix or none: while a curation is awaited, remember
+    what the provider counted. `count`: _count_of, or None when the provider did not say (it is passed over)."""
+    w = (_conv(who) or {}).get("watch")
+    if w is None or count is None or w["counts"]["off"] or entry is w["entry"]:
+        return
+    c, n = w["counts"], w["count"]
+    if len(messages) < n or not n or msg_hashes[n - 1] != w["tail"] or msg_hashes[0] != w["head"]:
+        c["off"] = "history"
+        return
+    arrived = {id(m) for m in messages[n:]}
+    now = _count_kept(count, [m for m in count["wire"] if id(m) not in arrived])
+    (was_n, was_chars), (is_n, is_chars) = c["start"]["base"], now["base"]
+    c["off"] = (_counted_alike(c["start"], now) or ("wire" if was_n != is_n or abs(was_chars - is_chars) > SAME_WIRE_CHARS else "")
+                or ("smaller" if now["total"] < (c["last"] or c["start"])["total"] else ""))
+    if not c["off"]:
+        c["last"] = {"n": len(messages), "total": now["total"], "hash": msg_hashes[-1]}
+        if _is_prompt(messages[-1]):
+            c["closed"] = c["last"]
+
+
+def _late(w, total_input, messages, msg_hashes, payload, plan_wire, count):
+    """-> (tokens of the messages that arrived after the watched curation started, where the number is from)."""
+    n, c = w["count"], w["counts"]
+    if len(messages) <= n:
+        return 0, "none"
+    estimate = _late_tokens(total_input, messages, n, payload, plan_wire)
+    last, why = c["last"], c["off"]
+    # Some models drop the thinking of a finished turn. If it was counted while its turn was open (a tool was
+    # answered) and the turn is finished since, it may be gone from the landing: go by the last count that began a turn.
+    if last and _has_thinking(messages[n:last["n"]]) and any(_is_prompt(m) for m in messages[last["n"]:]):
+        last = c["closed"]
+    if not why and count is None:
+        why = "no-count-at-the-landing"
+    if not why and last is None:
+        why = "no-count-between"
+    why = why or _counted_alike(c["start"], _count_kept(count, ()))
+    if not why:
+        arrived, on = messages[n:last["n"]], {id(m) for m in plan_wire}
+        grown = last["total"] - c["start"]["total"]
+        rest = _late_tokens(total_input, messages, last["n"], payload, plan_wire)
+        if len(messages) < last["n"] or msg_hashes[last["n"] - 1] != last["hash"]:
+            why = "history"
+        elif any(id(m) not in on for m in arrived):
+            why = "wire"                   # counted then, and not on this wire: hidden since
+        elif not _has_thinking(arrived) and grown > 2 * (estimate - rest) + 2000:
+            why = "too-large"              # no text and no image can weigh that
+        else:
+            return min(total_input, grown + rest), "count"
+    return estimate, f"estimate({why})"
+
+
 @_one_at_a_time
 def _note_injected(total_input, entry, seen, messages, msg_hashes, who, payload, turn,
-                   tdec, log, metrics, model=None, window=None, plan_wire=None):
+                   tdec, log, metrics, model=None, window=None, plan_wire=None, count=None):
     """A request went out with `entry`'s prefix. Releases the gate as ever; judges the watched
     curation only when this request is evidence about it. -> marks for its metrics row.
     `seen`: _landing_over() as it was before this request was matched. `turn`: a turn of the
     conversation's own loop the upstream answered. A count_tokens probe or a 429 has no landing to
     read; a side call with the whole history goes out without the tools, so it reads too small: a
     landing over the ceiling passed for a good one, and its strikes were gone. `plan_wire`:
-    _late_tokens; None: nothing was carried."""
+    _late_tokens; None: nothing was carried. `count`: _count_of this request, or None."""
     lane = _lane(who)
     if lane["awaiting"] and not _tags_landing_deferred(tdec, total_input, lane=lane):
         lane["awaiting"] = False
@@ -620,11 +719,11 @@ def _note_injected(total_input, entry, seen, messages, msg_hashes, who, payload,
         return []                 # it ran while this request was sent, or this is another conversation
     if _tags_landing_deferred(tdec, total_input, model, w):
         return []
-    late = _late_tokens(total_input, messages, w["count"], payload,
-                        payload.get("messages") or [] if plan_wire is None else plan_wire)
+    late, source = _late(w, total_input, messages, msg_hashes, payload,
+                         payload.get("messages") or [] if plan_wire is None else plan_wire, count)
     # The verdict is about the conversation the curation was made for, whoever carries its prefix.
     return _thrash_note_landing(total_input, log, metrics, model=model, window=window, late=late, unused=unused,
-                                who=w["who"])
+                                who=w["who"], source=source)
 
 
 # CURATIONS THAT NEVER LAND (Crossing, 2026-12-25). When no stored prefix fits a history at all it goes
@@ -709,7 +808,8 @@ def _show_lockout(take=False):
 
 
 @_one_at_a_time
-def _thrash_note_landing(total_input, log, metrics, model=None, window=None, late=0, unused=False, who=None):
+def _thrash_note_landing(total_input, log, metrics, model=None, window=None, late=0, unused=False, who=None,
+                         source="estimate"):
     """Judge the watched curation by the request that carries its prefix.
 
     That request's token count IS the landing point of the curation that produced it -- the one
@@ -717,7 +817,7 @@ def _thrash_note_landing(total_input, log, metrics, model=None, window=None, lat
     tokens of messages that arrived after it started, which it never saw (T27, 2026-12-25: a 12k
     turn during a curation made 89k read as 101,914, the third strike). Everything else (turns
     evicted, bytes archived) can look healthy while the resident set does not move.
-    `who`: whose curation it was; its strikes, its lockout.
+    `who`: whose curation it was; its strikes, its lockout. `source`: where `late` is from (_late).
     `unused`: the curation is over and the history still goes out with an older prefix. That can
     only be a strike, never a good landing. -> marks for the request's metrics row, whose
     context_tokens is the whole size.
@@ -732,8 +832,8 @@ def _thrash_note_landing(total_input, log, metrics, model=None, window=None, lat
         return []
     r["watch"] = None
     r["last_landing"] = net
-    size = f"{net:,} (request {total_input:,}, ~{late:,} of it arrived after the curation started){name}"
-    marks = ["landing=unused" if unused else f"landing={net}", f"late={late}"]
+    size = f"{net:,} (request {total_input:,}, ~{late:,} of it arrived after the curation started, by {source}){name}"
+    marks = ["landing=unused" if unused else f"landing={net}", f"late={late}", f"late_from={source}"]
     if net <= ceiling:
         log.info(f"[FERRY] landing: {size}, target {TARGET_TOKENS:,} (ceiling {ceiling:,.0f})")
         if r["strikes"]:
@@ -3546,7 +3646,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             resp = conn.getresponse()
 
             log.info(f"[MSG] Upstream response: {resp.status} {upstream_errors.reason(resp.status)}")
-            _upstream_status = resp.status
+            _upstream_status = _first_status = resp.status
             # OpenRouter's id for this generation: what lets anyone inspect what the
             # provider actually received (Forge's or_inspect.py --from-log). No content.
             _gen_id = resp.getheader("x-generation-id") or ""
@@ -3801,6 +3901,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             buffer = b""
             total_bytes = 0
             total_input = 0
+            _at_start = 0           # what message_start counted: the body as sent (_count_of)
             cache_read = None       # upstream cache_read_input_tokens; None = not reported (T38: blank, not 0)
             _tbody = _ebody = b""
             while True:
@@ -3869,7 +3970,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                 + (usage.get("cache_read_input_tokens") or 0)
                             )
                             if tokens > 0:
-                                total_input = tokens
+                                total_input = _at_start = tokens
                                 log.info(f"[MSG] Input tokens from message_start: {total_input:,}")
                             cache_read = _cache_read_of(usage, cache_read)
 
@@ -3968,6 +4069,16 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 # conversation's context: it says nothing about the floor (H6, H7).
                 _note_observed_floor(total_input)
 
+            # The provider's own count of this body, if there is one to go by: a turn of the conversation's own
+            # loop, answered at the first try, counted in message_start and nowhere else (a converter or OpenRouter,
+            # which may ask another provider each time, counts in message_delta; a server tool adds to it there).
+            _turn = _loop and _upstream_status == 200
+            _count = (_count_of(total_input, model, payload, _plan_wire, _lead_placed)
+                      if _turn and _first_status == 200 and not _is_min and _at_start == total_input > 0
+                      and not locals().get("_gen_id") else None)
+            if _turn and not _is_min:
+                _note_count(_who, _count, messages, msg_hashes, _on_wire)
+
             if _metrics:
                 marks, _landed = [], []
                 if estimated:
@@ -3977,14 +4088,12 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     # When the prefix is the last curation's own, this request's size
                     # is where that curation LANDED: the only number that says whether
                     # the cycle accomplished anything (see THRASH DETECTOR above).
-                    _turn = _loop and locals().get("_upstream_status") == 200
                     if total_input and _on_wire is not None:
                         _landed = _note_injected(
                             total_input, _on_wire, _landing_seen, messages, msg_hashes, _who, payload, _turn,
-                            _tdec, log, _metrics, model=model, window=_window, plan_wire=_plan_wire)
+                            _tdec, log, _metrics, model=model, window=_window, plan_wire=_plan_wire, count=_count)
                 elif _raw_why and not _is_min:
-                    _note_raw(_landing_seen, _who, msg_hashes, total_input,
-                              _loop and locals().get("_upstream_status") == 200, _raw_why)
+                    _note_raw(_landing_seen, _who, msg_hashes, total_input, _turn, _raw_why)
                 if disabled:
                     marks.append("off")
                 if locals().get("_gen_id"):
@@ -4162,7 +4271,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     if _tagger is not None:
                         _bg_kw["page_keys"] = _tagger.keys_for(messages, msg_hashes, current_messages)
                     entry = store.add(_gate["name"])
-                    _watched = _watch_landing(entry, msg_hashes, _who)
+                    _watched = _watch_landing(entry, msg_hashes, _who, _count)
                     if _tagger is not None:          # H7: the overlay this plan saw (H6 compares)
                         for _st in (_gate, _watched):
                             _st["overlay_at_plan"] = (_tagger.overlay_est(_tdec)

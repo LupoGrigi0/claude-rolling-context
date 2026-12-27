@@ -233,11 +233,14 @@ What no curation can evict counts in `landing` as ever: system, tools, the carri
 files (4b) and the pinned pages. If those are over the target, the lockout is right. A page pinned
 WHILE a curation runs counts too, though that curation could not know it: one false strike at most.
 
-`late` is an estimate from characters. An image counts as 1,500 tokens; late text is never taken for
-more than one token per 2.5 bytes. **Thinking is not taken off**: there is no fair estimate for it. A
-mind with a small window that thinks a lot, and whose landings are just under the ceiling (target x
-1.25), can still get a false strike: the thinking of the turns that arrived during the curation counts
-against it. Compare `landing` with the ceiling before believing a lockout by a few thousand tokens.
+Where `late` is from, the row says too. `late_from=count`: the provider's own counts, from the request
+that started the curation to the last one before the landing, thinking and images included; only the
+last turn is estimated. `late_from=estimate(<why>)`: characters. An image is then 1,500 tokens, text
+at most one token per 2.5 bytes, and **thinking is not taken off**: near the ceiling (target x 1.25) a
+good landing can get a strike for it. Why: `no-count-at-the-start`, `no-count-between` (nothing was
+sent while the curation ran), `no-count-at-the-landing` (OpenRouter and converters give none to go
+by; nor does a retry after a 400), `model`, `tools`, `frame` (system prompt or carried files), `wire`
+(a pin, a hidden page), `history` (a rewind), `smaller`, `too-large`.
 
 ## 4b. Instruction files (CLAUDE.md) after a curation
 
