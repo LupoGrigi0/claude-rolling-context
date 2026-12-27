@@ -370,6 +370,13 @@ def _known_tail_versions():
         return []
 
 
+def near_builtin(name):
+    """-> the built-in kind that `name` is but for case, blanks, `_` and `-`, or None (it is one exactly, or a name of its own)."""
+    def bare(x):
+        return re.sub(r"[\s_-]+", "", x).casefold()
+    return next((k for k in TAGS_BUILTIN_KINDS if bare(k) == bare(name) and k != name), None) if isinstance(name, str) else None
+
+
 def _rule_error(i, r):
     """Validate rules[i] (design §3.5, §9). -> (field, why) or None."""
     f = f"tags.rules[{i}]"
@@ -379,6 +386,9 @@ def _rule_error(i, r):
     if not isinstance(name, str) or not name.strip():
         return (f + ".name", f"must be a non-empty string, not {name!r}")
     f = f"tags.rules[{name}]"
+    if near_builtin(name):
+        return (f + ".name", f"{name!r} is not the built-in kind {near_builtin(name)!r}, only much like it: write it exactly so, or give "
+                             f"your rule a name of its own")
     kind = r.get("kind")
     if kind not in (None, "builtin"):
         return (f + ".kind", f'must be "builtin" or absent, not {kind!r}')
@@ -589,8 +599,9 @@ def tags_usable(raw, trigger=None, target=None):
     One bad rule used to take the whole layer down: no pins, no sets, no new private mark, because a
     heartbeat's regex was slow. A rule that only ADDS something (a minimal rule, the mind's
     keepalive-check, an unknown one) is left out alone: what it would have answered cheaply or removed
-    then stays as it is, which is the safe side. NOT a rule that overrides a built-in kind: without it the
-    built-in kind would act by its defaults, and might discard what this mind's rule keeps. That is an
+    then stays as it is, which is the safe side. NOT a rule that overrides a built-in kind, or was meant to
+    (near_builtin: `Doorbell_Ring`): without it the built-in kind would act by its defaults, and might
+    discard what this mind's rule keeps. That is an
     error of the whole block, as every other one is. Install and hook registration still refuse any bad
     rule (tags_install_error)."""
     try:
@@ -605,7 +616,7 @@ def tags_usable(raw, trigger=None, target=None):
     for i, r in enumerate(rules):
         name = r.get("name") if isinstance(r, dict) and isinstance(r.get("name"), str) else None
         e = _rule_error(i, r) or ((f"tags.rules[{name}]", "named twice") if name in seen else None)
-        if e and (name in TAGS_BUILTIN_KINDS and name != "keepalive-check" or isinstance(r, dict) and r.get("kind") == "builtin"
+        if e and ((near_builtin(name) or name) in TAGS_BUILTIN_KINDS and (near_builtin(name) or name) != "keepalive-check" or isinstance(r, dict) and r.get("kind") == "builtin"
                   and name != "keepalive-check"):
             return raw, [], e
         if e:
