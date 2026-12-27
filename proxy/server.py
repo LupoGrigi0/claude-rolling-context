@@ -261,6 +261,7 @@ def _new_lane(name):
         "failed_at": 0.0,      # when its last curation failed (FAILURE_COOLDOWN), and how many did in a row
         "failures": 0,
         "overlay_at_plan": None, "landing_deferrals": 0,      # _tags_landing_deferred
+        "lock": threading.Lock(), "reserved": None,           # who is about to start a curation (_reserve_lane)
     }
 
 
@@ -276,6 +277,126 @@ def _lane(who):
 def _lane_of(entry):
     """The lane a store entry's curation runs in."""
     return _helpers if entry.get("lane") == "helper" else _hysteresis
+
+
+# A LANE IS RESERVED BY WHOEVER IS ABOUT TO START (2026-12-27). "Is one running?" and "start one" were two steps with
+# the whole plan between them: two requests of a lane answered at the same moment both passed the first and both
+# started. Now the check and the reservation are one step, under the lane's own lock; the lock is held for the
+# check alone, and the main lane's is never waited for by, nor waits for, a helper's.
+#
+# A reservation that stays would stop a mind's curation for good, so it cannot:
+#   - it is the request thread's own, and do_POST gives back whatever that thread still holds, however it ends;
+#   - once the curation runs it is the entry's live thread that fills the lane, and the reservation is given back;
+#   - one whose thread is dead, or that is older than RESERVED_FOR, counts for nothing. Neither should ever happen:
+#     it is taken away with an error line and an error row.
+RESERVED_FOR = 120.0           # seconds; a plan takes milliseconds
+
+
+class LaneLost(Exception):
+    """The reservation was taken away meanwhile (RESERVED_FOR): somebody else may be starting one."""
+
+
+def _lane_busy(lane):
+    """Is a curation of this lane running, or about to start? Caller holds the lane's lock."""
+    if store.any_alive(lane["name"]):
+        return True
+    held = lane["reserved"]
+    if held is None:
+        return False
+    age = time.monotonic() - held["at"]
+    if held["by"].is_alive() and age < RESERVED_FOR:
+        return True
+    lane["reserved"] = None
+    why = (f"the {lane['name']} lane was still reserved after {age:.0f} s "
+           f"({held['what']}; its request {'still runs' if held['by'].is_alive() else 'is gone'}): taken away, curation goes on")
+    log.error(f"[FERRY] {why}")
+    if _metrics:
+        _metrics.row("error", note=f"lane reservation: {why}")
+    return False
+
+
+def _reserve_lane(lane, what):
+    """Caller holds the lane's lock and has seen that it is not busy."""
+    lane["reserved"] = {"by": threading.current_thread(), "at": time.monotonic(), "what": what, "entry": None}
+
+
+def _reserve_if_free(lane, what):
+    """-> True when the lane is this thread's now."""
+    with lane["lock"]:
+        if _lane_busy(lane):
+            return False
+        _reserve_lane(lane, what)
+        return True
+
+
+def _reserved_entry(lane, entry):
+    """The store entry the reservation is for: what _start_failed takes back."""
+    held = lane["reserved"]
+    if held is not None and held["by"] is threading.current_thread():
+        held["entry"] = entry
+    return entry
+
+
+def _still_reserved(lane):
+    held = lane["reserved"]
+    if held is None or held["by"] is not threading.current_thread():
+        raise LaneLost(f"the {lane['name']} lane is no longer reserved for this request: it starts no curation")
+
+
+def _release_lanes():
+    """Whatever this thread holds. An entry it was for and that never began goes with it: nothing else would
+    ever take it out of the store. Never raises."""
+    me = threading.current_thread()
+    for lane in (_hysteresis, _helpers):
+        if (lane["reserved"] or {}).get("by") is not me:
+            continue
+        with lane["lock"]:
+            held = lane["reserved"]
+            if (held or {}).get("by") is not me:
+                continue
+            lane["reserved"] = None
+        entry = held["entry"]
+        if entry is not None and entry["thread"] is None and entry["prefix"] is None and entry["pending"] is None:
+            try:
+                store.remove(entry)
+            except Exception as e:
+                log.error(f"[FERRY] an empty store entry stays: {upstream_errors.safe(e)}")
+
+
+def _start_failed(e):
+    """A fault between the reservation and the running curation, in a request that has its answer already.
+    -> True: it was that. What had been set up is taken back, so that the next request can start one. No cooldown:
+    nothing was archived or sent. Counted like any other failure: two in a row are the alarm. Never raises."""
+    if isinstance(e, LaneLost):
+        log.error(f"[FERRY] {e}")
+        return True
+    me = threading.current_thread()
+    lane = next((x for x in (_hysteresis, _helpers) if (x["reserved"] or {}).get("by") is me and x["reserved"]["what"] != EMERGENCY), None)
+    if lane is None:
+        return False
+    try:
+        held, why = lane["reserved"], f"curation not started: {upstream_errors.safe(e)}"
+        log.error(f"[FERRY] {why}\n{upstream_errors.trace(e)}")
+        entry = held["entry"]
+        if entry is not None:
+            entry["thread"] = None
+            store.remove(entry)
+            _forget_landing(entry)
+            if held["what"] == ORDINARY:
+                lane["awaiting"] = False         # (it was free when this one was let through)
+        if held["what"] == RECURATION and _tagger is not None:
+            _tagger.recurate_failed(False, f"the forced re-curation could not be started: {type(e).__name__}")
+        if _metrics:
+            _metrics.row("error", note=why)
+        _curation_failed(lane, e)
+    except Exception as again:
+        log.error(f"[FERRY] a curation that could not be started was not wholly taken back: {upstream_errors.safe(again)}")
+    finally:
+        _release_lanes()
+    return True
+
+
+ORDINARY, EMERGENCY, RECURATION = "a curation", "the emergency curation after a 400", "a forced re-curation"
 
 
 def _hysteresis_gate(total_input, now, log, lane=_hysteresis):
@@ -2637,6 +2758,18 @@ def _validate_tool_pairs(messages: list) -> list:
 _last_injection_ts = 0.0
 
 
+def _curation_failed(lane, e):
+    """A mind that cannot curate must SAY so (tags review, 2026-12-25: a store fault gave 'cooling down' forever and
+    no alarm). Persistent until a curation succeeds; raised again after each failure. A helper's does not take the
+    slot from the mind's own."""
+    lane["failures"] += 1
+    if lane["failures"] >= 2 and not (lane is _helpers and (_alarm or {}).get("kind") == "curation-failing"
+                                      and _alarm.get("lane", "main") == "main"):
+        _raise_alarm(f"curation{' of subagents' if lane is _helpers else ''} failing repeatedly ({lane['failures']}x): "
+                     f"{upstream_errors.safe(e)[:200]}",
+                     kind="curation-failing", failures=lane["failures"], lane=lane["name"])
+
+
 def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
                                real_token_count: int = None, payload: dict = None,
                                pinned: dict = None, private: dict = None, page_keys: list = None,
@@ -2785,16 +2918,7 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
             _metrics.row("error", context_tokens=real_token_count or None,
                          note=f"compression failed, cooling down "
                               f"{FAILURE_COOLDOWN}s: {upstream_errors.safe(e)}")
-        # A mind that cannot curate must SAY so (tags review, 2026-12-25: a store
-        # fault gave 'cooling down' forever and no alarm). Persistent until a
-        # curation succeeds; raised again after each failure.
-        # A helper's does not take the slot from the mind's own.
-        lane["failures"] += 1
-        if lane["failures"] >= 2 and not (lane is _helpers and (_alarm or {}).get("kind") == "curation-failing"
-                                          and _alarm.get("lane", "main") == "main"):
-            _raise_alarm(f"curation{' of subagents' if lane is _helpers else ''} failing repeatedly ({lane['failures']}x): "
-                         f"{upstream_errors.safe(e)[:200]}",
-                         kind="curation-failing", failures=lane["failures"], lane=lane["name"])
+        _curation_failed(lane, e)
         entry["pending"] = None
         if entry.get("recurate") and _tagger is not None:
             _tagger.recurate_failed(False, f"the forced re-curation failed: {type(e).__name__}")
@@ -2967,7 +3091,8 @@ def _start_recurate(messages, msg_hashes, payload, auth_headers, total_input, ra
           "raw_hashes": (_v2_hashes(messages, msg_hashes), msg_hashes)}
     if carry:
         kw["carry"] = carry
-    entry = store.add()
+    _still_reserved(_hysteresis)
+    entry = _reserved_entry(_hysteresis, store.add())
     entry["recurate"] = True
     _tagger.recurate_started(before=before)
     t = threading.Thread(target=_do_background_compression, args=(entry, messages, auth_headers),
@@ -3111,6 +3236,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 self._proxy_raw("POST")
         except KeyFileUnavailable as e:
             self._key_unavailable(e)
+        finally:
+            _release_lanes()          # however this request ended
 
     def do_PUT(self):
         log.info(f"[REQ] PUT {upstream_errors.path_of(self.path)}")
@@ -3711,11 +3838,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 # Never race a curation already in flight for this chain (Forge):
                 # let it finish, and use it if it now matches. This chain's runs in this lane; a
                 # main loop does not wait for a helper's.
-                if store.any_alive(_gate["name"]):
+                if not _reserve_if_free(_gate, EMERGENCY):
                     log.info("[FERRY] waiting for the in-flight curation before the emergency one")
                     for _ in range(1200):
                         time.sleep(0.05)
-                        if not store.any_alive(_gate["name"]):
+                        if _reserve_if_free(_gate, EMERGENCY):
                             break
                     else:
                         log.warning("[FERRY] in-flight curation still running after 60 s; "
@@ -3761,7 +3888,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                             _watch_landing(_m0, msg_hashes, _who)
                         _hysteresis_note_cycle(est, time.monotonic(), _gate)
                 try:
-                    entry = store.add(_gate["name"]) if retry is None else None
+                    entry = _reserved_entry(_gate, store.add(_gate["name"])) if retry is None else None
                     if entry is None:
                         raise StopIteration
                     _f13_priv = _curation_private(messages, msg_hashes, messages)
@@ -3810,6 +3937,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 except Exception as e:
                     log.error(f"[FERRY] emergency curation failed: {upstream_errors.safe(e)}\n"
                               f"{upstream_errors.trace(e)}")
+                _release_lanes()              # (the retry below can take minutes)
                 _raw_fallback = False
                 if retry is None and _overlaid:
                     _raw_fallback = True
@@ -4206,10 +4334,15 @@ class ProxyHandler(BaseHTTPRequestHandler):
                            + (f" (floor ~{_floor})" if _floor else ""),
                            total_input, model=model, window=_window)
             elif total_input > 0 and total_input > TRIGGER_TOKENS and len(current_messages) >= 6:
-                already_compressing = store.any_alive(_gate["name"])
-                cooldown_left = FAILURE_COOLDOWN - (time.time() - _gate["failed_at"])
-                _now = time.monotonic()
-                _gate_ok, _gate_why = _hysteresis_gate(total_input, _now, log, _gate)
+                with _gate["lock"]:              # looked at and reserved in one step (_reserve_lane)
+                    already_compressing = _lane_busy(_gate)
+                    cooldown_left = FAILURE_COOLDOWN - (time.time() - _gate["failed_at"])
+                    _now = time.monotonic()
+                    _gate_ok, _gate_why = _hysteresis_gate(total_input, _now, log, _gate)
+                    _free = not already_compressing and _gate_ok and cooldown_left <= 0
+                    _side = _free and not _loop and _side_call_waits(_who, _is_turn_path(self.path))
+                    if _free and not _side:
+                        _reserve_lane(_gate, ORDINARY)
                 _whose = " [subagents]" if _gate is _helpers else ""
                 if already_compressing:
                     log.info(f"[MSG] {total_input:,} over trigger but HOLDING -- "
@@ -4232,7 +4365,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     _note_gate(f"cooldown: last compression failed, "
                                f"{cooldown_left:.0f}s left{_whose}",
                                total_input, model=model, window=_window)
-                elif not _loop and _side_call_waits(_who, _is_turn_path(self.path)):
+                elif _side:
                     log.info(f"[MSG] {total_input:,} over trigger but HOLDING — a side call: the "
                              f"conversation's own next turn starts the curation")
                     _note_gate(f"held: a side call; the conversation's own next turn starts it{_whose}", total_input,
@@ -4270,7 +4403,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         _bg_kw["carry"] = (_lead_who, messages, _lead_placed)
                     if _tagger is not None:
                         _bg_kw["page_keys"] = _tagger.keys_for(messages, msg_hashes, current_messages)
-                    entry = store.add(_gate["name"])
+                    _still_reserved(_gate)
+                    entry = _reserved_entry(_gate, store.add(_gate["name"]))
                     _watched = _watch_landing(entry, msg_hashes, _who, _count)
                     if _tagger is not None:          # H7: the overlay this plan saw (H6 compares)
                         for _st in (_gate, _watched):
@@ -4289,6 +4423,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     # was invisible to it for its first instructions.
                     entry["thread"] = t
                     t.start()
+                    _release_lanes()             # from here on its live thread fills the lane
 
             # PRIVATE-RECURATE: a late private whose tool_use a promoted stored ack carries FORCES a
             # re-curation of the RAW history (the client's own `messages`, as F13's emergency one;
@@ -4301,7 +4436,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             # prefix carries them -- never on another history (a subagent's curation would land
             # nothing for main, and its promotion would remove main's prefix).
             if (_tagger is not None and not disabled and not _is_min and total_input > 0
-                    and len(messages) >= 6 and _tagger.recurate_due() and not store.any_alive("main")):
+                    and len(messages) >= 6 and _tagger.recurate_due()):
                 _rc_main = (_is_turn_path(self.path)
                             and not (self.headers.get("x-claude-code-agent-id") or ""))
                 if not (_rc_main and _rc_carry):
@@ -4310,10 +4445,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
                              f"): it waits for the stream that carries it")
                 elif time.time() - _hysteresis["failed_at"] < FAILURE_COOLDOWN:
                     log.info("[TAGS] private-recurate: held by the failure cooldown")
-                else:
+                elif _reserve_if_free(_hysteresis, RECURATION):
                     _start_recurate(messages, msg_hashes, payload, auth_headers, total_input,
                                     len(raw_body), len(body), _rc_carry,
                                     (_lead_who, messages, 0) if _carry is not None else None)
+                    _release_lanes()
 
             # The one remaining SILENT way past the trigger (production, Zara,
             # 2026-11-26: 802k, no curation, no log line, no gate row). Every
@@ -4340,6 +4476,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
         except KeyFileUnavailable:
             raise                 # answered by do_POST: 502 + alarm, never caller creds
         except Exception as e:
+            if _start_failed(e):      # the client has its answer: a 502 now would be read as the next one
+                return
             log.error(f"[MSG] Upstream error: {upstream_errors.safe(e)}\n{upstream_errors.trace(e)}")
             if _metrics:
                 # Never fail silently: a gap in the request rows must have a
