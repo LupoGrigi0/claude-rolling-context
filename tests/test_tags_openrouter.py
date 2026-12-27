@@ -256,6 +256,13 @@ try:
     check("T24: every cell: the minimal body is the 5-message selection AND its tokens_in < full tokens_in (no single "
           "ratio bar; the table above is the evidence)", all(c["n_min"] == 5 and c["min"] < c["full"] for c in cells.values()),
           {k: (c["min"], c["full"]) for k, c in cells.items()})
+    # The fraction registered before the build (test plan, section 0: 0.10) holds where a mind is worked with: at a history of 600k, the target
+    # of the fleet. Below that it is arithmetic: the frame alone is a larger share. So every cell is held to the frame, too.
+    big = {k: round(c["measured"], 4) for k, c in cells.items() if k[1] == 600000}
+    check(f"T24: at a history of 600k the minimal heartbeat costs less than 0.10 of the full one, with either frame: {sorted(big.values())}",
+          len(big) == len(FRAMES) and all(v < 0.10 for v in big.values()), big)
+    check("T24: every cell: nothing but the frame and the selection is paid for (the measured ratio is the model's (F+E)/(F+H), within 2%)",
+          all(abs(c["measured"] - c["model"]) <= 0.02 * c["model"] for c in cells.values()), {k: (c["measured"], c["model"]) for k, c in cells.items()})
     check("T24: the frames and histories are the sizes the table names (F within 15% of 25k / 50k, H within 15% "
           "of 100k / 300k / 600k)", all(abs(c["F"] - F) <= 0.15 * F and abs(c["H"] - H) <= 0.15 * H
                                          for (F, H), c in cells.items()),
@@ -272,6 +279,8 @@ try:
         check(f"CONTROL (must fail the claim): on {hsha[:10]} the cell's claim (the 5-message selection, cheaper than "
               f"full) fails: the heartbeat ships {hc['n_min']} messages at {hc['measured']:.3f} of full (only the "
               f"older ring overlaid)", not (hc["n_min"] == 5 and hc["min"] < hc["full"]) and hc["measured"] > 0.95, hc)
+        check("CONTROL (must fail the 0.10 and the 2%): on the same tree", not hc["measured"] < 0.10 and abs(hc["measured"] - hc["model"]) <= 0.02 * hc["model"]
+              and hc["E"] > 0.9 * hc["H"], hc)
     SCRUB = '            if isinstance(b, dict) and b.pop("cache_control", None) is not None:\n'
     ctree, problems = tp.plant_tree(root, "plant-noscrub", {"proxy/server.py": [
         (SCRUB, '            if isinstance(b, dict) and b.get("cache_control", None) is not None and False:  # PLANTED\n')]})
