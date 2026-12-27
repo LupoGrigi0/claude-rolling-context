@@ -211,7 +211,10 @@ is smaller than the one that started the lane's last curation, Ferry takes it th
 and holds neither to the 4 nor to the 10 s (`recovery mode` in the debug log; master with its one lane
 does the same). Up to 9 in 300 s in one lane and 12 in both were seen. So a subagent that uses up its slots or keeps failing never delays the
 mind's own curation, and at most two curations run at once. Two main sessions on one proxy (a fork)
-share the main lane. Gate rows of the helpers' lane end in `[subagents]`. `held: a side call`: a call
+share the main lane. Gate rows of the helpers' lane end in `[subagents]`. An error row
+`lane reservation: ... taken away` should never be seen: a request that was about to start a curation
+kept its lane for 120 s or ended without giving it back. Curation goes on by itself; file it.
+`curation not started: ...`: a fault in the plan; the next request tries again. `held: a side call`: a call
 without the tools is over the trigger; the conversation's next own turn starts the curation, or the
 fourth such call in a row.
 
@@ -258,8 +261,6 @@ plan has the index as `index_est`.
 - **Recovery compares with the lane's last curation, whosever it was.** Two conversations of different
   size in one lane can make each other look as if they were shrinking, and so pass the cap. It should
   compare within one conversation.
-- **Two requests of one lane answered at the same moment can both start a curation** (a few milliseconds,
-  a busy machine; master too). Both land, one of them for nothing. Fixed on the branch `lane-reserve`.
 - **The plan does not count the index** (above). It should take it off before it decides what to keep.
 
 ## 4b. Instruction files (CLAUDE.md) after a curation
