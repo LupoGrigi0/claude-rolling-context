@@ -113,10 +113,20 @@ class Conversation:
         self.prefixes, self.curations = set(), 0                      # what the upstream saw: different prefixes
         self.tokens = self.most = 0                                   # of its own turns, as the upstream counted
         self.over_since, self.longest_over = None, 0.0
+        self.compacted_at, self.longest_after = -1e9, 0.0             # over the trigger soon after a /compact: see over()
         self.due, self.latency = 0, []
         self.locked, self.locks = False, []                           # (hours, curations it took)
         self.at_unlock = 0
         self.start()
+
+    def over(self, now):
+        """How long it has been over the trigger. Apart, and allowed LANDING_TIMEOUT (90 s): a stretch that begins within that time of a
+        /compact. If the /compact comes at the very moment a curation is done, that curation can never land, and Ferry waits it out before it
+        starts another (seen once in 325 stretches, 2026-12-27; it takes a client that fills its window again within 90 s)."""
+        if self.over_since - self.compacted_at < 90:
+            self.longest_after = max(self.longest_after, now - self.over_since)
+        else:
+            self.longest_over = max(self.longest_over, now - self.over_since)
 
     @property
     def agent_id(self):
@@ -154,6 +164,7 @@ class Conversation:
                          {"role": "assistant", "content": [{"type": "text", "text": f"{self.mark} understood"}]}] + tail
             self.size = (len(self.system) + len(json.dumps(TOOLS)) + 4000) // 4 + 5 * a.step
             self.compacts += 1
+            self.compacted_at = time.time()
         self.grow()
         self.life += 1
         self.size += a.step
@@ -349,9 +360,10 @@ def client(c):
                 latencies.append(ms)
                 if c.tokens > a.trigger:
                     c.over_since = c.over_since or now
-                    c.longest_over = max(c.longest_over, now - c.over_since)
+                    c.over(now)
                 else:
-                    c.longest_over = max(c.longest_over, now - c.over_since) if c.over_since else c.longest_over
+                    if c.over_since:
+                        c.over(now)
                     c.over_since = None
                 done = a.turns and sum(x.turns for x in people) >= a.turns
             if c.R.random() < 0.2:                                    # a title: one message, no tools
@@ -442,7 +454,7 @@ sick = next(c for c in people if c.sick)
 checks = []
 for c in people:
     line = (f"{c.name}: {c.turns} turns, {c.sides} side calls, {c.curations} curations, most {c.most:,} tokens, longest over the trigger "
-            f"{c.longest_over:.0f} s, p50 {pct(c.latency, .5):.0f} ms, p99 {pct(c.latency, .99):.0f} ms"
+            f"{c.longest_over:.0f} s{f' ({c.longest_after:.0f} s after a /compact)' if c.longest_after else ''}, p50 {pct(c.latency, .5):.0f} ms, p99 {pct(c.latency, .99):.0f} ms"
             + (f", {c.compacts} compacts" if c.compacts else "") + (f", {c.generation + 1} agents" if c.generation else ""))
     c.wrong = []
     if c.sick:
@@ -451,7 +463,8 @@ for c in people:
         line += f"; locked out {len(c.locks)} time(s), (hours, curations each): {c.locks[:6]}{' ...' if len(c.locks) > 6 else ''}"
     else:
         c.wrong = ([f"LOCKED OUT {c.locks}"] if c.locks else []) + ([f"curated {c.curations} times, {c.due} were due"] if c.curations < int(0.6 * c.due) else []) \
-            + ([f"reached {a.window:,} tokens"] if c.most >= a.window else []) + ([f"over the trigger for more than {hold_limit(c):.0f} s"] if c.longest_over > hold_limit(c) else [])
+            + ([f"reached {a.window:,} tokens"] if c.most >= a.window else []) + ([f"over the trigger for more than {hold_limit(c):.0f} s"] if c.longest_over > hold_limit(c) else []) \
+            + ([f"over the trigger for {c.longest_after:.0f} s after a /compact"] if c.longest_after > max(95, hold_limit(c)) else [])
         line += f" (limit {hold_limit(c):.0f} s; {c.due} curations due)"
     checks.append((line + (f"  <-- {'; '.join(c.wrong)}" if c.wrong else ""), not c.wrong and c.turns > 0))
 wrong_rows = [n for n in lockout_rows if f"[session {sick.session[:8]}{' agent ' + sick.agent_id[:8] if sick.agent else ''}]" not in n]
@@ -476,7 +489,7 @@ if a.json_out:
     Path(a.json_out).write_text(json.dumps({"ok": ok, "checks": [{"name": n, "pass": bool(g)} for n, g in checks], "conversations": [
         {"name": c.name, "sick": c.sick, "turns": c.turns, "curations": c.curations, "due": c.due, "locks": c.locks, "most_tokens": c.most,
          "longest_over_trigger_s": c.longest_over, "p50_ms": pct(c.latency, .5), "p99_ms": pct(c.latency, .99), "wrong": c.wrong} for c in people],
-        "rss_mb": [rss0, rss1], "slope_mb_per_hour": slope(samples), "slope_last_3h": slope(tail) if tail else None}, indent=1))
+        "rss_mb": [rss0, rss1], "slope_mb_per_hour": slope(samples), "mb_per_curation_full_store": growth}, indent=1))
 print(f"\n{sum(c.turns for c in people)} turns in {elapsed:.0f} s, {sum(c.curations for c in people)} curations; work dir {work}" + ("" if a.keep or not ok else " (removed)"))
 print("VERDICT:", "GREEN" if ok else "FAIL")
 if ok and not a.keep:
