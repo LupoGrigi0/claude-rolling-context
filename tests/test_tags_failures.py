@@ -1472,7 +1472,12 @@ try:
               and o["then"] == ["applied"] * 2 and o["last"] <= 24 and o["on"] == 0, o)
     old = before("NOTHING IS DECIDED WHILE A WRITE IS OWED")
     if old:
-        oc = [d_run(old, held)["grew"] for held in (False, True)]
+        import curation                                   # with the ledger of then: the last 4 entries heal this one too
+        with_four, curation.REPLAY_BATCHES = curation.REPLAY_BATCHES, 1
+        try:
+            oc = [d_run(old, held)["grew"] for held in (False, True)]
+        finally:
+            curation.REPLAY_BATCHES = with_four
         check("CONTROL (must FAIL D): before, both were archived again on every request", all(g == [12, 24, 36, 48, 60] for g in oc), oc)
 
     # =====================================================================================

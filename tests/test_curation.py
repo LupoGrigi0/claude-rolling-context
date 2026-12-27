@@ -224,12 +224,17 @@ NEXT = [{"role": "user", "content": "and now something entirely different"}]
 fn3, f3, l3, _ = prod._archive_turns(NEXT)
 check("a new batch appends after the deduped one", (f3, l3) == (3, 3), (f3, l3))
 
-# Only the TRAILING batch is compared. Re-sending BATCH now must NOT dedupe:
-# matching any-batch-anywhere would silently swallow genuinely repeated
-# content, which is a different lie than the one we are fixing.
+# The last REPLAY_BATCHES (4) are compared, since two curations can be unfinished at a crash
+# (2026-12-27; the trailing one alone before; tests/test_ledger_replay.py). No further back:
+# matching any-batch-anywhere would silently swallow genuinely repeated content, which is a
+# different lie than the one we are fixing.
 fn4, f4, l4, _ = prod._archive_turns(BATCH)
-check("an identical batch that is NOT the trailing one IS written (we dedupe "
-      "restart replays, never genuine repetition)", (f4, l4) == (4, 5), (f4, l4))
+check("an identical batch with one other after it is a replay too: NOT rewritten", (f4, l4) == (1, 2), (f4, l4))
+for k in range(3):
+    prod._archive_turns([{"role": "user", "content": f"something else {k}"}])
+fn4, f4, l4, _ = prod._archive_turns(BATCH)
+check("an identical batch further back than that IS written (we dedupe "
+      "restart replays, never genuine repetition)", (f4, l4) == (7, 8), (f4, l4))
 
 # The digest must ignore archived_ts, or a replay never matches.
 recs = [{"role": b["role"], "content": b["content"]} for b in BATCH]
@@ -252,10 +257,10 @@ check("adding an archived_ts field to the input does not change the digest",
 ledger = _d / "archive" / f"{fn1}.batches"
 check("batch ledger exists beside the archive", ledger.exists())
 led = [json.loads(x) for x in ledger.read_text(encoding="utf-8").splitlines() if x.strip()]
-check("ledger records one entry per WRITTEN batch (3), not per call (4)",
-      len(led) == 3, len(led))
+check("ledger records one entry per WRITTEN batch (6), not per call (8)",
+      len(led) == 6, len(led))
 check("every ledger range points at lines that actually exist",
-      all(1 <= e["first"] <= e["last"] <= 5 for e in led), led)
+      all(1 <= e["first"] <= e["last"] <= 8 for e in led), led)
 
 # Reconstructability still holds after all of that.
 archived = (_d / "archive" / fn1).read_text(encoding="utf-8")
