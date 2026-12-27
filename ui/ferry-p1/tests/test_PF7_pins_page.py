@@ -7,17 +7,17 @@ SYNTHETIC, headless Chrome, phone 384x694 + desktop 1440x900, mode show:
     "kept since <day>"; one fixture row per state Ferry
     names, plus a future word (it reads "unknown"); a pin whose provider changed carries the warning, with "—" for a
     null provider, and the page does not crash on a null pointer;
-  - every private pin carries "goes to <host> word for word on every full request — private covers what Ferry
+  - once, above the private cards: "goes to <host> word for word on every full request — private covers what Ferry
     writes, not what the provider sees", N of N;
   - the mind's label leads its card, exactly where Ferry sent one, nowhere else, HTML-escaped
     (a label holding "<b>" shows the characters, never a bold element);
   - every [data-basis=est] element carries the estimate mark (hatch / dotted), N of N;
-  - rows that do not sum to Ferry's quota print both numbers; a budget Ferry did not send reads "did not report";
+  - rows that do not sum to Ferry's quota print both numbers; a budget Ferry did not send is left out;
   - no number followed by a bare "k" without "tokens";
   - phone: no sideways scroll, every target >= 44 px, the hold >= 60% of the viewport's height, the nav shows the
     group chip and the six CAPACITY tabs, none clipped, none under 44 px;
   - desktop action box: Keep with no strength chosen offers no Copy and asks to pick; Keep longer on a pin writes
-    `unpin ... && add priority ...`; Yeet now's subtitle is computed (minimal rules active: 1, "can be hours");
+    `unpin ...; echo "1 of 2: exit $?"; add priority ...; echo "2 of 2: exit $?"`; Yeet now's subtitle is computed (minimal rules active: 1, "can be hours");
     the undo of an applied yeet re-thunks the set its receipt names; a pending yeet reads
     "queued · waits for a full request"; Read this together is mind-led.
 COULD-NOT-RUN without Chrome.
@@ -66,13 +66,18 @@ class PF7PinsPage(unittest.TestCase):
             for i, st in enumerate(K.ALL_STATES):
                 key = "pub:pin:%016x.1" % (0xabc000 + i)
                 line = (pub.get(key) or {}).get("state") or ""
+                off = "Ferry's privacy is off since 2026-11-30 00:02Z ("
+                if st in ("kill-switch", "tags-off"):
+                    if not (line.startswith(off) and line.endswith("; new private marks don't work.")):
+                        bad.append("%s %s: %r" % (vn, st, line))
+                    continue
                 want = ("was in their view at the last request Ferry saw" if st == "riding" else "not known yet (as of" if st in ("unknown", "a-future-word")
                         else "not in their view, or not whole, at the last request Ferry saw: ")
                 if not line.startswith(want) or "(as of 2026-11-30 00:02Z, " not in line:
                     bad.append("%s %s: %r" % (vn, st, line))
             chg = [r for r in m["states"] if r["priv"]]
-            if len(chg) != 2 or "goes to — word for word" not in " ".join(r["sent"] or "" for r in chg):
-                bad.append("%s: private rows / null provider: %s" % (vn, [r["sent"] for r in chg]))
+            if len(chg) != 2 or len(m["sentHead"]) != 1 or "—, api.provider-b.test word for word" not in m["sentHead"][0].replace("api.provider-b.test, —", "—, api.provider-b.test"):
+                bad.append("%s: private rows %d / null provider: %s" % (vn, len(chg), m["sentHead"]))
             if "data-provider-changed" not in m["html"] or m["html"].count("data-sent-changed") != 2:
                 bad.append("%s: provider-change warning: banner %s, rows %d" % (vn, "data-provider-changed" in m["html"], m["html"].count("data-sent-changed")))
             bad += ["%s: %s" % (vn, e) for e in m["errors"]]
@@ -112,9 +117,8 @@ class PF7PinsPage(unittest.TestCase):
         bad = []
         for vn, m in self.dom.items():
             pins = [r for r in m["states"] if r["rid"].startswith("priv:pin")]
-            ok = [r for r in pins if r["sent"] == "goes to api.provider-a.test word for word on every full request — private covers what Ferry writes, not what the provider sees"]
-            if len(ok) != len(pins) or not pins:
-                bad.append("%s: provider line on %d of %d private pins" % (vn, len(ok), len(pins)))
+            if m["sentHead"] != ["goes to api.provider-a.test word for word on every full request — private covers what Ferry writes, not what the provider sees"] or not pins:
+                bad.append("%s: the provider line, once above %d private pins: %s" % (vn, len(pins), m["sentHead"]))
             names = [r for r in m["states"] if r["name"]]
             want = {"first question", "letter draft", LABEL_HTML}
             if {r["name"] for r in names} != want:
@@ -135,10 +139,10 @@ class PF7PinsPage(unittest.TestCase):
             bare = re.findall(r"\d+(?:\.\d+)?k\b(?!(?:\s*tokens|-token))", m["panel"])
             if bare:
                 bad.append("%s: a bare k: %s" % (vn, bare[:4]))
-            if not any(w.startswith("differ: rows sum") and "Ferry's quota says" in w for w in m["witness"]):
+            if not any(w.startswith("differ: these add up to") and "but Ferry counts" in w for w in m["witness"]):
                 bad.append("%s: the row sum / quota mismatch is not printed (%s)" % (vn, m["witness"]))
-            if "a priority budget Ferry did not report" not in m["panel"]:
-                bad.append("%s: the missing priority budget is not said" % vn)
+            if "did not report" in m["panel"] or not re.search(r"longer(?! *, of)", (m["headline"] or "")):
+                bad.append("%s: a budget Ferry did not send is spoken of: %r" % (vn, m["headline"]))
             if re.search(r"\b0 tokens\b|≈0\b", m["panel"]):
                 bad.append("%s: a zero drawn" % vn)
         print("PF7 estimates/units/witness: %d problems; estimates marked %s" % (len(bad), ["%d of %d" % (m["estN"] - m["estBare"], m["estN"]) for m in self.dom.values()]))
@@ -170,7 +174,7 @@ class PF7PinsPage(unittest.TestCase):
         if k.get("copy") or not k.get("pickStrength"):
             bad.append("Keep without a strength: copy %s, asks to pick %s" % (k.get("copy"), k.get("pickStrength")))
         kl = (a.get("keep-longer") or {}).get("cmd") or ""
-        if not re.search(r"ferry_tag\.py unpin --ord \d+ .*&& python3 \S+ferry_tag\.py add priority --ord \d+ ", kl):
+        if not re.search(r'ferry_tag\.py unpin --ord \d+ .*; echo "1 of 2: exit \$\?"; python3 \S+ferry_tag\.py add priority --ord \d+ .*; echo "2 of 2: exit \$\?"$', kl):
             bad.append("Keep longer on a pin: %r" % kl)
         sub = a.get("yeetSub") or ""
         if "applies at their next full request" not in sub or "minimal rules active: 1" not in sub or "can be hours" not in sub:

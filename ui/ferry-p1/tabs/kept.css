@@ -140,3 +140,7 @@
 .kp-more>summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-size:13px;color:var(--muted)}
 .kp-more>summary::before{content:"▸";margin-right:6px}
 .kp-more[open]>summary::before{content:"▾"}
+.kp-state.off{color:var(--alarm);font-weight:650}
+.kp-privhead{margin:14px 0 8px}
+.kp-privhead h4{margin:0;font-size:15px}
+.kp-privhead p{margin:4px 0 0}

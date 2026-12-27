@@ -185,7 +185,7 @@ export const FAMILIES = {
   system:  { label: "System and harness",                short: "System", dark: "#f0c000", light: "#ecbc00" },
   ferry:   { label: "Ferry (index of what was yeeted, and Ferry's own events)", short: "Ferry", dark: "#ff5fa2", light: "#e8509f" },
   other:   { label: "Other / unclassified",              short: "Other",  dark: "#8a8f98", light: "#7a7f88" },
-  private: { label: "Private by name (D-01): size only, never content", short: "Private", dark: "#4a4d52", light: "#b9bcc2" },
+  private: { label: "Private: size only, never content", short: "Private", dark: "#4a4d52", light: "#b9bcc2" },
 };
 export const FAMILY_ORDER = ["mind", "human", "others", "tools", "system", "ferry", "other", "private"];
 
@@ -208,7 +208,7 @@ export const TYPES = {
   "tool-result":         { family: "tools",  label: "Tool result",               alpha: 1 },
   "ferry-index":         { family: "ferry",  label: "Carried by Ferry: index of what was yeeted", alpha: 1 },
   "other":               { family: "other",  label: "Other",                     alpha: 1 },
-  "private":             { family: "private", label: "Private by name (D-01)",           alpha: 1 },
+  "private":             { family: "private", label: "Private",           alpha: 1 },
 };
 // Speakers (Now's "who put it there") map onto the same families.
 export const SPEAKERS = { mind: "mind", human: "human", "other-minds": "others", others: "others", tools: "tools", system: "system", ferry: "ferry" };
@@ -242,11 +242,11 @@ export const typeColor = (type, opts) => typeInfo(type, opts).color;
 export const FERRY_COLOR = "var(--fam-ferry)";
 export const PRIVATE_COLOR = "var(--fam-private)";
 /** "private" is a NAME match, not a guarantee. PRIVATE_DEF says exactly what is and is not caught. */
-export const PRIVATE_DEF = "Matched by tool name, or by a diary call or diary path in the tool input (diary, add_diary_entry, get_diary, recover_context, diary.md, diary-*.py, private_PIA), and the results of those calls. Also private: whatever the mind declared in its own ~/preferences.json (its observatory block: private paths, a default of withhold, single marked events). Content can still be private: diary text read back by a call that names none of these (a Read or a shell cat of another file) is NOT caught.";
+export const PRIVATE_DEF = "Marked private by the mind (Ferry holds the mark; the whole turn is withheld), or matched by tool name, or by a diary call or diary path in the tool input (diary, add_diary_entry, get_diary, recover_context, diary.md, diary-*.py, private_PIA), and the results of those calls. Also private: whatever the mind declared in its own ~/preferences.json (its observatory block: private paths, a default of withhold, single marked events). Content can still be private: diary text read back by a call that names none of these (a Read or a shell cat of another file) is NOT caught.";
 /** privCountHTML(n): the ONE wording for a count of private events (spec 43 D.1). A 0 is never "nothing private". */
-export const privCountHTML = n => `${n} ${privDefHTML("private by name or diary call")} (content can still be private)`;
+export const privCountHTML = n => `${n} ${privDefHTML("private by mark, name or diary call")} (content can still be private)`;
 /** privDefHTML(text): "private by name" with its definition on hover (title) and on tap (toggles). */
-export const privDefHTML = (text = "private by name") =>
+export const privDefHTML = (text = "private") =>
   `<span class="co-privdef" tabindex="0" role="button" aria-expanded="false" title="${PRIVATE_DEF}" onclick="this.classList.toggle('open');this.setAttribute('aria-expanded',this.classList.contains('open'))">${text}<span class="co-privdef-x">${PRIVATE_DEF}</span></span>`;
 export const ALARM_COLOR = "var(--alarm)";
 /** A main-chain drop that no Ferry curation explains (compaction, or unknown). Never painted Ferry pink. */
@@ -819,7 +819,7 @@ export function provText(e) {
   return p || "—";
 }
 /** whoLabel(e): who put it there, by the same families as the colours. Private: withheld. */
-export const whoLabel = e => e.private ? "withheld (private by name)" : e.speaker ? (FAMILIES[SPEAKERS[e.speaker]] || {}).short || e.speaker : "—";
+export const whoLabel = e => e.private ? "withheld (private)" : e.speaker ? (FAMILIES[SPEAKERS[e.speaker]] || {}).short || e.speaker : "—";
 /** eventShrinks(e): the event made the context smaller. */
 export const eventShrinks = e => e.ctx_before !== null && e.ctx_before !== undefined && e.ctx_after !== null && e.ctx_after !== undefined && +e.ctx_after < +e.ctx_before;
 /**
@@ -864,7 +864,7 @@ export function eventTipHTML(e, { extra = "", ctx = true } = {}) {
   if (ctx && e.ctx_before !== undefined && e.ctx_before !== null) rows.push(`<div class="num">context ${fmtK(e.ctx_before)} → ${fmtK(e.ctx_after)}${e.reading !== undefined && e.reading !== null ? ` · reading ${fmt(e.reading)} (exact)` : ""}</div>`);
   rows.push(`<div class="num co-muted">who: ${esc(whoLabel(e))}${e.dur_s !== undefined && !e.private ? " · lasted " + esc(fmtDur(e.dur_s)) : ""}</div>`);
   if (e.gap_before_s && e.gap_before_s > GAP_SEAM_S) rows.push(`<div class="num co-muted">${esc(fmtDur(e.gap_before_s))} gap before it</div>`);
-  if (e.private) rows.push(`<div class="co-muted">${privDefHTML("Private by name")} (D-01): size only. No content, type, or time.</div>`);
+  if (e.private) rows.push(`<div class="co-muted">${privDefHTML("Private")}: size only. No content, type, or time.</div>`);
   if (e.note) rows.push(`<div class="co-muted">${esc(e.note)}</div>`);
   return rows.join("") + extra;
 }
@@ -919,13 +919,13 @@ export function renderParts(box, parts, d = {}) {
 }
 /** loadContent(box, api, e, isCurrent) — fetch /api/v1/event/<seq> and render it; never for private. */
 export async function loadContent(box, api, e, isCurrent = () => true) {
-  if (e.private) { box.innerHTML = `<div class="co-priv">${privDefHTML("Private by name")} (D-01): this event's tool, its input or its path names the diary, a diary call or private_PIA. Its content is never requested or shown; only its size and place in the sequence.</div>`; return; }
+  if (e.private) { box.innerHTML = `<div class="co-priv">${privDefHTML("Private")}: the mind marked it, or its own rules or the diary rule cover it. Its content is never requested or shown; only its size and place in the sequence.</div>`; return; }
   if (e.seq === null || e.seq === undefined) { box.innerHTML = `<p class="co-note">None: a synthetic event (a drop seen between two exact readings) has no transcript record.</p>`; return; }
   box.innerHTML = `<p class="co-note">Loading…</p>`;
   const r = await api.get(`api/v1/event/${encodeURIComponent(e.seq)}`);
   if (!isCurrent()) return;
   if (!r.ok) box.innerHTML = `<p class="co-note">${r.kind === "not-found" ? "Not served: no such record on the live chain (or an older server)." : "Could not load: " + esc(r.message)}</p>`;
-  else if (r.data.private || (r.data.content === null && !r.data.parts)) box.innerHTML = `<div class="co-priv">Private by name (D-01): content withheld by the server.</div>`;
+  else if (r.data.private || (r.data.content === null && !r.data.parts)) box.innerHTML = `<div class="co-priv">Private: content withheld by the server.</div>`;
   else {
     renderParts(box, arr(r.data.parts), r.data);
     // P5: how the mind marks THIS event private (the server is read-only: it never writes the file)
@@ -1054,7 +1054,7 @@ export const Explain = {
  *     tokens: number or null; provenance "measured-share" | "estimate:2.7" | …
  *     pointer: the ferry-fetch pointer (for yoink), if known
  *   opts: {requester=names().human, mind=names().mindLabel, headroom: {context, window, trigger}?}
- * Private by name (D-01) events are listed as "[private, N tokens]", type withheld.
+ * Private events are listed as "[private, N tokens]", type withheld.
  * Never includes any content: sequence numbers, types, sizes only.
  */
 export function composeProposal(kind, events, opts = {}) {
@@ -1074,7 +1074,7 @@ export function composeProposal(kind, events, opts = {}) {
     // the line names the event by its transcript line (seq) and its event # when known; an item
     // with no seq (should not happen outside Yeeted) is named by its pointer, never "seq undefined".
     const ref = e.seq !== null && e.seq !== undefined ? `line ${e.seq}${e.i !== undefined && e.i !== null ? " (#" + e.i + ")" : ""}` : (e.pointer || "unnamed item");
-    if (e.private) return `- ${ref}: [private by name, ${size}]`;
+    if (e.private) return `- ${ref}: [private, ${size}]`;
     const ti = typeInfo(e.type);
     const when = e.ts ? ` · ${tUTC(e.ts, true)}` : "";
     const ptr = e.pointer && e.seq !== null && e.seq !== undefined ? ` · ferry-fetch ${e.pointer}` : "";
@@ -1125,8 +1125,8 @@ export function composeArchiveYoink(items, opts = {}) {
     const span = (it.to ?? it.from) - it.from + 1; lines += span;
     if (it.tokens === null || it.tokens === undefined) blank++; else total += +it.tokens;
     const size = it.tokens === null || it.tokens === undefined ? "size unknown" : `≈${fmt(Math.round(it.tokens))} tokens`;
-    if (it.private) return `- ${it.pointer} · [private by name, ${size}]`;
-    if (it.kind === "range") return `- ${it.pointer} · ${span} archived lines${it.privateLines ? ` (${it.privateLines} private by name)` : ""} · ${size}`;
+    if (it.private) return `- ${it.pointer} · [private, ${size}]`;
+    if (it.kind === "range") return `- ${it.pointer} · ${span} archived lines${it.privateLines ? ` (${it.privateLines} private)` : ""} · ${size}`;
     return `- ${it.pointer} · ${it.role || "role unknown"} · ${size}`;
   });
   const out = [`${cap(requester)} is requesting that ${its.length === 1 ? "this archived item" : `these ${its.length} archived items`} be yoinked back into your context (restored from Ferry's archive):`, ...list];

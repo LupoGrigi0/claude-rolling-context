@@ -11,8 +11,8 @@ SYNTHETIC (marksfix.py): the canaries live only in the private pages' words and 
   (d) Ferry not answering while the mind's preferences turn tags on: EVERY event is private (0 of N served with
       content, the public canary too), and the page says why; (e) ls exits 4 (the tag store unreadable) and (f) a
       private group that cannot be placed in the transcript: the same, by the API.
-  (h) the pin record alone (no tag store to read): the whole turn is private, not only its first four records.
-  (i) the kill switch thrown: the marks still hold. (j) tags turned off: pages the store still marks stay private,
+  (h) the pin record alone (the store holds no marks): the whole turn is private, not only its first four records.
+  (i) the kill switch thrown: everything is withheld (rows of it: PF12). (j) tags turned off: pages the store still marks stay private,
       everything else reads as before. (k) Ferry stops while the server runs, the preferences silent: fail closed.
       (l) Ferry down and the preferences unreadable: fail closed.
   Each with a control that LEAKS, in the same world but for one thing: Ferry marks nothing private (a, b, c), or
@@ -35,16 +35,19 @@ TAGS_ON = {"ferry": {"tags": {"enabled": True}}}
 TAGS_OFF = {"ferry": {"tags": {"enabled": False}}}
 
 
-def world(d, prefs, private=True, ferry=True, extra=(), store=True, view_none=False, repo=K.REPO, extra_pins=(), tags=None):
-    mk = M.make(private=private, store=store, extra_pins=extra_pins, tags=tags)
+def world(d, prefs, private=True, ferry=True, extra=(), store=True, view_none=False, repo=K.REPO, extra_pins=(), tags=None,
+          view=True):
+    mk = M.make(private=private, store=store, extra_pins=extra_pins, tags=tags, view=view)
     if view_none:
         mk0 = mk
         mk = lambda x: dict(mk0(x), view=None)
     return K.World(d, mk, prefs=prefs, ferry=ferry, extra_args=list(extra), repo=repo)
 
 
-def run(name, prefs, dom=True, **kw):
-    """-> {api: {path: text}, marks, events, privacy, dom: results|str}"""
+def run(name, prefs, dom=True, details=lambda m: m["group"] + [m["bind"], m["public"][0]], **kw):
+    """-> {api: {path: text}, marks, events, privacy, dom: results|str}. Under a control the pages are not opened: the
+    routes alone must fail it (and the leaking control worlds prove that the page check can see a canary)."""
+    dom = dom and not F.control()
     dead = socket.socket()
     dead.bind(("127.0.0.1", 0))
     stop_ferry = kw.pop("stop_ferry", False)
@@ -64,7 +67,7 @@ def run(name, prefs, dom=True, **kw):
                 ev = json.loads(api["/api/v1/events"])
                 out = {"api": api, "marks": w.x["marks"], "events": ev, "tags": json.loads(api["/api/v1/tags"])}
                 if dom:
-                    seqs = w.x["marks"]["group"] + [w.x["marks"]["bind"], w.x["marks"]["public"][0]]
+                    seqs = details(w.x["marks"])
                     try:
                         out["dom"] = F.cdp("leak", w.s.port, ",".join(M.CANARIES + (F.CANARY_PUBLIC,)),
                                            ",".join(str(i) for i in M.event_is(w, seqs)))["results"]
@@ -85,8 +88,8 @@ class PF9FerryMarks(unittest.TestCase):
             "down": run("down", TAGS_ON, down=True),
             "exit4": run("exit4", K.SHOW, dom=False, exit4=True),
             "unplaced": run("unplaced", K.SHOW, dom=False,
-                            extra_pins=[K.pin("3333333333333333.1", None, 900, private=True, state="riding")]),
-            "pin-only": run("pin-only", K.SHOW, dom=False, store=False),
+                            view=False, extra_pins=[K.pin("3333333333333333.1", None, 900, private=True, state="riding")]),
+            "pin-only": run("pin-only", K.SHOW, dom=False, store="empty"),
             "kill": run("kill", K.SHOW, dom=False, view_none=True, repo=K.REPO, tags=dict(K.RULES_TAGS, state="off:kill-switch")),
             "tags-off": run("tags-off", K.SHOW, dom=False, view_none=True, tags={"state": "off", "enabled": False}),
             "stopped": run("stopped", K.SHOW, dom=False, stop_ferry=True),
@@ -113,15 +116,20 @@ class PF9FerryMarks(unittest.TestCase):
         c = self.api_hits(control, (M.CANARY_PIN,))
         npaths = len(self.w[name]["api"])
         fm = self.w[name]["events"].get("ferry_marks") or {}
-        priv = [e for e in self.w[name]["events"]["events"] if e.get("seq") in self.w[name]["marks"]["group"] + [self.w[name]["marks"]["bind"]]]
+        want = set(self.w[name]["marks"]["private"])
+        evs = [e for e in self.w[name]["events"]["events"] if e.get("seq") is not None]
+        priv = [e for e in evs if e["seq"] in want]
+        own = {e["seq"] for e in self.w[control]["events"]["events"] if e["private"]}         # by the mind's own rules
+        more = sorted(e["seq"] for e in evs if e["private"] and e["seq"] not in want | own)
         print("PF9 %s: canaries served %d of %d responses (%s); private events of Ferry's marks %d of %d; ferry_marks %s; "
               "control %s (Ferry marks nothing) serves the pin canary in %d responses"
               % (name, len({p for _, p in a}), npaths, sorted({c for c, _ in a}), sum(1 for e in priv if e["private"]), len(priv),
-                 {k: fm.get(k) for k in ("state", "placed", "unplaced", "pages_here", "records_withheld")}, control, len(c)))
+                 {k: fm.get(k) for k in ("state", "here", "by_place", "elsewhere", "lost", "records_withheld")}, control, len(c)))
         self.assertEqual(a, [])
         self.assertTrue(c, "the control served no canary: the check could not have failed")
-        self.assertEqual(len(priv), 8)
+        self.assertGreater(len(priv), 20)
         self.assertTrue(all(e["private"] for e in priv))
+        self.assertEqual(more, [], "public turns withheld that no private page could be in")
         d = self.dom_hits(name)
         if d is None:
             return
@@ -174,7 +182,8 @@ class PF9FerryMarks(unittest.TestCase):
         ban = dom["now"]["banners"]
         print("PF9 down page: canaries drawn %d; banner %r" % (len(found), ban[:160]))
         self.assertEqual(found, [])
-        self.assertIn("Ferry's private marks could not be read", ban)
+        self.assertIn("Every event is withheld, size only", ban)
+        self.assertIn("private marks cannot be read", ban)
         cd = self.dom_hits("down-off")
         if cd is not None:
             print("PF9 down control page: the pin canary drawn in %d views" % sum(1 for c_, v in cd[0] if c_ == M.CANARY_PIN))
@@ -184,7 +193,7 @@ class PF9FerryMarks(unittest.TestCase):
         self.check_closed("exit4", "unreadable")
 
     def test_f_unplaced(self):
-        self.check_closed("unplaced", "could not be found")
+        self.check_closed("unplaced", "could not be located")
 
     def test_h_pin_record_alone(self):
         a = self.api_hits("pin-only", (M.CANARY_PIN, M.CANARY_GIST))
@@ -192,11 +201,7 @@ class PF9FerryMarks(unittest.TestCase):
         self.assertEqual(a, [])
 
     def test_i_kill_switch(self):
-        a = self.api_hits("kill")
-        fm = self.w["kill"]["events"].get("ferry_marks") or {}
-        print("PF9 kill switch: canaries served %d; ferry_marks %s" % (len(a), fm))
-        self.assertEqual(a, [])
-        self.assertNotEqual(fm.get("state"), "off")
+        self.check_closed("kill", "the kill switch is on")
 
     def test_j_tags_off_keeps_the_marks(self):
         a, c = self.api_hits("tags-off"), self.api_hits("tags-off-public", (M.CANARY_PIN,))

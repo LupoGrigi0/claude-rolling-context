@@ -61,8 +61,8 @@ class PF2PrivacyRender(unittest.TestCase):
             if len(rows) != n_rows or not all(r["priv"] for r in rows):
                 bad.append("%s: %d rows, %d private, want %d of %d" % (vn, len(rows), sum(r["priv"] for r in rows), n_rows, n_rows))
             pins = [r for r in rows if r["rid"].startswith("priv:pin")]
-            if sum(1 for r in pins if r["sent"] and "word for word on every full request" in r["sent"]) != len(pins):
-                bad.append("%s: provider line on %d of %d private pins" % (vn, sum(1 for r in pins if r["sent"]), len(pins)))
+            if not pins or not m["sentHead"] or "word for word on every full request" not in m["sentHead"][0]:
+                bad.append("%s: no provider line above %d private pins" % (vn, len(pins)))
             if not any(r["name"] == "letter draft" for r in rows):
                 bad.append("%s: the mind's label does not lead its card" % vn)
             if "a set, 3 members, some private" not in m["panel"] and "a set, 3 members, some private" not in m["html"]:

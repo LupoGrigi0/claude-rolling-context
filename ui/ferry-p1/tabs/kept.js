@@ -46,12 +46,25 @@ export function mount(el, api) {
   };
 
   /* ---------------------------------------------------------------- states that draw no numbers */
+  /** tags off, refused or under the kill switch: a warning, in red, with the time Ferry last saw it so */
+  function privacyOffHTML() {
+    const D = S.r.data, al = arr(D.ferry_alarms).find(a => ["tags-config", "tags-module", "tags-kill-switch"].includes(a.kind));
+    const t = P.toEpoch(D.state_ts || (al && al.since) || null);
+    return `<div class="banner kp-alarm" role="alert" data-privacy-off><b>${esc(P.privacyOffLine(t, t === null ? null : Math.max(0, S.now - t)))}</b></div>`;
+  }
+  /** Ferry's own alarms about tags, the worst first: a page the mind wanted private and that is NOT stands above all */
+  function ferryAlarmsHTML(D) {
+    const un = arr(D.ferry_alarms).filter(a => a.kind === "tags-private-undone"), rest = arr(D.ferry_alarms).filter(a => a.kind !== "tags-private-undone");
+    const det = a => (a.ops || a.step) ? `<details class="kp-more"><summary>what Ferry says</summary><p class="co-small">${esc([a.ops, a.step].filter(Boolean).join(" · "))}</p></details>` : "";
+    return un.map(a => `<div class="banner kp-alarm" role="alert" data-undone><b>${sayHTML("{Name}")} asked for a page to be private, and it is NOT private.</b>${a.since ? ` Since ${esc(a.since.replace("T", " ").slice(0, 16))}Z.` : ""} Its words can still show here and in what Ferry writes, until the mark is made again or taken back.${det(a)}</div>`).join("")
+      + (rest.length ? `<div class="banner kp-alarm" role="alert" data-ferry-alarms>${rest.map(a => `<div>${esc(a.text || a.kind)}${a.since ? ` (since ${esc(a.since.replace("T", " ").slice(0, 16))}Z)` : ""}${det(a)}</div>`).join("")}</div>` : "");
+  }
   function offHTML(state, reason) {
     const kill = state === "off:kill-switch";
     const absent = state === "absent";
-    return `<div class="kp-calm" data-state-off>
-      <p class="kp-calm-h">${absent ? "This Ferry predates tags." : kill ? "Kill switch present for this mind." : "Tags are off for this mind."}</p>
-      ${kill ? `<p class="co-small co-muted">Ferry reports <code>${esc(state)}</code>${reason ? `: ${esc(reason)}` : ""}. The spool is not read, ops stay queued while it is present, and Ferry acts as master.</p>`
+    return `${absent ? "" : privacyOffHTML()}<div class="kp-calm" data-state-off>
+      <p class="kp-calm-h">${absent ? "This Ferry predates tags." : kill ? "The kill switch is on for this mind." : "Tags are off for this mind."}</p>
+      ${kill ? `<p class="co-small co-muted">Somebody switched Ferry's tags off${reason ? `: ${esc(reason)}` : ""}. Nothing is pinned, hidden or made private while it is on; what is asked for waits in the queue.</p>`
         : absent ? `<p class="co-small co-muted">Nothing here can be pinned until this mind's Ferry is upgraded.</p>`
         : `<p class="co-small co-muted">A tag tells Ferry how to treat a piece of ${sayHTML("{pos}")} conversation when it curates: pinned (kept always), priority (kept longer), private (size only, everywhere Ferry writes). <code>ferry.tags.enabled</code> is false for ${sayHTML("{name}")}.</p>
            <p class="co-small co-muted">For the steward: set <code>"ferry": {"tags": {"enabled": true}}</code> in ${sayHTML("{pos}")} own <code>~/preferences.json</code> by hand, then restart ${sayHTML("{pos}")} Ferry as the user that owns it. Restart after a curation, not mid-conversation, and don't combine it with a model switch. Nothing is drawn: blank is not zero.</p>`}
@@ -103,7 +116,7 @@ export function mount(el, api) {
   }
   function stateHTML(r) {
     const s = P.stateLine(r, stateCtx(r.private ? null : r.state_ts));
-    return `<div class="kp-state ${s.now ? "riding" : "not"}" data-pin-state="${esc(s.state || "none")}">${esc(s.line)}</div>`;
+    return `<div class="kp-state ${s.off ? "off" : s.now ? "riding" : "not"}"${s.off ? ' role="alert"' : ""} data-pin-state="${esc(s.state || "none")}">${esc(s.line)}</div>`;
   }
   function actBtn(r) {
     if (S.selectMode) {
@@ -145,11 +158,17 @@ export function mount(el, api) {
       <div class="kp-meta"><span class="num kp-est-t" data-basis="est">${r.private ? `[private, ${num(r.tokens_est) === null ? "size unknown" : fmt(Math.round(r.tokens_est)) + " tokens"}]` : esc(tokN(r.tokens_est))}</span>${esc(roomShare(r.tokens_est))} · ${sinceHTML(r)}</div>
       ${stateHTML(r)}
       ${r.sent_to_changed ? `<div class="kp-sentchg" data-sent-changed role="alert">${esc(P.sentChangedLine(r.sent_to))}</div>` : ""}
-      ${r.private && (r.kind === "pin" || r.sent_to) ? `<div class="kp-sent" data-sent-to>${esc(P.sentToLine(r.sent_to))}</div>` : ""}
       ${body}
       <div class="co-row kp-acts">${go}${actBtn(r)}</div>
       ${moreHTML(r)}
     </div>`;
+  }
+  /** said once, above the private cards */
+  function privHeadHTML(priv) {
+    const hosts = [...new Set(priv.map(r => r.sent_to || "—"))];
+    return `<div class="kp-privhead" data-priv-head><h4>Private</h4>
+      <div class="kp-sent" data-sent-to>${esc(P.sentToLine(hosts.join(", ")))}</div>
+      <p class="co-small co-muted" data-quoted>If someone quotes a private page later, that is a new turn, and it is shown.</p></div>`;
   }
   function bandHTML(kind, rows, quotaV) {
     const pub = rows.filter(r => !r.private).sort((a, b) => (num(b.tokens_est) ?? -1) - (num(a.tokens_est) ?? -1));
@@ -158,17 +177,18 @@ export function mount(el, api) {
     const unsized = rows.filter(r => num(r.tokens_est) === null).length;
     let wit = "";
     if (num(quotaV) !== null && rows.length && !present()) {
-      wit = Math.abs(sum - quotaV) < 1 && !unsized ? `<span class="co-small co-muted" data-witness="agree">rows agree with Ferry's quota (${esc(P.kTok(quotaV))})</span>`
-        : `<span class="co-small kp-warn" data-witness="differ">rows sum ${esc(P.kTok(sum))}${unsized ? ` (${fmt(unsized)} unsized)` : ""}, Ferry's quota says ${esc(P.kTok(quotaV))}</span>`;
+      wit = Math.abs(sum - quotaV) < 1 && !unsized ? `<span class="co-small co-muted" data-witness="agree">Ferry counts the same (${esc(P.kTok(quotaV))})</span>`
+        : `<span class="co-small kp-warn" data-witness="differ">these add up to ${esc(P.kTok(sum))}${unsized ? ` (${fmt(unsized)} without a size)` : ""}, but Ferry counts ${esc(P.kTok(quotaV))}</span>`;
     }
-    const privBlock = !priv.length || present() ? "" : priv.map(rowHTML).join("");
+    const privBlock = !priv.length || present() ? "" : privHeadHTML(priv) + priv.map(rowHTML).join("");
     const carried = pick(S.r, "data.tags_view.carried", null);
     const reported = kind === "pin" || !carried || carried.priority !== false;
+    if (!reported) return "";                       // this Ferry lists pins only: nothing true can be said of the rest here
     return `<section class="kp-sec" data-band="${kind}">
-      <div class="kp-sechead"><h3>${BAND[kind]}</h3><span class="kp-total" data-total="${kind}"><b class="num kp-est-t" data-basis="est">${rows.length ? esc(P.kTokEst(present() ? (num(quotaV) ?? sum) : sum)) : reported ? "nothing" : "not reported"}</b>${present() || !reported ? "" : ` in ${numHTML(fmt(rows.length))} ${rows.length === 1 ? "group" : "groups"}`}</span>${wit}</div>
+      <div class="kp-sechead"><h3>${BAND[kind]}</h3><span class="kp-total" data-total="${kind}"><b class="num kp-est-t" data-basis="est">${rows.length ? esc(P.kTokEst(present() ? (num(quotaV) ?? sum) : sum)) : "nothing"}</b>${present() ? "" : ` in ${numHTML(fmt(rows.length))} ${rows.length === 1 ? "turn" : "turns"}`}</span>${wit}</div>
       ${present() ? `<p class="co-small co-muted">Presentation mode: totals only.</p>`
         : rows.length ? pub.map(rowHTML).join("") + privBlock
-        : `<p class="co-small co-muted kp-empty" data-empty="${kind}">${kind === "pin" ? "Nothing is pinned." : reported ? "Nothing is kept longer." : "Kept longer: not reported here (this source, Ferry's ls --json, lists pins only)."}</p>`}
+        : `<p class="co-small co-muted kp-empty" data-empty="${kind}">${kind === "pin" ? "Nothing is pinned." : "Nothing is kept longer."}</p>`}
     </section>`;
   }
 
@@ -256,11 +276,11 @@ export function mount(el, api) {
       if (r.private) return "this is private: the page doesn't point at it. The message asks " + say("{name}") + " to find it.";
       const g = P.groupRange(r);
       if (!g) return P.noCommandReason(r) || "can't name this for Ferry: Ferry gave no ord for it";
-      return `Ferry can name this: ord ${g[0]}${g[1] > g[0] ? "–" + g[1] : ""} (${r.join === "legacy" ? "legacy key — " + say("{name}") + " checks it first" : r.join === "current" ? "current key" : "page key"})`;
+      return r.join === "legacy" ? say("The request names this turn; {name} checks it first.") : "The request names this turn exactly.";
     }
     const ok = rows.filter(r => !r.private && P.groupRange(r)).length;
     const left = rows.filter(r => !r.private && !P.groupRange(r));
-    return `join coverage: ${ok} of ${rows.length} rows nameable${left.length ? ` · left out (no ord): ${left.map(r => "group " + (r.key || "—")).join(", ")}` : ""}${rows.some(r => r.private) ? " · private rows go as a request to look, with no position" : ""}`;
+    return `the request names ${ok} of these ${rows.length}${left.length ? `; ${left.length} can't be named yet` : ""}${rows.some(r => r.private) ? "; for the private ones it asks to look, and says no place" : ""}`;
   }
   function actionHTML() {
     const rows = targetRows();
@@ -313,7 +333,7 @@ export function mount(el, api) {
     const rc = arr(V.receipts), pr = arr(V.private_receipts);
     const queued = rc.filter(x => /^(queued|pending)/.test(x.outcome || "")).length + pr.filter(x => /^(queued|pending)/.test(x.outcome || "")).reduce((s, x) => s + x.n, 0);
     const spool = num(F.spool_lines);
-    const aside = `${(V.carried || {}).receipts === false ? "not reported here" : `${fmt(queued)} queued that Ferry has seen`} · spool: ${spool === null ? "not visible" : fmt(spool) + (spool === 1 ? " line" : " lines") + " waiting"}`;
+    const aside = `${fmt(queued)} queued that Ferry has seen · spool: ${spool === null ? "not visible" : fmt(spool) + (spool === 1 ? " line" : " lines") + " waiting"}`;
     const ks = F.kill_switch ? `<p class="co-small kp-warn">The spool is not read while the kill switch is present; queued ops are not visible to Ferry.</p>` : "";
     const ctx = ctxBase();
     const rows = rc.slice().sort((a, b) => String(b.ts || "").localeCompare(String(a.ts || ""))).slice(0, 50).map(x => {
@@ -324,16 +344,12 @@ export function mount(el, api) {
           : x.op === "yeet" && pending ? `<div class="co-small co-muted">pending: waiting for a full-history request. Undo, once applied: the receipt will name the yeet set to re-thunk.</div>` : ""}</div>`;
     }).join("");
     const priv = present() || !pr.length ? "" : `<p class="co-small co-muted" data-private-receipts>On private things: ${pr.map(x => `${fmt(x.n)} ${esc(x.op)} ${esc(x.outcome)}`).join(", ")} (sizes only, no times, no order).</p>`;
-    const carried = V.carried || {};
-    const none = carried.receipts === false ? `<p class="co-small co-muted" data-not-reported="receipts">Receipts: not reported here (this source, Ferry's ls --json, lists pins only; <code>ferry_tag.py receipts</code> has them).</p>`
-      : `<p class="co-small co-muted">No receipts on public things.</p>`;
+    const none = `<p class="co-small co-muted">No receipts on public things.</p>`;
     return { aside, html: `${ks}${rows || none}${priv}` };
   }
   function setsHTML(V) {
     const sets = arr(V.sets);
-    if (!sets.length) return (V.carried || {}).sets === false
-      ? `<p class="co-small co-muted" data-not-reported="sets">Sets: not reported here (this source, Ferry's ls --json, lists pins only; <code>ferry_tag.py sets</code> has them).</p>`
-      : `<p class="co-small co-muted">No named sets.</p>`;
+    if (!sets.length) return `<p class="co-small co-muted">No named sets.</p>`;
     return sets.map(s => {
       const t = (num(s.in_window_est) || 0) + (num(s.archived_est) || 0);
       if (s.private || !s.name) return `<div class="kp-set" data-set-private><div class="kp-meta">a set, ${fmt(s.members)} members, some private · <span class="num">${esc(P.kTokEst(t))}</span></div></div>`;
@@ -350,8 +366,8 @@ export function mount(el, api) {
     if (stopW) { stopW(); stopW = null; }
     if (!r.ok) { root.dataset.state = "failed"; root.innerHTML = `<div class="co-placeholder" style="min-height:120px">${failureHTML(r, "api/v1/tags")}</div>`; return; }
     const D = r.data;
-    const banner = D.privacy_mode_source === "fail-closed" ? `<div class="banner kp-privbanner" data-failclosed>${sayHTML("{Pos}")} privacy setting couldn't be read, so everything on this tab is shown as private.</div>`
-      : D.privacy_mode_source === "undeclared" ? `<div class="banner kp-privbanner" data-undeclared>${sayHTML("{Name}")} has no privacy setting, so this tab shows every pin by its size only.</div>` : "";
+    const banner = ferryAlarmsHTML(D) + (D.privacy_mode_source === "fail-closed" ? `<div class="banner kp-privbanner" data-failclosed>${sayHTML("{Pos}")} privacy setting couldn't be read, so everything on this tab is shown as private.</div>`
+      : D.privacy_mode_source === "undeclared" ? `<div class="banner kp-privbanner" data-undeclared>${sayHTML("{Name}")} has no privacy setting, so this tab shows every pin by its size only.</div>` : "");
     if (D.view === "could-not-look") {
       if (pick(D, "tags_view.state") === "unreadable") { root.dataset.state = "unreadable"; root.innerHTML = banner + couldNot("Ferry's tag store is unreadable.", " Every size is unknown; no rows are shown."); return; }
       root.dataset.state = "could-not-look"; root.innerHTML = banner + couldNot(D.reason); return;
@@ -360,7 +376,7 @@ export function mount(el, api) {
     const V = D.tags_view || {};
     if (isOff(V.state, V.enabled)) { root.dataset.state = "off"; root.innerHTML = banner + offHTML(V.state, V.reason); return; }
     if (V.state === "unreadable") { root.dataset.state = "unreadable"; root.innerHTML = banner + couldNot("Ferry's tag store is unreadable.", " Every size is unknown; no rows are shown."); return; }
-    if (typeof V.state === "string" && V.state.startsWith("config-error")) { root.dataset.state = "config-error"; root.innerHTML = banner + couldNot(`Ferry's tags configuration has an error: ${V.state.slice("config-error".length).replace(/^:/, "") || "field not named"}.`); return; }
+    if (typeof V.state === "string" && V.state.startsWith("config-error")) { root.dataset.state = "config-error"; root.innerHTML = banner + privacyOffHTML() + couldNot(`Ferry's tags configuration has an error: ${V.state.slice("config-error".length).replace(/^:/, "") || "field not named"}.`); return; }
     root.dataset.state = "ok";
     const q = V.quota || {}, rows = rowsAll(), F = D.ferry || {};
     const PE = num(q.pinned_est), PB = num(q.pin_budget), RE = num(q.priority_est), RB = num(q.priority_budget), T = num(q.target), TR = num(q.trigger);
@@ -372,9 +388,10 @@ export function mount(el, api) {
     const band = alarms.length ? `<div class="banner kp-alarm" role="alert" data-alarms>${alarms.map(a => `<div><b>${esc(a.name || "alarm")}</b>${a.since ? ` since ${esc(a.since)}` : ""}${a.detail ? `: ${esc(a.detail)}` : ""}</div>`).join("")}</div>` : "";
     const wallCan = PB !== null && RB !== null && T !== null && PB + RB >= T;
     const wall = wallCan && (PE || 0) + (RE || 0) >= T ? `<p class="kp-qwarn" data-wall>Pins and priority alone are ${esc(P.kTokEst((PE || 0) + (RE || 0)))}, at or over Ferry's target of ${esc(P.kTok(T))}: the wall again, built from pins.</p>` : "";
-    const head = `<p class="kp-head" data-headline>${sayHTML("{Name}")} keeps <b class="kp-est-t" data-basis="est">${esc(P.kTokEst(PE))}</b> always, of a ${PB === null ? "pin budget Ferry did not report" : esc(P.kTok(PB).replace(" tokens", "-token")) + " pin budget"} · <b class="kp-est-t" data-basis="est">${esc(P.kTokEst(RE))}</b> longer, of ${RB === null ? "a priority budget Ferry did not report" : esc(P.kTok(RB))} · Ferry curates down to ${T === null ? "a target it did not report" : esc(P.kTok(T))}${TR !== null ? `, and starts at ${esc(P.kTok(TR))}` : ""}.</p>
+    const head = `<p class="kp-head" data-headline>${sayHTML("{Name}")} keeps <b class="kp-est-t" data-basis="est">${esc(P.kTokEst(PE))}</b> always${PB === null ? "" : `, of a ${esc(P.kTok(PB).replace(" tokens", "-token"))} pin budget`}${RE === null ? "" : ` · <b class="kp-est-t" data-basis="est">${esc(P.kTokEst(RE))}</b> longer${RB === null ? "" : `, of ${esc(P.kTok(RB))}`}`}${T === null ? "" : ` · Ferry curates down to ${esc(P.kTok(T))}${TR !== null ? `, and starts at ${esc(P.kTok(TR))}` : ""}`}.</p>
       <p class="co-small co-muted" data-shared-budget>One budget: every pin, public or private, counts against the same pin budget, because each one rides along on every request${present() ? "" : nPriv ? ` (${fmt(nPriv)} of them private, counted by size)` : ""}. </p>
       ${nPins ? `<p class="kp-riding${ferryUp() ? "" : " kp-warn"}" data-riding>${esc(P.ridingSummary(rows, stateCtx(null)))}</p>` : ""}`;
+    const lists = k => (V.carried || {})[k] !== false;      // does this Ferry list it at all? If not, it is left out
     const synN = rows.filter(x => !x.private && x.reason === "synopsis");
     const conv = rows.filter(x => !x.private && x.reason !== "synopsis");
     const privRows = rows.filter(x => x.private);
@@ -382,7 +399,7 @@ export function mount(el, api) {
     const share = rs => (PE ? ` · ${Math.round(100 * sumT(rs.filter(x => x.kind === "pin")) / PE)}% of pinned` : "");
     const madeOf = `<div class="kp-made" data-made-of>
       <div class="kp-chipbox"><b>Documents</b><span>— not measured yet</span></div>
-      <div class="kp-chipbox"><b>Synopses</b><span>${present() ? "—" : (V.carried || {}).reasons === false ? "not reported here" : `${fmt(synN.length)} · ${esc(P.kTokEst(sumT(synN)))}${share(synN)}`}</span></div>
+      ${lists("reasons") ? `<div class="kp-chipbox"><b>Synopses</b><span>${present() ? "—" : `${fmt(synN.length)} · ${esc(P.kTokEst(sumT(synN)))}${share(synN)}`}</span></div>` : ""}
       <div class="kp-chipbox"><b>Conversation</b><span>${present() ? "—" : `${fmt(conv.length)} · ${esc(P.kTokEst(sumT(conv)))}${share(conv)}`}</span></div>
       <div class="kp-chipbox"><b>Private</b><span>${present() ? "hidden (presentation mode)" : `${fmt(privRows.length)} ${privRows.length === 1 ? "thing" : "things"}: Ferry writes only ${privRows.length === 1 ? "its" : "their"} size (the model provider still reads ${privRows.length === 1 ? "it" : "them"})`}</span></div></div>`;
     const sel = S.selectMode ? `<div class="kp-selchip" data-selchip><button type="button" data-actsel${S.sel.size ? "" : " disabled"}>${fmt(S.sel.size)} selected · What should happen to these?</button></div>` : "";
@@ -390,19 +407,19 @@ export function mount(el, api) {
     const ctx = ctxBase();
     const rt = P.readTogether(ctx);
     const can = `<ul class="co-small co-muted kp-cant">
-        <li>the content of private pins, and anything not on a safe path under withhold</li>
-        <li>whether a pin is still worth its room</li>${num(pick(D, "ferry_marks.pages_elsewhere", null)) && !present() ? `<li>where ${fmt(D.ferry_marks.pages_elsewhere)} private ${D.ferry_marks.pages_elsewhere === 1 ? "page" : "pages"} Ferry marks would be: not found in this session's transcript (another session's, or from before a /compact)</li>` : ""}<li>proposals still waiting for an answer (Ferry doesn't report these yet)</li>
-        <li>declines recorded before the decline marker existed</li><li>Claude Code's own history size (not measured)</li>
-        ${wallCan ? "" : `<li>pins-wall witness: cannot fire at current budgets (pin + priority budgets are under the target)</li>`}
+        <li>the words of a private page</li>
+        <li>whether a pin is still worth its room</li>${lists("priority") ? "" : `<li>what is kept longer without being pinned, named sets, and what was asked before: ${sayHTML("{name}")} can tell you</li>`}<li>requests still waiting for an answer</li>
+        <li>how long the whole conversation is on ${sayHTML("{pos}")} own machine</li>
         ${present() ? `<li>Presentation mode: the private count is hidden.</li>` : ""}</ul>`;
-    root.innerHTML = `${banner}${chg}${band}${head}${wall}
+    const offNow = rows.some(x => P.OFF_STATES.has(x.state)) ? privacyOffHTML() : "";
+    root.innerHTML = `${banner}${offNow}${chg}${band}${head}${wall}
       <div class="kp-grid">
         <div class="kp-holdcol"><div class="co-chart kp-hold" data-hold-wrap></div>
           <p class="co-small co-muted kp-curates" data-curates></p>
           <div class="co-row"><button type="button" data-fullscale aria-pressed="${S.fullScale}">${S.fullScale ? "Show pins scale" : "Show full window scale"}</button></div></div>
         <div class="kp-main">
           ${madeOf}
-          <div class="co-row kp-selrow"><button type="button" data-selectmode aria-pressed="${S.selectMode}">${S.selectMode ? "Done selecting" : "Select"}</button><span class="co-small co-muted">${D.via ? `from ${esc(D.via)}` : ""}${pick(D, "join.of") ? ` · ${fmt(pick(D, "join.matched"))} of ${fmt(pick(D, "join.of"))} public groups found in this session's transcript` : ""}</span></div>
+          <div class="co-row kp-selrow"><button type="button" data-selectmode aria-pressed="${S.selectMode}">${S.selectMode ? "Done selecting" : "Select"}</button><span class="co-small co-muted">${pick(D, "join.of") ? `${fmt(pick(D, "join.matched"))} of the ${fmt(pick(D, "join.of"))} pins that are not private ${pick(D, "join.of") === 1 ? "was" : "were"} found in this conversation` : ""}</span></div>
           ${sel}
           ${bandHTML("pin", rows.filter(x => x.kind === "pin"), PE)}
           ${bandHTML("priority", rows.filter(x => x.kind === "priority"), RE)}
@@ -411,8 +428,8 @@ export function mount(el, api) {
           <details class="co-twisty kp-tw" data-twisty="read-together"><summary>Read this together</summary><div class="co-twisty-body">
             <p class="co-small co-muted">${sayHTML("A message for {name}: {sub} {reads|read} first, alone if {sub} {likes|like}, and {shares|share} what {sub} {chooses|choose}. Until then this page shows totals only.")}</p>
             <textarea readonly rows="7" data-together>${esc(rt.message)}</textarea><div class="co-row"><button type="button" data-copytogether>Copy request</button><span class="co-small co-muted" data-tstatus></span></div></div></details>
-          <details class="co-twisty kp-tw" data-twisty="sets"><summary>Sets<span class="co-tw-aside">${(V.carried || {}).sets === false ? "not reported here" : numHTML(fmt(arr(V.sets).length))}</span></summary><div class="co-twisty-body">${setsHTML(V)}</div></details>
-          <details class="co-twisty kp-tw" data-twisty="receipts"${S.open.receipts ? " open" : ""}><summary>Recent receipts<span class="co-tw-aside" data-queued>${esc(rcp.aside)}</span></summary><div class="co-twisty-body">${rcp.html}</div></details>
+          ${lists("sets") ? `<details class="co-twisty kp-tw" data-twisty="sets"><summary>Sets<span class="co-tw-aside">${numHTML(fmt(arr(V.sets).length))}</span></summary><div class="co-twisty-body">${setsHTML(V)}</div></details>` : ""}
+          ${lists("receipts") ? `<details class="co-twisty kp-tw" data-twisty="receipts"${S.open.receipts ? " open" : ""}><summary>Recent receipts<span class="co-tw-aside" data-queued>${esc(rcp.aside)}</span></summary><div class="co-twisty-body">${rcp.html}</div></details>` : ""}
           <section class="kp-sec"><h3 class="kp-canth">What this can't show</h3>${can}</section>
         </div>
       </div>`;

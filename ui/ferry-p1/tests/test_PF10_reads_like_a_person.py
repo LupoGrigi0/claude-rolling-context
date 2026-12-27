@@ -5,7 +5,7 @@ SYNTHETIC, records shaped as the real `ferry_tag.py ls --json` prints them (no o
 no priority, no sets, no receipts), served by a fake clone; /tags/view answers 404. Headless Chrome, phone + desktop.
   (a) just restarted (Ferry answering, every state "unknown"): the riding line counts unknown APART ("Not known
       yet for any of the 5 pins"), never "0 of 5"; "as of" is Ferry's state time (the last request it saw), with its age, not the page's load time;
-      "Kept longer", "Sets" and "Receipts" read "not reported here", never "Nothing is kept longer" / "No named sets"
+      what this Ferry does not list (kept longer, sets, receipts, synopses) is left out, never "Nothing is kept longer" / "No named sets"
       / "No receipts"; the Private chip says the provider still reads them, never "only <name> sees";
   (b) the cards: each leads with the mind's own name for it, its size as a share of the room, "kept since <day>"
       and one plain state line; the three private pages are cards too (not "[private x3]"); "no ord", "role not
@@ -111,10 +111,11 @@ class PF10ReadsLikeAPerson(unittest.TestCase):
             for said in ("Nothing is kept longer", "No named sets", "No receipts"):
                 if said in h:
                     bad.append("%s: says %r on a source that lists pins only" % (vn, said))
-            for nr in ("Kept longer: not reported here", "Sets: not reported here", "Receipts: not reported here"):
-                if nr not in h:
-                    bad.append("%s: missing %r" % (vn, nr))
-            if re.search(r"not reported\s+in 0 groups|0 queued|Synopses\s*0", p):
+            if any(x in h for x in ('data-band="priority"', 'data-twisty="sets"', 'data-twisty="receipts"', "<b>Synopses</b>", "not reported")):
+                bad.append("%s: a section for what this Ferry does not list" % vn)
+            if "what is kept longer without being pinned, named sets, and what was asked before: Kestrel can tell you" not in p:
+                bad.append("%s: what is left out is not said" % vn)
+            if re.search(r"in 0 groups|0 queued|Synopses\s*0", p):
                 bad.append("%s: a zero for what the source does not carry" % vn)
             if re.search(r"only \w+ sees", p) or "the model provider still reads them" not in p:
                 bad.append("%s: the Private chip: %r" % (vn, re.findall(r"Private\s*\n?[^\n]*", p)[:1]))
@@ -158,7 +159,7 @@ class PF10ReadsLikeAPerson(unittest.TestCase):
             pub_act = re.findall(r'data-act="pub:[^"]*"', m["html"])
             if pub_act:
                 bad.append("%s: a public pin with no ord offers the action box: %s" % (vn, pub_act[:2]))
-            if "Can't write a command for this one: Ferry doesn't tell the page which turn it is" not in m["panel"]:
+            if "This page can't ask for this one yet. Ask in your own words" not in m["panel"]:
                 bad.append("%s: the reason is not said" % vn)
         a = (self.dom["desktop"].get("actions") or {}).get("private") or {}
         msgs = [v.get("msg") or "" for v in a.values() if isinstance(v, dict)]

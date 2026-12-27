@@ -260,6 +260,7 @@ if (mode === "layout") {
         states: [...P.querySelectorAll('[data-row]')].map(r => ({ rid: r.dataset.row, priv: r.hasAttribute('data-private-row'), state: (r.querySelector('[data-pin-state]') || {}).textContent || null,
           name: (r.querySelector('[data-name]') || {}).textContent || null, nameHTML: (r.querySelector('[data-name]') || {}).innerHTML || null,
           sent: (r.querySelector('[data-sent-to]') || {}).textContent || null, text: r.textContent })),
+        sentHead: [...P.querySelectorAll('[data-sent-to]')].map(e => e.innerText).filter(Boolean),
         privCollapsed: [...P.querySelectorAll('[data-priv-collapsed] > summary')].map(e => e.innerText),
         door: [...P.querySelectorAll('[data-door]')].map(e => e.innerText), wholeMind: P.querySelectorAll('[data-door] [data-whole-mind]').length,
         goev: [...P.querySelectorAll('[data-goev]')].map(e => e.innerText), notFound: P.querySelectorAll('[data-notfound]').length }; })()`;

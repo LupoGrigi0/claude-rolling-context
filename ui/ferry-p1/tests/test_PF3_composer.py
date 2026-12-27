@@ -1,9 +1,10 @@
 """PF3 (D2-04, D2-05, D2-18, D2-22, undo) -- The ONE composer (tabs/pins-core.js, the very file the page imports),
 run under node over SYNTHETIC rows, no browser:
-  - every composed command is ONE line joined with `&&`, never `;`; every ferry_tag.py is `python3 <clone>/proxy/
+  - every composed command is ONE line that runs EVERY command and says each one's own exit code (`c1; echo "1 of 2: exit $?"; c2; ...`), never &&:
+    a marking command that exits 5 or 6 has queued its op, and && would drop the rest; every ferry_tag.py is `python3 <clone>/proxy/
     ferry_tag.py`; exit-code text under every command, N of N;
   - never `--line`, `--from-find` or `--seq`; ords collapse ([3],[4],[5] -> 3-5) and round to whole groups (ord 10
-    with 3 pages -> 10-12); Yeet now on a pinned row is `unpin ... && ... yeet ...`;
+    with 3 pages -> 10-12); Yeet now on a pinned row is `unpin ...; ...; yeet ...`;
   - a private row's ord (77) and key never appear in any message or command; it becomes the "you hold privately"
     request with its size and the mind's own label; no content sentinel anywhere;
   - every message ends with the fixed closing, carries a p-<yyyymmdd>-<h8> id;
@@ -15,7 +16,7 @@ run under node over SYNTHETIC rows, no browser:
     other word reads "not in <pos> view, or not whole, ...: <why>" or "not known yet", and "Ferry is not running" when Ferry does not answer; never "kept" (real-data check, M2);
   - the riding count leaves unknown out of the denominator: 0 of 5 never stands for "Ferry is not running" (M2);
   - a message with no command in it never says "run the command".
-CONTROL PF3: `;` instead of `&&`.  PF3-priv: a private row fed as public.  PF3-seq: --seq.  PF3-time: a fixed time.
+CONTROL PF3: && again.  PF3-priv: a private row fed as public.  PF3-seq: --seq.  PF3-time: a fixed time.
 """
 import json
 import os
@@ -99,8 +100,14 @@ class PF3Composer(unittest.TestCase):
         cmds = [a["command"] for a in self.o["actions"].values() if a["command"]] + [self.o["undo"]["command"]]
         bad = []
         for c in cmds:
-            if "\n" in c or ";" in c:
-                bad.append("not one && line: %r" % c)
+            parts = re.split(r'; echo "(\d+) of (\d+): exit \$\?"(?:; |$)', c)
+            n = c.count("ferry_tag.py")
+            if "\n" in c or "&&" in c:
+                bad.append("not one line that runs every command: %r" % c)
+            elif n > 1 and (parts[1::3] != [str(i + 1) for i in range(n)] or set(parts[2::3]) != {str(n)} or parts[-1] or any(";" in x for x in parts[::3])):
+                bad.append("not every command says its exit code: %r" % c)
+            elif n == 1 and ";" in c:
+                bad.append("one command, joined: %r" % c)
             for m in re.finditer(r"(\S*)ferry_tag\.py", c):
                 if m.group(1) != "python3 " and not m.group(0).startswith(CLONE + "/proxy/"):
                     pass
@@ -110,7 +117,13 @@ class PF3Composer(unittest.TestCase):
                 bad.append("a bare ferry_tag.py: %r" % c)
         msgs = [a for a in self.o["actions"].values() if a["command"]]
         with_exit = sum(1 for a in msgs if "Exit 0 = queued, not done." in a["message"] and "status <op_id>" in a["message"])
-        print("PF3 commands: %d composed; ';' or newline joins + bare ferry_tag.py: %d; exit-code text on %d of %d" % (len(cmds), len(bad), with_exit, len(msgs)))
+        codes = sum(1 for a in msgs if "5 = tags are off: this one is queued, but nothing is protected" in a["exit"] and "6 = no Ferry could be asked" in a["exit"])
+        self.assertEqual(codes, len(msgs))
+        mp = self.o["actions"]["mark-private"]
+        self.assertIn("It acts at once, at your next message (add `--later` to wait", mp["message"])
+        self.assertIn('says "waits" until that turn ends', mp["message"])
+        self.assertNotIn("--now", mp["message"])
+        print("PF3 commands: %d composed; && or newline joins, unsaid exit codes + bare ferry_tag.py: %d; exit-code text on %d of %d" % (len(cmds), len(bad), with_exit, len(msgs)))
         self.assertEqual(bad, [])
         self.assertEqual(with_exit, len(msgs))
 
@@ -121,8 +134,8 @@ class PF3Composer(unittest.TestCase):
         ya = a["yeet-now"]["command"]
         ok_collapse = "unpin --ord 3-5 " in ya and "yeet --ord 3-5 " in ya
         ok_group = "rm priority --ord 10-12 " in ya and "yeet --ord 10-12 " in ya
-        ok_pin3 = re.fullmatch(r"python3 \S+ unpin --ord 3 --proposed-by person-a --via chat && python3 \S+ yeet --ord 3 --proposed-by person-a --via chat", a["yeet-now:pin3"]["command"])
-        print("PF3 selectors: forbidden %s; 3,4,5 -> 3-5: %s; ord 10 x 3 pages -> 10-12: %s; pinned yeet = unpin && yeet: %s; legacy check line: %r"
+        ok_pin3 = re.fullmatch(r"python3 \S+ unpin --ord 3 --proposed-by person-a --via chat; echo \"1 of 2: exit \$\?\"; python3 \S+ yeet --ord 3 --proposed-by person-a --via chat; echo \"2 of 2: exit \$\?\"", a["yeet-now:pin3"]["command"])
+        print("PF3 selectors: forbidden %s; 3,4,5 -> 3-5: %s; ord 10 x 3 pages -> 10-12: %s; pinned yeet = unpin, then yeet: %s; legacy check line: %r"
               % (bad, ok_collapse, ok_group, bool(ok_pin3), a["yeet-now"]["check"]))
         self.assertEqual(bad, [])
         self.assertTrue(ok_collapse and ok_group and ok_pin3)
@@ -181,10 +194,11 @@ class PF3Composer(unittest.TestCase):
         self.assertEqual(bad, [])
         ASOF = "(as of 2026-12-20 10:00Z, 2 min ago)"
         self.assertTrue(st["something-new"].startswith("not known yet " + ASOF))
-        self.assertTrue(all(ASOF in v for k, v in st.items() if k != "null"))
+        self.assertTrue(all(ASOF in v for k, v in st.items() if k not in ("null", "kill-switch", "tags-off")))
         self.assertEqual(st["unknown"], st["something-new"])
+        self.assertTrue(all(st[k] == "Ferry's privacy is off since 2026-12-20 10:00Z (2 min ago); new private marks don't work." for k in ("kill-switch", "tags-off")))
         self.assertTrue(all(v.startswith("not in the mind's view, or not whole, at the last request Ferry saw: ")
-                            for k, v in st.items() if k not in ("null", "unknown", "something-new", "riding")))
+                            for k, v in st.items() if k not in ("null", "kill-switch", "tags-off", "unknown", "something-new", "riding")))
         self.assertEqual(st["riding"], "in the mind's view now " + ASOF)
         rd = self.o["ride"]
         print("PF3 riding by age: %s" % rd)

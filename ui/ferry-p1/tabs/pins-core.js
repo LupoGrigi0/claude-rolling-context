@@ -63,6 +63,10 @@ export const PIN_STATES = {
   "kill-switch": "the kill switch was on, so Ferry put nothing back",
   "tags-off": "tags were off, so Ferry put nothing back",
 };
+/** the two states that are a WARNING, not a label: while they last, a page the mind marks private is not protected */
+export const OFF_STATES = new Set(["kill-switch", "tags-off"]);
+/** t: epoch seconds of the last request Ferry saw in that state (state_ts), or null */
+export const privacyOffLine = (t, age = null) => `Ferry's privacy is off${t === null || t === undefined ? "" : ` since ${isoMin(t)}${age === null ? "" : ` (${ageText(age)} ago)`}`}; new private marks don't work.`;
 /** a "riding" older than this is history, not "now" */
 export const FRESH_S = 600;
 /** -> {riding, now, state, line}. riding: Ferry saw it on the last request. now: that request is fresh.
@@ -78,8 +82,8 @@ export function stateLine(rec, { at = null, now = null, pos = "the mind's", ferr
     if (ferryUp && age !== null && age <= FRESH_S) return { riding: true, now: true, state: st, line: `in ${pos} view now (${asof})` };
     return { riding: true, now: false, state: st, line: `was in ${pos} view at the last request Ferry saw (${asof}); not known since` };
   }
-  if (PIN_STATES[st]) return { riding: false, now: false, state: st, line: `not in ${pos} view, or not whole, at the last request Ferry saw: ${PIN_STATES[st]} (${asof})`
-    + (st === "kill-switch" || st === "tags-off" ? ". A page never moved out may be there all the same." : "") };
+  if (OFF_STATES.has(st)) return { riding: false, now: false, off: true, state: st, line: privacyOffLine(t, age) };
+  if (PIN_STATES[st]) return { riding: false, now: false, state: st, line: `not in ${pos} view, or not whole, at the last request Ferry saw: ${PIN_STATES[st]} (${asof})` };
   if (!ferryUp) return { riding: false, now: false, state: "unknown", line: `not known: Ferry is not running (${asof}). The pin is still held.` };
   return { riding: false, now: false, state: "unknown", line: `not known yet (${asof}): Ferry knows again at its next request` };
 }
@@ -111,7 +115,7 @@ export const sentChangedLine = host => `The provider changed: this pin now goes 
 export function noCommandReason(r) {
   if (r.private) return null;
   if (groupRange(r)) return null;
-  return "Can't write a command for this one: Ferry doesn't tell the page which turn it is";
+  return "This page can't ask for this one yet. Ask in your own words";
 }
 /** a row's group as an ord range: [ord, ord + pages - 1] (whole groups), or null when Ferry gave no ord */
 export function groupRange(r) {
@@ -148,7 +152,10 @@ export function proposalId(action, keys, now, prefix = "p") {
 /* ------------------------------------------------------------------ commands */
 const tagPy = clone => `python3 ${clone}/proxy/ferry_tag.py`;
 const prov = ctx => (ctx.hArg ? ` --proposed-by ${ctx.hArg}` : "") + " --via chat";
-export const exitText = clone => `Exit 0 = queued, not done. 2 = the selector was malformed. 4 = the spool couldn't be written. Then \`${tagPy(clone)} status <op_id>\`: 0 applied, 1 still queued, 2 failed, 3 refused, 4 store unreadable.`;
+export const exitText = clone => `Exit 0 = queued, not done. 2 = the selector was malformed. 4 = the spool couldn't be written. 5 = tags are off: this one is queued, but nothing is protected, pinned or hidden yet. 6 = no Ferry could be asked whether tags are on. Then \`${tagPy(clone)} status <op_id>\`: 0 applied, 1 still queued, 2 failed, 3 refused, 4 store unreadable, 5 and 6 as above.`;
+/** several commands on ONE line: every one runs, and each says its own exit code. Never &&: a marking command that exits
+ *  5 or 6 HAS queued its op, and && would drop the rest without a word. */
+export const joinCommands = cs => (cs.length < 2 ? cs.join("") : cs.map((c, i) => `${c}; echo "${i + 1} of ${cs.length}: exit $?"`).join("; "));
 export const closing = (id, hasCommand = true) => `${hasCommand ? "If you agree, run the command." : "If you agree, do it in your own words with ferry_tag.py: the page wrote no command for this."} If not, reply \`declined ${id}\` and, if you like, why. Not now is also an answer. Nothing has been changed: this is a request, not an action.`;
 
 /** the verbs one action needs on one row kind ("pin" | "priority" | "other"); [] = nothing to do */
@@ -167,7 +174,7 @@ const ASK = {
   "keep-longer": "asks you to keep these longer (they leave last; the oldest can still go if the priority budget fills):",
   "yeet-now": "asks you to yeet these now (archived; off the wire at your next full request, which may be a while if you are quiet; re-thunk brings them back):",
   "let-go": "asks you to let these go back to ordinary curation (they will leave in age order):",
-  "mark-private": "asks you to make these private (the gist leaves at the next curation, or the next request with --now). A private page can stay pinned; private covers what Ferry writes, not what your provider sees:",
+  "mark-private": "asks you to make these private. It acts at once, at your next message (add `--later` to wait for the next curation). A mark on the turn you are in says \"waits\" until that turn ends. A private page can stay pinned; private covers what Ferry writes, not what your provider sees, and whoever quotes the page later makes a new turn that is not private:",
 };
 
 /**
@@ -197,7 +204,7 @@ export function composeAction(action, rows, ctx) {
       const rs = collapse(ranges);
       for (const v of verbs) for (const g of rs) out.commands.push(`${tagPy(ctx.clone)} ${v} ${ordArg(g)}${prov(ctx)}`);
     }
-    out.command = out.commands.join(" && ");
+    out.command = joinCommands(out.commands);
     if (pub.some(r => r.join === "legacy" && groupRange(r))) out.check = `${tagPy(ctx.clone)} ls`;
   }
   // the cost preview: drawn hollow by the page, computed before Copy is enabled
@@ -228,7 +235,7 @@ export function composeAction(action, rows, ctx) {
   if (priv.length) L.push(privateRequest(action, priv, ctx));
   if (out.commands.length) {
     if (out.check) L.push(`First look (some rows were matched by Ferry's legacy page key): ${out.check}`);
-    L.push(`If you agree, run (one line):`, `  ${out.command}`, out.exit);
+    L.push(`If you agree, run (one line${out.commands.length > 1 ? "; every command runs, and each says its own exit code" : ""}):`, `  ${out.command}`, out.exit);
   } else if (!ctx.clone && pub.length) L.push("The page could not find your Ferry clone, so it wrote no command.");
   L.push(`Proposal ${id}.`, closing(id, !!out.commands.length));
   out.message = L.join("\n");
