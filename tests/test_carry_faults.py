@@ -100,13 +100,10 @@ def settle(m, row=None):
     """The curation this request may have started is over. It starts after the request's own row is written, which is after the answer."""
     if row is not None:
         tp.wait_until(lambda: T.nrows(m) > row, timeout=10)
-    log, size, still = m.root / m.name / "debug.log", -1, 0        # (and the log has said nothing for a quarter of a second: on a busy machine
-    while still < 5:                                              # the curation is started a while after the row, and the next request came first)
-        time.sleep(0.05)
-        now = log.stat().st_size
-        size, still = now, still + 1 if now == size else 0
-    tp.wait_until(lambda: (t := log_of(m)).count("[BG] Starting compression") <= t.count("[BG] Compression ready") + t.count("Not enough old messages")
-                  + t.count("[BG] Compression failed"), timeout=30)
+    time.sleep(0.12)
+    # (It is announced before its thread says that it starts: 0.17 s apart on a busy machine.)
+    tp.wait_until(lambda: (t := log_of(m)).count("Compressing in background...") <= t.count("[BG] Starting compression") <= t.count(
+        "[BG] Compression ready") + t.count("Not enough old messages") + t.count("[BG] Compression failed"), timeout=30)
 
 
 def silent(body):
