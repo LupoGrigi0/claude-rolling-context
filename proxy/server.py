@@ -4697,6 +4697,20 @@ def _say_where():
         log.error(f"[FERRY] could not write proxy-live.json: {e}")
 
 
+def _give_memory_back():
+    """A request's body is several MB, several times over (as received, parsed, as sent). glibc learns from the first one that is
+    freed to keep such blocks for itself, in an arena for each thread, and there they stay with holes in them (2026-12-27, card T26).
+    With a fixed limit every block from 256 KB on is a mapping of its own and goes back to the system when it is freed.
+    Linux with glibc only; anywhere else nothing happens. The environment's own setting wins."""
+    if not sys.platform.startswith("linux") or os.environ.get("MALLOC_MMAP_THRESHOLD_"):
+        return
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").mallopt(-3, 256 * 1024)          # M_MMAP_THRESHOLD
+    except (OSError, AttributeError) as e:
+        log.info(f"  Memory: malloc left as it is ({type(e).__name__})")
+
+
 def main():
     from compressor import (NATIVE_MODE, NATIVE_FALLBACK, SUMMARIZER_BASE_URL,
                             SUMMARIZER_FORMAT)
@@ -4705,6 +4719,7 @@ def main():
                   "(port comes from ~/preferences.json \"ferry\".\"port\")")
         sys.exit(2)
     log.info(f"Starting Rolling Context Proxy on port {LISTEN_PORT}")
+    _give_memory_back()
     log.info(f"  Trigger at: {TRIGGER_TOKENS:,} tokens")
     log.info(f"  Compress down to: {TARGET_TOKENS:,} tokens (recent context)")
     log.info(f"  Summarizer model: {SUMMARIZER_MODEL or '(session model)'}")
