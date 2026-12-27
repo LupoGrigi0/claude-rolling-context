@@ -289,11 +289,11 @@ def alarm(before):
     srv._tags_watch()
     a = kind(), "tags_off" in srv._alarm
     srv._raise_alarm("x", kind="raw-size")
-    srv._clear_alarm()
+    srv._end_alarm("raw-size")
     b = kind()
     srv._convergence["locked_out"] = False
-    srv._clear_alarm()
-    check("`thrash` the same; and a lockout comes back before the tags do", (a, b, kind()) == (("thrash", True), "thrash", "tags-config"), (a, b, kind()))
+    srv._end_alarm("thrash")
+    check("`thrash` the same; and a lockout stands before the tags do", (a, b, kind()) == (("thrash", True), "thrash", "tags-config"), (a, b, kind()))
     srv._raise_alarm("upstream 400")
     srv._check_model_leak("claude-opus-5-5", "", 5, True, "s")
     check("an alarm without a kind is not taken for a free slot", srv._alarm.get("alarm") == "upstream 400", srv._alarm)

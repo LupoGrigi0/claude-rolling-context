@@ -154,7 +154,7 @@ def world(tree, d):
     reset()
     real = {}
     srv._convergence["locked_out"] = True
-    srv._lockout_alarm(True)
+    srv._show_lockout(True)
     srv._check_raw_size(5000)
     real["raw-size over a lockout"] = shown(srv._alarm)
     up("400")

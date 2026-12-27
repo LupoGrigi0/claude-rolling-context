@@ -227,8 +227,8 @@ def slot(srv):
     srv._clear_alarm()                                    # the next good turn ends it
     c = now()
     carry(files=["session a: lost"])
-    check("`tags-op-undone` takes the slot, `carry` waits for it, then not-landing, then `carry` beside it",
-          (a, b, c, now()) == (("tags-op-undone", NL), ("tags-op-undone", NL), (NL, None), ("carry", NL)), (a, b, c, now()))
+    check("`tags-op-undone` takes the slot, `carry` stands below it, and has the slot as soon as that ends",
+          (a, b, c, now()) == (("tags-op-undone", NL), ("tags-op-undone", NL), ("carry", NL), ("carry", NL)), (a, b, c, now()))
 
     allow, anthropic = srv._ALLOW_CLAUDE_MODELS, srv.endpoints.is_anthropic
     srv._ALLOW_CLAUDE_MODELS, srv.endpoints.is_anthropic = False, lambda *_a: False

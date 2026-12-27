@@ -1973,12 +1973,12 @@ def _alarm_of(kind, lane=None):
     return next((x for x in _alarms(_alarm) if x.get("kind") == kind and lane in (None, x.get("lane", "main"))), None)
 
 
-def _in_order(alarms):
-    """-> what the slot holds when these stand (newest first). Caller holds _alarm_swap."""
+def _in_order(alarms, was):
+    """-> what the slot holds when these stand (newest first). `was`: what it held. Caller holds _alarm_swap."""
     if not alarms:
         return None
     top, *rest = sorted(alarms, key=_alarm_rank, reverse=True)
-    off = next((x["tags_off"] for x in alarms if x.get("tags_off")), None) or next((x["alarm"] for x in rest if x.get("kind") in TAGS_STANDING), None)
+    off = (was or {}).get("tags_off") or next((x["alarm"] for x in rest if x.get("kind") in TAGS_STANDING), None)
     for x in alarms:
         for k in ("others", "also", "also_detail", "tags_off"):
             x.pop(k, None)
@@ -2060,7 +2060,7 @@ def _raise_alarm(why, **detail):
         k = [str(y.get("kind") or y.get("alarm")).replace("-suspended", "") for y in (a, x)]
         return k[0] == k[1] and a.get("lane") == x.get("lane")
     with _alarm_swap:                          # (else it could be taken away as the one before it: _clear_alarm)
-        top = _alarm = _in_order([a, *(x for x in _alarms(_alarm) if not same(x))])
+        top = _alarm = _in_order([a, *(x for x in _alarms(_alarm) if not same(x))], _alarm)
     log.error(f"[FERRY] ALARM: {why} {detail}")
     _write_status({"ok": False, **top})
     if _metrics:
@@ -2076,7 +2076,7 @@ def _clear_alarm(seen=None):
         was = next((x for x in stood if seen is None or x is seen), None)
         if was is None:
             return
-        _alarm = _in_order([x for x in stood if x is not was])
+        _alarm = _in_order([x for x in stood if x is not was], stood[0])
     if was is not None:
         log.info(f"[FERRY] alarm cleared (was: {was.get('alarm')})")
         _write_status({"ok": True, "cleared": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -2111,7 +2111,7 @@ def _raise_not_landing(session, agent="", who=None, **detail):
     _standing = dict(detail, session=session, agent=agent,
                      step="the history goes out raw and is curated again and again: docs/RUNBOOK.md section 4")
     a = _alarm
-    if a is None or a.get("kind") in TAGS_STANDING:
+    if a is None or _alarm_rank(a) < _alarm_rank({"kind": NOT_LANDING}):
         _raise_alarm(_NOT_LANDING_WHY, kind=NOT_LANDING, **_standing)
         return
     a.update(also=NOT_LANDING, also_detail=_standing)
