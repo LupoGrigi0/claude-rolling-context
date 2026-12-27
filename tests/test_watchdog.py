@@ -366,10 +366,23 @@ try:
     pid, now, out = frozen(REPO)
     check("a proxy that answers after 35 s: the first look fails, the second passes; the same pid serves, nobody is alerted",
           now == pid and "looking a second time" in out and "restarting" not in out and not alerts.exists(), (pid, now, out[-300:]))
+    (home / "ferry-data" / "slow-count").write_text("1\n")
+    frozen(REPO)
+    quiet = not alerts.exists()
+    pid, now, out = frozen(REPO)
+    a = alerts.read_text() if alerts.exists() else ""
+    frozen(REPO)
+    a2 = alerts.read_text() if alerts.exists() else ""
+    check("... slow three runs in a row: a human is told, once, that it was not restarted", quiet and a.count("Ferry is very slow") >= 1 and "NOT restarted" in a
+          and a2 == a and now == pid, (quiet, a[:300], a2 == a))
+    wd()
+    check("... and quick again: the count starts anew", not (home / "ferry-data" / "slow-count").exists())
+    alerts.unlink(missing_ok=True)
     htree, hsha, _i = history_tree(root, "before-two-looks", "FERRY_SECOND_LOOK", "tools/ferry-watchdog", dirs=TREE_DIRS + ("tools", "docs"))
     check("control setup: the watchdog before the second look, from history", htree is not None, hsha)
     if htree is not None:
         pid, now, out = frozen(htree)
+        alerts.unlink(missing_ok=True)
         check(f"CONTROL (must FAIL it): {hsha[:10]}'s watchdog goes for that proxy", "restarting because the canary said" in out and now != pid, (pid, now, out[-300:]))
     # ferry-restart: a canary that fails once (the new proxy was slow) is no reason to roll back or to leave the mind without Ferry
     for name, tree in (("two", REPO), ("one", htree)):

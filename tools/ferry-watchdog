@@ -146,6 +146,18 @@ if [ $canary_rc -ne 0 ] && [ $canary_rc -ne 4 ]; then
     echo "[ferry-watchdog] $(date -u +%FT%TZ): the canary said (exit $canary_rc): $canary_out -- looking a second time"
     sleep "${FERRY_SECOND_LOOK:-20}"
     canary_out=$(python3 "$HERE/tools/ferry-canary" --patience 60 9>&- 2>&1); canary_rc=$?
+    # It stays up, but a proxy that is slow run after run makes its mind wait: after 3 in a row a human is told, once.
+    if [ $canary_rc -eq 0 ] || [ $canary_rc -eq 4 ]; then
+        n=$(( $(cat "$DATA/slow-count" 2>/dev/null || echo 0) + 1 ))
+        echo "$n" > "$DATA/slow-count"
+        if [ "$n" -eq 3 ]; then
+            smsg="[ferry-watchdog] Ferry on port ${ROLLING_CONTEXT_PORT:-?} answers, but only after more than 15 s, $n runs in a row. It was NOT restarted: a slow machine is the usual reason (uptime; ps aux --sort=-%cpu | head), and a restart there can go wrong. If the machine is calm, run $HERE/bin/ferry-restart by hand. You will hear of this once, until it has been quick again."
+            echo "$smsg"
+            alert_humans "[ferry-watchdog] Ferry is very slow, $n runs in a row" "$smsg" slow || echo 2 > "$DATA/slow-count"      # nobody was told: again next time
+        fi
+    fi
+else
+    rm -f "$DATA/slow-count"
 fi
 if [ $canary_rc -eq 4 ]; then
     # Proxy healthy, UPSTREAM down. Restarting Ferry cannot fix that, and the
