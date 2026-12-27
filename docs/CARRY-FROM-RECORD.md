@@ -87,6 +87,9 @@ the turns that left the wire? A forged yes brings a mind its own file. A block o
 7. The question is asked of every text of every user and system message, at any position: a mind that lives on queued messages had
    Claude Code's block as the 5th of 20 blocks of one message (observed on a live 2.1.285 session). In the lab, sessions with
    queued, unanswered and killed turns, resumed before and after a `/compact`, gave other shapes; all were carried.
+   OBSERVED on live subagents, then MEASURED on both versions: where the history ENDS with a tool result (an agent that handed in its report, or
+   came to its `maxTurns`; a mind run with `--max-turns`), the client folds its blocks into that result: behind a string and an empty line, or as
+   further texts of a list. There Ferry reads them too, and only them: what the tool said itself is not looked at.
 8. After each request the TEXT of each file the session has is looked for on the wire, whole: another heading or the end follows it (that
    a message names it says nothing, nor an older text that begins with it). OBSERVED on both clients: the record is written a moment
    after the request; so what seems amiss is looked at again after 1.5 s before anything is done or said. One that

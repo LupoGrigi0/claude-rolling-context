@@ -60,13 +60,24 @@ def shown(path):
     return path if len(path) <= 160 else path[:159] + "…"
 
 
+def _folded(result):
+    """What Claude Code has put behind a tool's result. MEASURED on 2.1.285 and 2.1.353: where the history ends with a tool result (an agent
+    that handed in its report, or came to its maxTurns) and is gone on with, its blocks go INTO that result: behind a string and an empty
+    line, or as further texts of a list. What the tool itself said is not looked at; a tool can end like this, as a prompt can."""
+    c = result.get("content")
+    if isinstance(c, str):
+        at = c.find("<system-reminder>") if c.endswith((CLOSE, CLOSE + "\n")) else -1
+        return [c[at:]] if at >= 0 else []
+    return [x["text"] for x in c if isinstance(x, dict) and isinstance(x.get("text"), str) and x["text"].startswith("<system-reminder>")] if isinstance(c, list) else []
+
+
 def _texts(message):
-    """The texts of a user or system message, wherever they stand in it; no tool results."""
+    """The texts of a user or system message, wherever they stand in it; of a tool result only what Claude Code put behind it."""
     content = message.get("content") if isinstance(message, dict) and message.get("role") in ("user", "system") else None
     if isinstance(content, str):
         return [content]
-    return [b["text"] for b in content if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
-            ] if isinstance(content, list) else []
+    return [t for b in content if isinstance(b, dict) for t in ([b["text"]] if b.get("type") == "text" and isinstance(b.get("text"), str) else
+                                                                _folded(b) if b.get("type") == "tool_result" else [])] if isinstance(content, list) else []
 
 
 def names(message, path):
@@ -123,7 +134,10 @@ def place(wire, first, head, messages, end):
             return wire, 0
     for i in range(said[-1][0] + 1, len(wire)) if said else ():
         if id(wire[i]) not in early and (wire[i].get("role") == "user" or any(names(wire[i], p) for p in files)):
-            at = i if wire[i].get("role") == "user" else 0          # (a newer text in a system message comes first: in front of all)
+            # (a newer text in a system message, or folded into a tool result, comes first: in front of all)
+            first_there = wire[i].get("role") != "user" or any(f"Contents of {p} (" in t for p in files for b in (wire[i].get("content") or []) if isinstance(
+                b, dict) and b.get("type") == "tool_result" for t in _folded(b))
+            at = 0 if first_there else i
             break
     content = wire[at].get("content")
     content = content if isinstance(content, list) else [{"type": "text", "text": content}]

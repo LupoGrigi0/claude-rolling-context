@@ -62,7 +62,7 @@ sys.path.insert(0, str(REPO / "tests"))
 import _tags_min as T  # noqa: E402
 from _tags_min import tp, fx, Mind, Checker, honest  # noqa: E402
 from _isolate import home_env  # noqa: E402
-from _carry import AGAIN, REMOVED, Project, Transcript, asst, block, memory, rem, said  # noqa: E402
+from _carry import folded, AGAIN, REMOVED, Project, Transcript, asst, block, memory, rem, said  # noqa: E402
 import lead_context as lc  # noqa: E402
 
 check = Checker()
@@ -526,6 +526,48 @@ try:
     check("$HOME/CLAUDE.md of a session whose transcript is not found: every curated request says that it is missing and where it is; the alarm says why", len(out) > 4 and all(
         copies(w, "BEACON-HOME") == 0 and copies(w, lc.UNKNOWN) == 1 and copies(w, lc.NOTICE.format(f[0])) == 1 for w in out) and (h["alarm"] or {}).get("kind") == "carry"
           and "is not under Ferry's config dir" in h["alarm"]["files"][0] and h["carry"]["not_carried"] == [f[0]], (len(out), h["alarm"], h["carry"]["not_carried"]))
+
+    # =============================================================================================
+    print("FOLDED an agent that handed in its report is gone on with: Claude Code puts the block into that tool result (2026-12-27, a live mind's agents)")
+    # =============================================================================================
+    fold_h, call_ = {"x-claude-code-agent-id": "a0f0a0f0a0f0"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_fold", "name": "SubagentHandback", "input": {}}]}
+
+    def handed_in(label, tree):
+        """-> what became of the file while it was in the kept turns, and after it was curated away; with a new Ferry on that store."""
+        m = mind(label, tree=tree)
+        f = claude_md("BEACON-FOLD")
+        t = Transcript(root / m.name / "home" / ".claude", agent="a0f0a0f0a0f0", cwd=str(proj.dir)).start().record(f)
+        m.t, m.session, m.recorded, m.agents = t, t.sid, set(), {"a0f0a0f0a0f0": t}
+        hist, o = [said(words="an agent's task"), call_, folded(block(f), result=[{"type": "text", "text": "delivered"}]), asst(), user("on", 50)], {}
+        rows_ = lambda: len(m.rows("alarm"))
+        for i in range(16):
+            w = ship(m, hist, fold_h)[-1]["messages"]
+            if prefixed(w) and copies(w, "BEACON-FOLD") == 0 or prefixed(w) and copies([w[0]], "BEACON-FOLD"):
+                break
+            hist += [asst(f"ok {i}"), user(f"w{i}")]
+        for i in range(2):
+            hist += [asst(), user("x", 50)]
+            w = ship(m, hist, fold_h)[-1]["messages"]
+        h = health(m)
+        o["curated"], o["copies"], o["whole"], o["alarm"], o["rows"] = prefixed(w), copies(w, "BEACON-FOLD"), block(f)["text"] in json.dumps(w[0], ensure_ascii=False).encode().decode("unicode_escape"), (h["alarm"] or {}).get("kind"), rows_()
+        m.stop()
+        m2 = mind(label)                                         # the Ferry of today goes on from what that one stored
+        m2.t, m2.session, m2.recorded, m2.agents = m.t, m.session, m.recorded, m.agents
+        o["after"] = []
+        for i in range(2):
+            hist += [asst(), user("y", 50)]
+            o["after"].append(copies(ship(m2, hist, fold_h)[-1]["messages"], "BEACON-FOLD"))
+            h = health(m2)
+        o["alarm after"] = (h["alarm"] or {}).get("kind")
+        m2.stop()
+        return o
+    o = handed_in("fold", REPO)
+    check("curated away: the file is at the head, once, no alarm at any time; the same after a restart", o == {
+        "curated": True, "copies": 1, "whole": True, "alarm": None, "rows": 0, "after": [1, 1], "alarm after": None}, o)
+    was_tree, sha = tp.history_tree_before(root, "fold-before", "def _folded(", "proxy/lead_context.py")
+    o = handed_in("fold-ctl", was_tree)
+    check(f"CONTROL (must FAIL it): the tree before ({str(sha)[:7]}) has lost it, with an alarm that no curation ends", o["curated"] and o["copies"] == 0 and o["alarm"] == "carry-agent", o)
+    check("...and the Ferry of today, on the head that one had chosen, gives it back with the second request, and the alarm ends", o["after"] == [0, 1] and o["alarm after"] is None, o)
 
     # =============================================================================================
     print("LOST a mind without its CLAUDE.md is an alarm, not a line in /health")

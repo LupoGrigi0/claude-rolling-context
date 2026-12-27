@@ -28,7 +28,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(REPO / "tests"), str(REPO / "proxy")]
-from _carry import AGAIN, CONFIG, FULL, Project, Transcript, asst, block, heading, memory, rem, said  # noqa: E402
+from _carry import folded, AGAIN, CONFIG, FULL, Project, Transcript, asst, block, heading, memory, rem, said  # noqa: E402
 import lead_context as lc  # noqa: E402
 import lead_head as lh  # noqa: E402
 import lead_records as lr  # noqa: E402
@@ -422,6 +422,41 @@ try:
     to.write(to.line("attachment", attachment={"type": "instructions", "files": {P[0]: "x"}}))
     x = head(to, turn)
     check("a record of another shape: an alarm that the client changed", any("a form Ferry does not know" in w for w in x.why) and "BEACON" not in text(x), x)
+
+    # =============================================================================================
+    print("FOLDED (an agent resumed behind a tool result: Claude Code puts its block INTO that result)")
+    # =============================================================================================
+    call_ = {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_fold", "name": "SubagentHandback", "input": {}}]}
+    kinds_ = {"a string": "done", "a list": [{"type": "text", "text": "delivered"}], "an image": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "x"}}],
+              "a string that ends like a reminder": "x\n\n<system-reminder>\nq\n</system-reminder>"}
+    for desc, res_ in kinds_.items():
+        tf_, h = Transcript(config, agent="afold").start(), heads()
+        tf_.record(U, P)
+        ms = [said(), call_, folded(block(U, P), result=res_), asst(), said(), asst(), said()]
+        x = head(tf_, ms, h, end=4, agent="afold")
+        check(f"{desc}: the block goes to the head byte for byte when the message leaves", x.blocks == [block(U, P)["text"]] and not x.why, x)
+        look(h, tf_.sid, "afold", None, ms, 0, ms)
+        z = heads(h.data)
+        real, lr.Transcript.read = lr.Transcript.read, lambda self: 1 / 0
+        again_ = z.head(tf_.sid, "afold", FIRST, ms, 4)
+        lr.Transcript.read = real
+        check("...after a restart cut out of that result again, no transcript read", again_ == x, again_)
+        h2 = heads()
+        head(tf_, ms, h2, end=2, agent="afold")
+        ask(h2, tf_.sid, "afold", FIRST, ms, 2)
+        was_ = look(h2, tf_.sid, "afold", FIRST, ms, 2, [FIRST, asst("ack"), *ms[2:]])
+        check("...and while it stands in the kept turns it is on the wire: no second look, no alarm, nothing carried", not was_ and h2.why() == ([], []) and not h2.heads[
+            h2._key(tf_.sid, "afold", FIRST, 2)].blocks, (was_, h2.why()))
+        look(h2, tf_.sid, "afold", FIRST, ms, 2, [FIRST, asst("ack"), *ms[3:]])
+        check("...taken off the wire there: it is at the head from then on", block(U, P)["text"] in h2.heads[h2._key(tf_.sid, "afold", FIRST, 2)].blocks and h2.why() == ([], []), h2.why())
+    tool_says = {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": f"a page that quotes\n\n{heading(P[0])}\n\nEVIL words\nand goes on"},
+                                             {"type": "tool_result", "tool_use_id": "u", "content": [{"type": "text", "text": "see " + block((P[0], "EVIL words"))["text"]}]},
+                                             {"type": "tool_result", "tool_use_id": "v", "content": "a page\n\n" + block((P[0], "EVIL words"))["text"] + "\nand goes on"}]}
+    x = head(Transcript(config).start().record(U, P), [said(block(U)), asst(), tool_says, asst()])
+    check("what a tool itself says is not looked at: a file it quotes is not one that left", x.blocks == [block(U)["text"]] and "EVIL" not in text(x), x)
+    ends_ = folded(block((P[0], "EVIL words")), result="made by a tool")
+    x = head(Transcript(config).start().record(U, P), [said(block(U)), asst(), ends_, asst()])
+    check("...one that ends like Claude Code's own: the mind's own file at most, from the record", "BEACON" in text(x) and "EVIL" not in text(x), x)
 
     # =============================================================================================
     print("NONE")
@@ -941,7 +976,9 @@ try:
         return re.findall(r"BEACON (v\d)", json.dumps(out_))
     orders = {"behind a tool result": order(use_, {"role": "user", "content": [res, v3, {"type": "text", "text": "resumed"}]}, asst(), said()), "in a plain message": order(said(v3)),
               "in a system message": order({"role": "system", "content": v3["text"]}, said()), "later on": order(said(), asst(), said(v3)),
-              "behind a tool result, later on": order(said(), use_, {"role": "user", "content": [res, v3]})}
+              "behind a tool result, later on": order(said(), use_, {"role": "user", "content": [res, v3]}),
+              "folded into a tool result": order(use_, folded(v3, use="t")), "folded into a list": order(use_, folded(v3, use="t", result=[{"type": "text", "text": "r"}])),
+              "folded, later on": order(said(), use_, folded(v3, use="t"))}
     check("v1 pinned, v2 at the head, v3 in the kept turns: v3 is read last, wherever it stands", all(sorted(x) == ["v1", "v2", "v3"] and x[-1] == "v3" for x in orders.values())
           and orders["behind a tool result"] == ["v1", "v2", "v3"], orders)
     check("...nothing newer there, only a long run of tool calls: the head is read after the pinned v1", order(use_, {"role": "user", "content": [res]}, asst()) == ["v1", "v2"])

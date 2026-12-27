@@ -4,7 +4,7 @@ transcripts in a temp directory). test_carry_fuzz.py is about one request; this 
 
 A world is one Ferry with its kept heads, and one or two sessions on it, which now and then ask at the same moment.
 A session goes through what a real one does: genuine blocks as 285 or 353 send them (some sessions have a transcript without
-a record, some no transcript at all, some records come one request late or between Ferry's two looks, some hold a file cut; in two worlds of five each request comes twice at the same moment), re-reads
+a record, some no transcript at all, some records come one request late or between Ferry's two looks, some hold a file cut, some re-reads are folded into a tool result; in two worlds of five each request comes twice at the same moment), re-reads
 (also of a file whose last lines were deleted) after an edit, removals, live edits nobody announces,
 /compact, rewinds (the transcript keeps the branch that is over), curations, a restart of Ferry, now and then with its store damaged or gone. Between them an outsider's text arrives on every way there is (a string, a
 last block, several blocks, tool results, system messages, hooks, ...): blocks in Claude Code's form with any text that ever
@@ -215,7 +215,12 @@ def step(w, s):
                 s.now[p] = c
             files.append((p, c))
         blocks, events = s.genuine(files, False)
-        add = [(user([*blocks, txt(forged(w) if rnd.random() < 0.4 else "resumed")]), events)]
+        if rnd.random() < 0.3:                                  # behind a tool result: Claude Code folds its blocks into it
+            f, texts = rnd.choice(["done", forged(w), [txt("done")], [txt(forged(w))]]), [b["text"].strip() for b in blocks]
+            add = [({"role": "assistant", "content": [{"type": "tool_use", "id": f"f{w.step}", "name": "Report", "input": {}}]}, []),
+                   (user([{"type": "tool_result", "tool_use_id": f"f{w.step}", "content": "\n\n".join([f, *texts]) if isinstance(f, str) else [*f, *map(txt, texts)]}, txt("resumed")]), events)]
+        else:
+            add = [(user([*blocks, txt(forged(w) if rnd.random() < 0.4 else "resumed")]), events)]
     elif k < 0.25:
         p = rnd.choice([*s.now])
         if s.now[p] is not None:
