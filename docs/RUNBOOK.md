@@ -205,8 +205,11 @@ after a conversation was last seen its lockout is no longer reported; if it come
 lockout.
 
 **Two lanes.** The mind's main loop has its own lane for curations and all its subagents share a second
-one. Each lane: one curation at a time, one landing awaited, at most 4 in 300 s and 10 s apart, 300 s
-of cooldown after a failure. So a subagent that uses up its slots or keeps failing never delays the
+one. Each lane: one curation at a time, one landing awaited, 300 s of cooldown after a failure, and as a
+rule at most 4 in 300 s, 10 s apart. That last rule is not a hard limit: while a request over the trigger
+is smaller than the one that started the lane's last curation, Ferry takes it that curation is working
+and holds neither to the 4 nor to the 10 s (`recovery mode` in the debug log; master with its one lane
+does the same). Up to 9 in 300 s in one lane and 12 in both were seen. So a subagent that uses up its slots or keeps failing never delays the
 mind's own curation, and at most two curations run at once. Two main sessions on one proxy (a fork)
 share the main lane. Gate rows of the helpers' lane end in `[subagents]`. `held: a side call`: a call
 without the tools is over the trigger; the conversation's next own turn starts the curation, or the
@@ -241,6 +244,21 @@ good landing can get a strike for it. Why: `no-count-at-the-start`, `no-count-be
 sent while the curation ran), `no-count-at-the-landing` (OpenRouter and converters give none to go
 by; nor does a retry after a 400), `model`, `tools`, `frame` (system prompt or carried files), `wire`
 (a pin, a hidden page), `history` (a rewind), `smaller`, `too-large`.
+
+**Small targets.** The plan aims the turns it keeps at `target`; the index it writes comes on top. A line
+is about 29 tokens: 200 older ones in detail (the default, `FERRY_INDEX_DETAIL_LINES`), roughly 6,000
+tokens, and one for every message this curation moves out. The ceiling is target x 1.25, so below a target of about 35,000 the index alone can use up the
+margin, and a mind with nothing wrong can be locked out. Set `target` higher than that. The row of the
+plan has the index as `index_est`.
+
+**Known limits** (review of 04fa75e, 2026-12-27; written down, not built):
+- **A conversation that lives for one or two curations is never locked out:** it takes three landings.
+  Many short subagents, each over the ceiling, are each curated once or twice for nothing. No count
+  runs across conversations. An idea: an alarm after about 6 bad landings in a row in one lane.
+- **Recovery compares with the lane's last curation, whosever it was.** Two conversations of different
+  size in one lane can make each other look as if they were shrinking, and so pass the cap. It should
+  compare within one conversation.
+- **The plan does not count the index** (above). It should take it off before it decides what to keep.
 
 ## 4b. Instruction files (CLAUDE.md) after a curation
 
