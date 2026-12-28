@@ -3,7 +3,7 @@
 transcript, so Claude Code's own history matches what Ferry has been sending.
 
 Lossless by construction:
-  summary   = Ferry's current stored prefix (carry + pointer index into the archive)
+  summary   = this conversation's newest stored prefix in Ferry (carry + pointer index into the archive), never a subagent's
   kept      = every message AFTER the last one Ferry archived, verbatim (preservedSegment)
   dropped   = only messages already in Ferry's archive (fetchable by pointer)
 
@@ -17,6 +17,7 @@ import datetime
 import glob
 import json
 import os
+import re
 import sys
 import uuid
 
@@ -150,44 +151,103 @@ for g in groups:
     for r in g["recs"]:
         blocks += as_blocks(r["message"].get("content"))
     g["text"] = text_of(strip_cc(blocks))
+    g["blocks"] = {t for t in (text_of([b]) for b in strip_cc(blocks)) if t.strip()}
 
-# Ferry: newest archive file's last record, and the stored prefix
-arch = sorted(glob.glob(os.path.join(os.path.expanduser(a.ferry_data), "archive", "archive_*.jsonl")))
-if not arch:
+# Ferry: the stored prefix of THIS conversation, and where its archive ends. proxy-state.json and the archive hold the subagents' curations
+# too, and the newest is often one of theirs (Hark, 2026-12-28: 58 of 86): their index would stand in the mind's own history. So: the last turn a
+# prefix points to, and the ones archived right before it, must stand in this transcript, in this order.
+ferry_data = os.path.expanduser(a.ferry_data)
+POINTER = re.compile(r"^- \[.*(archive_\d+\.jsonl)#L(\d+)(?:-L(\d+))?[ \t]*$", re.M)
+
+
+def archived(name, line, n=5):
+    """The records `line`, `line` - 1, ... (n at most) of an archive file."""
+    out = []
+    try:
+        with open(os.path.join(ferry_data, "archive", name), encoding="utf-8") as f:
+            for k, ln in enumerate(f, 1):
+                if line - n < k <= line:
+                    out.append(json.loads(ln))
+                if k == line:
+                    return out[::-1]
+    except (OSError, ValueError):
+        pass
+    return []
+
+
+def same(rec, g):
+    """-> True, False, or None when there is no text to compare (media only)."""
+    if g["role"] != rec.get("role"):
+        return False
+    want = text_of(strip_cc(as_blocks(rec.get("content"))))
+    if not want.strip() or not g["text"].strip():
+        return None
+    # Of parallel tool calls and their results the live chain holds only some: the others stand on side branches of the transcript.
+    if g["blocks"] <= {text_of([b]) for b in strip_cc(as_blocks(rec.get("content")))}:
+        return True
+    # the API message can carry injected reminders the record lacks: allow containment
+    return g["text"] == want or (min(len(g["text"]), len(want)) > 200 and (g["text"] in want or want in g["text"]))
+
+
+def ends_at(recs_):
+    """-> (the message of this transcript that is recs_[0], how many like it), or (None, 0). Words can repeat ("ok"): the messages before it
+    decide, and if they repeat as well, the FIRST such place: that keeps too much, never too little."""
+    best, hits = (0, None), 0
+    for i in range(len(groups)):
+        if not recs_ or not same(recs_[0], groups[i]):
+            continue
+        hits += 1
+        n = 1
+        for k in range(1, min(len(recs_), i + 1)):
+            t = same(recs_[k], groups[i - k])
+            if t is False:
+                break
+            n += t is True
+        if n > best[0]:
+            best = (n, i)
+    return (best[1], hits) if best[0] >= min(2, len(recs_)) else (None, hits)
+
+
+if not glob.glob(os.path.join(ferry_data, "archive", "archive_*.jsonl")):
     die("no Ferry archive found")
-last_line = None
-with open(arch[-1], encoding="utf-8") as f:
-    for line in f:
-        if line.strip():
-            last_line = line
-lastrec = json.loads(last_line)
-want = text_of(strip_cc(as_blocks(lastrec.get("content"))))
-if not want.strip():
-    die("Ferry's last archived message has no comparable text (media-only?)")
-hits = [i for i, g in enumerate(groups) if g["role"] == lastrec.get("role") and g["text"] == want]
-if not hits:   # the API message can carry injected reminders the record lacks: allow containment
-    hits = [i for i, g in enumerate(groups) if g["role"] == lastrec.get("role") and g["text"]
-            and (g["text"] in want or want in g["text"]) and min(len(g["text"]), len(want)) > 200]
-if not hits:
-    die("Ferry's last archived message was not found in this transcript -- not lossless, refusing")
-head_i = hits[-1] + 1
+state = json.load(open(os.path.join(ferry_data, "proxy-state.json"), encoding="utf-8"))
+entries = []
+for e in state if isinstance(state, list) else state.get("compressions", []):
+    if e.get("prefix"):
+        text = "\n\n".join(text_of(as_blocks(m.get("content"))) for m in e["prefix"] if m.get("role") == "user")
+        ptrs = [(m[1], int(m[3] or m[2])) for m in POINTER.finditer(text)]
+        if ptrs:
+            entries.append((max(ptrs), text))
+if not entries:
+    die("no stored Ferry prefix with an index in proxy-state.json")
+others = 0
+for (name, line), summary_text in sorted(entries, key=lambda x: x[0], reverse=True):       # the archive only grows: the first that fits is the newest
+    last_i, hits = ends_at(archived(name, line))
+    if last_i is not None:
+        break
+    others += 1
+else:
+    die("no stored Ferry prefix belongs to this conversation: the last turn of its index was not found in this transcript -- not lossless, refusing")
+head_i = last_i + 1
 if head_i >= len(groups):
     die("nothing after Ferry's archive point to keep")
-
-state = json.load(open(os.path.join(os.path.expanduser(a.ferry_data), "proxy-state.json"), encoding="utf-8"))
-entries = state if isinstance(state, list) else state.get("compressions", [])
-pref = next((e["prefix"] for e in reversed(entries) if e.get("prefix")), None)
-if not pref:
-    die("no stored Ferry prefix in proxy-state.json")
-summary_text = "\n\n".join(text_of(as_blocks(m.get("content"))) for m in pref if m.get("role") == "user")
 
 kept_chars = sum(len(g["text"]) for g in groups[head_i:])
 dropped_chars = sum(len(g["text"]) for g in groups[:head_i])
 print(f"transcript: {len(recs)} records; live chain {len(groups)} messages")
-print(f"Ferry archive point: message {hits[-1]} (of {len(groups)}); matches found: {len(hits)}")
+print(f"Ferry archive point: message {last_i} (of {len(groups)}), {name}#L{line}; matches found: {hits}")
+if others:
+    print(f"newer stored prefixes that are not this conversation's (its subagents'), passed over: {others}")
 print(f"drop (already archived): {head_i} messages, ~{dropped_chars:,} chars")
 print(f"keep verbatim:           {len(groups) - head_i} messages, ~{kept_chars:,} chars")
 print(f"summary (Ferry prefix):  {len(summary_text):,} chars")
+try:
+    pins = json.load(open(os.path.join(ferry_data, "tags.json"), encoding="utf-8")).get("pins") or {}
+except (OSError, ValueError, AttributeError):
+    pins = {}
+if pins:
+    print(f"NOTE: {len(pins)} pin(s). A pin holds only while its turn is in this history: those on dropped turns leave the context. List them first "
+          "(proxy/ferry_tag.py ls), and afterwards fetch each one (bin/ferry-fetch) and pin the turn that shows it.")
 if not a.write:
     print("dry run: nothing written (add --write)")
     sys.exit(0)
