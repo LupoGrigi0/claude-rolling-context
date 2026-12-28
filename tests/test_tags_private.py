@@ -1382,10 +1382,11 @@ try:
         check("the running proxy adopts the reset store at its next request: state on, store ok, private 0",
               h3["tags"].get("state") == "on" and h3["tags"].get("store") == "ok" and h3["tags"].get("private") == 0,
               h3["tags"])
+        kept["px"].stop()                                 # (the proxy wrote the store at that request: only the command may be looked at now)
+        was = (data / "tags.json").read_bytes()
         rc2, out2 = cli(REPO, data, "reset", "--confirm")
         check("reset --confirm on a READABLE store: refused (exit 2), the store untouched",
-              rc2 == 2 and "readable" in out2 and side(data).get("written") == st.get("written"), (rc2, out2))
-        kept["px"].stop()
+              rc2 == 2 and "readable" in out2 and (data / "tags.json").read_bytes() == was, (rc2, out2))
 
     if want("guards"):
         # =========================================================================================
