@@ -1904,7 +1904,8 @@ _PERSISTENT_ALARMS = ("off-over-trigger", "curation-failing", "thrash", "raw-siz
                       "model-leak", "carry", "carry-agent", "curation-not-landing",
                       # (the lowest: they end when tags are on again, _tags_watch)
                       "tags-config", "tags-module", "tags-rule", "tags-kill-switch",
-                      "tags-fault",           # ends after TAGS_FAULT_CLEAN requests without one (_Border)
+                      "tags-fault",           # ends after TAGS_FAULT_CLEAN requests of the mind's own without one (_Border)
+                      "tags-store",           # ends when the store reads again (ferry_tags.check_store)
                       "tags-private-unknown", "tags-plan",          # end at the next curation that knows (_curation_private, ferry_tags._plan_known)
                       "tags-private-undone", "tags-helper-undone",  # end when the mark is put, not needed, or about nothing any more (_undone_check)
                       "tags-spool")           # ends when the queue of tag ops can be read again (ferry_tags._spool_fine)
@@ -2417,7 +2418,7 @@ def _privacy_unknown(why):
 # missing (half an update), or that broke outside its own try, killed the request it was called in, and every one after it. So every call from here goes
 # through this: a fault is logged, said by an alarm, and answered as if tags had nothing to say. Not caught: the three questions whose "nothing" would be a
 # lie about private pages. Their callers know what "no answer" means.
-TAGS_FAULT, TAGS_FAULT_CLEAN = "tags-fault", 20           # ends after so many requests without one
+TAGS_FAULT, TAGS_FAULT_CLEAN = "tags-fault", 20           # ends after so many requests of the mind's own without one: a subagent's say nothing about hers
 
 
 class _Border:
@@ -2451,7 +2452,7 @@ class _Border:
                 if got is self:
                     raise AttributeError(f"ferry_tags has no {name}")
                 out = got(*a, **k)
-                if name == "classify":
+                if name == "classify" and getattr(out, "main", False):
                     self._note_clean()
                 return out
             except Exception as e:
@@ -2707,6 +2708,7 @@ if (ferry_tags is not None and _ferry_curation and _tags_err is None
                                   is_main=lambda path, agent, n, s, sess:
                                       _is_main_request(path, agent or "", n, s, sess))
         _tagger = _Border(_tagger)
+        _tagger.on_fault = _tagger._note_fault
         _tags["state"] = "on"
         _tags["sidecar"] = _tagger.path
     except Exception as _e:

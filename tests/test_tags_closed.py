@@ -430,6 +430,39 @@ try:
     print("STORE")
     o = broken("store-off", REPO, store_garbage, None)
     check("tags off, the store does not read: no line has words, `tags-private-unknown` stands", o["answers"] == ["200"] and o["index"] == o["words"] == 0 and o["curated"] >= 4 and o["kinds"] == ["tags-private-unknown"], o)
+    last, sha2, _i = tp.history_tree(root, "last", "a subagent's say nothing about hers", "proxy/server.py")
+    o, oc = broken("store-on", REPO, store_garbage, BLOCK), broken("store-then", last, store_garbage, BLOCK)
+    check(f"tags on, the store does not read: `tags-store` still stands two good turns after a curation; CONTROL, {sha2[:10]}: gone",
+          o["kinds"][:1] == ["tags-store"] and o["index"] == 0 and o["answers"] == ["200"] and "tags-store" not in oc["kinds"], (o, oc["kinds"]))
+
+    print("OFF THE WIRE")
+
+    def pins_fail(tree, name):
+        """Every re-insertion of pins fails while the file BREAK is there. -> is `tags-fault` there: after 3 turns; after 25 of a subagent; after 21 good ones"""
+        tree = shutil.copytree(tree, root / f"tree-{name}")
+        p, line = tree / "proxy" / "ferry_tags.py", "    def _reinsert_pins(self, d, base, current_messages, validate):\n"
+        s = p.read_text(encoding="utf-8")
+        assert s.count(line) == 1
+        p.write_text(s.replace(line, line + "        if os.path.exists(os.path.join(self.data_dir, 'BREAK')):\n            raise RuntimeError('PLANTED')\n"), encoding="utf-8")
+        px = tp.start_proxy(root, name, BLOCK, rec.port, PROCS, tree=tree)
+        h, out = BASE + [user("go")], []
+
+        def turns(n, agent=None):
+            for i in range(n):
+                h.extend([asst("k"), user(f"t{len(h)}")])
+                tp.send(px.port, fx.payload(work(6, "raven", 60) + [user(f"r{i}")] if agent else h), session=SESS, extra_headers={"x-claude-code-agent-id": agent} if agent else None)
+            a = tp.health(px.port).get("alarm") or {}
+            out.append("tags-fault" in [x.get("kind") for x in [a] + (a.get("others") or [])])
+        (px.data / "BREAK").write_text("")
+        turns(3)
+        turns(25, "raven-1")
+        (px.data / "BREAK").unlink()
+        turns(21)
+        px.stop()
+        return out
+    o, oc = pins_fail(REPO, "pins-now"), pins_fail(last, "pins-then")
+    check("pins cannot be put back: `tags-fault` says so, 25 good requests of a subagent do not end it, 21 good ones of the mind do", o == [True, True, False], o)
+    check("CONTROL (must FAIL it): before, a pin was off the wire and no alarm said it", oc[0] is False, oc)
 except tp.CouldNotLook as e:
     print(f"COULD-NOT-LOOK: {e}")
     check("the proxies came up", False, e)

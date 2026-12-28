@@ -435,7 +435,7 @@ Lines written meanwhile stay without words, also for public pages; `ferry-fetch 
 **`tags-fault`: something in the tags layer broke.** `reason` names the function. The mind is answered and curated all the same; what that function does (a mark, a
 pin, a hidden set) may be missing on the wire, and an op may stay `queued`. After an update: was it finished (`git status` in Ferry's folder)? If not, finish it and
 `bin/ferry-restart`. Otherwise it is a fault in Ferry: file it with the debug log (`[TAGS] a fault in the tags layer`, with the place). It ends by itself after 20
-requests without one. The kill switch turns the layer off meanwhile; what is private stays private.
+of the mind's own requests without one (a subagent's don't count). The kill switch turns the layer off meanwhile; what is private stays private.
 
 **`tags-plan`: a curation ran without knowing the pins and hidden sets.** A fault in Ferry (`[TAGS] curation pins failed` in the debug log): file it. Pins and
 sets themselves are untouched, and what is private is decided elsewhere.

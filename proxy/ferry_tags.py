@@ -1430,6 +1430,7 @@ class Tags:
         self._view_on_disk = False                        # False: write the file at the next _note_view
         self._drop_views = False                          # tags.json still carries the old keys: rewrite it once
         self._view_disowned = False                       # state["view_gen"] already says the file is stale
+        self.on_fault = None                              # server.py's: (name, exception) of a fault caught in here that takes something off the wire
         self.store_bad = None                             # None | ("unreadable"|"missing", reason)
         self._sig = None                                  # stat signature of the tags.json we hold
         self._store_alarm_at = 0.0
@@ -1558,8 +1559,8 @@ class Tags:
         restored it). Unreadable / wrong schema / missing after it existed -> FAIL CLOSED:
         `store_bad` is set (the decision is null, no overlay, nothing persisted over the
         evidence, every page of a curation in this state gets no gist) and the alarm is
-        raised, re-raised at the next request after a 200 cleared it, and at most once per
-        alarm_rearm_seconds while it is still showing. Never raises; -> store_bad."""
+        raised; it stands until the store reads again, and is said anew at most once per
+        alarm_rearm_seconds. Never raises; -> store_bad."""
         try:
             with self.lock:
                 prev = self.store_bad
@@ -1572,6 +1573,7 @@ class Tags:
             self._store_alarm(bad)
         elif prev:
             self._log("info", f"[TAGS] tag store readable again ({prev[0]} cleared): {self.path}")
+            self._end_alarm(STORE_ALARM_KIND)
         return bad
 
     def _check_store_locked(self):
@@ -2363,6 +2365,7 @@ class Tags:
             except Exception as e:
                 self._log("error", f"[TAGS] minimal failed: {type(e).__name__}: {e}")
                 self._row("error", f"tags: minimal failed: {type(e).__name__}", session=d.session)
+                self._say_fault("minimal", e)
                 d.minimal, mw = None, None
             if mw is not None:
                 return mw
@@ -2373,6 +2376,7 @@ class Tags:
             except Exception as e:
                 self._log("error", f"[TAGS] resolve failed: {type(e).__name__}: {e}")
                 self._row("error", f"tags: resolve failed: {type(e).__name__}", session=d.session)
+                self._say_fault("resolve", e)
                 wire = None
         # Stage 3 (§6.1, §6.5): every ka-thunked / yeeted group still in the raw tail
         # is WITHHELD (removed whole, by identity; archive-first: only a group whose
@@ -2383,6 +2387,7 @@ class Tags:
         except Exception as e:
             self._log("error", f"[TAGS] withhold failed: {type(e).__name__}: {e}")
             self._row("error", f"tags: withhold failed: {type(e).__name__}", session=d.session)
+            self._say_fault("withhold", e)
             held = None
         if held is not None:
             wire = held
@@ -2397,6 +2402,7 @@ class Tags:
         except Exception as e:
             self._log("error", f"[TAGS] pin re-insertion failed: {type(e).__name__}: {e}")
             self._row("error", f"tags: pin re-insertion failed: {type(e).__name__}", session=d.session)
+            self._say_fault("pin re-insertion", e)
             pinned = None
         final = pinned if pinned is not None else wire
         try:
@@ -2481,6 +2487,14 @@ class Tags:
         while k > 0 and wire[k].get("role") == "system":
             k -= 1
         return wire[k].get("role") == "assistant" and not _has(wire[k], "tool_use")
+
+    def _say_fault(self, name, e):
+        """A fault caught in here is one for the alarm all the same (`tags-fault`): a pin, a hidden set or the minimal context is off the wire."""
+        try:
+            if self.on_fault is not None:
+                self.on_fault(name, e)
+        except Exception as e2:
+            self._log("error", f"[TAGS] saying a fault failed: {type(e2).__name__}")
 
     def _reinsert_pins(self, d, base, current_messages, validate):
         """-> a new wire with every pinned group that curation evicted placed back,
