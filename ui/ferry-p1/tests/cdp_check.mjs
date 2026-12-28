@@ -9,6 +9,8 @@
 //   est                 Events tab (desktop): candles drawn as estimates vs events whose provenance is an estimate
 //   kept [explain]      the Pinned tab (#kept), phone + desktop: text, markup, the hold, layout, nav, the action box
 //   filters             the Filters tab, phone + desktop: text, markup, the channels' bins, layout, nav
+//   curations           Tide (range buttons, picker, cards, waiting bands, page height), then Yeeted, Events and Ferry: the count
+//                       each prints, phone and desktop (SYNTHETIC fixtures, row OC3)
 //   leak <canaries> <is> every tab + the Events detail of each i (desktop): which canaries the document holds (PF9)
 //   touch               phone: two-finger pinch inside each chart (chart changes, page zoom/scroll does not);
 //                       one-finger drag outside charts (the page scrolls)
@@ -318,6 +320,36 @@ if (mode === "layout") {
     const f = path.join(rest[1], `${rest[0].replace(/[^a-z0-9]+/gi, "-")}-${vn}.png`);
     fs.writeFileSync(f, Buffer.from(r.result.data, "base64"));
     out.results[vn] = { file: f, height: full, errors: (errors[sid] || []).slice() };
+  }
+} else if (mode === "curations") {
+  const TIDE = `(() => { const P = ${PANEL}; const c = P.querySelector('[data-chart]'); const r = c ? c.getBoundingClientRect() : null;
+    const W = c ? c.clientWidth : 1;
+    return { text: P.innerText, buttons: P.querySelectorAll('[data-ranges] button').length, curButtons: [...P.querySelectorAll('[data-ranges] button[data-r^="c"]')].map(b => b.innerText),
+      earlier: (P.querySelector('[data-earlier]') || { options: [] }).options.length, cards: P.querySelectorAll('.tide-card').length, all: (P.querySelector('[data-allcards]') || {}).innerText || null,
+      never: (P.querySelector('[data-never]') || {}).innerText || null, split: (P.querySelector('[data-cursplit]') || {}).innerText || null, relief: (P.querySelector('.tide-relief') || {}).innerText || null,
+      open: P.querySelectorAll('[data-wait="open"]').length, bandShare: [...P.querySelectorAll('[data-wait]')].reduce((s, e) => s + Math.max(0, Math.min(W, e.getBBox().x + e.getBBox().width) - Math.max(0, e.getBBox().x)), 0) / W,
+      chartTop: r ? Math.round(r.top + scrollY) : null, pageH: document.documentElement.scrollHeight, vh: innerHeight }; })()`;
+  for (const [vn, w, h, mob] of [["phone", 384, 694, true], ["desktop", 1440, 900, false]]) {
+    const sid = await page(w, h, mob);
+    const m = {};
+    await open(sid, "tide");
+    m.tide = await ev(sid, TIDE);
+    Object.assign(m.tide, await ev(sid, LAYOUT));
+    await ev(sid, `(() => { const s = ${PANEL}.querySelector('[data-earlier]'); if (s) { s.value = s.options[s.options.length - 1].value; s.dispatchEvent(new Event('change', { bubbles: true })); } })()`); await sleep(400);
+    m.picked = await ev(sid, `(() => { const s = ${PANEL}.querySelector('[data-earlier]'); return { value: s ? s.value : null, pressed: [...${PANEL}.querySelectorAll('[data-ranges] button[aria-pressed="true"]')].length, foot: ${PANEL}.querySelector('[data-foot]').innerText }; })()`);
+    await ev(sid, `(() => { const b = ${PANEL}.querySelector('[data-allcards]'); if (b) b.click(); })()`); await sleep(400);
+    m.tideAll = await ev(sid, TIDE);
+    for (const tab of ["yeeted", "events", "ferry"]) {
+      await open(sid, tab);
+      m[tab] = await ev(sid, `(() => { const P = ${PANEL}; return { text: P.textContent, split: (P.querySelector('[data-cursplit]') || {}).innerText || null, times: (P.querySelector('[data-yeeted-n]') || { dataset: {} }).dataset.yeetedN ?? null, notes: (P.querySelector('[data-notes-n]') || { dataset: {} }).dataset.notesN ?? null,
+        apart: [...P.querySelectorAll('[data-apart-row]')].map(e => e.dataset.apartRow + ': ' + e.textContent.trim()), unknown: (P.querySelector('[data-owner-unknown]') || {}).innerText || null,
+        ranges: P.querySelectorAll('[data-range^="cur"]').length, owners: [...P.querySelectorAll('[data-owner]')].map(e => e.dataset.owner) }; })()`);
+      Object.assign(m[tab], await ev(sid, LAYOUT));
+    }
+    await open(sid, "now");
+    m.now = await ev(sid, `({ text: ${PANEL}.innerText, unknown: (${PANEL}.querySelector('[data-owner-unknown]') || {}).innerText || null })`);
+    m.errors = (errors[sid] || []).slice();
+    out.results[vn] = m;
   }
 } else if (mode === "leak") {
   // row PF9: every tab's whole document (markup and text, banners included), then the Events detail of each

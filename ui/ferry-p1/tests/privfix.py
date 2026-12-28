@@ -134,11 +134,12 @@ def build(root, turns, prefs=None, archive_turns=(), gist_text=None, home=None):
         with open(os.path.join(data, "archive", name), "w") as f:
             for a in alines:
                 f.write(json.dumps(a) + "\n")
+        F.write_ledger(os.path.join(data, "archive", name), [(1, len(alines))])
         idx = ["Synthetic framing.", "=== ARCHIVED TURNS (synthetic) ==="]
         idx += ["- [%s] %s → %s#L%d" % (role, gist, name, line) for role, line, gist in entries]
         idx += ["=== END ==="]
         with open(os.path.join(data, "proxy-state.json"), "w") as f:
-            json.dump([{"prefix": [{"role": "user", "content": "\n".join(idx)}], "original_hashes": []}], f)
+            json.dump([{"prefix": [{"role": "user", "content": "\n".join(idx)}], "original_hashes": F.chain_hashes(alines)}], f)
     p = write_prefs(home, prefs)
     return {"home": home, "data": data, "transcript": tpath, "seqs": seqs, "prefs_path": p,
             "archive_name": name, "n_archive_lines": len(alines)}

@@ -59,7 +59,7 @@ from urllib.parse import parse_qs, urlparse
 
 SCHEMA = "ferry-p1.v2"           # v0.2 endpoints (meta, series, witness): unchanged shape
 SCHEMA3 = "ferry-observatory.v3"  # v0.3 endpoints (events, event, window, archive, voice)
-SERVER_VERSION = "0.8.0"
+SERVER_VERSION = "0.8.1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # The metrics.csv contract this UI was written against (proxy/metrics.py).
@@ -153,6 +153,7 @@ class MetricsSource:
     def __init__(self, path):
         self.path = path
         self.lock = threading.Lock()
+        self.own = None                       # OwnView (main ties it): whose curations the rows are
         self._key = None
         self._parsed = None
 
@@ -267,8 +268,8 @@ def classify_gate(note):
     return "other"
 
 
-def build_series(m, since=None, max_points=4000, witness=None):
-    """/api/v1/series. `witness`: the transcript's main-loop readings [(t, ctx)], or None when there is
+def build_series(m, since=None, max_points=4000, witness=None, own=None):
+    """/api/v1/series. `own`: the curation table (curation_table): whose each row is, and the one count. `witness`: the transcript's main-loop readings [(t, ctx)], or None when there is
     no usable transcript; it is the second witness for each curation's next-main / curated request."""
     rows = m["rows"]
     header = m["header"]
@@ -389,7 +390,19 @@ def build_series(m, since=None, max_points=4000, witness=None):
             model_changes.append({"t": p[0], "seq": p[3], "from": prev, "to": name})
         prev = name
 
-    curations = build_curations(events, main, other, side, models, witness=witness)
+    whose = {(r["t"], r["cycle"]): r for r in (own or {}).get("rows") or ()}
+    curations = build_curations(events, main, other, side, models, witness=witness, whose=whose)
+
+    # lines another conversation wrote: that they are there, never where (no pointer to ask for)
+    owner = {c: r["owner"] for (_, c), r in whose.items()}
+    for e in events:
+        if e["type"] in ("archive_write", "curation") and owner.get(e.get("cycle")) in ("helper", "unclear"):
+            e["owner"] = owner[e["cycle"]]
+            if e["type"] == "archive_write":
+                e["note"] = _PTR_RANGE.sub("(%s lines: no pointer)" % ("a helper's" if e["owner"] == "helper" else "unplaced"), e["note"])
+    for c in curations:
+        if c["owner"] in ("helper", "unclear") and c["archive"]:
+            c["archive"]["pointer"] = None
 
     # Unknown-column values (R7: shown, not dropped): last few non-blank per column.
     unknown_samples = {}
@@ -458,6 +471,7 @@ def build_series(m, since=None, max_points=4000, witness=None):
         "model_changes": model_changes,
         "proxy_starts": proxy_starts,
         "curations": curations,
+        "curation_counts": (own or {}).get("counts"),
         "witness_rule": witness_rule(witness),
         "last_row": None,
         "downsampled": {},
@@ -526,8 +540,9 @@ def witness_verdict(p, witness):
     return {"verdict": "not_witnessed"}
 
 
-def build_curations(events, main, other, side=(), models=(), witness=None):
-    """R1: 'did Ferry curate?' and 'did the main stream shrink?' are different questions.
+def build_curations(events, main, other, side=(), models=(), witness=None, whose=None):
+    """EVERY curation row, whoever's it is (the Ferry tab lists Ferry's own rows): `owner` and `status` say which are this
+    mind's. `whose`: {(t, cycle): row of curation_table}. R1: 'did Ferry curate?' and 'did the main stream shrink?' are different questions.
 
     `main` is the CHAIN: non-interleaved request rows minus side calls (see
     split_chain). A side call (e.g. a 13k haiku request) can never answer
@@ -571,8 +586,12 @@ def build_curations(events, main, other, side=(), models=(), witness=None):
         return None if p is None else {"t": p[0], "ctx": p[1], "seq": p[3],
                                        "estimate": bool(p[4] & FLAG_ESTIMATE)}
 
+    whose = whose or {}
+    owner = [(whose.get((c["t"], c.get("cycle"))) or {}).get("owner") for c in curs]
     for i, c in enumerate(curs):
-        nxt_cur_t = curs[i + 1]["t"] if i + 1 < len(curs) else None
+        # until the next curation of the same conversation: a helper's in between ends nothing
+        nxt_cur_t = next((x["t"] for j, x in enumerate(curs[i + 1:], i + 1) if owner[i] is None or owner[j] == owner[i]), None)
+        w = whose.get((c["t"], c.get("cycle"))) or {}
         ck = (c["t"], c.get("seq") or 0)
         before_c = [p for p in valued_main if key(p) < ck]
         chain_model = models[before_c[-1][2]] if before_c and models else None
@@ -624,6 +643,7 @@ def build_curations(events, main, other, side=(), models=(), witness=None):
                              "transcript": "a matching main-loop call exists"})
         out.append({
             "cycle": c.get("cycle"), "t": c["t"], "seq": c.get("seq"),
+            "owner": w.get("owner"), "owner_by": w.get("owner_by"), "status": w.get("status"),
             "chain_model": chain_model,
             "trigger_ctx": trig,
             "evicted_estimate": c.get("tokens_evicted"),
@@ -859,11 +879,12 @@ def ferry_chain(m):
     return chain, side, era_start
 
 
-def classify_shrinks(readings, curs, comps=(), metrics_state="ok"):
+def classify_shrinks(readings, curs, comps=(), metrics_state="ok", veto=None):
     """THE shrink classifier. Witness, Tide (through /witness) and Events all read this one table.
 
     readings: main-chain readings [(t, ctx, model)], ctx not None, any order.
-    curs:     Ferry's curation rows (_metrics_curations): dicts with "t", "cycle", "target".
+    curs:     Ferry's curation rows, THIS mind's own (curation_table): dicts with "t", "cycle", "target".
+    veto:     veto(t, ctx) True = Ferry itself says that request did not carry its prefix (so no curation landed there).
     comps:    compact_boundary timestamps.
     A drop = consecutive same-model readings, the later more than SHRINK_MIN_TOKENS lower. A drop a curation
     explains is a shrink whatever its size (a curation landing above target can take off less than a quarter);
@@ -898,6 +919,8 @@ def classify_shrinks(readings, curs, comps=(), metrics_state="ok"):
             match = inside[-1]
         elif cands and not comp:
             match = cands[-1]
+        if match is not None and veto is not None and veto(t, b[1]):
+            match = None
         if match is None and not shaped:
             continue                         # a modest drop nothing explains: not a shrink
         if match is not None:
@@ -948,8 +971,7 @@ def shrink_table(wsrc, msrc):
     rd = witness_readings_m(wsrc)
     if rd is None:
         return None
-    comps = wsrc.boundaries()
-    return classify_shrinks(rd, _metrics_curations(msrc), comps, msrc.load().get("state"))
+    return curations_of(msrc, wsrc)["shrinks"]
 
 
 def witness_readings_m(wsrc):
@@ -1025,8 +1047,10 @@ def build_witness(wsrc, msrc, rng="ferry"):
     # v0.6.2: ONE classifier for every main-chain shrink (classify_shrinks), shared with /events. Ferry's
     # curation rows are joined here; "felt it" = the first shrink attributed to that curation.
     table = shrink_table(wsrc, msrc) or []
+    cur = curations_of(msrc, wsrc)
+    out["curation_counts"] = cur["counts"]
     out["curations_relief"] = curation_relief(
-        _metrics_curations(msrc),
+        own_curations(cur),
         [{"ts": p[0], "ctx": p[1], "first": None, "model": p[2]} for p in pts if p[1] is not None],
         shrinks=table)
     comps = wsrc.boundaries()
@@ -2133,7 +2157,7 @@ class TranscriptEvents:
     def __init__(self, path, privacy=None):
         self.path = path
         self.lock = threading.Lock()
-        self.view_lock = threading.Lock()
+        self.view_lock = threading.RLock()     # the own view is asked with it held, and takes it itself
         self.privacy = privacy or _NoRules()
         self.rules = NO_RULES
         self.rules_key = None
@@ -2825,6 +2849,8 @@ class ArchiveSource:
         self._files = {}     # name -> (key, summary)
         self._hashes = {}    # name -> (key, [page-key hashes per line])
         self._state = (None, None)
+        self._chains = None
+        self.own = None                       # OwnView (main ties it): whose lines and chains these are
 
     def _file(self, name):
         path = os.path.join(self.dir, name)
@@ -2922,9 +2948,8 @@ class ArchiveSource:
         self._files[name] = (key, summ)
         return summ
 
-    def lines_of(self, name, hashes, fns):
-        """The line numbers of an archive file that hold one of these pages (by page key; a file that cannot be read or
-        hashed: every line). Cached on the file and the functions; hashes only."""
+    def line_hashes(self, name, fns):
+        """[the page hashes of each line, one per key version] or None (unreadable). Cached on the file and the functions."""
         path = os.path.join(self.dir, name)
         try:
             st = os.stat(path)
@@ -2945,32 +2970,74 @@ class ArchiveSource:
                 old = (key, rows)
                 with self.lock:
                     self._hashes[name] = old
-            return [n for n, h in enumerate(old[1], 1) if not hashes.isdisjoint(h)]
+            return old[1]
         except Exception:  # never echo content
-            return range(1, 1 + max((x["line"] for x in self._files[name][1]["lines"]), default=0)) if name in self._files else ()
+            return None
 
-    def _prefix(self):
-        try:
-            st = os.stat(self.state_path)
-        except FileNotFoundError:
-            return {"state": "not-yet-created"}
-        except OSError as e:
-            return {"state": "unreadable", "error": type(e).__name__}
-        key = (st.st_ino, st.st_mtime_ns, st.st_size)
-        if self._state[0] == key:
-            return self._state[1]
-        try:
-            with open(self.state_path, "rb") as f:
-                d = json.load(f)
-        except (OSError, ValueError) as e:
-            return {"state": "unreadable", "error": type(e).__name__}
-        out = {"state": "ok", "bytes": st.st_size, "mtime": st.st_mtime,
-               "compressions": len(d) if isinstance(d, list) else None,
-               "entries": [], "ranges": [], "unparsed_lines": 0, "prefix_chars": 0}
-        last = d[-1] if isinstance(d, list) and d else None
-        if isinstance(last, dict):
+    def lines_of(self, name, hashes, fns):
+        """The line numbers of an archive file that hold one of these pages (by page key; a file that cannot be read or
+        hashed: every line)."""
+        rows = self.line_hashes(name, fns)
+        if rows is None:
+            return range(1, 1 + max((x["line"] for x in self._files[name][1]["lines"]), default=0)) if name in self._files else ()
+        return [n for n, h in enumerate(rows, 1) if not hashes.isdisjoint(h)]
+
+    def _load_state(self):
+        with open(self.state_path, "rb") as f:
+            d = json.load(f)
+        return [e for e in d if isinstance(e, dict)] if isinstance(d, list) else []
+
+    @staticmethod
+    def _hashes_of(e):
+        """One stored chain's page hashes: the newest key version it has in full (an older Ferry's has `original_hashes` alone)."""
+        n = len(e.get("original_hashes") or ())
+        hs = next((e[k] for k in ("v3_hashes", "match_hashes", "original_hashes")
+                   if isinstance(e.get(k), list) and (len(e[k]) == n or not n)), [])
+        return [h for h in hs if isinstance(h, str)]
+
+    def chains(self):
+        """The chains Ferry stores, oldest first, of EVERY conversation: {state, key, entries: [[page hashes]]}. Hashes only."""
+        with self.lock:
+            try:
+                st = os.stat(self.state_path)
+            except FileNotFoundError:
+                return {"state": "not-yet-created", "key": None, "entries": []}
+            except OSError as e:
+                return {"state": "unreadable", "key": type(e).__name__, "error": type(e).__name__, "entries": []}
+            key = (st.st_ino, st.st_mtime_ns, st.st_size)
+            if self._chains and self._chains["key"] == key:
+                return self._chains
+            try:
+                entries = [self._hashes_of(e) for e in self._load_state()]
+            except (OSError, ValueError) as e:
+                return {"state": "unreadable", "key": key, "error": type(e).__name__, "entries": []}
+            self._chains = {"state": "ok", "key": key, "bytes": st.st_size, "mtime": st.st_mtime, "entries": entries}
+            return self._chains
+
+    def prefix(self, i):
+        """What Ferry puts in place of the turns chain `i` took out: its size, and the index lines (Ferry's gists). The words
+        are read here only, and only for the chain the caller names: never "the newest" (it is often a helper's)."""
+        ch = self.chains()
+        if ch["state"] != "ok":
+            return {k: ch[k] for k in ("state", "error") if k in ch}
+        with self.lock:
+            if self._state[0] == (ch["key"], i):
+                return self._state[1]
+            out = {"state": "ok", "bytes": ch["bytes"], "mtime": ch["mtime"], "compressions": len(ch["entries"]),
+                   "entries": [], "ranges": [], "unparsed_lines": 0, "prefix_chars": 0}
+            if i is None:
+                out["state"] = "no-own-chain" if ch["entries"] else "ok"
+                self._state = ((ch["key"], i), out)
+                return out
+            try:
+                last = self._load_state()[i]
+            except (OSError, ValueError, IndexError) as e:
+                return {"state": "unreadable", "error": type(e).__name__}
+            # Ferry may have written the file since the chains were judged: entry i is then perhaps somebody else's
+            if self._hashes_of(last) != ch["entries"][i]:
+                return {"state": "unreadable", "error": "changed while it was read"}
             pre = last.get("prefix") if isinstance(last.get("prefix"), list) else []
-            out["original_hashes"] = len(last.get("original_hashes") or [])
+            out["original_hashes"] = len(ch["entries"][i])
             for m in pre:
                 c = m.get("content") if isinstance(m, dict) else None
                 if isinstance(c, str):
@@ -3008,51 +3075,535 @@ class ArchiveSource:
                                                "role": m.group(1), "gist": m.group(2)})
                     else:
                         out["unparsed_lines"] += 1
-        self._state = (key, out)
-        return out
+            self._state = ((ch["key"], i), out)
+            return out
 
-    def load(self):
+    def files(self):
+        """{state, key, files}: every archive file's summary (whoever's lines they are)."""
         with self.lock:
             try:
                 names = sorted(n for n in os.listdir(self.dir)
                                if re.match(r"^archive_\d{8}\.jsonl$", n))
             except FileNotFoundError:
-                return {"state": "not-yet-created", "files": [], "prefix": self._prefix()}
+                return {"state": "not-yet-created", "key": None, "files": []}
             except OSError as e:
-                return {"state": "unreadable", "error": type(e).__name__, "files": [],
-                        "prefix": {"state": "unknown"}}
+                return {"state": "unreadable", "key": type(e).__name__, "error": type(e).__name__, "files": []}
             files = []
             for n in names:
                 try:
                     files.append(self._file(n))
                 except OSError as e:
                     files.append({"name": n, "state": "unreadable", "error": type(e).__name__})
-            return {"state": "ok", "files": files, "prefix": self._prefix()}
+            return {"state": "ok", "key": tuple((f["name"], self._files[f["name"]][0] if "lines" in f else f["error"]) for f in files), "files": files}
+
+    def load(self):
+        """The archive as this mind may see it: the files, the own view, and the prefix of ITS chain."""
+        out = self.files()
+        v = own_view(self) or {"state": "could-not-tell", "why": "whose curations these are was not asked", "chains": [], "lines": {},
+                               "active": None, "cut": None, "stored": len(self.chains()["entries"])}
+        own = [i for i, c in enumerate(v["chains"]) if c["verdict"] == "own"]
+        shown = v["active"] if v["active"] is not None else own[-1] if own else None
+        out.update(own=v, shown=shown, prefix=self.prefix(shown))
+        return out
+
+
+# ---------------------------------------------------------------- whose curation is it
+
+# Ferry stores the curations of every conversation that goes through it: the mind's own loop and each helper (subagent)
+# it starts. Nothing in proxy-state.json or in the archive says whose they are, so it is read from the CONTENT: a chain
+# (the hashes of the messages one curation took out) is the mind's own when its messages run through THIS transcript in
+# order, up to its last one. Measured 2026-12-28 on one mind (5 own chains, 21 helper histories): of the messages that can
+# decide, the transcript holds 98-100% of an own chain's (67-86% when the archive is gone and the roles are not known:
+# `system` messages are in no transcript line) and 0% of a helper's. The threshold stands between, nearer to the own side: a wrong "own" shows
+# another's words, a wrong "not own" shows none.
+OWN_SHARE = 0.5
+OTHER_SHARE = 0.1                # at or below: another conversation's. Between the two: undecided (nothing is served)
+OWN_MIN_ANCHORS = 3              # fewer deciding messages: every one of them must be found
+OWN_END = 8                      # the end decides again: a helper FORKED from this conversation shares its beginning
+
+
+class OwnPages:
+    """Page hash -> the lines that hold that page, over the WHOLE transcript (before a /compact too), subagents' records
+    not. Built once, then only for what was added: a stretch that ends where a new message begins and no call is open is
+    never read again. Hashes and line numbers only; at most a few hundred records' text is in memory at a time."""
+    PIECE = 300
+
+    def __init__(self, tev):
+        self.tev = tev
+        self._reset(None, None)
+
+    def _reset(self, recs, fkey):
+        self.recs, self.fkey = recs, fkey
+        self.n = 0                    # records looked at
+        self.done = 0                 # records before this index are in `sealed`
+        self.sealed, self.tail = {}, {}
+        self.blank = frozenset()
+        self.uses, self.results = {}, {}            # tool id -> the line of the call / of its result
+
+    def update(self, fns):
+        """-> an error (a type name) or None. Call with tev.view_lock held, after tev.derive()."""
+        recs, fkey = self.tev.recs, tuple(id(f) for _, f in fns)
+        if self.recs is not recs or self.fkey != fkey or len(recs) < self.n:
+            self._reset(recs, fkey)
+            self.blank = frozenset(_khash(k) for _, f in fns for role in ("user", "assistant", "system")
+                                   for c in ("", [], [{"type": "text", "text": ""}]) for k in f([{"role": role, "content": c}]))
+        if len(recs) == self.n:
+            return None
+        piece, cuts, pending, mids = [], [], set(), set()
+        for i in range(self.done, len(recs)):
+            r = recs[i]
+            if r["side"] or r["rt"] not in ("user", "assistant") or r.get("synthetic"):
+                continue
+            tids = r.get("tids") or ()
+            if r["rt"] == "assistant":
+                far = len(piece) - (cuts[-1][1] if cuts else 0) > 4 * self.PIECE        # a call nobody answered stays open
+                if piece and (not pending or far) and r.get("mid") not in mids:
+                    cuts.append((i, len(piece)))
+                    mids, pending = set(), set()
+                mids.add(r.get("mid"))
+                pending |= set(tids)
+                for t in tids:
+                    self.uses.setdefault(t, r["seq"])
+            else:
+                pending -= set(tids)
+                for t in tids:
+                    self.results.setdefault(t, r["seq"])
+            piece.append(r)
+        try:
+            with open(self.tev.path, "rb") as f:
+                a = 0
+                for k, (i, n) in enumerate(cuts):
+                    if n - a >= self.PIECE or k == len(cuts) - 1:
+                        self._hash(f, piece[a:n], fns, self.sealed)
+                        a, self.done = n, i
+                self.tail = {}
+                self._hash(f, piece[a:], fns, self.tail)
+        except Exception as e:  # never echo content
+            self._reset(None, None)
+            return type(e).__name__
+        self.n = len(recs)
+        return None
+
+    @staticmethod
+    def _hash(f, recs, fns, into):
+        body = {}
+        for r in recs:
+            f.seek(r["off"])
+            o = json.loads(f.read(r["ln"]))
+            m = o.get("message") if isinstance(o.get("message"), dict) else {}
+            body[id(r)] = {"role": m.get("role", r["rt"]), "content": m.get("content", ""),
+                           "_id": m.get("id") if isinstance(m.get("id"), str) else None}
+            del o, m
+        msgs = [dict(body[id(r)]) for r in recs]
+        merged = _merged_messages(recs, msgs)
+        rows = [(m["role"], m["content"], (r["seq"],)) for r, m in zip(recs, msgs)]
+        rows += [(m["role"], m["content"], tuple(x["seq"] for x in rs)) for _, m, rs in merged if len(rs) > 1]
+        rows += [(m["role"], m["content"], tuple(x["seq"] for x in rs)) for m, rs in _wire_messages(merged) if len(rs) > 1]
+        rows += _wire_guesses(recs, body)
+        ms = [{"role": role, "content": c} for role, c, _ in rows]
+        for _, fn in fns:
+            for k, (_, _, seqs) in zip(fn(ms), rows):
+                h, seqs = _khash(k), tuple(sorted(seqs))
+                have = into.setdefault(h, [])
+                # the same page read two ways (a line; a line with its neighbours) is one place, not a repetition
+                j = next((j for j in range(len(have) - 1, max(-1, len(have) - 9), -1) if not set(have[j]).isdisjoint(seqs)), None)
+                if j is None:
+                    have.append(seqs)
+                elif len(seqs) > len(have[j]):
+                    have[j] = seqs
+
+    def places(self, h):
+        """Every place of this page: tuples of line numbers, in order."""
+        a, b = self.sealed.get(h), self.tail.get(h)
+        return a + b if a and b else a or b or ()
+
+
+def judge_chain(items, pages):
+    """Is this run of messages part of the transcript behind `pages`? items: [(hashes, role or None, call ids, result ids)]
+    in order. -> {verdict: own | other | undecided, share, deciding, found, last (line of the last message found), at:
+    {index: lines}, end (index of the last deciding message found)}.
+    A message decides when it is once in the chain and at most once in the transcript: what is said again and again proves
+    nothing, and a `system` message is in no transcript line. A call or a result is also found by its id."""
+    seen = {}
+    for hs, _, _, _ in items:
+        for h in hs:
+            seen[h] = seen.get(h, 0) + 1
+    kind, where = [], {}
+    for i, (hs, role, uses, results) in enumerate(items):
+        if role == "system" or not pages.blank.isdisjoint(hs):
+            kind.append("skip")
+            continue
+        got = next((p for p in (pages.places(h) for h in hs) if p), ())
+        if not got:
+            q = [pages.uses[t] for t in uses if t in pages.uses] or [pages.results[t] for t in results if t in pages.results]
+            if q:
+                got = (tuple(sorted(q)),)
+        again = any(seen[h] > 1 for h in hs)
+        kind.append("again" if got and (again or len(got) > 1) else "foreign" if again else "decides")
+        if got:
+            where[i] = got
+    # the longest run in order (patience): each deciding message has one place
+    ends, idx, par, order = [], [], {}, [i for i, k in enumerate(kind) if k == "decides" and i in where]
+    for i in order:
+        q = max(where[i][0])
+        k = bisect.bisect_left(ends, q)
+        par[i] = idx[k - 1] if k else None
+        if k == len(ends):
+            ends.append(q)
+            idx.append(i)
+        else:
+            ends[k], idx[k] = q, i
+    run, i = [], idx[-1] if idx else None
+    while i is not None:
+        run.append(i)
+        i = par[i]
+    run.reverse()
+    found = set(run)
+    n = kind.count("decides")
+    share = len(found) / n if n else 0.0
+    out = {"share": round(share, 3), "deciding": n, "found": len(found), "last": None, "at": {i: where[i][0] for i in run},
+           "end": run[-1] if run else None}
+    # through to the last message: whatever follows the last one found must be a repetition known here, or a `system` message
+    whole = bool(run) and not any(k in ("decides", "foreign") for k in kind[run[-1] + 1:])
+    tail = [i for i, k in enumerate(kind) if k == "decides"][-OWN_END:]
+    whole = whole and 2 * sum(1 for i in tail if i in found) >= len(tail)
+    if whole:
+        last = max(where[run[-1]][0])
+        for i in range(run[-1] + 1, len(items)):              # "ok", said again: the first one after the page before it
+            nxt = next((p for p in where.get(i, ()) if max(p) > last), None) if kind[i] == "again" else None
+            if nxt:
+                last = max(nxt)
+                out["at"][i] = nxt
+        out["last"] = last
+    if not n:
+        out["verdict"] = "undecided"
+    elif whole and share >= OWN_SHARE and (n >= OWN_MIN_ANCHORS or len(found) == n):
+        out["verdict"] = "own"
+    elif share <= OTHER_SHARE and n >= OWN_MIN_ANCHORS:
+        out["verdict"] = "other"                                    # none of it is here
+    elif share >= OWN_SHARE and any((items[i][2] or items[i][3]) and i not in where for i in range(run[-1] + 1, len(items))):
+        out["verdict"] = "other"                                    # its beginning is here, its end is calls this mind never made: a fork
+    else:
+        out["verdict"] = "undecided"
+    return out
+
+
+def choose_active(chains, pending=()):
+    """The index of the stored chain whose prefix stands in this mind's window, or None. Ferry's own rule (find_match): of the
+    chains that run through the history as it is now, the one that ends furthest. (Each holds only the turns ITS curation
+    took out, so the longest is an old one.) `pending`: chains whose curation has not reached the mind yet."""
+    live = [(c["last"], i) for i, c in enumerate(chains) if c["verdict"] == "own" and c["live"]]
+    landed = [x for x in live if x[1] not in pending]
+    return max(landed or live, default=(None, None))[1]
+
+
+class OwnView:
+    """What of Ferry's data is this mind's own: the stored chains, the archive lines, the curation rows. get() -> a dict,
+    cached on every file it was read from. ONE place: every tab's notes, cut, totals, ebbs and counts come from here."""
+
+    def __init__(self, tev, asrc, msrc, wsrc, pk):
+        self.tev, self.asrc, self.msrc, self.wsrc, self.pk = tev, asrc, msrc, wsrc, pk
+        self.lock = threading.Lock()
+        self.pages = OwnPages(tev)
+        self._ckey = self._content = None
+        self._key = self._val = None
+
+    def get(self):
+        with self.tev.view_lock:            # derive() mutates the light records when the file changes
+            with self.lock:
+                st, d = self.tev.derive()
+                chains = self.asrc.chains()
+                files = self.asrc.files()
+                mod = self.pk.get() if self.pk is not None else {"state": "not_configured", "reason": "no page-key module"}
+                m = self.msrc.load()
+                rd = witness_readings_m(self.wsrc)
+                mkey = (m.get("state"), m.get("mtime"), m.get("bytes"))
+                ckey = (st.get("state"), st.get("key"), self.tev._dkey, chains.get("key"), files.get("key"), mkey, mod.get("state"),
+                        tuple(id(f) for _, f in mod.get("fns") or ()))
+                if ckey != self._ckey:
+                    self._content, self._ckey = self._read(st, d, chains, files, mod, m), ckey
+                key = (ckey, None if rd is None else (len(rd), rd[-1][0] if rd else None))
+                if key != self._key:
+                    C = self._content
+                    T = curation_table(m, rd, self.wsrc.boundaries() if rd is not None else (), C)
+                    pending = {r["chain"] for r in T["rows"] if r["owner"] == "own" and r["status"] == "waiting" and r["chain"] is not None}
+                    act = choose_active(C["chains"], pending)
+                    self._val, self._key = dict(C, lines=settle_lines(C["lines"], T["rows"]), curations=T, active=act, cut=None if act is None else C["chains"][act]["last"]), key
+                return self._val
+
+    def _read(self, st, d, chains, files, mod, m):
+        out = {"state": "ok", "why": None, "chains": [], "lines": {}, "stored": len(chains.get("entries") or ()), "runs": {}, "made": {}}
+        entries = chains.get("entries") or ()
+        if not entries and not files["files"]:
+            return dict(out, state="none")
+        if d is None:
+            return dict(out, state="could-not-tell", why="the transcript is " + str(st.get("state")))
+        if mod.get("state") != "ok" or not mod.get("fns"):
+            return dict(out, state="could-not-tell", why="Ferry's page keys could not be computed (%s)" % (mod.get("reason") or "no page-key module"))
+        err = self.pages.update(mod["fns"])
+        if err:
+            return dict(out, state="could-not-tell", why="the transcript's page keys could not be computed (%s)" % err)
+        know, runs, ends = {}, {}, {}
+        for i, hashes in enumerate(entries):
+            if hashes:
+                ends.setdefault((hashes[-1], len(hashes)), []).append(i)
+        ptrs = [pointer_range(r.get("note")) for r in m.get("rows") or () if r.get("event") == "archive_write"]
+        for f in files["files"]:
+            if "lines" not in f:
+                continue
+            hs = self.asrc.line_hashes(f["name"], mod["fns"])
+            if hs is None or len(hs) != len(f["lines"]):
+                out["lines"][f["name"]] = {ln["line"]: "undecided" for ln in f["lines"]}
+                continue
+            items = [(tuple(h), ln["role"], ln["tids"], ln["res_ids"]) for h, ln in zip(hs, f["lines"])]
+            for it in items:
+                for h in it[0]:
+                    know.setdefault(h, it)
+            out["lines"][f["name"]] = self._lines(f, items, [p for p in ptrs if p and p[0] == f["name"]], runs)
+            for (name, a, b) in runs:               # which stored chain wrote these lines: it ends on their last page
+                if name == f["name"]:
+                    i = next((ends[(h, b - a + 1)][-1] for h in items[b - 1][0] if (h, b - a + 1) in ends), None)
+                    if i is not None:
+                        out["made"][(name, a, b)] = i
+        out["runs"] = runs
+        on = {r["seq"] for r in d["chain"]}
+        first = d["boundary"]["seq"] if d.get("boundary") else 0
+        for hashes in entries:
+            v = judge_chain([know.get(h) or ((h,), None, (), ()) for h in hashes], self.pages)
+            at = v.pop("at")
+            here = sum(1 for q in at.values() if max(q) > first and not on.isdisjoint(q))
+            v.update(n=len(hashes), live=v["verdict"] == "own" and bool(at) and here >= 0.9 * len(at)
+                     and not on.isdisjoint(at[max(at)]))
+            out["chains"].append(v)
+        if entries and not any(c["verdict"] == "own" for c in out["chains"]):
+            out.update(state="could-not-tell", why="none of the %d chains Ferry stores runs through this conversation" % len(entries))
+        return out
+
+    def _lines(self, f, items, ptrs, runs):
+        """{line: own | other | undecided}: each batch Ferry wrote in one go (its ledger, else the archive_write rows) is one
+        conversation's; a line no batch names stands for itself: found by its own page or call, or undecided."""
+        n, out = len(items), {}
+        spans = [(b.get("first"), b.get("last")) for b in f.get("batches") or ()] + [(a, b) for _, a, b in ptrs]
+        for a, b in spans:
+            if not (isinstance(a, int) and isinstance(b, int) and 1 <= a <= b <= n) or (f["name"], a, b) in runs:
+                continue
+            v = judge_chain(items[a - 1:b], self.pages)
+            runs[(f["name"], a, b)] = v["verdict"]
+            for q in range(a, b + 1):
+                k = v["verdict"]
+                if k == "own" and v["end"] is not None and q - a > v["end"] and (q - a) not in v["at"]:
+                    k = "undecided"                 # after the last message found: nothing says whose it is
+                # two spans over one line that disagree: undecided
+                out[q] = k if out.get(q, k) == k else "undecided"
+        for q in range(1, n + 1):
+            if q not in out:
+                v = judge_chain(items[q - 1:q], self.pages)
+                out[q] = "own" if v["verdict"] == "own" else "undecided"
+        return out
+
+
+_PTR_RANGE = re.compile(r"(archive_\d{8}\.jsonl)#L(\d+)(?:-L(\d+))?")
+
+
+def pointer_range(note):
+    m = _PTR_RANGE.search(note or "")
+    return None if not m else (m.group(1), int(m.group(2)), int(m.group(3) or m.group(2)))
+
+
+_AGENT_STREAM = re.compile(r"agent:[^:\s]+:(?:main|side)")
+
+
+def stream_owner(s):
+    """Whose a curation row is by its own stream label (Ferry writes it since 2026-12-28), matched WHOLE: `main` and `side` are
+    the mind's own (`side`: a call without the tools set it off), `agent:<id>:main` and `agent:<id>:side` a helper's: "main" is
+    inside that one too, so never a search or a prefix. -> own | helper | None (blank, an older row; or a form not known here)."""
+    return "own" if s in ("main", "side") else "helper" if s and _AGENT_STREAM.fullmatch(s) else None
+
+
+def curation_table(m, readings, comps=(), content=None):
+    """THE table of Ferry's curation rows, and the one count of them: {rows, counts, shrinks}. Each row has
+      owner   own | helper | unclear. In order: the row's own stream label (stream_owner); then, for an older row without one:
+              a request of the main loop with exactly its size near it (Ferry's `main` rows, or the transcript's readings) =
+              own; the same of an agent's row = a helper's; the archive lines it wrote, or its stored chain, are this
+              conversation's = own; it is the ONLY row that can explain a drop of the main chain = own. Otherwise unclear:
+              never a guess. (A request row under `side` says nothing: it is a title call, a helper's, or the mind's own loop.)
+      status  (own rows) landed: a later request of the main loop carries it (`injected`, and clearly smaller) or the
+              main chain shrank by it; never_landed: something else came first (a later curation, a /compact); waiting."""
+    rows = _curation_rows(m)
+    mstate = m.get("state")
+    reqs, by_ctx, flags = [], {}, False
+    for r in (m.get("rows") or ()) if mstate == "ok" else ():
+        if r.get("event") != "request":
+            continue
+        t, ctx, s = parse_ts(r.get("ts_iso")), to_int(r.get("context_tokens")), request_stream(r)
+        if t is None or ctx is None:
+            continue
+        inj = "injected" in note_flags(r.get("note"))
+        flags = flags or inj
+        by_ctx.setdefault(ctx, []).append((t, s))
+        if s == "main" or (s is None and "interleaved" not in (r.get("note") or "")):
+            reqs.append((t, ctx, s, inj, (r.get("session") or "").strip()))
+    reqs.sort(key=lambda x: x[0])
+    rt = [x[0] for x in reqs]
+    W = WITNESS_COMPARE_WINDOW_S
+    if readings is None:
+        rd = [(t, c, mdl) for t, c, _, mdl in ferry_chain(m)[0] if c is not None] if mstate == "ok" else []
+    else:
+        rd = readings
+    rd = sorted(rd, key=lambda x: x[0])
+    read_at = {}
+    for x in rd if readings is not None else ():
+        read_at.setdefault(x[1], []).append(x[0])
+    C = content or {}
+    by_turns = {}
+    for i, c in enumerate(C.get("chains") or ()):
+        by_turns.setdefault(c["n"], []).append(i)
+    turns = {}
+    for c in rows:
+        turns[c["turns"]] = turns.get(c["turns"], 0) + 1
+    for c in rows:
+        # which stored chain this row made: the one that ends on the last line it wrote; when it wrote none, the only one with
+        # as many turns as it took out (never a guess between two)
+        ptr = c["pointer"]
+        cands = by_turns.get(c["turns"], ()) if c["turns"] and not ptr else ()
+        c["chain"] = (C.get("made") or {}).get(ptr) if ptr else cands[0] if len(cands) == 1 and turns[c["turns"]] == 1 else None
+        same = [s for t, s in by_ctx.get(c["trigger_ctx"], ()) if abs(t - c["t"]) <= W]
+        read = any(abs(t - c["t"]) <= W for t in read_at.get(c["trigger_ctx"], ()))
+        lines = [(C.get("lines") or {}).get(ptr[0], {}).get(q) for q in range(ptr[1], ptr[2] + 1)] if ptr else []
+        mine = bool(lines) and lines.count("own") * 2 > len(lines) and "other" not in lines
+        mine = mine or (c["chain"] is not None and C["chains"][c["chain"]]["verdict"] == "own")
+        said = stream_owner(c["stream"])
+        c["owner"], c["owner_by"] = (
+            (said, "stream") if said else
+            ("own", "a main request of its size") if "main" in same else              # a list: whole labels
+            ("own", "the transcript's reading of its size") if read else
+            ("helper", "an agent's request of its size") if any(stream_owner(x) == "helper" for x in same) else
+            ("own", "its archive lines or stored chain") if mine else
+            ("unclear", None))
+
+    def veto(t, ctx):
+        """Ferry says the request behind this reading did NOT carry its prefix: the drop is not a curation's landing."""
+        if not flags:
+            return False                    # this Ferry never writes the flag: its absence says nothing
+        k = bisect.bisect_left(rt, t - W)
+        near = [x for x in reqs[k:bisect.bisect_right(rt, t + W)] if x[2] == "main" and x[1] == ctx]
+        return bool(near) and not any(x[3] for x in near)
+
+    own = [c for c in rows if c["owner"] == "own"]
+    known = classify_shrinks(rd, own, comps, mstate, veto)
+    maybe = [c for c in rows if c["owner"] == "unclear"]
+    if maybe:
+        taken = {sh["t"] for sh in known if sh["kind"] == "ferry"}
+        before = float("-inf")
+        for sh in classify_shrinks(rd, own + maybe, comps, mstate, veto):
+            c = next((c for c in maybe if c["t"] == sh["curation_ts"]), None) if sh["kind"] == "ferry" else None
+            if c is not None and sh["t"] not in taken and sum(1 for x in maybe if before < x["t"] <= sh["t"]) == 1:
+                c["owner"], c["owner_by"] = "own", "the main chain shrank after it"
+            before = sh["t"]
+        own = [c for c in rows if c["owner"] == "own"]
+        known = classify_shrinks(rd, own, comps, mstate, veto)
+    felt = {sh["curation_ts"]: sh for sh in known if sh["kind"] == "ferry"}
+    for i, c in enumerate(own):
+        nxt = own[i + 1]["t"] if i + 1 < len(own) else float("inf")
+        c["landing"] = None
+        if c["t"] in felt:
+            sh = felt[c["t"]]
+            c["landing"] = {"t": sh["t"], "ctx": sh["to"], "by": "the main chain shrank"}
+        else:
+            top = c["trigger_ctx"]
+            for t, ctx, _s, inj, sess in reqs[bisect.bisect_right(rt, c["t"]):]:
+                if t >= nxt:
+                    break
+                if inj and top is not None and top - ctx > SHRINK_MIN_TOKENS and not (sess and c["session"] and sess != c["session"]):
+                    c["landing"] = {"t": t, "ctx": ctx, "by": "the next request with Ferry's prefix is smaller"}
+                    break
+        passed = nxt < float("inf") or any(sh["t"] > c["t"] for sh in known) or any(t > c["t"] for t in comps)
+        c["status"] = "landed" if c["landing"] else "never_landed" if passed else "waiting"
+    n = lambda f: sum(1 for c in rows if f(c))
+    last = next((c for c in reversed(own) if c["status"] != "never_landed"), None)
+    counts = {"state": mstate, "rows": len(rows), "own": len(own), "landed": n(lambda c: c.get("status") == "landed"),
+              "never_landed": n(lambda c: c.get("status") == "never_landed"), "waiting": n(lambda c: c.get("status") == "waiting"),
+              "helpers": n(lambda c: c["owner"] == "helper"), "unclear": n(lambda c: c["owner"] == "unclear"),
+              "last_landed_t": max((c["t"] for c in own if c["status"] == "landed"), default=None),
+              "last": None if last is None else {"t": last["t"], "cycle": last["cycle"], "status": last["status"]}}
+    return {"rows": rows, "counts": counts, "shrinks": known}
+
+
+def settle_lines(lines, rows):
+    """The archive lines once the curation rows are known: what a helper's curation wrote is a helper's, however little its
+    words say; what the mind's own main loop wrote and this transcript does not hold is from another conversation of ITS own
+    (`elsewhere`: an earlier session). Neither is served: only `own` is."""
+    out = {f: dict(w) for f, w in lines.items()}
+    for c in rows:
+        ptr = c["pointer"]
+        if not ptr or ptr[0] not in out or c["owner"] == "unclear":
+            continue
+        w = out[ptr[0]]
+        for q in range(ptr[1], ptr[2] + 1):
+            if c["owner"] == "helper" and w.get(q) == "undecided":
+                w[q] = "other"
+            elif c["owner"] == "own" and w.get(q) == "other" and c["owner_by"] in ("stream", "a main request of its size"):
+                w[q] = "elsewhere"
+    return out
+
+
+def own_view(src):
+    """The OwnView main() ties to every source, or None (a source used on its own: a test, a tool)."""
+    v = getattr(src, "own", None)
+    return v.get() if v is not None else None
+
+
+def curations_of(msrc, wsrc=None):
+    v = own_view(msrc)
+    if v is not None:
+        return v["curations"]
+    rd = witness_readings_m(wsrc)
+    return curation_table(msrc.load(), rd, wsrc.boundaries() if rd is not None else ())
 
 
 # ---------------------------------------------------------------- builders
 
-def _metrics_curations(msrc):
-    """Ferry curation rows + the target in force at each (from the last proxy_start before it)."""
-    m = msrc.load()
+def _curation_rows(m):
+    """Every Ferry curation row, whoever's it is, with the target in force at it (from the last proxy_start before it) and
+    where it wrote (the archive_write row of its cycle)."""
     if m.get("state") != "ok":
         return []
     target = trigger = None
-    out = []
+    out, by_cycle = [], {}
     for r in m["rows"]:
         ev = r.get("event")
         if ev == "proxy_start":
             p = parse_params(r.get("note"))
             target, trigger = to_int(p.get("target")), to_int(p.get("trigger"))
+        elif ev == "archive_write":
+            c = by_cycle.get(to_int(r.get("cycle")))
+            if c is not None and c["pointer"] is None:
+                c["pointer"] = pointer_range(r.get("note"))
+                c["stream"] = c["stream"] or request_stream(r)
+                c["session"] = c["session"] or (r.get("session") or "").strip() or None
         elif ev == "curation":
             t = parse_ts(r.get("ts_iso"))
             if t is None:
                 continue
-            out.append({"cycle": to_int(r.get("cycle")), "t": t, "seq": to_int(r.get("seq")),
-                        "trigger_ctx": to_int(r.get("context_tokens")),
-                        "evicted_estimate": to_int(r.get("tokens_evicted")),
-                        "target": target, "trigger": trigger})
+            c = {"cycle": to_int(r.get("cycle")), "t": t, "seq": to_int(r.get("seq")),
+                 "trigger_ctx": to_int(r.get("context_tokens")),
+                 "evicted_estimate": to_int(r.get("tokens_evicted")),
+                 "target": target, "trigger": trigger,
+                 "turns": to_int((_TURNS.search(r.get("note") or "") or (None, None))[1]),
+                 "stream": request_stream(r), "session": (r.get("session") or "").strip() or None, "pointer": None}
+            out.append(c)
+            by_cycle[c["cycle"]] = c
+    out.sort(key=lambda c: c["t"])
     return out
+
+
+_TURNS = re.compile(r"\bturns=(\d+)")
+CURATION_FIELDS = ("cycle", "t", "seq", "trigger_ctx", "evicted_estimate", "target", "trigger", "status", "landing", "owner_by")
+
+
+def own_curations(table):
+    """The rows a tab may draw on this mind's tide: its own, as numbers only."""
+    return [{k: c.get(k) for k in CURATION_FIELDS} for c in table["rows"] if c["owner"] == "own"]
 
 
 def curation_relief(curs, readings, shrinks=None):
@@ -3087,6 +3638,8 @@ def curation_relief(curs, readings, shrinks=None):
                 peak = rd
         if felt is not None and relief is None:      # the shrink's reading is outside these readings
             relief = {"ts": felt["t"], "ctx": felt["to"], "first": None, "model": None}
+        if felt is None and c.get("landing"):         # before this transcript: only Ferry's own rows saw it land
+            relief = {"ts": c["landing"]["t"], "ctx": c["landing"]["ctx"], "first": None, "model": None}
         def pt(rd):
             return None if rd is None else {"t": rd["ts"], "ctx": rd["ctx"], "seq": rd["first"],
                                             "model": rd["model"]}
@@ -3110,7 +3663,8 @@ def curation_relief(curs, readings, shrinks=None):
             "planned_landing_requires": "F2 (a planned-landing column in metrics.csv)",
         })
         if relief is None:
-            o["relief_state"] = "pending: no main-chain shrink attributed to this curation yet"
+            o["relief_state"] = ("never took effect: something else came first" if c.get("status") == "never_landed" else
+                                 "pending: no main-chain shrink attributed to this curation yet")
         out.append(o)
     return out
 
@@ -3129,7 +3683,8 @@ def _build_events_core(tev, msrc):
     st, d = tev.derive()
     if d is None:
         return st, None
-    curs = _metrics_curations(msrc)
+    cur = curations_of(msrc, getattr(tev, "witness", None))
+    curs = own_curations(cur)              # a helper's curation is no ebb on this mind's tide
     mstate = msrc.load().get("state")      # O9: no metrics.csv = we could not look, not "no curation"
     events = []
     ferry_n = 0
@@ -3233,7 +3788,7 @@ def _build_events_core(tev, msrc):
             events[i - 1]["dur_s"] = None
         if i + 1 < len(events):
             events[i + 1]["gap_before_s"] = None
-    return st, {"d": d, "events": events, "curations": curs, "shrinks": table}
+    return st, {"d": d, "events": events, "curations": curs, "shrinks": table, "curation_counts": cur["counts"]}
 
 
 def _base3():
@@ -3304,6 +3859,7 @@ def build_events(tev, msrc, after_i=None, fields=None):
                             "seq": readings[-1]["first"], "model": readings[-1]["model"]}),
         "model_changes": model_changes,
         "curations": curation_relief(core["curations"], readings, shrinks=core["shrinks"]),
+        "curation_counts": core["curation_counts"],
     })
     if after_i is not None:
         events = [e for e in events if e["i"] > after_i]
@@ -3401,6 +3957,44 @@ def render_event(tev, seq):
     return 200, out
 
 
+def archive_cut(d, arch):
+    """(the last transcript line Ferry has taken out of this mind's window, how it is known). own-chain: the line of the last
+    message of ITS active chain, plain text included. tool-ids, only when no own chain can be told: the newest line whose
+    tool id is in the archive (it misses plain text after the last call); lines known to be another's do not count."""
+    v = arch.get("own") or {}
+    if v.get("cut") is not None:
+        return v["cut"], "own-chain"
+    if any(c["verdict"] == "own" for c in v.get("chains") or ()):
+        return None, None                       # its chains are from before the last /compact: nothing is cut since
+    ids, cut = archive_tool_ids(arch), None
+    for r in d["chain"]:
+        if any(t in ids for t in r.get("tids", ())):
+            cut = r["seq"] if cut is None else max(cut, r["seq"])
+    return cut, None if cut is None else "tool-ids"
+
+
+def archive_tool_ids(arch):
+    """The tool ids in the archive, without the lines known to be another conversation's."""
+    lines = (arch.get("own") or {}).get("lines") or {}
+    return {t for f in arch.get("files", []) for ln in f.get("lines", ())
+            if lines.get(f["name"], {}).get(ln["line"]) not in ("other", "elsewhere") for t in [*ln["tids"], *ln["res_ids"]]}
+
+
+def ownership(arch):
+    """What a tab may say about whose Ferry's data is: states and counts, never a word. `active` counts from 1, as Ferry's list."""
+    v = arch.get("own") or {}
+    ch = v.get("chains") or []
+    act = v.get("active")
+    n = lambda k: sum(1 for c in ch if c["verdict"] == k)
+    return {"state": v.get("state"), "why": v.get("why"), "chains": v.get("stored"), "own": n("own"), "others": n("other"), "undecided": n("undecided"),
+            "active": None if act is None else act + 1, "active_turns": None if act is None else ch[act]["n"],
+            "active_share": None if act is None else ch[act]["share"],
+            "notes_of": None if arch.get("shown") is None else arch["shown"] + 1, "notes_in_window": act is not None,
+            "rule": "a chain is this mind's own when at least %d%% of the messages that can decide are in its transcript, in order, "
+                    "through to the last one; the active one ends furthest" % round(100 * OWN_SHARE),
+            "message": "could not tell which of Ferry's curations is %s" if v.get("state") == "could-not-tell" else None}
+
+
 def compose_window(core, arch):
     """The current window as layers whose sizes add up to the latest main-chain reading.
 
@@ -3414,20 +4008,15 @@ def compose_window(core, arch):
     split estimated, provenance 'estimate:share-of-anchor'. Above the anchor every size is the
     measured-share of the readings, as everywhere else. Numbers only; no content."""
     d, events = core["d"], core["events"]
-    ids = set()
-    for f in arch.get("files", []):
-        ids.update(f.get("tool_ids", ()))
-    cut = None
-    for r in d["chain"]:
-        if any(t in ids for t in r.get("tids", ())):
-            cut = r["seq"] if cut is None else max(cut, r["seq"])
+    cut, cut_from = archive_cut(d, arch)
     ferry_evs = [e for e in events if e.get("synthetic") and e["type"] == "ferry-index"]
     reached = bool(ferry_evs)
     start_seq = cut if (reached and cut is not None) else None
     readings = d["readings"]
     latest = readings[-1] if readings else None
     pre = arch.get("prefix", {})
-    idx_tokens = (pre["prefix_chars"] / CHARS_PER_TOKEN) if (reached and pre.get("state") == "ok") else None
+    mine = (arch.get("own") or {}).get("active") is not None           # only its own index stands in its window
+    idx_tokens = (pre["prefix_chars"] / CHARS_PER_TOKEN) if (reached and mine and pre.get("state") == "ok") else None
     inj_seq = ferry_evs[-1]["reading_seq"] if ferry_evs else None
     # the frame: first reading after the boundary minus every record before it (chars/2.7)
     r0 = readings[0] if readings else None
@@ -3492,7 +4081,7 @@ def compose_window(core, arch):
     counted = ev_in + att_tok + (idx_tokens or 0) + (frame or 0)
     tot = latest["ctx"] if latest else None
     return {
-        "cut": cut, "reached": reached, "start_seq": start_seq, "inj_seq": inj_seq,
+        "cut": cut, "cut_from": cut_from, "reached": reached, "start_seq": start_seq, "inj_seq": inj_seq,
         "latest": latest, "anchor": anchor, "factor": factor, "frame": frame, "idx": idx_tokens,
         "layers": layers, "ev_in": ev_in, "ev_tail": ev_tail, "att": att_tok, "att_tail": att_tail, "att_carried": att_carried,
         "counted": counted, "tot": tot, "orig": orig, "budget": budget, "think_orig": think_orig,
@@ -3509,7 +4098,8 @@ def build_window(tev, msrc, asrc, cfg):
     if core is None:
         out.update({"layers": []})
         return out
-    W = compose_window(core, asrc.load())
+    arch = asrc.load()
+    W = compose_window(core, arch)
     layers, latest, tot, anchor = W["layers"], W["latest"], W["tot"], W["anchor"]
     by_type, by_speaker = {}, {}
     for l in layers:
@@ -3550,12 +4140,15 @@ def build_window(tev, msrc, asrc, cfg):
         }
     counted = W["counted"]
     out.update({
-        "basis": ("events after the newest transcript record whose tool id is in Ferry's archive "
-                  "(the archive cut), plus the injected index and the frame; sizes below the first "
+        "basis": ("events after the archive cut (" + ("the last message of this mind's own active chain"
+                  if W["cut_from"] == "own-chain" else "the newest transcript record whose tool id is in Ferry's archive: no own "
+                  "chain could be told") + "), plus the injected index and the frame; sizes below the first "
                   "reading after Ferry's injection are shares of that reading" if W["start_seq"] is not None else
                   "no Ferry injection has reached the main chain since the boundary: the frame plus every "
                   "event since the compaction boundary"),
         "archive_cut_seq": W["cut"],
+        "cut_from": W["cut_from"],
+        "ownership": ownership(arch),
         "ferry_injection_reached_main_chain": W["reached"],
         "start_after_seq": W["start_seq"],
         "latest_reading": None if latest is None else {"t": latest["ts"], "ctx": latest["ctx"],
@@ -3694,15 +4287,18 @@ def build_archive(asrc, tev, msrc):
             for t in r.get("tids", ()):
                 by_tid.setdefault((r["rt"], t), r)
     line_src = {}
-    for f in arch.get("files", []):
-        for ln in f.get("lines", ()):
+    whose = (arch.get("own") or {}).get("lines") or {}
+    mine = {f["name"]: dict(f, lines=[ln for ln in f["lines"] if whose.get(f["name"], {}).get(ln["line"]) == "own"])
+            for f in arch.get("files", []) if "lines" in f}
+    for f in mine.values():
+        for ln in f["lines"]:
             for t in list(ln.get("tids", ())) + list(ln.get("res_ids", ())):
                 r = by_tid.get((ln.get("role"), t))
                 if r is not None:
                     line_src[(f["name"], ln["line"])] = r
                     break
     tools = tev.tools_snapshot() if hasattr(tev, "tools_snapshot") else {}
-    eff = archive_lines_private([f for f in arch.get("files", []) if "lines" in f], tools, chain, line_src)
+    eff = archive_lines_private(list(mine.values()), tools, chain, line_src)
     fclosed = bool(getattr(tev, "ferry_closed", lambda: False)())
     if fclosed:                        # Ferry's marks cannot be read: every archive line is withheld too
         eff = {k: True for k in eff}
@@ -3717,31 +4313,48 @@ def build_archive(asrc, tev, msrc):
     out["ferry_marks"] = tev.ferry_status() if hasattr(tev, "ferry_status") else {"state": "off"}
     files = []
     priv_lines = {}
-    all_ids = set()
+    all_ids = archive_tool_ids(arch)
+    # lines that are not this mind's: how many, how much. No words, no role, no pointer
+    apart = {k: {"lines": 0, "tokens_estimate": 0.0} for k in ("other", "undecided", "elsewhere")}
     for f in arch.get("files", []):
         if "lines" not in f:
             files.append({k: f.get(k) for k in ("name", "state", "error")})
             continue
-        all_ids.update(f["tool_ids"])
-        by_kind = {}
-        np = 0
+        w = whose.get(f["name"], {})
         for ln in f["lines"]:
+            k = w.get(ln["line"], "undecided")
+            if k != "own":
+                apart[k]["lines"] += 1
+                apart[k]["tokens_estimate"] += ln["chars"] / CHARS_PER_TOKEN
+        by_kind, roles = {}, {}
+        np = 0
+        own_lines = mine[f["name"]]["lines"]
+        for ln in own_lines:
             ln = dict(ln, private=eff.get((f["name"], ln["line"]), ln["private"]))
             key = (ln["role"] or "?") + ":" + ("+".join(ln["kinds"]) or "empty")
             a = by_kind.setdefault(key, {"n": 0, "tokens_estimate": 0.0})
             a["n"] += 1
             a["tokens_estimate"] += ln["chars"] / CHARS_PER_TOKEN
+            roles[ln["role"]] = roles.get(ln["role"], 0) + 1
             if ln["private"]:
                 np += 1
             priv_lines[(f["name"], ln["line"])] = ln
         for a in by_kind.values():
             a["tokens_estimate"] = _r1(a["tokens_estimate"])
+        whole = len(own_lines) == len(f["lines"])
         files.append({"name": f["name"], "bytes": f["bytes"], "mtime": f["mtime"],
-                      "lines": len(f["lines"]), "roles": f["roles"], "private_lines": np,
-                      "archived_ts_min": f["archived_ts_min"], "archived_ts_max": f["archived_ts_max"],
-                      "parse_errors": f["parse_errors"], "batches": f["batches"],
-                      "tokens_estimate": _r1(sum(l["chars"] for l in f["lines"]) / CHARS_PER_TOKEN),
+                      "lines": len(own_lines), "lines_in_file": len(f["lines"]), "roles": roles, "private_lines": np,
+                      "archived_ts_min": f["archived_ts_min"] if whole else None, "archived_ts_max": f["archived_ts_max"] if whole else None,
+                      "parse_errors": f["parse_errors"],
+                      "batches": None if f["batches"] is None else [b for b in f["batches"] if isinstance(b.get("first"), int)
+                                                                    and w.get(b["first"]) == "own" and w.get(b.get("last")) == "own"],
+                      "tokens_estimate": _r1(sum(l["chars"] for l in own_lines) / CHARS_PER_TOKEN),
                       "by_kind": by_kind})
+    for a in apart.values():
+        a["tokens_estimate"] = _r1(a["tokens_estimate"])
+    out["helpers"], out["undecided"], out["elsewhere"] = apart["other"], apart["undecided"], apart["elsewhere"]
+    out["ownership"] = ownership(arch)
+    out["curation_counts"] = curations_of(msrc)["counts"]
     out["files"] = files
     pre = arch.get("prefix", {})
     # the command exactly as Ferry's own framing tells the mind to run it (absolute path), else bare
@@ -3751,7 +4364,11 @@ def build_archive(asrc, tev, msrc):
     out["fetch_format"] = "%s '<file>#L<n>'  or  '<file>#L<a>-L<b>'" % fetch_cmd
     entries = []
     rules = asrc.privacy.get()
+    notes_apart = 0                       # notes in its index whose line is not known to be this mind's: counted, not shown
     for e in pre.get("entries", []):
+        if whose.get(e["file"], {}).get(e["line"]) != "own":
+            notes_apart += 1
+            continue
         ln = priv_lines.get((e["file"], e["line"]))
         src = line_src.get((e["file"], e["line"]))
         # P3: the same marks cover the gists -- the line's own rule, the transcript event it came from (a declared
@@ -3781,9 +4398,12 @@ def build_archive(asrc, tev, msrc):
                    fetch="%s '%s#L%d-L%d'" % (fetch_cmd, r["file"], r["from"], r["to"]),
                    private_lines=sum(1 for n in range(r["from"], r["to"] + 1)
                                      if (priv_lines.get((r["file"], n)) or {}).get("private")))
-              for r in pre.get("ranges", [])]
+              for r in pre.get("ranges", [])
+              if all(whose.get(r["file"], {}).get(n) == "own" for n in range(r["from"], r["to"] + 1))]
+    notes_apart += len(pre.get("ranges", [])) - len(ranges)
     out["index"] = {k: pre.get(k) for k in ("state", "bytes", "mtime", "compressions", "original_hashes",
                                             "prefix_chars", "unparsed_lines", "error")}
+    out["index"]["notes_withheld"] = notes_apart
     out["index"]["source"] = "proxy-state.json (the prefix Ferry injects); gists are Ferry's own 80-char index text"
     out["index"]["prefix_tokens_estimate"] = (None if not pre.get("prefix_chars") else
                                               _r1(pre["prefix_chars"] / CHARS_PER_TOKEN))
@@ -3793,10 +4413,7 @@ def build_archive(asrc, tev, msrc):
     out["transcript"] = None
     if core is not None:
         d, events = core["d"], core["events"]
-        cut = None
-        for r in d["chain"]:
-            if any(t in all_ids for t in r.get("tids", ())):
-                cut = r["seq"] if cut is None else max(cut, r["seq"])
+        cut, cut_from = archive_cut(d, arch)
         tool_evs = [r for r in d["chain"] if r["rt"] != "attachment" and r.get("tids")
                     and (cut is not None and r["seq"] <= cut)]
         missing = sum(1 for r in tool_evs if not any(t in all_ids for t in r["tids"]))
@@ -3823,8 +4440,10 @@ def build_archive(asrc, tev, msrc):
                     "by_type": bt}
         out["transcript"] = {
             "archive_cut_seq": cut,
-            "basis": "transcript events since the compaction boundary, split at the newest record "
-                     "whose tool id appears in Ferry's archive",
+            "cut_from": cut_from,
+            "basis": "transcript events since the compaction boundary, split at " + (
+                     "the last message of this mind's own active chain" if cut_from != "tool-ids" else
+                     "the newest record whose tool id appears in Ferry's archive (no own chain could be told)"),
             "archived": side(lambda e: cut is not None and e["seq"] <= cut),
             "in_window": side(lambda e: cut is None or e["seq"] > cut, window=True),
             "window": {
@@ -5354,7 +5973,8 @@ def make_handler(cfg, msrc, wsrc, health, tev, asrc, join=None):
                             mp = max(0, int(q["max_points"][0]))
                         except ValueError:
                             pass
-                    return self._json(build_series(m, since=since, max_points=mp, witness=witness_readings(wsrc)))
+                    return self._json(build_series(m, since=since, max_points=mp, witness=witness_readings(wsrc),
+                                                   own=curations_of(msrc, wsrc)))
                 if u.path == "/api/v1/witness":
                     rng = q.get("range", ["ferry"])[0]
                     rng = rng if rng in ("ferry", "all") else "ferry"
@@ -5495,6 +6115,7 @@ def main(argv=None):
     tev.witness = wsrc                 # /events classifies shrinks with /witness's own table (one classifier)
     tev.ferry, tev.pk = marks, pk
     asrc = ArchiveSource(cfg.data_dir, privacy)
+    asrc.own = msrc.own = OwnView(tev, asrc, msrc, wsrc, pk)
     join = TagJoin(tev, pk)
     srv = _Server((cfg.bind, cfg.port), make_handler(cfg, msrc, wsrc, health, tev, asrc, join))
     srv.daemon_threads = True

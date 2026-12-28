@@ -32,6 +32,12 @@
 .tide-legend .ln.seam{width:0;height:14px;border-top:0;border-left:var(--w-thin,2px) dashed;margin:0 9px 0 8px}
 .tide-legend .bx{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:6px;vertical-align:-1px}
 
+.tide-head .tide-split{flex:1 1 100%;color:var(--muted);line-height:1.4}
+.tide-ranges .tide-earlier{min-height:44px;max-width:100%;background:var(--surface);color:var(--ink);font:inherit}
+.tide-ranges .tide-earlier.on{border-color:var(--accent);font-weight:650}
+.tide-all{grid-column:1/-1;margin:2px 0 8px}
+.tide-never{grid-column:1/-1;margin:2px 0 8px;line-height:1.45}
+
 /* curation cards: the plain line first, the measurements under a twisty */
 .tide-cards{display:grid;grid-template-columns:minmax(0,1fr);gap:0 14px}
 @media (min-width:900px){.tide-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}

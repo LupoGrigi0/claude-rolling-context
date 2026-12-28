@@ -13,7 +13,7 @@
 import { say, sayHTML, sayEl,
   esc, fmt, fmtK, fmtPct, fmtDur, fmtSigned, tUTC, tShort, shortModel, numHTML, tagReq, TAG_OK,
   FERRY_COLOR, ALARM_COLOR, NOT_FERRY_DROP_COLOR, svgEl, createSVG, scaleLinear, axisY, axisX, hLine,
-  createTooltip, createLabelPlacer, zoomPan, chartHeight, observeWidth, pick, arr, weights,
+  createTooltip, createLabelPlacer, zoomPan, chartHeight, observeWidth, pick, arr, weights, curationSplitHTML,
 } from "../common.js";
 
 export const id = "tide";
@@ -24,6 +24,8 @@ export const explain = "It fills as the conversation goes on until it reaches th
 
 const GAP_S = 30 * 60;           // no main-chain reading for this long: a gap (time view: dotted; sequence view: a seam)
 const NOT_FERRY_DROP = 0.75;     // (older servers only) a fall to < 75% of the previous reading = a shrink
+const CUR_BUTTONS = 3;            // range buttons for the last curations; the earlier ones are in one picker
+const CUR_CARDS = 5;              // cards for the last curations; the rest under "Show all"
 const MODE_KEY = "co-tide:xmode"; // per viewer: "time" | "seq"
 const C = {                      // colours: shell tokens only
   line: "var(--ink)", high: "var(--trigger)", low: "var(--target)", win: "var(--window)",
@@ -39,7 +41,10 @@ function prep(w, s, meta) {
   const pts = arr(w.points).map(p => ({ t: +p[0], c: p[1] === null ? null : +p[1], m: models[p[2]] ?? null, partial: !!p[3] }))
     .filter(p => isFinite(p.t)).sort((a, b) => a.t - b.t);
   const measured = pts.filter(p => p.c !== null);
-  const curations = arr(w.curations_relief).slice().sort((a, b) => a.t - b.t);
+  // this mind's OWN curations only (the server says whose each is): a helper's is no ebb on this tide. A planned one that
+  // never took effect is listed apart: no ebb, no band, no card.
+  const own = arr(w.curations_relief).slice().sort((a, b) => a.t - b.t);
+  const curations = own.filter(c => c.status !== "never_landed"), never = own.filter(c => c.status === "never_landed");
   // D-07: a model change; with a jump next to it, the server's label ("tokenizer may count differently")
   const modelChanges = arr(w.model_changes).map(m => ({ ...m, label: m.label || null }));
   // Set-point history: Ferry's own proxy_start rows (series). Fallback: the last one (meta).
@@ -81,7 +86,7 @@ function prep(w, s, meta) {
   // Ferry's gate rows (skipped / held / locked_out): counted per curation wait. Prefix only, never the note.
   const gates = arr(s && s.events).filter(e => e.type === "gate").map(e => ({ t: +e.t, kind: String(e.note || "").split(":")[0].trim() || "gate" }));
   const win = num(pick(meta, "declared.window", null));
-  return { pts, measured, curations, modelChanges, segs, spSource, otherDrops, gaps, gates, window: win, tEnd,
+  return { pts, measured, curations, never, counts: w.curation_counts || null, modelChanges, segs, spSource, otherDrops, gaps, gates, window: win, tEnd,
            eraStart: num(w.ferry_era_start), generated: num(w.generated_at),
            blank: pts.length - measured.length, partial: pts.filter(p => p.partial).length,
            setAgree: pick(meta, "setpoints.agree", null), health: pick(meta, "setpoints.health", null),
@@ -147,7 +152,7 @@ export function mount(el, api) {
     ? "Drag sideways or with two fingers to pan, pinch to zoom, tap for a reading."
     : "Drag to pan, wheel to zoom, hover for a reading.";
 
-  const st = { d: null, dom: null, range: "ferry", follow: true, err: null, hover: null, geo: null, mode: readMode(), cardsHTML: "" };
+  const st = { d: null, dom: null, range: "ferry", follow: true, err: null, hover: null, geo: null, mode: readMode(), cardsHTML: "", allCards: false };
   const chart = createSVG(chartEl, { height: chartHeight({ frac: 0.6, min: 320 }), label: "Main-chain context, with Ferry's high and low water marks and curations" });
   const tip = createTooltip(chartEl);
   const seq = () => st.mode === "seq";
@@ -186,7 +191,7 @@ export function mount(el, api) {
     const m = /^h(\d+)$/.exec(key); if (m) return [Math.max(lo, end - (+m[1]) * 3600), end];
     const c = /^c(\d+)$/.exec(key);
     if (c) {
-      const cu = d.curations.find(x => String(x.cycle) === c[1]) || d.curations[+c[1]];
+      const cu = d.curations.find(x => String(x.cycle) === c[1]);
       if (cu) {
         const a = Math.min(cu.t, pick(cu, "main_before.t", cu.t)), b = reliefEnd(cu, d);
         if (seq()) {   // in sequence, frame by readings: the wait plus a margin of readings either side
@@ -211,17 +216,26 @@ export function mount(el, api) {
     st.follow = st.dom[1] >= bounds()[1] - endEps();
     renderRanges(); draw();
   };
+  // the curations before the last three: one picker, however many there are
+  const earlierHTML = d => {
+    const e = d.curations.slice(0, -CUR_BUTTONS).reverse();
+    if (!e.length) return "";
+    const on = e.some(c => st.range === `c${c.cycle}`);
+    return `<select class="co-chip tide-earlier${on ? " on" : ""}" data-earlier aria-label="Earlier curations"><option value="">Earlier curations (${esc(fmt(e.length))})</option>${
+      e.map(c => `<option value="c${esc(c.cycle)}"${st.range === `c${c.cycle}` ? " selected" : ""}>#${esc(c.cycle)} · ${esc(tUTC(c.t, true).slice(0, 16))}</option>`).join("")}</select>`;
+  };
   const renderRanges = () => {
     const d = st.d; if (!d) { $("[data-ranges]").innerHTML = ""; return; }
     const keys = [["ferry", "Since Ferry"], ["h24", "24 h"], ["h6", "6 h"], ["h2", "2 h"]]
-      .concat(d.curations.map(c => [`c${c.cycle}`, `Curation #${c.cycle}`]))
+      .concat(d.curations.slice(-CUR_BUTTONS).map(c => [`c${c.cycle}`, `Curation #${c.cycle}`]))
       .concat([["all", "Whole transcript"]]);
     const html = keys.map(([k, lab]) =>
-      `<button type="button" class="co-chip" data-r="${esc(k)}" aria-pressed="${st.range === k}">${esc(lab)}</button>`).join("");
+      `<button type="button" class="co-chip" data-r="${esc(k)}" aria-pressed="${st.range === k}">${esc(lab)}</button>`).join("") + earlierHTML(d);
     if ($("[data-ranges]").innerHTML !== html) $("[data-ranges]").innerHTML = html;
     $('[data-z="follow"]').setAttribute("aria-pressed", String(st.follow));
   };
   $("[data-ranges]").addEventListener("click", ev => { const b = ev.target.closest("button[data-r]"); if (b) setRange(b.dataset.r); });
+  $("[data-ranges]").addEventListener("change", ev => { const s = ev.target.closest("[data-earlier]"); if (s && s.value) setRange(s.value); });
 
   /* ---- time ↔ sequence */
   const renderMode = () => {
@@ -385,7 +399,7 @@ export function mount(el, api) {
     for (const c of d.curations) {
       const a = x(pos(c.t)), b = x(pos(reliefEnd(c, d)));
       if (b < L || a > L + PW) continue;
-      svgEl("rect", { x: a, y: T, width: Math.max(3, b - a), height: PH, style: { fill: FERRY_COLOR, opacity: c.relief ? 0.12 : 0.18 } }, gBand);
+      svgEl("rect", { x: a, y: T, width: Math.max(3, b - a), height: PH, "data-wait": c.relief ? "felt" : "open", style: { fill: FERRY_COLOR, opacity: c.relief ? 0.12 : 0.18 } }, gBand);
     }
     // 1b. sequence view: seams where time was skipped (a reading index j-0.5 sits on the pause)
     const gapPlace = createLabelPlacer({ x0: L, x1: L + PW, rows: 1, gap: 4, align: "centre" });
@@ -475,7 +489,8 @@ export function mount(el, api) {
 
     // 5. ebbs: the drop (ferry) and the undershoot below low water (regret), at relief
     const bw = Math.max(10, wt.candleMin * 2);
-    for (const c of d.curations) {
+    const uPlace = createLabelPlacer({ x0: L, x1: L + PW, rows: 1, gap: 8, align: "beside" });     // the newest first; one that would overlap is left out
+    for (const c of d.curations.slice().reverse()) {
       if (!c.relief) continue;
       const xr = x(pos(c.relief.t));
       if (xr < L - 20 || xr > L + PW + 20) continue;
@@ -488,7 +503,7 @@ export function mount(el, api) {
       if (c.undershoot !== null && c.undershoot > 0 && c.target !== null) {
         svgEl("rect", { x: xr, y: y(c.target), width: bw, height: Math.max(1, y(c.relief.ctx) - y(c.target)), style: { fill: C.regret, opacity: 0.65 } }, gEbb);
         const ut = `undershoot ${fmtK(c.undershoot)}`, fits = xr + bw + 4 + ut.length * 7.2 <= L + PW;
-        svgEl("text", { x: fits ? xr + bw + 4 : xr - bw - 4, y: fits ? y(c.relief.ctx) - 4 : y(c.relief.ctx) + 18, "text-anchor": fits ? "start" : "end", class: "co-marklabel", style: { fill: C.regret }, text: ut }, gMark);
+        if (uPlace(xr, ut)) svgEl("text", { x: fits ? xr + bw + 4 : xr - bw - 4, y: fits ? y(c.relief.ctx) - 4 : y(c.relief.ctx) + 18, "text-anchor": fits ? "start" : "end", class: "co-marklabel", style: { fill: C.regret }, text: ut }, gMark);
       }
       svgEl("circle", { cx: xr, cy: y(c.relief.ctx), r: wt.mark * 0.8, "stroke-width": wt.thin + 0.5, style: { fill: "var(--bg)", stroke: FERRY_COLOR } }, gMark);
     }
@@ -575,7 +590,9 @@ export function mount(el, api) {
       ? `<div class="tide-relief">Last curation (#${esc(latestC.cycle)}): ${plainLine(latestC, d)}</div>`
       : d.metricsState !== "ok"
         ? `<div class="tide-relief">Could not look at Ferry's curations: metrics.csv is ${esc(d.metricsState)}.</div>`
-        : `<div class="tide-relief">Ferry has not curated yet.</div>`;
+        : `<div class="tide-relief">${sayHTML(d.counts && d.counts.rows ? "None of Ferry's curations is known to have reached {pos} window." : "Ferry has not curated yet.")}</div>`;
+    const c = d.counts, apart = c && (c.helpers || c.unclear || c.never_landed);
+    const split = apart ? `<div class="tide-split co-small" data-cursplit>Ferry's curations: ${curationSplitHTML(c)}. ${sayHTML("Only {pos} own are drawn.")}</div>` : "";
     const ago = last && d.generated ? d.generated - last.t : null;
     $("[data-head]").innerHTML = last ? `<div>
         <div class="tide-now"><span class="co-big num">${esc(fmt(last.c))}</span><span class="co-muted num" title="${esc(tUTC(last.t, true))}">tokens${ago !== null ? ", " + esc(fmtDur(ago)) + " ago" : " at " + esc(tUTC(last.t))}</span></div>
@@ -583,7 +600,7 @@ export function mount(el, api) {
           d.window ? esc(fmtPct(last.c / d.window)) + " of declared " + esc(fmtK(d.window)) : null,
           seg && seg.trigger !== null ? (last.c < seg.trigger ? esc(fmtK(seg.trigger - last.c)) + " below high water" : `<span style="color:${ALARM_COLOR}">${esc(fmtK(last.c - seg.trigger))} above high water</span>`) : d.metricsState !== "ok" ? `high water unknown (metrics.csv ${esc(d.metricsState)})` : "no high water set (Ferry not started)",
         ].filter(Boolean).join(" · ")}</div>
-      </div>${relief}` : `<div class="tide-sub">No main-chain readings in the transcript yet (blank, not zero).</div>`;
+      </div>${relief}${split}` : `<div class="tide-sub">No main-chain readings in the transcript yet (blank, not zero).</div>`;
   }
   function renderLegend() {
     const d = st.d; if (!d) return;
@@ -634,8 +651,8 @@ export function mount(el, api) {
     const d = st.d;
     let html;
     if (!d.curations.length) {
-      html = `<div class="co-card co-small co-muted">No curations in Ferry's metrics.csv yet, so there is nothing to measure relief against. ${TAG_OK}</div>`;
-    } else html = d.curations.slice().reverse().map(c => {
+      html = `<div class="co-card co-small co-muted">${d.counts && d.counts.rows ? sayHTML("None of the curations in Ferry's metrics.csv is known to be {pos} own") : "No curations in Ferry's metrics.csv yet"}, so there is nothing to measure relief against. ${TAG_OK}</div>`;
+    } else html = d.curations.slice().reverse().slice(0, st.allCards ? Infinity : CUR_CARDS).map(c => {
       const gs = d.gates.filter(g => g.t >= c.t && g.t <= reliefEnd(c, d));
       const gk = {}; gs.forEach(g => { gk[g.kind] = (gk[g.kind] || 0) + 1; });
       const lb = pick(c, "last_main_before_relief.ctx", null), rc = pick(c, "relief.ctx", null);
@@ -677,10 +694,19 @@ export function mount(el, api) {
         </details>
       </section>`;
     }).join("");
+    if (d.curations.length > CUR_CARDS) html += `<div class="tide-all"><button type="button" data-allcards aria-expanded="${st.allCards}">${st.allCards ? `Show the last ${CUR_CARDS} only` : `Show all ${esc(fmt(d.curations.length))}`}</button></div>`;
+    if (d.never.length) {
+      const a = d.never[0].t, b = d.never[d.never.length - 1].t, n = d.never.length;
+      html += `<p class="tide-never co-small co-muted" data-never>${esc(fmt(n))} attempt${n === 1 ? "" : "s"} that never took effect (${esc(tUTC(a, true))}${b > a ? ` → ${esc(tUTC(b, true))}` : ""}): Ferry planned ${n === 1 ? "it" : "them"}, and something else came first. ${sayHTML("Nothing left {pos} window by")} ${n === 1 ? "it" : "them"}.</p>`;
+    }
     // re-render only on change: a 15 s refresh must not reset an open twisty or the reader's place
     if (html !== st.cardsHTML) { $("[data-cards]").innerHTML = html; st.cardsHTML = html; }
   }
   $("[data-cards]").addEventListener("click", ev => {
+    if (ev.target.closest("button[data-allcards]")) {
+      st.allCards = !st.allCards; renderCards();
+      return;
+    }
     const b = ev.target.closest("button[data-show]"); if (!b) return;
     // fix round (goldfish #8): "Show on chart" is a jump like "Open on Events": it pushes a crumb
     // ("← back to Tide · curation #1 card") and the phone's back button returns to the card's scroll.
@@ -739,13 +765,13 @@ export function mount(el, api) {
       st.d ? go() : load().then(go);
     },
     // breadcrumbs (§9.5): coming back restores the axis, the view and Follow
-    snapshot() { return { mode: st.mode, dom: st.dom, range: st.range, follow: st.follow }; },
+    snapshot() { return { mode: st.mode, dom: st.dom, range: st.range, follow: st.follow, allCards: st.allCards }; },
     restore(snap) {
       if (!snap) return;
       if (snap.mode && snap.mode !== st.mode) { st.mode = snap.mode; saveMode(st.mode); renderMode(); renderLegend(); }
-      st.range = snap.range ?? null; st.follow = !!snap.follow;
+      st.range = snap.range ?? null; st.follow = !!snap.follow; st.allCards = !!snap.allCards;
       if (Array.isArray(snap.dom)) st.dom = snap.dom;
-      if (st.d) { renderRanges(); draw(); }
+      if (st.d) { renderRanges(); renderCards(); draw(); }
     },
     crumbLabel() { return st.crumbHint || (st.mode === "seq" ? "sequence" : "time"); },
     refresh: load,

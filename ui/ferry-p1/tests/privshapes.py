@@ -79,11 +79,12 @@ def write_archive(x, lines, gists):
         with open(os.path.join(x["data"], "archive", fn), "w") as f:
             for a in ls:
                 f.write(json.dumps(a) + "\n")
+        F.write_ledger(os.path.join(x["data"], "archive", fn), [(1, len(ls))])
     idx = ["Synthetic framing.", "=== ARCHIVED TURNS (synthetic) ==="]
     idx += ["- [%s] %s → %s#L%d" % (r, g, fn, n) for r, g, fn, n in gists]
     idx += ["=== END ==="]
     with open(os.path.join(x["data"], "proxy-state.json"), "w") as f:
-        json.dump([{"prefix": [{"role": "user", "content": "\n".join(idx)}], "original_hashes": []}], f)
+        json.dump([{"prefix": [{"role": "user", "content": "\n".join(idx)}], "original_hashes": F.chain_hashes([ln for _, ln in lines])}], f)
 
 
 def use(tid, name, inp):

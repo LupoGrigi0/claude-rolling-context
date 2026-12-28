@@ -116,6 +116,16 @@ DESCRIPTION = {
     "PF13-line": "the provider line stands on every private card again",
     "PF10-bidi": "text-direction controls are no longer stripped from a pin's name",
     "PF10-cmd": "a public pin with no ord offers the action box again (a command that never comes)",
+    # whose curation is it (2026-12-28)
+    "OC1": "the newest stored chain is the active one again (d[-1]): a helper's notes under the mind's name",
+    "OC1-cut": "the cut is the newest tool id in the archive again (plain text after the last call is missed)",
+    "OC1-words": "every archive line counts as the mind's own",
+    "OC1-fork": "a chain needs no match at its end: a fork passes as the mind's own",
+    "OC2": "every curation row is the mind's own (86 again)",
+    "OC2-never": "an attempt that never took effect counts as landed",
+    "OC2-substring": "the stream label is searched for \"main\" (agent:<id>:main counts as the mind's own, side does not)",
+    "OC3": "Tide draws a button and a card for every curation again",
+    "OC3-split": "the pages do not name the helpers' curations",
     "PF10-said": "\"Nothing is kept longer\" on a source that carries no priority list",
 }
 # extra controls: (control id, the row module it must make FAIL)
@@ -139,6 +149,8 @@ EXTRA = [("PF5-human", "test_PF5_filters"), ("PF7-sent", "test_PF7_pins_page"), 
          ("PF11-par", "test_PF11_private_turns"), ("PF11-edit", "test_PF11_private_turns"), ("PF11-silent", "test_PF11_private_turns"), ("PF11-archive", "test_PF11_private_turns"),
          ("PF12-gone", "test_PF12_store_and_off"), ("PF12-off", "test_PF12_store_and_off"),
          ("PF13-off", "test_PF13_warnings"), ("PF13-line", "test_PF13_warnings"), ("PF10-now", "test_PF10_reads_like_a_person"), ("PF10-bidi", "test_PF10_reads_like_a_person"),
+         ("OC1-cut", "test_OC1_own_curation"), ("OC1-words", "test_OC1_own_curation"), ("OC1-fork", "test_OC1_own_curation"),
+         ("OC2-never", "test_OC2_one_count"), ("OC2-substring", "test_OC2_one_count"), ("OC3-split", "test_OC3_pages"),
          ("PF10-cmd", "test_PF10_reads_like_a_person"), ("PF10-said", "test_PF10_reads_like_a_person")]
 
 
@@ -210,10 +222,13 @@ def _patch_fn(server, name, old, new):
     """Re-define server.<name> from its own source with one deliberate change (a control)."""
     import inspect
     import textwrap
-    src = textwrap.dedent(inspect.getsource(getattr(server, name)))
+    f = getattr(server, name)
+    src = getattr(f, "_src", None) or textwrap.dedent(inspect.getsource(f))      # patched before: its patched source
     if src.count(old) != 1:
         raise SystemExit("control: %r not found once in %s" % (old, name))
-    exec(compile(src.replace(old, new), "<control %s>" % name, "exec"), server.__dict__)
+    src = src.replace(old, new)
+    exec(compile(src, "<control %s>" % name, "exec"), server.__dict__)
+    getattr(server, name)._src = src
 
 
 def _patch_method(server, cls, name, old, new):
@@ -657,6 +672,31 @@ def apply(row, server):
     elif row == "PF10-said":
         _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), 'const reported = kind === "pin" || !carried || carried.priority !== false;',
                                         "const reported = true;"))
+    elif row == "OC1":
+        server.choose_active = lambda chains, pending=(): len(chains) - 1 if chains else None
+        orig_as = server.OwnView._lines
+        server.OwnView._lines = lambda self, f, items, ptrs, runs: {q: "own" for q in orig_as(self, f, items, ptrs, runs)}
+        server.settle_lines = lambda lines, rows: lines
+    elif row == "OC1-cut":
+        _patch_fn(server, "archive_cut", 'if v.get("cut") is not None:', 'if False:')
+        _patch_fn(server, "archive_cut", 'if any(c["verdict"] == "own" for c in v.get("chains") or ()):', 'if False:')
+    elif row == "OC1-words":
+        server.settle_lines = lambda lines, rows: {f: {q: "own" for q in w} for f, w in lines.items()}
+    elif row == "OC1-fork":
+        _patch_fn(server, "judge_chain", 'whole = bool(run) and not any(k in ("decides", "foreign") for k in kind[run[-1] + 1:])', 'whole = bool(run)')
+        _patch_fn(server, "judge_chain", 'whole = whole and 2 * sum(1 for i in tail if i in found) >= len(tail)', 'pass')
+    elif row == "OC2":
+        orig = server._curation_rows
+        server._curation_rows = lambda m: [dict(c, stream="main") for c in orig(m)]
+    elif row == "OC2-never":
+        _patch_fn(server, "curation_table", '"never_landed" if passed else "waiting"', '"landed"')
+    elif row == "OC2-substring":
+        server.stream_owner = lambda s: "own" if "main" in (s or "") else "helper" if (s or "").startswith("agent:") else None
+    elif row == "OC3":
+        _ui_copy(server, lambda d: (_sub(os.path.join(d, "tabs", "tide.js"), "const CUR_BUTTONS = 3;", "const CUR_BUTTONS = 1e6;"),
+                                    _sub(os.path.join(d, "tabs", "tide.js"), "const CUR_CARDS = 5;", "const CUR_CARDS = 1e6;")))
+    elif row == "OC3-split":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "common.js"), 'if (!c || c.state !== "ok") return "";', 'return "";'))
     elif row == "TA":
         orig = server._build_events_core
 

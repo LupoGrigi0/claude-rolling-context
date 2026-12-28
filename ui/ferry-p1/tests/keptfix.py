@@ -201,7 +201,7 @@ class World:
             port = int(self.stub.stdout.readline().strip().rsplit(":", 1)[1])
             args += ["--ferry-port", str(port)]
         # Claude Code's settings (where a Ferry clone could be discovered) are the temp HOME's, never this machine's
-        self.s = F.Server(self.x["data"], self.x["transcript"], profile=self.x["profile"], args=args,
+        self.s = F.Server(self.x["data"], self.x["transcript"], profile=self.x["profile"], args=args, ferry_repo=None,
                           env_extra={"CLAUDE_CONFIG_DIR": os.path.join(d, "no-claude-config")})
 
     def __enter__(self):

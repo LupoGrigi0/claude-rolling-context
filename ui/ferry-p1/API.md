@@ -648,6 +648,26 @@ null, privacy_mode, privacy_mode_source}`.
   EXACTLY; a lane is `stream == "main:minimal:<rule>"` exactly. `tokens_est = raw_chars / 4`, stamped in `basis`.
   No saving, relief or "instead of" field exists: whether a minimal answer paid off is not measured (v2 #36).
 
+## Whose curation is it (server 0.8.1)
+
+Ferry's store, archive and `metrics.csv` hold the curations of the mind AND of every helper it starts. These fields say whose:
+
+| where | field | meaning |
+|---|---|---|
+| `/witness`, `/events`, `/archive`, `/series` | `curation_counts` | `{state, rows, own, landed, never_landed, waiting, helpers, unclear, last_landed_t, last: {t, cycle, status}}`. One function (`curation_table`), the same object on all four. "Curated N times" = `landed` |
+| `/witness` `curations_relief[]`, `/events` `curations[]` | `status` | only the mind's OWN curations are listed. `landed`, `never_landed` (planned; something else came first: not an ebb, no waiting band) or `waiting` |
+| same | `landing`, `owner_by` | where it was seen to land (`{t, ctx, by}`), and how it is known to be its own |
+| `/series` `curations[]` | `owner` (`own`, `helper`, `unclear`), `owner_by`, `status` | every row of Ferry's, whoever's. A helper's `archive_write` row carries no pointer |
+| `/window`, `/archive` | `ownership` | `{state: ok, none, could-not-tell; why, chains, own, others, undecided, active, active_turns, active_share, notes_of, notes_in_window, rule, message}`; `active` counts from 1 in Ferry's stored list |
+| `/window` `archive_cut_seq`, `/archive` `transcript.archive_cut_seq` | `cut_from` | `own-chain`: the line of the last message of the active own chain. `tool-ids`: the older rule, only when no own chain can be told. null: nothing is cut |
+| `/archive` | `files[].lines`, `roles`, `by_kind`, `batches`, `tokens_estimate`, `entries`, `ranges` | the mind's own lines only (`lines_in_file` = all). `archived_ts_*` is null for a file shared with others |
+| `/archive` | `helpers`, `undecided`, `elsewhere` | `{lines, tokens_estimate}`: a helper's; nobody can place; another conversation of the mind's own. No words, role or pointer |
+
+A curation row's owner, in order: its own `stream`, matched whole (`main` or `side`: own; `agent:<id>:main` or `agent:<id>:side`: a
+helper's); for an older row without one: a main request, or a transcript reading, of exactly its size within 120 s = own; an
+agent's request of its size = a helper's; its archive lines or stored chain are this conversation's = own; the only row that
+can explain a drop of the main chain = own; else `unclear`.
+
 ## Ferry's private marks (server 0.8.0)
 
 `/meta`, `/events`, `/window`, `/archive`, `/voice` and `/tags` carry `ferry_marks`: `{state, why, enabled_by, via, groups, pages,

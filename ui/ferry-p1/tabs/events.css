@@ -6,6 +6,7 @@
 .ev-ctl{gap:6px;margin:0 0 6px}
 [data-zoom].ev-ctl{margin:6px 0 4px}
 .ev-ctl .co-chip{white-space:nowrap}
+.ev-ctl .ev-earlier{min-height:44px;background:var(--surface);color:var(--ink);font:inherit}
 .ev-ctl .ev-grp{display:inline-flex;align-items:center;gap:4px;flex-wrap:nowrap}
 .ev-ctl .ev-grp>span{color:var(--faint);font-size:12px;margin:0 2px 0 4px}
 .ev-ctl button.ev-btn{min-width:44px;min-height:44px;padding:0 10px}

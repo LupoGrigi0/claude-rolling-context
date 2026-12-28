@@ -208,6 +208,12 @@ def archive_late_mark(x):
         f.write(json.dumps({"role": "system", "archived_ts": F.iso(F.T0 + 900), "private": True, "content": "flagged by Ferry"}) + "\n")
         f.write(json.dumps({"role": "system", "archived_ts": F.iso(F.T0 + 900), "content": "of another session"}) + "\n")
         f.write(json.dumps({"role": "system", "archived_ts": F.iso(F.T0 + 900), "content": LEFT}) + "\n")
+        # and a last page of this conversation: the reminders before it are then this mind's own lines too
+        f.write(json.dumps({"role": "user", "archived_ts": F.iso(F.T0 + 900), "content": [
+            {"type": "tool_result", "tool_use_id": TOOL_ID2, "content": "KEEP-CORE-01 again " + CANARY_PIN}]}) + "\n")
+    F.write_ledger(a, [(1, n), (n + 1, n + 6)])
+    with open(a) as f:
+        added = [json.loads(l) for l in f][n:]
     ps = os.path.join(x["data"], "proxy-state.json")
     with open(ps) as f:
         st = json.load(f)
@@ -219,6 +225,7 @@ def archive_late_mark(x):
                     "- [system] pointed at %s → %s#L%d" % (CANARY_GIST, F.ARCHIVE_NAME, n + 4),
                     "- [system] left before %s → %s#L%d" % (CANARY_LEFT, F.ARCHIVE_NAME, n + 5)]
     st[-1]["prefix"][0]["content"] = "\n".join(idx)
+    st[-1]["original_hashes"] += F.chain_hashes(added)
     with open(ps, "w") as f:
         json.dump(st, f)
     return "%s#L%d" % (F.ARCHIVE_NAME, n + 4)
