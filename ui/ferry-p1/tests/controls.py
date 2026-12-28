@@ -116,6 +116,9 @@ DESCRIPTION = {
     "PF13-line": "the provider line stands on every private card again",
     "PF10-bidi": "text-direction controls are no longer stripped from a pin's name",
     "PF10-cmd": "a public pin with no ord offers the action box again (a command that never comes)",
+    "PF14": "tags.state \"absent\" reads \"This Ferry predates tags\" again, on both tabs",
+    "PF14-old": "a Ferry without any tags in /health is \"could not look\" again",
+    "PF15": "a pin that left the history is always put down to a compaction",
     # whose curation is it (2026-12-28)
     "OC1": "the newest stored chain is the active one again (d[-1]): a helper's notes under the mind's name",
     "OC1-cut": "the cut is the newest tool id in the archive again (plain text after the last call is missed)",
@@ -154,7 +157,7 @@ EXTRA = [("PF5-human", "test_PF5_filters"), ("PF7-sent", "test_PF7_pins_page"), 
          ("PF11-par", "test_PF11_private_turns"), ("PF11-edit", "test_PF11_private_turns"), ("PF11-silent", "test_PF11_private_turns"), ("PF11-archive", "test_PF11_private_turns"),
          ("PF12-gone", "test_PF12_store_and_off"), ("PF12-off", "test_PF12_store_and_off"),
          ("PF13-off", "test_PF13_warnings"), ("PF13-line", "test_PF13_warnings"), ("PF10-now", "test_PF10_reads_like_a_person"), ("PF10-bidi", "test_PF10_reads_like_a_person"),
-         ("OC1-cut", "test_OC1_own_curation"), ("OC1-words", "test_OC1_own_curation"), ("OC1-fork", "test_OC1_own_curation"),
+         ("PF14-old", "test_PF14_not_on_yet"), ("OC1-cut", "test_OC1_own_curation"), ("OC1-words", "test_OC1_own_curation"), ("OC1-fork", "test_OC1_own_curation"),
          ("OC2-never", "test_OC2_one_count"), ("OC2-substring", "test_OC2_one_count"), ("OC2-walk", "test_OC2_one_count"), ("OC2-cold", "test_OC2_one_count"), ("OC2-lost", "test_OC2_one_count"), ("OC3-split", "test_OC3_pages"), ("OC3-no", "test_OC3_pages"), ("OC1-keep", "test_OC1_own_curation"),
          ("PF10-cmd", "test_PF10_reads_like_a_person"), ("PF10-said", "test_PF10_reads_like_a_person")]
 
@@ -677,6 +680,12 @@ def apply(row, server):
     elif row == "PF10-said":
         _ui_copy(server, lambda d: _sub(os.path.join(d, "tabs", "kept.js"), 'const reported = kind === "pin" || !carried || carried.priority !== false;',
                                         "const reported = true;"))
+    elif row == "PF14":
+        _ui_copy(server, lambda d: _sub(os.path.join(d, "common.js"), "`{Name} hasn't switched ${what} on yet.`", "`This Ferry predates tags.`"))
+    elif row == "PF14-old":
+        server.no_tags_feature = lambda h: False
+    elif row == "PF15":
+        server.compacted_day = lambda x, state, comps: "2026-11-30" if state == "not-in-this-history" else None
     elif row == "OC1":
         server.choose_active = lambda chains, pending=(): len(chains) - 1 if chains else None
         orig_as = server.OwnView._lines

@@ -198,7 +198,8 @@ class PF3Composer(unittest.TestCase):
         self.assertEqual(st["unknown"], st["something-new"])
         self.assertTrue(all(st[k] == "Ferry's privacy is off since 2026-12-20 10:00Z (2 min ago); new private marks don't work." for k in ("kill-switch", "tags-off")))
         self.assertTrue(all(v.startswith("not in the mind's view, or not whole, at the last request Ferry saw: ")
-                            for k, v in st.items() if k not in ("null", "kill-switch", "tags-off", "unknown", "something-new", "riding")))
+                            for k, v in st.items() if k not in ("null", "kill-switch", "tags-off", "unknown", "something-new", "riding", "not-in-this-history")))
+        self.assertTrue(st["not-in-this-history"].startswith("Not in the mind's window: its turn is no longer part of"))      # row PF15
         self.assertEqual(st["riding"], "in the mind's view now " + ASOF)
         rd = self.o["ride"]
         print("PF3 riding by age: %s" % rd)

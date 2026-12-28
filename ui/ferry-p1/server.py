@@ -59,7 +59,7 @@ from urllib.parse import parse_qs, urlparse
 
 SCHEMA = "ferry-p1.v2"           # v0.2 endpoints (meta, series, witness): unchanged shape
 SCHEMA3 = "ferry-observatory.v3"  # v0.3 endpoints (events, event, window, archive, voice)
-SERVER_VERSION = "0.8.2"
+SERVER_VERSION = "0.8.3"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # The metrics.csv contract this UI was written against (proxy/metrics.py).
@@ -4992,14 +4992,13 @@ def tags_off(state, enabled):
     return enabled is False or (isinstance(state, str) and (state == "off" or state.startswith("off:") or state == "absent"))
 
 
-def tags_fallback(port, why):
-    """/tags/view is not there (or speaks another schema): the summary numbers from /health "tags"."""
-    h = fetch_ferry(port, "/health", limit=1 << 20)
-    t = h.get("data", {}).get("tags") if h.get("state") == "ok" and isinstance(h.get("data"), dict) else None
-    if not isinstance(t, dict):
-        return {"view": "could-not-look",
-                "reason": "%s, and /health has no \"tags\" block (%s)" % (why, h.get("state"))}
-    return {"view": "unavailable", "reason": why, "health_tags": tags_health_summary(t)}
+NO_TAGS_FEATURE = "no-tags-feature"      # Ferry's /health answers and has no "tags" at all: a Ferry from before pins
+
+
+def no_tags_feature(h):
+    """Ferry answered, and does not know tags. NOT the state "absent": that is a Ferry that knows them, for a mind whose
+    preferences have no tags block (most minds). Not answering is neither: nobody could look."""
+    return h.get("state") == "ok" and isinstance(h.get("data"), dict) and "tags" not in h["data"]
 
 
 def tags_privacy(rules):
@@ -5057,15 +5056,39 @@ def _tag_state(x):
     return s if s in TAG_PIN_STATES else ("unknown" if isinstance(s, str) else None)
 
 
+def compactions(tev):
+    """The times of the compact boundaries this conversation's history goes back through, oldest first. A boundary that was taken
+    back (its record is in the file, and the history as it is now does not pass it) removed nothing."""
+    with tev.view_lock:
+        _st, d = tev.derive()
+        b, seen, out = (d or {}).get("boundary"), set(), []
+        while b is not None and b["u"] not in seen:
+            seen.add(b["u"])
+            if b["rt"] == "system" and b.get("sub") == "compact_boundary" and b["ts"] is not None:
+                out.append(b["ts"])
+            nxt = b["p"] or b["lp"]
+            b = tev.by_uuid.get(nxt) if isinstance(nxt, str) else None
+    return sorted(out)
+
+
+def compacted_day(x, state, comps):
+    """The day of the first compaction after this pin was made, when the pin is no longer in the history; else None: then
+    nobody knows why (Ferry does not say: a /compact, a rewind, another session), and the page names no cause."""
+    t = parse_ts(_ts_iso(x.get("pinned_ts", x.get("pinned_at"))))
+    if state != "not-in-this-history" or t is None:
+        return None
+    return next((iso(c)[:10] for c in comps if c > t), None)
+
+
 def tags_rows(rows, rules, join, tev, mode="show", kind="pin"):
     """ferry-tags-view/1 pin or priority records -> rows for the page. A PRIVATE row keeps only what may be said
     of it anywhere: its size (pages, tokens_est), its state with the day it began, where it is sent, and the
     mind's own label. No key, ord, pointer, pinned_ts, role, gist, tag, reason or join of it is served, and the
     private rows come last, ordered by size (so their order says nothing of when or where they are)."""
     pub, priv = [], []
-    for x in rows if isinstance(rows, list) else ():
-        if not isinstance(x, dict):
-            continue
+    rows = [x for x in rows if isinstance(x, dict)] if isinstance(rows, list) else []
+    comps = compactions(tev) if any(_tag_state(x) == "not-in-this-history" for x in rows) else ()
+    for x in rows:
         jn = TagJoin.lookup(join, x.get("key")) if join.get("state") == "ok" else None
         isp = tags_row_private(x, jn, rules, mode)
         tokens = _num(x.get("tokens_est")) if "tokens_est" in x else _num(x.get("est_tokens"))
@@ -5079,7 +5102,7 @@ def tags_rows(rows, rules, join, tev, mode="show", kind="pin"):
                  "pages": _num(x.get("pages")), "tokens_est": tokens, "state": st,
                  "state_day": since[:10] if since else None, "sent_to": _short(x.get("sent_to"), 120),
                  "pinned_day": pinned[:10] if pinned else None,      # "kept since": a day, as Ferry's own ls prints
-                 "sent_to_changed": changed, "synopsis": None}
+                 "sent_to_changed": changed, "synopsis": None, "compacted_day": compacted_day(x, st, comps)}
             if name:
                 r["name"] = name
             priv.append(r)
@@ -5094,7 +5117,8 @@ def tags_rows(rows, rules, join, tev, mode="show", kind="pin"):
              "state": st, "state_ts": _ts_iso(x.get("state_ts", x.get("state_since"))), "sent_to_changed": changed,
              "role": _short(x.get("role"), 32), "gist": gist,
              "tags": [_short(t, 64) for t in x.get("tags") or () if isinstance(t, str)][:24],
-             "reason": _short(x.get("pin_reason", x.get("reason")), 32), "owner": _short(x.get("owner"), 32)}
+             "reason": _short(x.get("pin_reason", x.get("reason")), 32), "owner": _short(x.get("owner"), 32),
+             "compacted_day": compacted_day(x, st, comps)}
         if name:
             r["name"] = name
         if join.get("state") != "ok":
@@ -5546,13 +5570,21 @@ def build_tags(cfg, tev, join, msrc=None):
     out["via"] = s.get("via")
     out["ferry_marks"] = tev.ferry_status()
     out["state_ts"] = tags_state_ts(s["V"], []) if s["state"] == "ok" else None
+    if no_tags_feature(h) and s.get("via") != "tags/view":
+        out.update(view=NO_TAGS_FEATURE, reason="Ferry's /health has no \"tags\": this Ferry is from before pins")
+        return out
     if s["state"] == "could-not-look":
         out.update(view="could-not-look", reason=s["why"])
         if s.get("store") == "unreadable":
             out["tags_view"] = {"state": "unreadable"}
         return out
     if s["state"] == "unavailable":
-        if ht:
+        if ht.get("state") == "absent":
+            # tags are not declared: there is nothing a newer Ferry would show. Only its older command line is worth a word
+            old = ((s.get("source") or {}).get("ls") or {}).get("state") == "unsupported"
+            out.update(view="unavailable", health_tags=tags_health_summary(ht), older_cli=old,
+                       reason="This Ferry knows pins, but its ferry_tag.py is an older one that cannot list them for this page yet" if old else None)
+        elif ht:
             out.update(view="unavailable", reason=s["why"], health_tags=tags_health_summary(ht))
         else:
             out.update(view="could-not-look", reason="%s, and /health has no \"tags\" block (%s)" % (s["why"], h.get("state")))
@@ -5746,9 +5778,12 @@ def build_filters(cfg, tev, msrc):
     if hd is None:
         out.update(view="could-not-look", reason="Ferry's /health answered %s" % (h.get("http_status") or h.get("state")))
         return out
+    if no_tags_feature(h):
+        out.update(view=NO_TAGS_FEATURE, state=None, reason="Ferry's /health has no \"tags\": this Ferry is from before filters")
+        return out
     t = hd.get("tags")
     if not isinstance(t, dict):
-        out.update(view="ok", state="absent")
+        out.update(view="could-not-look", reason="Ferry's /health gives \"tags\" in a form this page does not know")
         return out
     out["state"] = _short(t.get("state"), 64)
     detail = t.get("rule_detail") if isinstance(t.get("rule_detail"), dict) else {}

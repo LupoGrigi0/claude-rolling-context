@@ -602,14 +602,17 @@ absent, unreadable or invalid is `withhold`, `fail-closed`. Under withhold every
 mind's own `<clone>/proxy/ferry_tag.py [--data DIR] ls --json` (READ-ONLY, this server's uid, the ONLY process the
 server ever starts; exit 4 = the store is unreadable -> `view: could-not-look`, `tags_view.state: unreadable`; its
 stderr is dropped, never served); else `view: unavailable` with the `/health.tags` summary and "needs a newer
-Ferry". `via` names the source used. The `ls --json` body is the Ferry contract's `{"schema", "at", "pins": [...]}`; `at` is the
+Ferry". Tags not declared (`/health` tags.state `absent`: this Ferry knows them, the mind's preferences have no tags block) is
+not an old Ferry: `health_tags.state` or `tags_view.state` says `absent`, `reason` is null, or one line when `older_cli` (its
+ferry_tag.py has no `ls --json`). `/health` answering with no `tags` at all is the old Ferry: `view: no-tags-feature`, here and on
+`/filters`. `via` names the source used. The `ls --json` body is the Ferry contract's `{"schema", "at", "pins": [...]}`; `at` is the
 snapshot time (`tags_view.generated_ts`). The quota numbers it lacks come from `/health.tags`.
 
 Each **public** row: `kind (pin|priority), private: false, key, ord, pages, tokens_est, pinned_ts, pointer,
 sent_to, sent_to_changed, state, state_ts, role, gist, tags, reason, owner, name?` and the join fields (`join`,
 `join_basis`, `join_state`, `seq`, `preview`, `preview_state`, as v0.6.3). Each **private** row: `kind,
 private: true, ferry_private, pages, tokens_est, state, state_day (YYYY-MM-DD only), sent_to, sent_to_changed,
-name?`, and nothing else (no key, ord, pointer, time, role, gist, tag, join). Private rows come last, ordered by
+compacted_day, name?`, and nothing else (no key, ord, pointer, time, role, gist, tag, join). Private rows come last, ordered by
 size. A row is private when Ferry's flag is anything but `false` ("unknown" and a missing flag count), OR its
 joined line is private by the declared rules, OR the rules failed closed and it could not be joined, OR the mode
 is withhold.
@@ -617,6 +620,8 @@ is withhold.
 - `state`: `riding | cut-inside-group | waiting-for-place | reworded | retry-without-pins | overlay-refused |
   not-in-this-history | kill-switch | tags-off | unknown`; any other word is served as `unknown`. "riding" means
   seen on the wire at the last full request, not a guarantee: the page always says "as of <state_ts>".
+- `compacted_day` (public and private rows): for a pin that is `not-in-this-history`, the day of the first compaction after it
+  was made that this conversation's history goes back through; null when there is none: then nobody knows why it left.
 - `name`: the mind's own label, ABSENT when unset, one line, <= 40 chars, control characters removed, withheld
   when it names a declared-private path. The page escapes it and renders it only as "<Name> calls this: <name>".
 - `receipts`: public receipts `{id, ts, op, outcome, reason, tokens_est, by, set}` (`set` only for `yeet-<8 hex>`:

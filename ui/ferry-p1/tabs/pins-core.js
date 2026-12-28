@@ -59,7 +59,7 @@ export const PIN_STATES = {
   "reworded": "some of its pages were reworded, or are gone",
   "retry-without-pins": "the provider refused the request and it was sent again without pins",
   "overlay-refused": "Ferry could not put it back this time",
-  "not-in-this-history": "that request was of a history without it (another session of this mind may have spoken last)",
+  "not-in-this-history": "its turn is no longer part of this conversation's history",      // the whole sentence: stateLine
   "kill-switch": "the kill switch was on, so Ferry put nothing back",
   "tags-off": "tags were off, so Ferry put nothing back",
 };
@@ -72,7 +72,7 @@ export const FRESH_S = 600;
 /** -> {riding, now, state, line}. riding: Ferry saw it on the last request. now: that request is fresh.
  *  o.at: when Ferry saw that request (ISO; the view's state_ts), else the row's own; a private row without `at` has
  *  a day only. o.now: epoch seconds. o.pos: the mind's possessive. o.ferryUp: false when Ferry is not answering. */
-export function stateLine(rec, { at = null, now = null, pos = "the mind's", ferryUp = true } = {}) {
+export function stateLine(rec, { at = null, now = null, pos = "the mind's", name = "the mind", ferryUp = true } = {}) {
   const st = typeof rec.state === "string" ? rec.state : null;
   if (st === null) return { riding: false, now: false, state: null, line: "state: Ferry did not say" };
   const t = toEpoch(at ?? rec.state_ts ?? rec.state_since);
@@ -83,6 +83,10 @@ export function stateLine(rec, { at = null, now = null, pos = "the mind's", ferr
     return { riding: true, now: false, state: st, line: `was in ${pos} view at the last request Ferry saw (${asof}); not known since` };
   }
   if (OFF_STATES.has(st)) return { riding: false, now: false, off: true, state: st, line: privacyOffLine(t, age) };
+  // what it means, not why: Ferry does not say why (a /compact, a rewind, another session). Only a compaction that the transcript
+  // shows after the pin was made is named (rec.compacted_day, the server's)
+  if (st === "not-in-this-history") return { riding: false, now: false, gone: true, state: st,
+    line: `Not in ${name}'s window: its turn is no longer part of this conversation's history.${rec.compacted_day ? ` A compaction on ${rec.compacted_day} removed it.` : ""} The text is safe in the archive. To have it back: fetch it, then pin the turn that shows it (${asof}).` };
   if (PIN_STATES[st]) return { riding: false, now: false, state: st, line: `not in ${pos} view, or not whole, at the last request Ferry saw: ${PIN_STATES[st]} (${asof})` };
   if (!ferryUp) return { riding: false, now: false, state: "unknown", line: `not known: Ferry is not running (${asof}). The pin is still held.` };
   return { riding: false, now: false, state: "unknown", line: `not known yet (${asof}): Ferry knows again at its next request` };
