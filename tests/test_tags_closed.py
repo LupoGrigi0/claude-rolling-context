@@ -7,6 +7,8 @@
             no word of the private page is in an index line, in a stored prefix, or in the tool call that a prefix carries;
             a hidden page is archived once, or the alarm `tags-plan` stands;
             `status` never says of the late mark that it holds while its words stand in the index.
+  ASKED   the two questions about older pages (does a prefix carry a private call; which index lines are private) when the store breaks under them: "nobody knows" is
+          read as private. (Until 2026-12-28 as "none".)
   MODULE  ferry_tags.py is half an update (it does not parse; a name is missing; the file is gone), and the store has a private page: Ferry serves and
           curates, no line has words, `tags-private-unknown` and `tags-module` stand, `ferry_tag.py` says NOT PROTECTED. The same with tags no longer declared. With no
           trace of tags at all: nothing is said, and the index is as it always was.
@@ -88,9 +90,25 @@ def world(tree, d):
     ft, hist = sys.modules["ferry_tags"], list(BASE) + [user("go")]
     srv.ProxyHandler.log_message = lambda *a: None
 
+    busy = [0]                                            # requests whose handler has not ended yet: it goes on after the answer
+    mutex = threading.Lock()
+
+    class Px(srv.ThreadedHTTPServer):
+        def process_request(self, *a):
+            with mutex:
+                busy[0] += 1
+            super().process_request(*a)
+
+        def _handle(self, *a):
+            try:
+                super()._handle(*a)
+            finally:
+                with mutex:
+                    busy[0] -= 1
+
     def serve():
         ups = HTTPServer(("127.0.0.1", port), Up)
-        px = srv.ThreadedHTTPServer(("127.0.0.1", 0), srv.ProxyHandler)
+        px = Px(("127.0.0.1", 0), srv.ProxyHandler)
         for s in (ups, px):
             threading.Thread(target=s.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         srv.LISTEN_PORT = px.server_port
@@ -110,9 +128,11 @@ def world(tree, d):
             st = type(e).__name__
         finally:
             c.close()
-        end = time.monotonic() + 20                       # (the handler goes on after the answer: rows, then a curation)
-        while any(t.name.startswith("Thread-") and "process_request_thread" in t.name for t in threading.enumerate()) and time.monotonic() < end:
+        end = time.monotonic() + 20
+        while busy[0] and time.monotonic() < end:
             time.sleep(0.001)
+        if busy[0]:
+            raise RuntimeError("a handler did not end in 20 s")
         for e in list(srv.store._compressions):
             if e.get("thread") is not None:
                 e["thread"].join(20)
@@ -241,6 +261,37 @@ def faults(tree, name):
     return rows[0], rows[1], rows[2:]
 
 
+ASKED = """
+import importlib.util, json, os, sys
+from pathlib import Path
+tree = Path(sys.argv[1]); sys.path.insert(0, str(tree / "proxy"))
+spec = importlib.util.spec_from_file_location("srv", tree / "proxy" / "server.py"); srv = importlib.util.module_from_spec(spec); sys.modules["srv"] = srv; spec.loader.exec_module(srv)
+import curation
+t, prefix = srv._tagger, [{"role": "user", "content": "x"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {}}]}]
+t.state["bindings"] = {"0123456789abcdef.1": {"private": True, "tags": ["private"], "tool_use_ids": ["t1"], "pointers": ["archive_20261201.jsonl#L7"]}}
+out = {"carries, known": sorted(srv._private_ack_ids(prefix))}
+t.state["bindings"] = 5                                   # any fault: the question cannot be answered
+out["carries, unknown"] = sorted(srv._private_ack_ids(prefix))
+got = []
+t.reconcile_curation({"file": "archive_20261201.jsonl", "first": 8, "start": 0, "n": 1}, ["fedcba9876543210.1"], [3], set(), lambda ptrs: got.append(ptrs))
+text = curation.INDEX_HEADER + "\\n- [user] an OLDPRIVATE line \u2192 archive_20261201.jsonl#L7\\n- [user] a NEWPAGE line \u2192 archive_20261201.jsonl#L8"
+out["landed"] = len(got)
+out["index"] = curation.scrub_private_slugs(text, got[0])[0]
+print(json.dumps(out))
+"""
+
+
+def asked(tree, name):
+    """Two questions about private pages, with a store that breaks under them. -> the answers."""
+    d = root / name
+    (d / "data").mkdir(parents=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("ROLLING", "FERRY", "ANTHROPIC", "CLAUDE"))}
+    env.update(HOME=str(d), FERRY_DATA=str(d / "data"), ROLLING_CONTEXT_CURATION="ferry", ROLLING_CONTEXT_PORT="1", ROLLING_CONTEXT_HOME=str(d / "rch"), ROLLING_CONTEXT_LOG=str(d / "log"),
+               ROLLING_CONTEXT_UPSTREAM="http://127.0.0.1:9", FERRY_TAGS_JSON=json.dumps(BLOCK))
+    r = subprocess.run([sys.executable, "-c", ASKED, str(tree)], capture_output=True, text=True, env=env, timeout=60)
+    return json.loads(r.stdout.splitlines()[-1]) if r.returncode == 0 else {"broken": r.stderr[-500:]}
+
+
 def leaks(o):
     return bool(o.get("index") or o.get("stored") or o.get("ack"))
 
@@ -334,6 +385,7 @@ try:
               sound.get("curated", 0) > 8 and sound["late in the index before"] and not sound["late in the index"] and not leaks(sound) and sound["kinds"] == [] and sound["hidden archived"] == 1, sound)
         odd = [r for r in rows if "broken" in r]
         check(f"a fault in each of the {len(rows)} functions that ran, one at a time ({time.monotonic() - t0:.0f} s): each run came to its end", len(rows) > 100 and not odd, odd[:3])
+        rows = [r for r in rows if r not in odd]
         bad = [(r["fn"], r["answers"]) for r in rows if r.get("answers") != ["200"]]
         check("every request was answered 200, whatever broke", not bad, bad)
         bad = [(r["fn"], r["index"], r["stored"], r["ack"]) for r in rows if leaks(r)]
@@ -354,6 +406,13 @@ try:
               len(was["not answered"]) > 5 and len(was["never curated"]) > 15 and len(was["archived twice, unsaid"]) > 2, was)
     else:
         print("FAULTS not run: no os.fork here")
+
+    print("ASKED")
+    o, oc = asked(REPO, "asked-now"), asked(before, "asked-then")
+    check("does a prefix carry a private call? Known: yes. The store breaks under the question: read as yes, not as no", o.get("carries, known") == ["t1"] and o.get("carries, unknown") == ["<unknown>"], o)
+    check("a finished curation cannot be checked, nor which older lines are private: it lands once, and no line keeps its words", o.get("landed") == 1 and "OLDPRIVATE" not in o["index"] and "NEWPAGE" not in o["index"]
+          and "#L7" in o["index"] and "#L8" in o["index"], o)
+    check("CONTROL (must FAIL both): before, the call read as public, and the older private line kept its words", oc.get("carries, known") == ["t1"] and oc.get("carries, unknown") == [] and "OLDPRIVATE" in oc.get("index", ""), oc)
 
     print("MODULE")
     want = {"health": "module-error", "answers": ["200"], "index": 0, "words": 0}
