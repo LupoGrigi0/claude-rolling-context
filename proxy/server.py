@@ -1904,7 +1904,9 @@ _PERSISTENT_ALARMS = ("off-over-trigger", "curation-failing", "thrash", "raw-siz
                       "model-leak", "carry", "carry-agent", "curation-not-landing",
                       # (the lowest: they end when tags are on again, _tags_watch)
                       "tags-config", "tags-module", "tags-rule", "tags-kill-switch",
-                      "tags-private-undone", "tags-helper-undone",  # ends when the mark is put, not needed, or about nothing any more (_undone_check)
+                      "tags-fault",           # ends after TAGS_FAULT_CLEAN requests without one (_Border)
+                      "tags-private-unknown", "tags-plan",          # end at the next curation that knows (_curation_private, ferry_tags._plan_known)
+                      "tags-private-undone", "tags-helper-undone",  # end when the mark is put, not needed, or about nothing any more (_undone_check)
                       "tags-spool")           # ends when the queue of tag ops can be read again (ferry_tags._spool_fine)
 # "curation-not-landing" (_note_raw): a 200 is what a raw request gets too; an injected prefix clears it.
 # It never displaces another alarm: while one holds the slot that one says `also: curation-not-landing`
@@ -1977,7 +1979,7 @@ def _write_status(state):
 _ALARM_RANKS = (
     (9, (None, "key-file")),                                                 # requests fail: the mind gets no answer
     (8, ("tags-private-undone", "tags-reset-private", "tags-private-provider", "tags-store",     # words of private pages may
-         "private-discard-starvation", "private-recurate-impossible")),                          # be written or sent
+         "private-discard-starvation", "private-recurate-impossible", "tags-private-unknown")),                          # be written or sent
     (7, ("off-over-trigger", "curation-failing", "thrash")),                 # it is not curated: it grows to its wall
     (6, ("raw-size", "pin-starvation", "pin-starvation-suspended")),         # that is coming (and 7 for a subagent)
     (5, ("tags-config", "tags-module", "tags-spool", "tags-op-undone")),                   # (and every kind that is not here, tags-* as a rule)
@@ -2377,11 +2379,115 @@ def _check_model_leak(model, agent_id, n_tools, streaming, session_id):
 # mode; every call site below is guarded, so with no block, enabled:false or a
 # config error the handler is master's line for line (T1). The module failing
 # to construct is an alarm + tags off, never a dead port.
+_tags_import_error = None
 try:
     import ferry_tags
-except ImportError:
-    ferry_tags = None
+except Exception as _e:                        # any: half an update can be a SyntaxError, and that was a dead port
+    ferry_tags, _tags_import_error = None, f"{type(_e).__name__}: {_e}"
 _tagger = None
+
+
+def _tags_traces():
+    """Without the module: is there, or was there, a tag store in the data dir? -> the name of a file that says so, or None. (ferry_tags.store_evidence
+    is the full look; here a file by its name must do, and a queue that waits counts too: it may hold an `add private`.)"""
+    try:
+        names = sorted(os.listdir(_ferry_data))
+    except OSError as e:
+        return None if isinstance(e, FileNotFoundError) else f"a data dir that cannot be read ({type(e).__name__})"
+    return next((n for n in names if n.startswith("tags.") and not n.startswith("tags.view.")), None)
+
+
+# WHAT FERRY DOES NOT KNOW TO BE PUBLIC DOES NOT GO INTO THE INDEX (2026-12-27). Whenever the question "which pages are private?" has no answer, the
+# curation goes on, so that the mind does not grow to its wall, and every line it writes is `[private, N tokens]`. And it is said, as long as it is so.
+PRIVACY_UNKNOWN = "tags-private-unknown"
+
+
+def _privacy_unknown(why):
+    """Raise it, once per reason. Never raises."""
+    try:
+        a = _alarm_of(PRIVACY_UNKNOWN)
+        if a is None or a.get("reason") != why:
+            _raise_alarm("tags: Ferry cannot tell which pages are private, so no page's words go into the index", kind=PRIVACY_UNKNOWN, reason=why,
+                         step="docs/RUNBOOK.md section 6, tags-private-unknown. A page marked private now is NOT protected in what stands there already")
+    except Exception as e:
+        log.error(f"[TAGS] privacy unknown ({why}), and the alarm failed: {type(e).__name__}")
+
+
+# THE BORDER (2026-12-28). A fault in the tags layer must never cost a mind its answer, nor its curation. Most of its functions catch their own; but one that is
+# missing (half an update), or that broke outside its own try, killed the request it was called in, and every one after it. So every call from here goes
+# through this: a fault is logged, said by an alarm, and answered as if tags had nothing to say. Not caught: the three questions whose "nothing" would be a
+# lie about private pages. Their callers know what "no answer" means.
+TAGS_FAULT, TAGS_FAULT_CLEAN = "tags-fault", 20           # ends after so many requests without one
+
+
+class _Border:
+    ASK_THE_CALLER = ("curation_private", "private_tool_ids", "promotion_gate")
+    SAFE = {"classify": lambda messages, hashes, *a, **k: ferry_tags.Decision(hashes, reason="error:tags-fault"),
+            "null": lambda d, reason: ferry_tags.Decision(d.hashes, reason=reason),
+            "minimal_stream": lambda d, stream, key: (stream, key), "request_marks": lambda *a: [], "overlay_est": lambda *a: 0, "keys_for": lambda *a: [],
+            "recurate_guard": lambda *a: "Ferry's own guard failed", "health": lambda: {"state": "fault", "reason": "the tags layer cannot say how it is; the debug log has the fault"}}
+    # (every other: None, which is "nothing to do", "not now", or not looked at)
+
+    def __init__(self, tags):
+        object.__setattr__(self, "_t", tags)
+        object.__setattr__(self, "_clean", 0)
+
+    def __setattr__(self, name, value):
+        setattr(self._t, name, value)
+
+    def __getattr__(self, name):
+        got = getattr(self._t, name, self)                # (self: it is not there)
+        if name.startswith("_") or name in self.ASK_THE_CALLER or got is not self and not callable(got):
+            if got is self:
+                raise AttributeError(name)
+            return got
+
+        def call(*a, **k):
+            landed = []
+            if name == "reconcile_curation":              # its fifth: `land`, which must happen once, whatever breaks
+                a, land = list(a), a[4]
+                a[4] = lambda ptrs: (landed.append(1), land(ptrs))[1]
+            try:
+                if got is self:
+                    raise AttributeError(f"ferry_tags has no {name}")
+                out = got(*a, **k)
+                if name == "classify":
+                    self._note_clean()
+                return out
+            except Exception as e:
+                self._note_fault(name, e)
+                if name == "reconcile_curation" and not landed:
+                    _privacy_unknown(f"end-of-curation reconcile failed: {type(e).__name__}")
+                    land(ferry_tags.EveryPointer())
+                if name == "curation_pins" and a[0].messages:           # the least a plan must know: what is archived already
+                    return self.curation_known(a[0].messages, a[0].hashes, a[1])
+                safe = self.SAFE.get(name)
+                return safe(*a, **k) if safe else None
+        return call
+
+    def relay_completed(self, *a):
+        try:
+            return ferry_tags.relay_completed(*a)
+        except Exception as e:
+            self._note_fault("relay_completed", e)
+            return False
+
+    def _note_clean(self):
+        object.__setattr__(self, "_clean", self._clean + 1)
+        if self._clean == TAGS_FAULT_CLEAN:
+            _end_alarm(TAGS_FAULT)
+
+    def _note_fault(self, name, e):
+        try:
+            object.__setattr__(self, "_clean", 0)
+            why = f"{name}: {type(e).__name__}"
+            log.error(f"[TAGS] a fault in the tags layer, the request goes on without it: {upstream_errors.safe(e)}\n{upstream_errors.trace(e)}")
+            a = _alarm_of(TAGS_FAULT)
+            if a is None or why not in str(a.get("reason")):
+                _raise_alarm("tags: a fault in the tags layer; the mind is answered, tags may not hold", kind=TAGS_FAULT, reason=why,
+                             step="docs/RUNBOOK.md section 6, tags-fault: file it with the debug log; after an update, look whether it was finished")
+        except Exception as e2:
+            log.error(f"[TAGS] a fault in the tags layer ({name}), and saying so failed: {type(e2).__name__}")
 
 
 def _stored_prefix_text():
@@ -2447,7 +2553,8 @@ def _private_ack_ids(prefix):
     if _tagger is None or not prefix:
         return set()
     try:
-        return set(_ack_tool_ids(prefix)) & _tagger.private_tool_ids()
+        ids = set(_ack_tool_ids(prefix))
+        return ids & _tagger.private_tool_ids() if ids else ids
     except Exception as e:
         log.error(f"[TAGS] private ack check failed (read as carrying): {upstream_errors.safe(e)}")
         return {"<unknown>"}
@@ -2530,7 +2637,21 @@ def _promote_pending(entry):
                     if p and isinstance(p[0], dict) and isinstance(p[0].get("content"), str):
                         others.append(p[0]["content"])
         forced = bool(entry.get("recurate"))
-        why = _tagger.promotion_gate(pre, "\n".join(others), forced=forced)
+        try:
+            why = _tagger.promotion_gate(pre, "\n".join(others), forced=forced)
+        except Exception as e:
+            # Nobody can say what in it is private. Thrown away each time, the mind would never be curated again; so it lands without a word in its index.
+            # Not when it carries a tool call: that would have to be left out, and its result would be an orphan.
+            log.error(f"[TAGS] promotion gate failed: {type(e).__name__}: {e}")
+            _privacy_unknown(f"promotion gate failed: {type(e).__name__}")
+            why = f"the promotion gate failed ({type(e).__name__}) and the prefix carries a tool call" if _ack_tool_ids(pre) else None
+            if why is None:
+                from curation import scrub_private_slugs
+                bare = [dict(pre[0], content=scrub_private_slugs(pre[0].get("content"), ferry_tags.EveryPointer())[0])] + list(pre[1:])
+                with store._lock:
+                    if entry.get("pending") is not pre:
+                        return False
+                    entry["pending"] = pre = bare
         if why:
             log.warning(f"[TAGS] {why}: the pending prefix is discarded (never stored, never sent)")
             store.remove(entry)
@@ -2585,6 +2706,7 @@ if (ferry_tags is not None and _ferry_curation and _tags_err is None
                                   # stage 4 (§3.8): minimal is `main` only, by F3's own read-only rule
                                   is_main=lambda path, agent, n, s, sess:
                                       _is_main_request(path, agent or "", n, s, sess))
+        _tagger = _Border(_tagger)
         _tags["state"] = "on"
         _tags["sidecar"] = _tagger.path
     except Exception as _e:
@@ -2596,6 +2718,16 @@ if (ferry_tags is not None and _ferry_curation and _tags_err is None
             _raise_alarm(_tags_fault[0], **_tags_fault[1])
         except Exception as _e2:
             log.error(f"[FERRY] tags module failed ({_e!r}) and the alarm failed too: {_e2!r}")
+elif ferry_tags is None and (_tags.get("enabled") is True or _tags_err is not None or _tags_traces()):
+    # The module cannot be loaded, and tags are wanted or have been in use: every curation is without words (_curation_private).
+    _tags["state"], _tags["enabled"], _tags["reason"] = "module-error", False, f"proxy/ferry_tags.py cannot be loaded: {_tags_import_error}"
+    _tags_fault = ("tags: the module cannot be loaded, tags are off", dict(
+        kind="tags-module", reason=_tags["reason"], step="finish or repeat the update (git status in Ferry's folder), then bin/ferry-restart"))
+    try:
+        _raise_alarm(_tags_fault[0], **_tags_fault[1])
+    except Exception as _e2:
+        log.error(f"[FERRY] tags module not loaded ({_tags_import_error}) and the alarm failed too: {_e2!r}")
+    _privacy_unknown(_tags["reason"])
 
 
 def _note_private_readonly():
@@ -2612,9 +2744,25 @@ def _note_private_readonly():
         _tags.pop("private_readonly", None)
     else:
         _tags["private_readonly"] = n
+        if isinstance(n, str):
+            _privacy_unknown(f"tags are off, and the tag store is {n}")
 
 
 def _curation_private(raw, hashes, current):
+    """The decision, and the alarm that says when there is none. Never raises: no answer is "all of them"."""
+    try:
+        dec = _privacy_decision(raw, hashes, current)
+    except Exception as e:
+        log.error(f"[TAGS] privacy decision failed, FAIL CLOSED (no gists this cycle): {type(e).__name__}: {e}")
+        dec = {"all": True, "idx": [], "ptrs": {}, "why": f"privacy decision failed: {type(e).__name__}"}
+    if not (dec or {}).get("all"):
+        _end_alarm(PRIVACY_UNKNOWN)
+    elif not (_tagger is not None and str(dec.get("why")).startswith("tag store ")):       # (that one has an alarm of its own, tags-store)
+        _privacy_unknown(str(dec.get("why")))
+    return dec
+
+
+def _privacy_decision(raw, hashes, current):
     """The privacy decision for one curation (ferry-tags §6.6). Tags on: the module's
     (fails closed inside). Tags OFF in ferry mode (no block, enabled false, a config error,
     the module failing to start): the tag store READ ONLY (ferry_tags.readonly_private,
@@ -2626,7 +2774,8 @@ def _curation_private(raw, hashes, current):
     if _tagger is not None:
         return _tagger.curation_private(raw, hashes, current)
     if ferry_tags is None:
-        return None
+        why = _tags.get("reason") if _tags.get("state") == "module-error" else _tags_traces()
+        return {"all": True, "idx": [], "ptrs": {}, "why": why} if why else None
     dec = ferry_tags.readonly_private(_ferry_data, raw, hashes, current)
     if dec is not None:
         _note_private_readonly()
@@ -4221,8 +4370,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
             # a probe or a delta marks nothing). Never raises.
             if _tdec is not None and _tdec.live:
                 _tct = resp.getheader("content-type") or ""
-                _tdone = ferry_tags.relay_completed(buffer if is_streaming else _tbody,
-                                                    ("event-stream" in _tct) if _tct else is_streaming)
+                _tdone = _tagger.relay_completed(buffer if is_streaming else _tbody,
+                                                 ("event-stream" in _tct) if _tct else is_streaming)
                 _tagger.mark_seen(_tdec, _upstream_status if _tdone else "incomplete")
 
             # Extract input tokens from SSE stream

@@ -424,6 +424,22 @@ never restarts on it: a restart cannot shrink a transcript.
    silent for 7 days; when no page is known (no turn had the words), 7 days after it was asked.
 What went into an index meanwhile leaves it with the mark, at the mind's next message; what went to the provider cannot be called back.
 
+**`tags-private-unknown`: Ferry cannot tell which pages are private.** The rule: what Ferry does not know to be public does not go into the index. So
+the mind is answered and curated as ever, and every new index line is `[private, N tokens]` with its pointer; the words are in the archive. `reason` says why:
+- `proxy/ferry_tags.py cannot be loaded: ...` (alarm `tags-module` too, `/health.tags.state` = `module-error`): half an update, most likely. `git status` and
+  `git log -1` in Ferry's folder; finish or repeat the update; `bin/ferry-restart`. Until then tags are off: `ferry_tag.py` says NOT PROTECTED, exit 5.
+- `tags are off, and the tag store is unreadable` / `missing`: `tag-store-unreadable` / `tag-store-missing` in the table below has the step.
+- `privacy decision failed`, `end-of-curation reconcile failed`: a fault in Ferry. File it with the debug log's `[TAGS]` lines.
+Lines written meanwhile stay without words, also for public pages; `ferry-fetch <pointer>` has the text.
+
+**`tags-fault`: something in the tags layer broke.** `reason` names the function. The mind is answered and curated all the same; what that function does (a mark, a
+pin, a hidden set) may be missing on the wire, and an op may stay `queued`. After an update: was it finished (`git status` in Ferry's folder)? If not, finish it and
+`bin/ferry-restart`. Otherwise it is a fault in Ferry: file it with the debug log (`[TAGS] a fault in the tags layer`, with the place). It ends by itself after 20
+requests without one. The kill switch turns the layer off meanwhile; what is private stays private.
+
+**`tags-plan`: a curation ran without knowing the pins and hidden sets.** A fault in Ferry (`[TAGS] curation pins failed` in the debug log): file it. Pins and
+sets themselves are untouched, and what is private is decided elsewhere.
+
 **Two Ferries on one data dir** (`ferry_tag.py` prints a note): both write its stores, and `proxy-live.json` names whichever started last.
 `ANTHROPIC_BASE_URL` in the mind's environment says which one it uses. Stop the other (find it: `ferry-canary --port P` for each port of the note).
 

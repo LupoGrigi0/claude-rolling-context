@@ -38,7 +38,7 @@ _stage0_marks. Both identity checks must FAIL against the plant: the recorder se
 the bytes it compares and the note check sees a mark that is not one of the two.
 
 THE OTHER TWO OFF FORMS (2026-12-19, card UNBUILT clauses): the same three-regime replay with a
-block `enabled: false`, and with proxy/ferry_tags.py REMOVED from a tree copy (block enabled:true),
+block `enabled: false`, and with proxy/ferry_tags.py REMOVED from a tree copy (no block, no store),
 each body-for-body against master's; plus enabled:false with an op queued by the CLI (the wire is
 master's, the spool untouched). No tags.json*, tags.ops.jsonl* or tags.receipts.jsonl* anywhere.
 Controls: tags ON + one CLI op changes a body and tags_files() sees the spool and receipts by their
@@ -386,9 +386,10 @@ try:
 
     # ---- T1's other two "off" forms (card T1, 2026-12-19 UNBUILT clauses) ------------------------
     # (i) a block with `enabled: false` and (ii) proxy/ferry_tags.py ABSENT (a tree copy with the
-    # file removed: server.py's `try: import ferry_tags / except ImportError` path). For (ii) the
-    # block is `enabled: true` with the built-in ring rule: the strongest form, the module's
-    # absence alone must make the wire master's. Both replayed through the same three regimes and
+    # file removed: server.py's guarded import) and NO block and no store: a Ferry that never had
+    # tags. (Until 2026-12-28 the block was `enabled: true` here. Reversed on purpose: with tags
+    # declared, or a store there, a missing module means that nobody knows what is private, and no
+    # words go into the index: tests/test_tags_closed.py.) Both replayed through the same three regimes and
     # compared body for body with MASTER's bodies from the first pass (`m`).
     KS = str(work / "fleet" / "tags-kill-switch")             # never exists: not the off path measured
     OFF_BLOCK = {"enabled": False, "kill_switch": KS}
@@ -405,12 +406,12 @@ try:
     check("module-absent setup: the tree copy has no proxy/ferry_tags.py, the repo still has it",
           not (noplant / "proxy" / "ferry_tags.py").exists() and (REPO / "proxy" / "ferry_tags.py").exists())
     _, DOFF = replay("off", REPO, block=OFF_BLOCK)
-    _, DABS = replay("absent", noplant, block=ON_BLOCK)
+    _, DABS = replay("absent", noplant)
     bo, ba = BODIES.get("off", []), BODIES.get("absent", [])
     so = sum(1 for x, y in zip(m, bo) if x[0] == y[0]); sa = sum(1 for x, y in zip(m, ba) if x[0] == y[0])
     check(f"enabled:false: forwarded bodies byte-identical to master's: {so}/{len(m)} (raw, curated-and-injected, delta)",
           len(bo) == len(m) == n_each and so == len(m), [i for i, (x, y) in enumerate(zip(m, bo)) if x[0] != y[0]])
-    check(f"proxy/ferry_tags.py absent (block enabled:true): forwarded bodies byte-identical to master's: {sa}/{len(m)}",
+    check(f"proxy/ferry_tags.py absent (no block, no store): forwarded bodies byte-identical to master's: {sa}/{len(m)}",
           len(ba) == len(m) == n_each and sa == len(m), [i for i, (x, y) in enumerate(zip(m, ba)) if x[0] != y[0]])
     for lab, DD in (("enabled:false", DOFF), ("module absent", DABS)):
         check(f"{lab}: the metrics EVENT sequence is identical to master's per fixture",
@@ -477,14 +478,14 @@ try:
           "changes a ring_session body (the enabled:false identity rests on the gate)",
           len(bg) == 3 and any(x[0] != y[0] for x, y in zip(bg, m_ring)), (bg, m_ring))
     # C3 the module-absent identity rests on the guarded import: a tree copy WITHOUT ferry_tags.py whose
-    # `except ImportError` re-raises never answers /health (a dead port, never a forwarded body).
+    # `except` re-raises never answers /health (a dead port, never a forwarded body).
     iplant = work / "plant-import"
     shutil.copytree(noplant, iplant)
     isrc = (iplant / "proxy" / "server.py").read_text(encoding="utf-8")
-    guard = "    import ferry_tags\nexcept ImportError:\n    ferry_tags = None\n"
+    guard = "    import ferry_tags\nexcept Exception as _e:"
     check("control setup: the guarded `import ferry_tags` occurs exactly once in server.py", isrc.count(guard) == 1, isrc.count(guard))
     (iplant / "proxy" / "server.py").write_text(
-        isrc.replace(guard, "    import ferry_tags\nexcept ImportError:\n    raise  # PLANTED: unguarded import\n"), encoding="utf-8")
+        isrc.replace(guard, "    import ferry_tags\nexcept ImportError:\n    raise  # PLANTED: unguarded import\nexcept Exception as _e:"), encoding="utf-8")
     install(iplant, fixtures=True)
     dead = start("import-control", ON_BLOCK, must=False)
     if dead is not None:

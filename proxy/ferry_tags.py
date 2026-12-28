@@ -453,6 +453,19 @@ def merge3(base, mine, theirs):
     return out
 
 
+class EveryPointer(dict):
+    """The pointers of the private pages when nobody can tell which they are: every one there is. (Their sizes are not known: 0.)"""
+
+    def __bool__(self):
+        return True
+
+    def __contains__(self, _ptr):
+        return True
+
+    def __missing__(self, _ptr):
+        return 0
+
+
 def _archive_lock():
     """curation.ARCHIVE_LOCK (one lock over every archive writer, §3.9), or None."""
     try:
@@ -5312,13 +5325,9 @@ class Tags:
 
     def private_pointers(self):
         """{'archive_X.jsonl#Ln': tokens_est} for every private page whose gist was found in
-        a stored prefix: what the stated-point rewrite replaces. Never raises."""
-        try:
-            with self.lock:
-                return self._private_ptrs_locked()
-        except Exception as e:
-            self._log("error", f"[TAGS] private pointers unreadable: {type(e).__name__}: {e}")
-            return {}
+        a stored prefix: what the stated-point rewrite replaces. RAISES when it cannot tell: "none" would be a lie (2026-12-27)."""
+        with self.lock:
+            return self._private_ptrs_locked()
 
     def curation_private(self, raw, hashes, current_messages):
         """THE PRIVACY DECISION for one curation (§3.9, §6.6). -> None (no private page:
@@ -5417,8 +5426,13 @@ class Tags:
             self._log("error", f"[TAGS] end-of-curation reconcile failed, FAIL CLOSED for this batch: "
                                f"{type(e).__name__}: {e}")
             if not landed:
-                ptrs = self._batch_ptrs(batch, batch_tokens)
-                ptrs.update(self.private_pointers())
+                self._alarm("tags: Ferry could not check a finished curation for private pages; its lines are without words", kind="tags-private-unknown",
+                            reason=f"end-of-curation reconcile failed: {type(e).__name__}", step="docs/RUNBOOK.md section 6, tags-private-unknown")
+                try:
+                    ptrs = {**self._batch_ptrs(batch, batch_tokens), **self.private_pointers()}
+                except Exception as e2:                   # nor which older lines: then every line there is
+                    self._log("error", f"[TAGS] private pointers unreadable, every index line loses its words: {type(e2).__name__}: {e2}")
+                    ptrs = EveryPointer()
                 land(ptrs)
             return 0
 
@@ -5502,21 +5516,9 @@ class Tags:
         gist of its pages, which keeps it pending). A gate row and a log line say so; the
         DISCARD_STRIKES-th consecutive discard raises DISCARD_ALARM_KIND, a promotion clears it.
         A bad tag store: a result whose ack carries any tool_use is discarded (privacy unknown).
-        An exception: discarded (fail closed). Never raises."""
-        try:
-            return self._promotion_gate(prefix, others_text or "", forced)
-        except Exception as e:
-            self._log("error", f"[TAGS] promotion gate failed, the pending curation is DISCARDED (fail closed): "
-                               f"{type(e).__name__}: {e}")
-            why = f"{DISCARD_NOTE} (the gate failed: {type(e).__name__})"
-            try:
-                with self.lock:
-                    self._discards += 1
-                    n = self._discards
-                self._after_discard(why, n, 0, 0)
-            except Exception:
-                pass
-            return why
+        RAISES when it cannot tell: server.py then lets it land without a word in its index (until 2026-12-28 it was discarded, each time: a
+        fault that stayed meant that the mind was never curated again)."""
+        return self._promotion_gate(prefix, others_text or "", forced)
 
     def _promotion_gate(self, prefix, others_text, forced=False):
         with self.lock:
@@ -5605,14 +5607,11 @@ class Tags:
 
     # -- private-recurate: a late private after promotion (see RECURATE_* above) ----------------
     def private_tool_ids(self):
-        """The tool_use ids of every private page (its binding's `tool_use_ids`). Never raises."""
-        try:
-            with self.lock:
-                return {t for b in (self.state.get("bindings") or {}).values() if b.get("private")
-                        for t in (b.get("tool_use_ids") or [])}
-        except Exception as e:
-            self._log("error", f"[TAGS] private tool ids unreadable: {type(e).__name__}: {e}")
-            return set()
+        """The tool_use ids of every private page (its binding's `tool_use_ids`). RAISES when it cannot tell: the callers in server.py then
+        read a prefix that carries any tool call as carrying a private one, and forget nothing."""
+        with self.lock:
+            return {t for b in (self.state.get("bindings") or {}).values() if b.get("private")
+                    for t in (b.get("tool_use_ids") or [])}
 
     def recurate_ruler(self):
         """The guard's ruler (review F2) -> (tokens or None, how it was set). The provider window
@@ -5923,6 +5922,7 @@ class Tags:
                 for i in range(m["start"], m["end"]):
                     pmap[id(raw[i])] = ("discard", m["kind"], m["key"], m["chars"])
                 kind_pages[m["key"]] = raw[m["start"]:m["end"]]
+            self._plan_known()
             if not idx and not extra and not hidden_idx and not pmap and not pending:
                 return None
             return {"idx": idx, "extra_chars": count_chars(extra) if extra else 0,
@@ -5931,7 +5931,8 @@ class Tags:
                     "owner": d.owner, "session": d.session}
         except Exception as e:
             self._log("error", f"[TAGS] curation pins failed: {type(e).__name__}: {e}")
-            return None
+            self._plan_unknown(e)                         # the least that must be known: what is archived already
+            return self.curation_known(d.messages, d.hashes, current_messages, fallback=True)
 
     def _pending_for(self, d, pos, current_messages):
         """The waiting set lines that belong into the index THIS curation writes (2026-12-26: they had no owner, and a subagent's
@@ -5961,7 +5962,16 @@ class Tags:
             out.append(ln)
         return out
 
-    def curation_known(self, raw, hashes, current_messages):
+    def _plan_known(self):
+        self._end_alarm("tags-plan")
+
+    def _plan_unknown(self, e):
+        """A curation goes on without knowing pins and hidden sets: it may land above its target, or archive a hidden page twice. Nothing is lost,
+        and what is private is decided elsewhere. But a log line alone hid it (2026-12-27): it stands until a curation knows them again."""
+        self._alarm("tags: a curation runs without knowing the pins and hidden sets", kind="tags-plan", reason=f"{type(e).__name__}: {e}",
+                    step="docs/RUNBOOK.md section 6, tags-plan: a fault in Ferry; the debug log has it")
+
+    def curation_known(self, raw, hashes, current_messages, fallback=False):
         """-> {"pointer_of": {id(page): pointer}} for the pages of `current_messages` some set or
         pin already archived, or None. For a curation planned while the decision is NULL (the
         kill switch): the archive is append-only, so the pointers stay true whether tags act or
@@ -5971,14 +5981,17 @@ class Tags:
         try:
             with self.lock:
                 known = self._known_pointers()
-            if not known:
-                return None
-            keys = self.keys_for(raw, hashes, current_messages)
+            keys = self.keys_for(raw, hashes, current_messages) if known else []
+            if known and not keys and current_messages:
+                raise ValueError("no page keys")
             held = [(m, known[k]) for m, k in zip(current_messages, keys) if k in known]
             pmap = {id(m): ptr for (m, ptr), same in zip(held, self._names_page(held)) if same}
+            if not fallback:
+                self._plan_known()
             return {"pointer_of": pmap} if pmap else None
         except Exception as e:
             self._log("error", f"[TAGS] known pointers not handed to curation: {type(e).__name__}: {e}")
+            self._plan_unknown(e)
             return None
 
     def check_starvation(self, payload, where, d=None):
