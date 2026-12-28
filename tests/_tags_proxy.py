@@ -323,6 +323,21 @@ def send(port, pl, path="/v1/messages?beta=true", session="sess-proxy", extra_he
     return urllib.request.urlopen(req, timeout=120).read()
 
 
+def curations(data, log):
+    """Curations so far, each one READY: its prefix can be used some ms AFTER its archive row, and a request in between rightly goes
+    out with the old one (test_tags_sets on a busy machine, 2026-12-28; test_tags_yeet before it). One that fails after its
+    archive row is never ready: 2 s, then it counts all the same."""
+    n, until = sum(r["event"] == "archive_write" for r in rows_of(data)), time.monotonic() + 2
+    while n and time.monotonic() < until:
+        try:
+            if Path(log).read_text(encoding="utf-8", errors="replace").count("[BG] Compression ready") >= n:
+                break
+        except OSError:
+            pass
+        time.sleep(0.02)
+    return n
+
+
 def rows_of(data):
     p = Path(data) / "metrics.csv"
     return list(csv.DictReader(open(p, encoding="utf-8"))) if p.exists() else []
