@@ -72,6 +72,7 @@ class PF7PinsPage(unittest.TestCase):
                         bad.append("%s %s: %r" % (vn, st, line))
                     continue
                 want = ("was in their view at the last request Ferry saw" if st == "riding" else "not known yet (as of" if st in ("unknown", "a-future-word")
+                        else "Not in Kestrel's window: its turn is no longer part of this conversation's history. " if st == "not-in-this-history"
                         else "not in their view, or not whole, at the last request Ferry saw: ")
                 if not line.startswith(want) or "(as of 2026-11-30 00:02Z, " not in line:
                     bad.append("%s %s: %r" % (vn, st, line))
