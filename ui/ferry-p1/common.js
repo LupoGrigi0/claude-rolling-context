@@ -1326,6 +1326,10 @@ export const sayEl = (tpl, tag = "span", cls = "") => `<${tag}${cls ? ` class="$
 /** sayHTML(template): say() with the names escaped, for innerHTML. */
 export const sayHTML = tpl => say(tpl, { html: true });
 
+/** curationNo(n): what a curation is CALLED: the mind's own landed ones are 1, 2, 3 ... (the server's `n`). One that has not
+ *  landed has no number. Ferry's own cycle number counts every helper's too: it is shown under the details only. */
+export const curationNo = n => (n === null || n === undefined ? "(not felt yet)" : `#${n}`);
+
 /** curationSplitHTML(counts): the ONE wording for how many times Ferry curated, from the server's one count (curation_counts:
  *  Tide, Yeeted, Events and the Ferry tab all print this). "Curated" is this mind's own and landed; planned ones that never
  *  took effect, helpers' and undecided ones are named apart. "" when the count could not be made. */
@@ -1333,8 +1337,8 @@ export function curationSplitHTML(c) {
   if (!c || c.state !== "ok") return "";
   const n = (k, one, many) => (c[k] ? [`<b class="num">${fmt(c[k])}</b> ${c[k] === 1 ? one : many}`] : []);
   return [`<b class="num">${fmt(c.landed)}</b> ${sayHTML("of {pos} own")}`,
-    ...n("waiting", "not felt yet", "not felt yet"), ...n("never_landed", "attempt that never took effect", "attempts that never took effect"),
-    ...n("helpers", "of a helper's", "of helpers'"), ...n("unclear", "unclear", "unclear")].join(" · ");
+    ...n("waiting", "just now, not felt yet", "just now, not felt yet"), ...n("never_landed", "attempt that never took effect", "attempts that never took effect"),
+    ...n("helpers", "was a helper's", "were helpers'"), ...n("unclear", "unclear", "unclear")].join(" · ");
 }
 /**
  * Identity colours (spec 43 B): the mind's family colour is a BRIGHT variant of its own profile colour (same

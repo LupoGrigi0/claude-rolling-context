@@ -324,7 +324,8 @@ if (mode === "layout") {
 } else if (mode === "curations") {
   const TIDE = `(() => { const P = ${PANEL}; const c = P.querySelector('[data-chart]'); const r = c ? c.getBoundingClientRect() : null;
     const W = c ? c.clientWidth : 1;
-    return { text: P.innerText, buttons: P.querySelectorAll('[data-ranges] button').length, curButtons: [...P.querySelectorAll('[data-ranges] button[data-r^="c"]')].map(b => b.innerText),
+    return { text: P.innerText, titles: [...P.querySelectorAll('.tide-card h3')].map(e => e.innerText), options: [...(P.querySelector('[data-earlier]') || { options: [] }).options].map(o => o.text),
+      details: (P.querySelector('.tide-card details') || { textContent: '' }).textContent, buttons: P.querySelectorAll('[data-ranges] button').length, curButtons: [...P.querySelectorAll('[data-ranges] button[data-r^="c"]')].map(b => b.innerText),
       earlier: (P.querySelector('[data-earlier]') || { options: [] }).options.length, cards: P.querySelectorAll('.tide-card').length, all: (P.querySelector('[data-allcards]') || {}).innerText || null,
       never: (P.querySelector('[data-never]') || {}).innerText || null, split: (P.querySelector('[data-cursplit]') || {}).innerText || null, relief: (P.querySelector('.tide-relief') || {}).innerText || null,
       open: P.querySelectorAll('[data-wait="open"]').length, bandShare: [...P.querySelectorAll('[data-wait]')].reduce((s, e) => s + Math.max(0, Math.min(W, e.getBBox().x + e.getBBox().width) - Math.max(0, e.getBBox().x)), 0) / W,
@@ -335,11 +336,13 @@ if (mode === "layout") {
     await open(sid, "tide");
     m.tide = await ev(sid, TIDE);
     Object.assign(m.tide, await ev(sid, LAYOUT));
+    await ev(sid, `(() => { const b = [...${PANEL}.querySelectorAll('[data-ranges] button[data-r^="c"]')].pop(); if (b) b.click(); })()`); await sleep(400);
+    m.marks = await ev(sid, `[...${PANEL}.querySelectorAll('[data-chart] text')].map(e => e.textContent).join(' | ')`);
     await ev(sid, `(() => { const s = ${PANEL}.querySelector('[data-earlier]'); if (s) { s.value = s.options[s.options.length - 1].value; s.dispatchEvent(new Event('change', { bubbles: true })); } })()`); await sleep(400);
     m.picked = await ev(sid, `(() => { const s = ${PANEL}.querySelector('[data-earlier]'); return { value: s ? s.value : null, pressed: [...${PANEL}.querySelectorAll('[data-ranges] button[aria-pressed="true"]')].length, foot: ${PANEL}.querySelector('[data-foot]').innerText }; })()`);
     await ev(sid, `(() => { const b = ${PANEL}.querySelector('[data-allcards]'); if (b) b.click(); })()`); await sleep(400);
     m.tideAll = await ev(sid, TIDE);
-    for (const tab of ["yeeted", "events", "ferry"]) {
+    for (const tab of ["yeeted", "events", "voice", "ferry"]) {
       await open(sid, tab);
       m[tab] = await ev(sid, `(() => { const P = ${PANEL}; return { text: P.textContent, split: (P.querySelector('[data-cursplit]') || {}).innerText || null, times: (P.querySelector('[data-yeeted-n]') || { dataset: {} }).dataset.yeetedN ?? null, notes: (P.querySelector('[data-notes-n]') || { dataset: {} }).dataset.notesN ?? null,
         apart: [...P.querySelectorAll('[data-apart-row]')].map(e => e.dataset.apartRow + ': ' + e.textContent.trim()), unknown: (P.querySelector('[data-owner-unknown]') || {}).innerText || null,

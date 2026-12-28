@@ -11,7 +11,7 @@
 //      raw row is kept in the list (muted), with its raw note.
 // Reads /api/v1/series, /api/v1/meta, /api/v1/witness and degrades field by field: missing is shown
 // as missing, never as 0.
-import { say, sayHTML, sayEl, curationSplitHTML,
+import { say, sayHTML, sayEl, curationSplitHTML, curationNo,
   esc, fmt, fmtK, fmtSigned, fmtDur, tUTC, shortModel, pick, arr, numHTML,
   TAG_OK, tagReq, FERRY_COLOR, ALARM_COLOR,
   createSVG, svgEl, scaleLinear, axisX, createTooltip, zoomPan, observeWidth,
@@ -263,7 +263,7 @@ export function mount(el, api) {
     // v0.5 (spec 43 C): where Ferry's own main-chain label and the transcript disagree, say so here
     const curs = arr(pick(S.series, "curations", []));
     const dis = curs.filter(c => c.owner !== "helper" && arr(c.witness_disagreements).length);
-    if (dis.length) b.push(`Ferry and the transcript disagree about the main chain for ${dis.length} of ${curs.length} curation${curs.length === 1 ? "" : "s"} (cycle ${dis.map(c => c.cycle).join(", ")}). Open a curation receipt to see which row. Relief on this page comes from the transcript alone.`);
+    if (dis.length) b.push(`Ferry and the transcript disagree about the main chain for ${dis.length} of ${curs.length} curation${curs.length === 1 ? "" : "s"} (${dis.map(c => (c.n ? curationNo(c.n) : `at ${tUTC(c.t, true)}`)).join(", ")}). Open a curation receipt to see which row. Relief on this page comes from the transcript alone.`);
     $("[data-banners]").innerHTML = b.map(x => `<p class="banner">${esc(x)}</p>`).join("");
   }
 
@@ -504,7 +504,7 @@ export function mount(el, api) {
   function summary(r) {
     const n = v => numHTML(fmt(v));
     switch (r.k) {
-      case "curation": return `cycle ${n(r.cycle)} · at ${n(r.context_tokens)} · evicted ~${n(r.tokens_evicted)} <span class="co-muted">(ESTIMATE chars/4)</span>`;
+      case "curation": return `${calledIt(curationOf(r))} · at ${n(r.context_tokens)} · evicted ~${n(r.tokens_evicted)} <span class="co-muted">(ESTIMATE chars/4)</span>`;
       case "archive_write": return `${n(r.archive_lines)} lines · ${n(r.archive_bytes)} B`;
       case "request:injected-nonmain": return `${n(r.ctx)} tokens · ${esc(shortModel(r.model))} · ${esc(r.stream)} · <b>injected into a non-main call</b>, not relief`;
       case "request:injected": return `${n(r.ctx)} tokens · ${esc(shortModel(r.model))} · ${esc(r.stream)}${r.estimate ? " · ESTIMATE" : ""}`;
@@ -548,16 +548,20 @@ export function mount(el, api) {
       : k === "outside_witness_span" ? "outside the transcript's span: no second witness"
       : k === "no_witness" ? "no transcript configured: no second witness" : "second witness: not checked by this server";
   }
+  const curationOf = r => arr(pick(S.series, "curations", [])).find(x => x.cycle === r.cycle && x.t === r.t) || {};
+  // what a curation row is called: the mind's own landed ones by number; the rest by what they are
+  const calledIt = c => (c.n ? `curation ${esc(curationNo(c.n))}` : c.owner === "helper" ? "a helper's" : c.status === "never_landed" ? "never took effect" : c.status === "waiting" ? "not felt yet" : "unclear whose");
   function detail(r) {
     const n = v => numHTML(fmt(v));
     let h = "";
     if (r.k === "curation") {
-      const c = arr(pick(S.series, "curations", [])).find(x => x.cycle === r.cycle && x.t === r.t) || {};
+      const c = curationOf(r);
       const halo = r.evicted_halo || c.evicted_halo;
       const whose = c.owner === "helper" ? "A helper's curation: it took nothing from {pos} window." : c.owner === "unclear" ? "Nobody can say whose curation this is: {pos} own, or a helper's."
         : c.status === "never_landed" ? "Planned, and never took effect: something else came first. It took nothing from {pos} window." : null;
       if (whose) h += `<p class="co-small" data-owner="${esc(c.owner)}"><b>${sayHTML(whose)}</b></p>`;
       h += `<dl class="co-kv">
+        <dt>Ferry's cycle <span class="co-muted">(the number in its logs)</span></dt><dd>${n(r.cycle)}</dd>
         <dt>context at trigger <span class="co-muted">(measured)</span></dt><dd>${n(r.context_tokens)}</dd>
         <dt>evicted — ESTIMATE chars/4</dt><dd>${n(r.tokens_evicted)}${halo ? `<br><span class="co-muted">likely ${fmt(halo[0])}–${fmt(halo[1])} (tool results here ran 2.6–2.8 chars/token)</span>` : ""}</dd>
         <dt>turns archived</dt><dd>${n(c.turns)}</dd>

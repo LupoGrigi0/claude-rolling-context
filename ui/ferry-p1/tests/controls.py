@@ -125,6 +125,11 @@ DESCRIPTION = {
     "OC2-never": "an attempt that never took effect counts as landed",
     "OC2-substring": "the stream label is searched for \"main\" (agent:<id>:main counts as the mind's own, side does not)",
     "OC3": "Tide draws a button and a card for every curation again",
+    "OC2-walk": "a page said thousands of times is looked for by walking all its places (47 s for an idle mind)",
+    "OC2-cold": "whose curations these are is read by the first visitor, not when the server starts",
+    "OC2-lost": "a curation planned just now is counted in no group",
+    "OC3-no": "a curation is called by Ferry's cycle number again (#85 for a mind that has had 18)",
+    "OC1-keep": "the page keys' lists hold on to the messages they were made of",
     "OC3-split": "the pages do not name the helpers' curations",
     "PF10-said": "\"Nothing is kept longer\" on a source that carries no priority list",
 }
@@ -150,7 +155,7 @@ EXTRA = [("PF5-human", "test_PF5_filters"), ("PF7-sent", "test_PF7_pins_page"), 
          ("PF12-gone", "test_PF12_store_and_off"), ("PF12-off", "test_PF12_store_and_off"),
          ("PF13-off", "test_PF13_warnings"), ("PF13-line", "test_PF13_warnings"), ("PF10-now", "test_PF10_reads_like_a_person"), ("PF10-bidi", "test_PF10_reads_like_a_person"),
          ("OC1-cut", "test_OC1_own_curation"), ("OC1-words", "test_OC1_own_curation"), ("OC1-fork", "test_OC1_own_curation"),
-         ("OC2-never", "test_OC2_one_count"), ("OC2-substring", "test_OC2_one_count"), ("OC3-split", "test_OC3_pages"),
+         ("OC2-never", "test_OC2_one_count"), ("OC2-substring", "test_OC2_one_count"), ("OC2-walk", "test_OC2_one_count"), ("OC2-cold", "test_OC2_one_count"), ("OC2-lost", "test_OC2_one_count"), ("OC3-split", "test_OC3_pages"), ("OC3-no", "test_OC3_pages"), ("OC1-keep", "test_OC1_own_curation"),
          ("PF10-cmd", "test_PF10_reads_like_a_person"), ("PF10-said", "test_PF10_reads_like_a_person")]
 
 
@@ -690,11 +695,28 @@ def apply(row, server):
         server._curation_rows = lambda m: [dict(c, stream="main") for c in orig(m)]
     elif row == "OC2-never":
         _patch_fn(server, "curation_table", '"never_landed" if passed else "waiting"', '"landed"')
+    elif row == "OC2-walk":
+        server.OwnPages.after = lambda self, h, line: next((p for p in self.places(h) if max(p) > line), None)
+    elif row == "OC2-cold":
+        server.warm = lambda own: None
+    elif row == "OC2-lost":
+        _patch_fn(server, "curation_table", '"waiting": n(lambda c: c.get("status") == "waiting"),', '"waiting": 0,')
     elif row == "OC2-substring":
         server.stream_owner = lambda s: "own" if "main" in (s or "") else "helper" if (s or "").startswith("agent:") else None
     elif row == "OC3":
         _ui_copy(server, lambda d: (_sub(os.path.join(d, "tabs", "tide.js"), "const CUR_BUTTONS = 3;", "const CUR_BUTTONS = 1e6;"),
                                     _sub(os.path.join(d, "tabs", "tide.js"), "const CUR_CARDS = 5;", "const CUR_CARDS = 1e6;")))
+    elif row == "OC3-no":
+        orig_ct = server.curation_table
+
+        def ct(*a, **k):
+            T = orig_ct(*a, **k)
+            for c in T["rows"]:
+                c["n"] = c["cycle"] if c.get("n") else None
+            return T
+        server.curation_table = ct
+    elif row == "OC1-keep":
+        pass                                  # breaks the list the test itself hands over: see test_OC1's KeepsNothing
     elif row == "OC3-split":
         _ui_copy(server, lambda d: _sub(os.path.join(d, "common.js"), 'if (!c || c.state !== "ok") return "";', 'return "";'))
     elif row == "TA":

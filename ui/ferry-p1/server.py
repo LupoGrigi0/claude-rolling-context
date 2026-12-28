@@ -59,7 +59,7 @@ from urllib.parse import parse_qs, urlparse
 
 SCHEMA = "ferry-p1.v2"           # v0.2 endpoints (meta, series, witness): unchanged shape
 SCHEMA3 = "ferry-observatory.v3"  # v0.3 endpoints (events, event, window, archive, voice)
-SERVER_VERSION = "0.8.1"
+SERVER_VERSION = "0.8.2"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # The metrics.csv contract this UI was written against (proxy/metrics.py).
@@ -643,7 +643,7 @@ def build_curations(events, main, other, side=(), models=(), witness=None, whose
                              "transcript": "a matching main-loop call exists"})
         out.append({
             "cycle": c.get("cycle"), "t": c["t"], "seq": c.get("seq"),
-            "owner": w.get("owner"), "owner_by": w.get("owner_by"), "status": w.get("status"),
+            "owner": w.get("owner"), "owner_by": w.get("owner_by"), "status": w.get("status"), "n": w.get("n"),
             "chain_model": chain_model,
             "trigger_ctx": trig,
             "evicted_estimate": c.get("tokens_evicted"),
@@ -2469,16 +2469,18 @@ class TranscriptEvents:
         recs = [r for r in d["chain"] if r["rt"] in ("user", "assistant")]
         turns = self._turn_records(d)
         body = {}
-        for r in {id(x): x for x in recs + turns}.values():
-            try:
-                o = json.loads(self.read_line(r["off"], r["ln"]))
-                m = o.get("message") if isinstance(o.get("message"), dict) else {}
-                body[id(r)] = {"role": m.get("role", r["rt"]), "content": m.get("content", ""),
-                               "_id": m.get("id") if isinstance(m.get("id"), str) else None}
-                del o, m
-            except (OSError, ValueError):
-                self._jkey, self._jmaps = None, None      # looked at again next time
-                return [], "a transcript line could not be read", len(recs), {}
+        try:
+            with open(self.path, "rb") as f:
+                for r in sorted({id(x): x for x in recs + turns}.values(), key=lambda r: r["off"]):
+                    f.seek(r["off"])
+                    o = json.loads(f.read(r["ln"]))
+                    m = o.get("message") if isinstance(o.get("message"), dict) else {}
+                    body[id(r)] = {"role": m.get("role", r["rt"]), "content": m.get("content", ""),
+                                   "_id": m.get("id") if isinstance(m.get("id"), str) else None}
+                    del o, m
+        except (OSError, ValueError):
+            self._jkey, self._jmaps = None, None          # looked at again next time
+            return [], "a transcript line could not be read", len(recs), {}
         msgs = [dict(body[id(r)]) for r in recs]
         merged = _merged_messages(recs, msgs)
         readings = {
@@ -2486,37 +2488,36 @@ class TranscriptEvents:
             "merged": [({"role": m["role"], "content": m["content"]}, rs) for r, m, rs in merged],
             "wire": _wire_messages(merged),
         }
-        maps, err = [], None
-        for ver, fn in fns:
-            for basis in ("record", "merged", "wire"):
+        maps, err, units = [], None, {}
+        try:
+            # a message that is one line is the same page in all three readings: hashed once, for every key version at once
+            alone = page_hashes(fns, [m for m, _ in readings["record"]])
+            line = {rs[0]["seq"]: i for i, (_, rs) in enumerate(readings["record"])}
+            hashes = {"record": alone}
+            for basis in ("merged", "wire"):
                 rows = readings[basis]
-                try:
-                    keys = list(fn([m for m, _ in rows]))
-                except Exception as e:  # never echo content
-                    err = type(e).__name__
-                    continue
-                if len(keys) != len(rows):
-                    err = "a key list of the wrong length"
-                    continue
-                idx = {}
-                for i, k in enumerate(keys):
-                    if isinstance(k, str) and k not in idx:
-                        idx[k] = i
-                maps.append((ver, basis, keys, [rs for _, rs in rows], idx))
-        units = {}
-        for _ver, _basis, keys, rows, _idx in maps:
-            for k, rs in zip(keys, rows):
-                if isinstance(k, str):
-                    units.setdefault(_khash(k), set()).add(tuple(r["seq"] for r in rs))
-        for role, content, seqs in _wire_guesses(turns, body):
-            for _ver, fn in fns:
-                try:
-                    k = fn([{"role": role, "content": content}])[0]
-                except Exception as e:  # never echo content
-                    err = err or type(e).__name__
-                    continue
-                if isinstance(k, str):
-                    units.setdefault(_khash(k), set()).add(seqs)
+                more = [i for i, (_, rs) in enumerate(rows) if len(rs) > 1]
+                at = {i: j for j, i in enumerate(more)}
+                extra = page_hashes(fns, [rows[i][0] for i in more])
+                hashes[basis] = [[extra[v][at[i]] if i in at else alone[v][line[rs[0]["seq"]]] for i, (_, rs) in enumerate(rows)]
+                                 for v in range(len(fns))]
+            for v, (ver, _fn) in enumerate(fns):
+                for basis in ("record", "merged", "wire"):
+                    n, keys = {}, []
+                    for h in hashes[basis][v]:                   # `<hash>.<n>`: the n-th page with these words in this reading
+                        n[h] = n.get(h, 0) + 1
+                        keys.append("%s.%d" % (h, n[h]))
+                    rows = [rs for _, rs in readings[basis]]
+                    maps.append((ver, basis, keys, rows, {k: i for i, k in enumerate(keys)}))
+                    for h, rs in zip(hashes[basis][v], rows):
+                        units.setdefault(h, set()).add(tuple(r["seq"] for r in rs))
+            guesses = _wire_guesses(turns, body)
+            for hs in page_hashes(fns, [{"role": role, "content": content} for role, content, _ in guesses]):
+                for h, (_, _, seqs) in zip(hs, guesses):
+                    units.setdefault(h, set()).add(seqs)
+            del guesses
+        except Exception as e:  # never echo content; the caller withholds everything
+            maps, err, units = [], type(e).__name__, {}
         del msgs, merged, readings, body
         self._jkey, self._jmaps = jkey, (maps, err, len(recs), units)
         return self._jmaps
@@ -2957,16 +2958,26 @@ class ArchiveSource:
             with self.lock:
                 old = self._hashes.get(name)
             if not old or old[0] != key:
-                rows = []
+                rows, held, size = [], [], 0
+
+                def flush():
+                    for (n, _), *hs in zip(held, *page_hashes(fns, [m for _, m in held])):
+                        rows[n] = frozenset(hs)
+                    held.clear()
                 with open(path, "rb") as f:
                     for raw in f:
+                        rows.append(frozenset())
                         try:
                             o = json.loads(raw)
-                            m = [{"role": o.get("role", ""), "content": o.get("content", "")}]
-                            rows.append(frozenset(_khash(fn(m)[0]) for _, fn in fns))
-                            del o, m
+                            held.append((len(rows) - 1, {"role": o.get("role", ""), "content": o.get("content", "")}))
+                            del o
                         except (ValueError, AttributeError):
-                            rows.append(frozenset())
+                            continue
+                        size += len(raw)
+                        if size > 1 << 20 or len(held) >= 300:        # 1 MB of text at a time
+                            flush()
+                            size = 0
+                flush()
                 old = (key, rows)
                 with self.lock:
                     self._hashes[name] = old
@@ -3122,6 +3133,43 @@ OWN_MIN_ANCHORS = 3              # fewer deciding messages: every one of them mu
 OWN_END = 8                      # the end decides again: a helper FORKED from this conversation shares its beginning
 
 
+_SAMPLE = [{"role": "user", "content": "a"}, {"role": "user", "content": [{"type": "text", "text": "a"}]}, {"role": "user", "content": "a"},
+           {"role": "user", "content": [{"type": "text", "text": "<system-reminder>x</system-reminder>"}, {"type": "text", "text": "b"}]},
+           {"role": "assistant", "content": [{"type": "thinking", "thinking": "t", "signature": "s"}, {"type": "text", "text": "a"}]},
+           {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "i", "content": [{"type": "text", "text": "<system-reminder>x</system-reminder>"}]}]},
+           {"role": "system", "content": ""}]
+_AT_ONCE = {}                    # the page-key functions (their ids) -> one function for all of them, or None
+
+
+def page_hashes(fns, messages):
+    """[the page hashes of `messages` under each key version of `fns`]. Ferry's pagekey.py hashes every page anew for each version;
+    from one list of today's hashes it makes the older ones by reading only the pages that can differ. That way is used when
+    the clone's module has it AND gives its own answers for a sample (an older or another pagekey.py: function by function)."""
+    k = tuple(id(f) for _, f in fns)
+    known = _AT_ONCE.get(k)
+    if known is None:
+        _AT_ONCE.clear()                    # one clone at a time; the functions are kept alive with the entry (an id is not reused)
+        g = getattr(fns[0][1], "__globals__", {}) if fns else {}
+        need = [getattr(f, "__name__", None) for _, f in fns]
+        now, older = g.get("hash_messages"), {"page_keys_v2": g.get("v2_hashes"), "legacy_page_keys": g.get("legacy_hashes")}
+        at_once = None
+        if callable(now) and all(n == "page_keys" or callable(older.get(n)) for n in need):
+            def at_once(ms):
+                h = now(ms)
+                return [list(h if n == "page_keys" else older[n](ms, h)) for n in need]
+            try:
+                if at_once(_SAMPLE) != [[_khash(x) for x in f(_SAMPLE)] for _, f in fns]:
+                    at_once = None
+            except Exception:  # another shape of module: the slow way answers
+                at_once = None
+        known = _AT_ONCE[k] = (at_once, tuple(fns))
+    at_once = known[0]
+    out = at_once(messages) if at_once else [[_khash(x) for x in f(messages)] for _, f in fns]
+    if any(len(h) != len(messages) for h in out):
+        raise ValueError("a key list of the wrong length")
+    return out
+
+
 class OwnPages:
     """Page hash -> the lines that hold that page, over the WHOLE transcript (before a /compact too), subagents' records
     not. Built once, then only for what was added: a stretch that ends where a new message begins and no call is open is
@@ -3139,6 +3187,7 @@ class OwnPages:
         self.sealed, self.tail = {}, {}
         self.blank = frozenset()
         self.uses, self.results = {}, {}            # tool id -> the line of the call / of its result
+        self.ends = {}                              # hash -> (last line, lines) of each place, by line: made when asked, for what is said again and again
 
     def update(self, fns):
         """-> an error (a type name) or None. Call with tev.view_lock held, after tev.derive()."""
@@ -3149,6 +3198,7 @@ class OwnPages:
                                    for c in ("", [], [{"type": "text", "text": ""}]) for k in f([{"role": role, "content": c}]))
         if len(recs) == self.n:
             return None
+        self.ends = {}
         piece, cuts, pending, mids = [], [], set(), set()
         for i in range(self.done, len(recs)):
             r = recs[i]
@@ -3199,11 +3249,11 @@ class OwnPages:
         rows = [(m["role"], m["content"], (r["seq"],)) for r, m in zip(recs, msgs)]
         rows += [(m["role"], m["content"], tuple(x["seq"] for x in rs)) for _, m, rs in merged if len(rs) > 1]
         rows += [(m["role"], m["content"], tuple(x["seq"] for x in rs)) for m, rs in _wire_messages(merged) if len(rs) > 1]
-        rows += _wire_guesses(recs, body)
-        ms = [{"role": role, "content": c} for role, c, _ in rows]
-        for _, fn in fns:
-            for k, (_, _, seqs) in zip(fn(ms), rows):
-                h, seqs = _khash(k), tuple(sorted(seqs))
+        one = {r["seq"]: m["content"] for r, m in zip(recs, msgs)}               # a line alone, as it stands, is read already
+        rows += [x for x in _wire_guesses(recs, body) if not (len(x[2]) == 1 and x[1] == one.get(x[2][0]))]
+        for hs in page_hashes(fns, [{"role": role, "content": c} for role, c, _ in rows]):
+            for h, (_, _, seqs) in zip(hs, rows):
+                seqs = tuple(sorted(seqs))
                 have = into.setdefault(h, [])
                 # the same page read two ways (a line; a line with its neighbours) is one place, not a repetition
                 j = next((j for j in range(len(have) - 1, max(-1, len(have) - 9), -1) if not set(have[j]).isdisjoint(seqs)), None)
@@ -3216,6 +3266,16 @@ class OwnPages:
         """Every place of this page: tuples of line numbers, in order."""
         a, b = self.sealed.get(h), self.tail.get(h)
         return a + b if a and b else a or b or ()
+
+    def after(self, h, line):
+        """The first place of this page that ends after `line`, or None. A heartbeat is said some thousand times, in the transcript
+        and in every chain: looked up by line, never walked (47 s for one mind with 86 chains, 2026-12-28)."""
+        e = self.ends.get(h)
+        if e is None:
+            at = sorted((max(p), p) for p in self.places(h))
+            e = self.ends[h] = ([x for x, _ in at], [p for _, p in at])
+        i = bisect.bisect_right(e[0], line)
+        return e[1][i] if i < len(e[1]) else None
 
 
 def judge_chain(items, pages):
@@ -3270,7 +3330,7 @@ def judge_chain(items, pages):
     if whole:
         last = max(where[run[-1]][0])
         for i in range(run[-1] + 1, len(items)):              # "ok", said again: the first one after the page before it
-            nxt = next((p for p in where.get(i, ()) if max(p) > last), None) if kind[i] == "again" else None
+            nxt = next((p for p in (pages.after(h, last) for h in items[i][0]) if p), None) if kind[i] == "again" else None
             if nxt:
                 last = max(nxt)
                 out["at"][i] = nxt
@@ -3291,10 +3351,10 @@ def judge_chain(items, pages):
 def choose_active(chains, pending=()):
     """The index of the stored chain whose prefix stands in this mind's window, or None. Ferry's own rule (find_match): of the
     chains that run through the history as it is now, the one that ends furthest. (Each holds only the turns ITS curation
-    took out, so the longest is an old one.) `pending`: chains whose curation has not reached the mind yet."""
+    took out, so the longest is an old one.) `pending`: chains whose curation has not reached the mind: planned just now, or never
+    took effect. What they took out is still in its window."""
     live = [(c["last"], i) for i, c in enumerate(chains) if c["verdict"] == "own" and c["live"]]
-    landed = [x for x in live if x[1] not in pending]
-    return max(landed or live, default=(None, None))[1]
+    return max((x for x in live if x[1] not in pending), default=(None, None))[1]
 
 
 class OwnView:
@@ -3326,7 +3386,7 @@ class OwnView:
                 if key != self._key:
                     C = self._content
                     T = curation_table(m, rd, self.wsrc.boundaries() if rd is not None else (), C)
-                    pending = {r["chain"] for r in T["rows"] if r["owner"] == "own" and r["status"] == "waiting" and r["chain"] is not None}
+                    pending = {r["chain"] for r in T["rows"] if r["owner"] == "own" and r["status"] != "landed" and r["chain"] is not None}
                     act = choose_active(C["chains"], pending)
                     self._val, self._key = dict(C, lines=settle_lines(C["lines"], T["rows"]), curations=T, active=act, cut=None if act is None else C["chains"][act]["last"]), key
                 return self._val
@@ -3428,7 +3488,9 @@ def curation_table(m, readings, comps=(), content=None):
               conversation's = own; it is the ONLY row that can explain a drop of the main chain = own. Otherwise unclear:
               never a guess. (A request row under `side` says nothing: it is a title call, a helper's, or the mind's own loop.)
       status  (own rows) landed: a later request of the main loop carries it (`injected`, and clearly smaller) or the
-              main chain shrank by it; never_landed: something else came first (a later curation, a /compact); waiting."""
+              main chain shrank by it; never_landed: the next main request did not carry it, or something else came first (a later
+              curation, a /compact); waiting: just now, nothing has been sent since.
+    Every row is in exactly one group: landed + never_landed + waiting + helpers + unclear = rows."""
     rows = _curation_rows(m)
     mstate = m.get("state")
     reqs, by_ctx, flags = [], {}, False
@@ -3510,22 +3572,31 @@ def curation_table(m, readings, comps=(), content=None):
             sh = felt[c["t"]]
             c["landing"] = {"t": sh["t"], "ctx": sh["to"], "by": "the main chain shrank"}
         else:
-            top = c["trigger_ctx"]
+            # smaller than what was sent before it: after a 400 the row's own size is an estimate of a request nobody took
+            k = bisect.bisect_right(rt, c["t"])
+            top = min((x for x in (c["trigger_ctx"], reqs[k - 1][1] if k else None) if x is not None), default=None)
             for t, ctx, _s, inj, sess in reqs[bisect.bisect_right(rt, c["t"]):]:
                 if t >= nxt:
                     break
                 if inj and top is not None and top - ctx > SHRINK_MIN_TOKENS and not (sess and c["session"] and sess != c["session"]):
                     c["landing"] = {"t": t, "ctx": ctx, "by": "the next request with Ferry's prefix is smaller"}
                     break
-        passed = nxt < float("inf") or any(sh["t"] > c["t"] for sh in known) or any(t > c["t"] for t in comps)
+        # the next main request of this conversation decides (a Ferry that writes `injected`, a row under `main`): it carries
+        # the new prefix, or this curation never took effect. Should a later one carry it after all, it has landed
+        came = flags and any(x[2] == "main" and x[0] < nxt and not (x[4] and c["session"] and x[4] != c["session"])
+                             for x in reqs[bisect.bisect_right(rt, c["t"]):])
+        passed = came or nxt < float("inf") or any(sh["t"] > c["t"] for sh in known) or any(t > c["t"] for t in comps)
         c["status"] = "landed" if c["landing"] else "never_landed" if passed else "waiting"
+    # what a person reads: the mind's own landed ones, 1, 2, 3 ... (`cycle` counts every conversation's: Ferry's logs use it)
+    for k, c in enumerate((c for c in own if c["status"] == "landed"), 1):
+        c["n"] = k
     n = lambda f: sum(1 for c in rows if f(c))
     last = next((c for c in reversed(own) if c["status"] != "never_landed"), None)
     counts = {"state": mstate, "rows": len(rows), "own": len(own), "landed": n(lambda c: c.get("status") == "landed"),
               "never_landed": n(lambda c: c.get("status") == "never_landed"), "waiting": n(lambda c: c.get("status") == "waiting"),
               "helpers": n(lambda c: c["owner"] == "helper"), "unclear": n(lambda c: c["owner"] == "unclear"),
               "last_landed_t": max((c["t"] for c in own if c["status"] == "landed"), default=None),
-              "last": None if last is None else {"t": last["t"], "cycle": last["cycle"], "status": last["status"]}}
+              "last": None if last is None else {"t": last["t"], "n": last.get("n"), "cycle": last["cycle"], "status": last["status"]}}
     return {"rows": rows, "counts": counts, "shrinks": known}
 
 
@@ -3598,7 +3669,7 @@ def _curation_rows(m):
 
 
 _TURNS = re.compile(r"\bturns=(\d+)")
-CURATION_FIELDS = ("cycle", "t", "seq", "trigger_ctx", "evicted_estimate", "target", "trigger", "status", "landing", "owner_by")
+CURATION_FIELDS = ("n", "cycle", "t", "seq", "trigger_ctx", "evicted_estimate", "target", "trigger", "status", "landing", "owner_by")
 
 
 def own_curations(table):
@@ -3719,7 +3790,7 @@ def _build_events_core(tev, msrc):
             "chars": None, "tokens": None, "provenance": "measured: main-chain readings",
             "ctx_before": _r1(iv["end_run"]), "ctx_after": nxt["ctx"],
             "delta": _r1(nxt["ctx"] - iv["end_run"]) if iv["end_run"] is not None else None,
-            "private": False, "cycle": None if cyc is None else cyc["cycle"],
+            "private": False, "cycle": None if cyc is None else cyc["cycle"], "curation_n": None if cyc is None else cyc["n"],
             "kind": kind, "curation_ts": None if cyc is None else cyc["t"],
             "label": sh["label"] if sh else "small drop (under the shrink rule)",
             "reading_seq": nxt["first"],
@@ -3965,7 +4036,7 @@ def archive_cut(d, arch):
     if v.get("cut") is not None:
         return v["cut"], "own-chain"
     if any(c["verdict"] == "own" for c in v.get("chains") or ()):
-        return None, None                       # its chains are from before the last /compact: nothing is cut since
+        return None, None                       # its chains are from before the last /compact, or not in effect: nothing is cut
     ids, cut = archive_tool_ids(arch), None
     for r in d["chain"]:
         if any(t in ids for t in r.get("tids", ())):
@@ -4505,7 +4576,7 @@ def build_voice(tev, msrc):
     for e in events:
         if e.get("synthetic"):
             out["seams"].append({"kind": "curation" if e["type"] == "ferry-index" else "shrink",
-                                 "i": e["i"], "ts": e["ts"], "cycle": e.get("cycle")})
+                                 "i": e["i"], "ts": e["ts"], "cycle": e.get("cycle"), "curation_n": e.get("curation_n")})
     prev = None
     for e in events:
         mdl = e.get("model")
@@ -6034,6 +6105,13 @@ class _Server(ThreadingHTTPServer):
     request_queue_size = 64
 
 
+def warm(own):
+    try:
+        own.get()
+    except Exception as e:  # never echo data; the first request looks again and says what is wrong
+        sys.stderr.write("own view at start: %s\n" % type(e).__name__)
+
+
 def main(argv=None):
     global HUMAN_WEB_MARK, HUMAN_MATCH
     ap = argparse.ArgumentParser(description="Ferry P1, corrected: per-mind context-over-time page (read-only).")
@@ -6119,6 +6197,9 @@ def main(argv=None):
     join = TagJoin(tev, pk)
     srv = _Server((cfg.bind, cfg.port), make_handler(cfg, msrc, wsrc, health, tev, asrc, join))
     srv.daemon_threads = True
+    # whose curations these are costs seconds once per start (every page of the transcript and the archive is hashed): done now, not
+    # by the first visitor. A request meanwhile waits for this same reading (OwnView.get holds the locks), never starts another
+    threading.Thread(target=warm, args=(asrc.own,), daemon=True, name="own-view").start()
     sys.stderr.write("ferry-p1 %s on http://%s:%d/ (data %s, transcript %s, ferry /health %s)\n" % (
         SERVER_VERSION, cfg.bind, srv.server_address[1], cfg.data_dir,
         "configured" if cfg.transcript else "not configured",

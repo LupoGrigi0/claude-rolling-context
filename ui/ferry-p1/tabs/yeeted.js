@@ -255,7 +255,9 @@ export function mount(el, api) {
         : `Ferry has yeeted ${sayHTML("from {pos} window")} <span data-yeeted-n="${esc(n)}">${n === 1 ? "once" : numHTML(fmt(n)) + " times"}</span>${t !== null ? ` (last ${esc(tUTC(t, true))})` : ""}. `;
       if (cc && (cc.helpers || cc.unclear || cc.never_landed)) sub += `<span class="co-muted" data-cursplit>Ferry's curations: ${curationSplitHTML(cc)}.</span> `;
       if (ownerUnknown(A)) sub += `<b class="yt-warn" data-owner-unknown>${sayHTML("Could not tell which of Ferry's curations is {pos} own")}, so no notes are shown.</b> <span class="co-muted">${esc(own.why || "")}</span>`;
-      else if (idx.state === "ok" && own.notes_in_window === false) sub += own.notes_of === null || own.notes_of === undefined ? "" : `${sayHTML("The notes below left {pos} window at the last compaction; what they point to is still in the archive.")}`;
+      else if (idx.state === "ok" && own.notes_in_window === false) sub += own.notes_of === null || own.notes_of === undefined ? "" : cc && cc.waiting
+        ? sayHTML("Ferry has just prepared the notes below; they reach {pos} window with the next request, and until then it holds the pages themselves.")
+        : sayHTML("The notes below are not in {pos} window now (a compaction, or a curation that never took effect); what they point to is still in the archive.");
       else if (idx.state === "ok") sub += `${sayHTML("In its place {sub} {keeps|keep}")} <span data-notes-n="${esc(S.rows.length)}">${numHTML(fmt(S.rows.length))}</span> one-line notes, ≈${numHTML(fmtK(idx.prefix_tokens_estimate))} tokens, ${sayHTML("carried in {pos} window by Ferry.")}`;
       else sub += `Ferry's index is ${esc(idx.state || "unknown")}: ${sayHTML("the notes {sub} {keeps|keep} cannot be read here.")}`;
     }

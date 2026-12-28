@@ -13,7 +13,7 @@
 import { say, sayHTML, sayEl,
   esc, fmt, fmtK, fmtPct, fmtDur, fmtSigned, tUTC, tShort, shortModel, numHTML, tagReq, TAG_OK,
   FERRY_COLOR, ALARM_COLOR, NOT_FERRY_DROP_COLOR, svgEl, createSVG, scaleLinear, axisY, axisX, hLine,
-  createTooltip, createLabelPlacer, zoomPan, chartHeight, observeWidth, pick, arr, weights, curationSplitHTML,
+  createTooltip, createLabelPlacer, zoomPan, chartHeight, observeWidth, pick, arr, weights, curationSplitHTML, curationNo,
 } from "../common.js";
 
 export const id = "tide";
@@ -222,12 +222,12 @@ export function mount(el, api) {
     if (!e.length) return "";
     const on = e.some(c => st.range === `c${c.cycle}`);
     return `<select class="co-chip tide-earlier${on ? " on" : ""}" data-earlier aria-label="Earlier curations"><option value="">Earlier curations (${esc(fmt(e.length))})</option>${
-      e.map(c => `<option value="c${esc(c.cycle)}"${st.range === `c${c.cycle}` ? " selected" : ""}>#${esc(c.cycle)} · ${esc(tUTC(c.t, true).slice(0, 16))}</option>`).join("")}</select>`;
+      e.map(c => `<option value="c${esc(c.cycle)}"${st.range === `c${c.cycle}` ? " selected" : ""}>${esc(curationNo(c.n))} · ${esc(tUTC(c.t, true).slice(0, 16))}</option>`).join("")}</select>`;
   };
   const renderRanges = () => {
     const d = st.d; if (!d) { $("[data-ranges]").innerHTML = ""; return; }
     const keys = [["ferry", "Since Ferry"], ["h24", "24 h"], ["h6", "6 h"], ["h2", "2 h"]]
-      .concat(d.curations.slice(-CUR_BUTTONS).map(c => [`c${c.cycle}`, `Curation #${c.cycle}`]))
+      .concat(d.curations.slice(-CUR_BUTTONS).map(c => [`c${c.cycle}`, `Curation ${curationNo(c.n)}`]))
       .concat([["all", "Whole transcript"]]);
     const html = keys.map(([k, lab]) =>
       `<button type="button" class="co-chip" data-r="${esc(k)}" aria-pressed="${st.range === k}">${esc(lab)}</button>`).join("") + earlierHTML(d);
@@ -316,7 +316,7 @@ export function mount(el, api) {
       `<span class="co-muted">measured: main-loop usage${p.partial ? " (partial: lower bound)" : ""} · ${esc(shortModel(p.m) || "model unknown")}</span>`,
     ];
     if (seg && seg.trigger !== null) rows.push(`<span class="co-muted">${p.c >= seg.trigger ? "above high water" : p.c >= (seg.target ?? Infinity) ? "between low and high water" : "below low water"} (${fmtK(seg.target)} / ${fmtK(seg.trigger)})</span>`);
-    if (waiting) rows.push(`<span style="color:${FERRY_COLOR}">Ferry curated #${esc(waiting.cycle)} at ${esc(hm(waiting.t))}; ${waiting.relief && Math.abs(waiting.relief.t - p.t) < 2 ? sayHTML("this is where {sub} felt it") : waiting.relief ? sayHTML("{sub} {has|have} not felt it yet at this reading") : sayHTML("{sub} {has|have} not felt it yet")}</span>`);
+    if (waiting) rows.push(`<span style="color:${FERRY_COLOR}">Ferry curated ${waiting.n ? esc(curationNo(waiting.n)) + " " : ""}at ${esc(hm(waiting.t))}; ${waiting.relief && Math.abs(waiting.relief.t - p.t) < 2 ? sayHTML("this is where {sub} felt it") : waiting.relief ? sayHTML("{sub} {has|have} not felt it yet at this reading") : sayHTML("{sub} {has|have} not felt it yet")}</span>`);
     tip.show(rows.join("<br>"), cx, cy);
     st.hover = p; drawHover();
   };
@@ -510,8 +510,8 @@ export function mount(el, api) {
     // 6. vertical seams: curations (ferry), model changes (D-07), drops no curation explains
     const marks = [];
     for (const c of d.curations) {
-      marks.push({ t: c.t, color: FERRY_COLOR, dash: "6 4", text: `curated #${c.cycle}` });
-      if (c.relief) marks.push({ t: c.relief.t, color: FERRY_COLOR, dash: null, text: `Ferry #${c.cycle}: ${say("{sub} felt it")}`, thin: true });
+      marks.push({ t: c.t, color: FERRY_COLOR, dash: "6 4", text: `curated ${curationNo(c.n)}` });
+      if (c.relief) marks.push({ t: c.relief.t, color: FERRY_COLOR, dash: null, text: `Ferry ${curationNo(c.n)}: ${say("{sub} felt it")}`, thin: true });
     }
     for (const m of d.modelChanges) marks.push({ t: m.t, color: C.model, dash: "2 4", text: m.label ? `model → ${shortModel(m.to)}: tokenizer may count differently` : `model → ${shortModel(m.to)}` });
     for (const o of d.otherDrops) marks.push({ t: o.t, color: NOT_FERRY_DROP_COLOR, dash: "2 4", text: o.label });
@@ -587,7 +587,7 @@ export function mount(el, api) {
     const seg = last ? d.segs.slice().reverse().find(s => last.t >= s.t) : null;
     const latestC = d.curations[d.curations.length - 1];
     const relief = latestC
-      ? `<div class="tide-relief">Last curation (#${esc(latestC.cycle)}): ${plainLine(latestC, d)}</div>`
+      ? `<div class="tide-relief">Last curation${latestC.n ? ` (${esc(curationNo(latestC.n))})` : ""}: ${plainLine(latestC, d)}</div>`
       : d.metricsState !== "ok"
         ? `<div class="tide-relief">Could not look at Ferry's curations: metrics.csv is ${esc(d.metricsState)}.</div>`
         : `<div class="tide-relief">${sayHTML(d.counts && d.counts.rows ? "None of Ferry's curations is known to have reached {pos} window." : "Ferry has not curated yet.")}</div>`;
@@ -661,11 +661,11 @@ export function mount(el, api) {
       const kv = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`;
       const aside = pending ? "pending" : landingText(c);
       return `<section class="co-card tide-card">
-        <h3>Curation #${esc(c.cycle)} <span class="co-small co-muted num">${esc(tUTC(c.t, true))}</span></h3>
+        <h3>Curation ${esc(curationNo(c.n))} <span class="co-small co-muted num">${esc(tUTC(c.t, true))}</span></h3>
         <p class="tide-plain">${plainLine(c, d)}</p>
         <p class="tide-why co-small co-muted">${whyLine(c, d)}</p>
         ${c.relief_after_next_curation ? `<div class="tide-warn">${sayHTML("{Sub} felt it")} only after the NEXT curation, so the drop cannot be credited to this one alone.</div>` : ""}
-        <div class="co-row"><button type="button" data-show="${esc(c.cycle)}">Show on chart</button></div>
+        <div class="co-row"><button type="button" data-show="${esc(c.cycle)}" data-no="${esc(curationNo(c.n))}">Show on chart</button></div>
         <details class="co-twisty tide-more" data-twisty="cur-${esc(c.cycle)}" data-open-phone="false">
           <summary>The details<span class="co-tw-aside num">${esc(aside)}</span></summary>
           <div class="co-twisty-body">
@@ -679,6 +679,7 @@ export function mount(el, api) {
               ${kv("Peak while waiting", numHTML(esc(fmt(pick(c, "peak_while_waiting.ctx", null)))) + ` <span class="co-muted">(${esc(fmtSigned(c.growth_while_waiting))})</span>`)}
               ${kv("Relief reading", pending ? `<span class="tide-pending">pending</span>` : numHTML(esc(fmt(rc))) + ` <span class="co-muted">at ${esc(tUTC(c.relief.t))}</span>`)}
               ${kv("The ebb", lb !== null && rc !== null ? numHTML(esc(fmtSigned(rc - lb))) : "—")}
+              ${kv("Ferry's cycle", numHTML(esc(c.cycle)) + ` <span class="co-muted">(its own count, helpers' too: the number in its logs)</span>`)}
               ${kv("Ferry's own evicted estimate", numHTML(esc(fmt(c.evicted_estimate))) + ` <span class="co-muted">(estimate, chars/4)</span>`)}
               ${kv(`Gate rows while waiting`, gs.length ? numHTML(esc(Object.entries(gk).map(([k, n]) => `${n} ${k}`).join(", "))) : numHTML("0") + ` <span class="co-muted">of ${esc(fmt(d.gates.length))} gate rows</span>`)}
             </dl>
@@ -710,7 +711,7 @@ export function mount(el, api) {
     const b = ev.target.closest("button[data-show]"); if (!b) return;
     // fix round (goldfish #8): "Show on chart" is a jump like "Open on Events": it pushes a crumb
     // ("← back to Tide · curation #1 card") and the phone's back button returns to the card's scroll.
-    st.crumbHint = `curation #${b.dataset.show} card`;
+    st.crumbHint = `curation ${b.dataset.no} card`;
     api.navigate("tide", { cycle: b.dataset.show, show: 1 });
     st.crumbHint = null;
   });

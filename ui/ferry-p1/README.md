@@ -81,7 +81,7 @@ No authentication: per-mind tools rely on the fleet-wide HACS authentication pla
   does not serve `common.js` or `tabs/*.js`; the page then shows "The page shell did not start" rather
   than going blank. Restart the server with the same flags.
 
-### Whose curation is it? (server 0.8.1)
+### Whose curation is it? (server 0.8.2)
 
 Ferry stores the curations of every conversation that goes through it: the mind's own, and each helper (subagent) it starts.
 The newest is nearly always a helper's. The Observatory shows the mind's own, by content:
@@ -95,7 +95,11 @@ The newest is nearly always a helper's. The Observatory shows the mind's own, by
   nobody can tell, no notes are shown, and the page says so. No page keys (no clone found) = nobody can tell.
 - **"Curated N times" is one number**, from `curation_table` in server.py, the same on Tide, Yeeted, Events and Ferry: the
   mind's own curations that LANDED (a later main request carries the prefix and is clearly smaller, or the main chain shrank by
-  it). Planned ones that never took effect, helpers' and unclear ones are named apart and never drawn.
+  it), called 1, 2, 3 ... on the page. Planned ones that never took effect, helpers' and unclear ones are named apart and never
+  drawn; one planned a moment ago is "just now, not felt yet" until the next request. The groups add up to Ferry's rows. Ferry's
+  own cycle number counts every conversation's: it stands under the details, because Ferry's logs use it.
+- **The first reading takes seconds** (every page of the transcript and the archive is hashed once), so the server starts it by
+  itself; a request meanwhile waits for that same reading.
 
 ### Pinned, and Ferry's private marks (server 0.8.0)
 

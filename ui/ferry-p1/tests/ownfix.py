@@ -30,8 +30,22 @@ WITHHOLD = {"observatory": {"default": "withhold", "safe_paths": []}}
 MODES = {"show": SHOW, "withhold": WITHHOLD, "undeclared": None}
 
 
+KEYS_REPO = None                 # the clone whose pagekey.py this mind's Ferry stores its chains with (None: this checkout)
+
+
 def pk():
-    return K.load_pagekey(K.REPO)
+    return K.load_pagekey(KEYS_REPO or K.REPO)
+
+
+def older_clone(d, first=False):
+    """A Ferry clone with an OLDER proxy/pagekey.py (pagekey_older.py: 2026-12-25, a plain list of hashes). first: one from
+    before there were versions, page_keys alone."""
+    os.makedirs(os.path.join(d, "proxy"), exist_ok=True)
+    with open(os.path.join(F.HERE, "pagekey_older.py")) as f:
+        src = f.read()
+    with open(os.path.join(d, "proxy", "pagekey.py"), "w") as f:
+        f.write(src + ("\npage_keys = legacy_page_keys\ndel PAGE_KEY_VERSION, page_keys_v2, legacy_page_keys\n" if first else ""))
+    return d
 
 
 class Mind:
@@ -125,13 +139,15 @@ class Mind:
         return first, first + len(msgs) - 1
 
     def store(self, msgs, index, only_v1=False):
-        ks = [k.rsplit(".", 1)[0] for k in pk().page_keys([{"role": m["role"], "content": m["content"]} for m in msgs])]
-        old = [k.rsplit(".", 1)[0] for k in pk().legacy_page_keys([{"role": m["role"], "content": m["content"]} for m in msgs])]
+        mod, wire = pk(), [{"role": m["role"], "content": m["content"]} for m in msgs]
+        legacy = getattr(mod, "legacy_page_keys", None)
+        ks = [k.rsplit(".", 1)[0] for k in mod.page_keys(wire)]
+        old = [k.rsplit(".", 1)[0] for k in (legacy or mod.page_keys)(wire)]
         e = {"original_hashes": old, "prefix": [
             {"role": "user", "content": "\n".join(["Synthetic framing. Run /opt/synthetic/bin/ferry-fetch to read archived turns.",
                                                     "=== ARCHIVED TURNS (synthetic) ==="] + index + ["=== END ==="])},
             {"role": "assistant", "content": "ok"}]}
-        if not only_v1:
+        if not only_v1 and legacy:
             e.update(match_hashes=ks, v3_hashes=ks)
         self.state.append(e)
 
@@ -323,6 +339,18 @@ def filled(root):
     m.turn()
     m.helper(12, stream="agent:a1b2c3d4:main")
     return _after(m).write()
+
+
+def just_now(root):
+    """One of its own that landed, and one planned just now: no request since."""
+    m = _start(root)
+    m.curate(12)
+    m.turn()
+    m.ctx = 810000
+    m.turn()
+    m.curate(8, land=False)
+    m.helper(6)
+    return m.write()
 
 
 def many(root, landed=18, attempts=10, helpers=58):

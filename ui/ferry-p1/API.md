@@ -648,14 +648,15 @@ null, privacy_mode, privacy_mode_source}`.
   EXACTLY; a lane is `stream == "main:minimal:<rule>"` exactly. `tokens_est = raw_chars / 4`, stamped in `basis`.
   No saving, relief or "instead of" field exists: whether a minimal answer paid off is not measured (v2 #36).
 
-## Whose curation is it (server 0.8.1)
+## Whose curation is it (server 0.8.2)
 
 Ferry's store, archive and `metrics.csv` hold the curations of the mind AND of every helper it starts. These fields say whose:
 
 | where | field | meaning |
 |---|---|---|
-| `/witness`, `/events`, `/archive`, `/series` | `curation_counts` | `{state, rows, own, landed, never_landed, waiting, helpers, unclear, last_landed_t, last: {t, cycle, status}}`. One function (`curation_table`), the same object on all four. "Curated N times" = `landed` |
-| `/witness` `curations_relief[]`, `/events` `curations[]` | `status` | only the mind's OWN curations are listed. `landed`, `never_landed` (planned; something else came first: not an ebb, no waiting band) or `waiting` |
+| `/witness`, `/events`, `/archive`, `/series` | `curation_counts` | `{state, rows, own, landed, never_landed, waiting, helpers, unclear, last_landed_t, last: {t, n, cycle, status}}`. One function (`curation_table`), the same object on all four. "Curated N times" = `landed` |
+| `/witness` `curations_relief[]`, `/events` `curations[]` | `status` | only the mind's OWN curations are listed. `landed`, `never_landed` (planned; something else came first: not an ebb, no waiting band) or `waiting` (just now: no main request since). `landed + never_landed + waiting + helpers + unclear = rows` |
+| same, `/series` `curations[]`; `/events` drops and `/voice` seams as `curation_n` | `n` | what a person reads: the mind's own landed curations, 1, 2, 3 ... null when it has not landed or is not its own. `cycle` is Ferry's own count, helpers' too: shown under the details only |
 | same | `landing`, `owner_by` | where it was seen to land (`{t, ctx, by}`), and how it is known to be its own |
 | `/series` `curations[]` | `owner` (`own`, `helper`, `unclear`), `owner_by`, `status` | every row of Ferry's, whoever's. A helper's `archive_write` row carries no pointer |
 | `/window`, `/archive` | `ownership` | `{state: ok, none, could-not-tell; why, chains, own, others, undecided, active, active_turns, active_share, notes_of, notes_in_window, rule, message}`; `active` counts from 1 in Ferry's stored list |

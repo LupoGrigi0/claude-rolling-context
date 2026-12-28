@@ -10,6 +10,9 @@ older store (`original_hashes` alone); a Ferry that fills in `stream`. Each unde
   (d) the cut is the line of the last message of its own chain, plain text after the last call included (cut_from own-chain),
       on /window and /archive alike; with only helpers: no cut, no notes, and it says so;
   (e) the active chain is its own, never the newest stored.
+Then: a Ferry clone with an OLDER pagekey.py (2026-12-25; and one from before there were versions) writes the store and lends its
+page keys, or the store is older than the clone: the same answers. No message is held once its keys are made (`Hashes`
+remembers lists of hashes; a transcript of 45 MB must not stay in memory through it).
 Then: no page-key module: nobody can tell, no notes, the old cut and it says so.
 CONTROLS OC1: the newest stored chain is the active one again (d[-1]). OC1-cut: the tool-id cut again. OC1-words: every
 archive line counts as its own. OC1-fork: a chain needs no match at its end.
@@ -113,6 +116,62 @@ class OC1Own(unittest.TestCase):
             self.assertLess(o["active"] or 0, o["chains"], name)
             if name == "old chains before a compact":
                 self.assertEqual((o["own"], o["notes_of"], o["notes_in_window"]), (2, 2, False))
+
+    def test_older_page_keys(self):
+        """[who wrote the store, whose page keys the page has]"""
+        for name, store, page in (("older clone", "older", "older"), ("store older than the clone", "older", None), ("before versions", "first", "first"),
+                                  ("store from before versions", "first", None)):
+            for make in (O.hers_and_helper, O.fork, O.repeated):
+                with F.Tmp() as d, F.Tmp() as c1, F.Tmp() as c2:
+                    clone = {"older": O.older_clone(c1), "first": O.older_clone(c2, first=True), None: None}
+                    O.KEYS_REPO = clone[store]
+                    try:
+                        m = make(d, only_v1=True) if store == "first" and make is O.hers_and_helper else make(d)
+                    finally:
+                        O.KEYS_REPO = None
+                    s = m.serve(**({"ferry_repo": clone[page]} if page else {}))
+                    try:
+                        out = {p: s.get(p)[1].decode() for p in GET}
+                    finally:
+                        s.stop()
+                a, w = json.loads(out["/api/v1/archive"]), json.loads(out["/api/v1/window"])
+                print("OC1 %s, %s: cut %s (%s), %d notes, helpers %s" % (name, make.__name__, w["archive_cut_seq"], w["cut_from"], len(a["entries"]), a["helpers"]["lines"]))
+                self.assertEqual((w["archive_cut_seq"], w["cut_from"]), (m.edge_seq, "own-chain"), name)
+                self.assertGreater(sum(1 for e in a["entries"] if e["gist"]), 10)
+                self.assertEqual([(c, p) for p, t in out.items() for c in O.SECRET if c in t], [], name)
+
+    def test_keeps_no_message(self):
+        import gc
+        import weakref
+        import server
+        held = [] if os.environ.get("OBS_CONTROL") == "OC1-keep" else None
+
+        class Msgs(list):
+            __slots__ = ("__weakref__",)
+        refs = []
+
+        def watched(fn):
+            def f(ms):
+                ms = Msgs(ms)
+                refs.append(weakref.ref(ms))
+                if held is not None:
+                    held.append(ms)
+                return fn(ms)
+            return f
+        with F.Tmp() as d:
+            m = O.hers_and_helper(d)
+            mod = O.pk()
+            tev = server.TranscriptEvents(m.transcript)
+            pages = server.OwnPages(tev)
+            with tev.view_lock:
+                tev.derive()
+                self.assertIsNone(pages.update([(n, watched(getattr(mod, n))) for n in ("page_keys", "page_keys_v2", "legacy_page_keys")]))
+        gc.collect()
+        alive = sum(1 for r in refs if r() is not None)
+        kinds = {type(x).__name__ for x in [*pages.sealed, *pages.tail]}
+        print("OC1 lists of messages handed to pagekey.py: %d, still alive: %d; %d page hashes, kept as %s" % (len(refs), alive, len(pages.sealed) + len(pages.tail), kinds))
+        self.assertGreater(len(refs), 2)
+        self.assertEqual((alive, kinds), (0, {"str"}))
 
     def test_nobody_can_tell(self):
         with F.Tmp() as d:
