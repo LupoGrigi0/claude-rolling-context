@@ -202,7 +202,7 @@ class Mind:
             return None
 
     def curations(self):
-        return len(self.rows("archive_write"))
+        return tp.curations(self.data, self.root / self.name / "debug.log")
 
     def reconcile(self):
         r = subprocess.run([sys.executable, str(REPO / "tools" / "reconcile-archive.py"), "--data",
