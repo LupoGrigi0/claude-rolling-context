@@ -53,7 +53,10 @@ HEADER = [
     # F3 (Zara, 2026-11-28): WHICH stream a row belongs to. Appended, like seq.
     # session = Claude Code's X-Claude-Code-Session-Id (an opaque id, no content).
     # stream  = "main" (the session's full tool set, streaming) or "side"
-    #           (fewer tools / not streaming: titles, post-turn calls, probes).
+    #           (fewer tools / not streaming: titles, post-turn calls, probes),
+    #           with "agent:<its first 12>:" ahead for a subagent.
+    # curation, archive_write and plan rows have those of the request that started
+    # the curation (since 2026-12-28; blank before, and where it is not known).
     "session", "stream",
 ]
 HEADER_LINE = ",".join(HEADER)

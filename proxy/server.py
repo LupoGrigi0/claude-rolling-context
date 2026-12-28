@@ -2827,8 +2827,21 @@ def classify_stream(agent_id, n_tools, streaming, session_id, model):
     kind = "main" if (n_tools and n_tools == top and streaming) else "side"
     shape = f"{model}/{n_tools}t/{'s' if streaming else 'n'}"
     if agent_id:
-        return f"agent:{agent_id[:12]}:{kind}", f"agent:{agent_id}|{shape}"
+        return _stream_name(agent_id, kind), f"agent:{agent_id}|{shape}"
     return kind, shape
+
+
+def _stream_name(agent_id, kind):
+    """The `stream` column: main | side, or agent:<its first 12>:main | side."""
+    return f"agent:{agent_id[:12]}:{kind}" if agent_id else kind
+
+
+def _row_names(agent_id, n_tools, streaming, session_id):
+    """-> (session, stream) as this request's own row will have them, for a curation that starts before that row is
+    written (the emergency one after a 400). classify_stream's rule with this request counted in, READ-ONLY."""
+    recent = _session_recent.get(f"agent:{agent_id}" if agent_id else session_id, ())
+    top = max([n_tools, *list(recent)[1 - _TOOLS_WINDOW:]])
+    return session_id, _stream_name(agent_id, "main" if n_tools and streaming and n_tools == top else "side")
 if _metrics and store.compressions:
     # Restored state, not a cold boot: the pointer index survived, so the
     # token curve continues rather than starting over.
@@ -3078,7 +3091,7 @@ def _curation_failed(lane, e):
 def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
                                real_token_count: int = None, payload: dict = None,
                                pinned: dict = None, private: dict = None, page_keys: list = None,
-                               raw_hashes: tuple = None, carry: tuple = None):
+                               raw_hashes: tuple = None, carry: tuple = None, row_names: tuple = None):
     """Compress messages. Key = hashes of messages that were summarized (not kept verbatim).
     `pinned` (ferry-tags §3.9): the pinned pages curation must count as unevictable;
     `private` (ferry-tags §6.6): the privacy decision (no gist for those pages);
@@ -3088,7 +3101,9 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
     `raw_hashes`: the hashes, in versions (2, 3), of the client's whole history, whose tail is the tail of `messages`
     (which may start with an injected prefix): what the chain's lineage is taken from.
     `carry` (the carry on): (stream, the client's whole history, chars of carried files on the wire now[, [seconds to wait]]).
-    The files are frame in the plan, and what stands at the head of the new prefix is chosen here."""
+    The files are frame in the plan, and what stands at the head of the new prefix is chosen here.
+    `row_names`: (session, stream) of the request that started it, as its own metrics row has them: whose curation this is.
+    None: not known, and the rows stay blank there."""
     _left = carry[3] if carry and len(carry) > 3 else [CARRY_WAIT]
     lane = _lane_of(entry)
     if os.environ.get("FERRY_TEST_HOOKS") == "1":
@@ -3107,6 +3122,7 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
             _ckw["lead"] = _lead
         from curation import CurationResults
         res = CurationResults()                  # this curation's own; another may run at the same time
+        res.session, res.stream = row_names or (None, None)
         compressed = compressor.compress(messages, auth_headers,
                                          real_token_count=real_token_count,
                                          observed_floor=_observed["floor"],
@@ -3133,7 +3149,7 @@ def _do_background_compression(entry: dict, messages: list, auth_headers: dict,
         if _metrics and _plan:
             _pin_note = (f"; pinned_est={res.planned_pinned}"
                          if pinned else "")
-            _metrics.row("plan", context_tokens=real_token_count,
+            _metrics.row("plan", session=res.session, stream=res.stream, context_tokens=real_token_count,
                          note=f"planned_landing={_plan}; target={TARGET_TOKENS}; "
                               f"index_est={res.planned_index}{_pin_note}")
         # compressed = [summary, ack] + recent_verbatim
@@ -3370,14 +3386,14 @@ def _carry_lead(payload, messages, lead_at, head):
     return n
 
 
-def _start_recurate(messages, msg_hashes, payload, auth_headers, total_input, raw_len, wire_len, ids, carry):
+def _start_recurate(messages, msg_hashes, payload, auth_headers, total_input, raw_len, wire_len, ids, carry, row_names=None):
     """The forced re-curation (private-recurate): the raw history and the privacy decision on it,
     marked `recurate` for the compressor (no cap: its private cut and normal planning decide the
     cut; impossible only when no legal cut carries no private tool_use; review F3). `before` = the
     first raw turn carrying a private tool_use a promoted stored ack holds (the log only). Its
     token count is the wire's scaled to the raw body (the wire may have carried the kept prefix).
     The entry is marked `recurate` (its promotion does not reset the starvation counter).
-    `carry`: as in _do_background_compression.
+    `carry`, `row_names`: as in _do_background_compression.
     `ids`: the private tool_use ids THIS request's matched prefix carries (review F4: only the
     stream that carries them starts it; the caller checked it is a main turn-path request)."""
     ids = set(ids or ()) & _tagger.private_tool_ids() & _stored_ack_ids()
@@ -3389,7 +3405,7 @@ def _start_recurate(messages, msg_hashes, payload, auth_headers, total_input, ra
                            for b in m["content"])), None)
     priv = dict(_curation_private(messages, msg_hashes, messages) or {}, recurate=True)
     est = int(total_input * raw_len / wire_len) if wire_len else total_input
-    kw = {"real_token_count": est, "payload": dict(payload, messages=messages), "private": priv,
+    kw = {"real_token_count": est, "payload": dict(payload, messages=messages), "private": priv, "row_names": row_names,
           "page_keys": _tagger.keys_for(messages, msg_hashes, messages),
           "raw_hashes": (_v2_hashes(messages, msg_hashes), msg_hashes)}
     if carry:
@@ -3773,7 +3789,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         log.info(f"[MSG] POST {upstream_errors.path_of(self.path)} (body={len(raw_body)} bytes)")
         log.debug(f"[MSG] Request headers: {list(req_headers.keys())}")
 
-        _answered = False
+        _answered, _names = False, None
         try:
             payload = json.loads(raw_body)
         except json.JSONDecodeError:
@@ -4216,6 +4232,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         _do_background_compression(entry, messages, auth_headers,
                                                    real_token_count=est, payload=payload,
                                                    private=_f13_priv,
+                                                   row_names=_row_names(_who[1], len(payload.get("tools") or []), is_streaming, session_id),
                                                    raw_hashes=(_v2_hashes(messages, msg_hashes), msg_hashes), **_f13_kw)
                     finally:
                         entry["thread"] = None        # (this thread lives on: it relays the answer)
@@ -4581,6 +4598,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                  context_tokens=total_input or None,
                                  model=model, window=_window,
                                  note=", ".join(marks), **_tkw)
+                    _names = session_id, _stream           # a curation this request starts has the same
                     if _tagger is not None and _stream == "main":
                         # T16: this row's cache_read completes the receipt of a set op it follows
                         _tagger.note_main_row(_tdec, session_id, locals().get("cache_read"))
@@ -4709,7 +4727,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     # gated on a live decision: the kill switch never makes a gist appear.
                     _private_arg = _curation_private(messages, msg_hashes, current_messages)
                     _bg_kw = {"real_token_count": total_input, "payload": payload,
-                              "pinned": _pinned_arg, "private": _private_arg,
+                              "pinned": _pinned_arg, "private": _private_arg, "row_names": _names,
                               "raw_hashes": (_v2_hashes(messages, msg_hashes), msg_hashes)}
                     if _carry is not None:
                         _bg_kw["carry"] = (_lead_who, messages, _lead_placed)
@@ -4761,7 +4779,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 elif _reserve_if_free(_hysteresis, RECURATION):
                     _start_recurate(messages, msg_hashes, payload, auth_headers, total_input,
                                     len(raw_body), len(body), _rc_carry,
-                                    (_lead_who, messages, 0) if _carry is not None else None)
+                                    (_lead_who, messages, 0) if _carry is not None else None, _names)
                     _release_lanes()
 
             # The one remaining SILENT way past the trigger (production, Zara,

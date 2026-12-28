@@ -243,6 +243,7 @@ class CurationResults:
     meanwhile kept its words in the index (2026-12-26, tests/test_curation_results.py)."""
 
     def __init__(self):
+        self.session = self.stream = None    # whose it is, as in the request row that started it; None: not known, never guessed
         self.batch = None                # {file, first, start, n[, ptrs]}: the archive batch it wrote (ferry mode)
         self.dedupe = None               # what the tags layer's dedupe did (archive_with_dedupe)
         self.carry_error = None          # why the carry did not render
@@ -888,12 +889,13 @@ class FerryCurationProducer:
             + (f"; dedupe: {out.dedupe['written']} written, {out.dedupe['reused']} "
                f"reused, {len(out.dedupe['discarded'])} discarded" if out.dedupe else ""))
         self._record_metrics(evicted, batch_chars, carry, fname, first, last,
-                             real_tokens=real_tokens, carry_error=out.carry_error)
+                             real_tokens=real_tokens, carry_error=out.carry_error,
+                             session=out.session, stream=out.stream)
         return payload
 
     # ── metrics (write-down only; measures nothing new) ────────────────
     def _record_metrics(self, evicted, batch_chars, carry, fname, first, last,
-                        real_tokens=None, carry_error=None):
+                        real_tokens=None, carry_error=None, session=None, stream=None):
         """One curation row + one archive_write row per cycle. Wrapped whole:
         a metrics problem must never cost a crossing."""
         try:
@@ -912,7 +914,7 @@ class FerryCurationProducer:
                 at_tokens = None
             if at_tokens is not None and at_tokens <= 0:
                 at_tokens = None
-            writer.row("curation", cycle=cycle,
+            writer.row("curation", cycle=cycle, session=session, stream=stream,
                        context_tokens=at_tokens,
                        tokens_evicted=batch_chars // 4,
                        carry_chars=len(carry or ""),
@@ -927,7 +929,7 @@ class FerryCurationProducer:
                     self._archive_totals = ArchiveTotals(self.archive_dir)
                 lines, size = (self._archive_totals.totals()
                                if self._archive_totals else (None, None))
-            writer.row("archive_write", cycle=cycle, archive_lines=lines,
+            writer.row("archive_write", cycle=cycle, session=session, stream=stream, archive_lines=lines,
                        archive_bytes=size,
                        note=(f"{fname}#L{first}-L{last}" if first is not None
                              else "nothing written: every evicted page already held a pointer "
