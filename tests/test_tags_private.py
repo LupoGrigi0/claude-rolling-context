@@ -196,6 +196,11 @@ def queue(tree, data, *args):
     return rc, oid
 
 
+def later(tree):
+    """The flag for "at the next curation", which was the default before 2026-12-27."""
+    return ["--later"] if "--later" in (Path(tree) / "proxy" / "ferry_tag.py").read_text(encoding="utf-8") else []
+
+
 def sha(p):
     p = Path(p)
     return hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else None
@@ -718,7 +723,7 @@ try:
             out = {"c1": c1, "gisted_wire": BEACON in summary_of(rec.last["messages"]),
                    "gisted_state": state_text(px.data).count(BEACON)}
             arch0 = archive_bytes(px.data)
-            args = ["add", "private", "--grep", "PRIVSEL"] + (["--now"] if now else [])
+            args = ["add", "private", "--grep", "PRIVSEL"] + (["--now"] if now else later(tree))
             rc, oid = queue(tree, px.data, *args)
             h = nxt(h, "2")
             tp.send(px.port, payload(h), session=S)                     # consumes the op
@@ -1043,7 +1048,7 @@ try:
             finally:
                 FLAG["over"] = False
             out["held"] = tp.wait_until(lambda: (data / "IN_PRODUCE").exists(), timeout=30)
-            args = ["add", "private", "--grep", "PRIVSEL"] + (["--now"] if now else [])
+            args = ["add", "private", "--grep", "PRIVSEL"] + (["--now"] if now else later(tree))
             _rc, oid = queue(tree, data, *args)
             h = nxt(h, "1")
             tp.send(px.port, payload(h), session=S)            # consumes the op inside the window
@@ -1108,7 +1113,7 @@ try:
         h = nxt(hist, "1")
         tp.send(px.port, payload(h), session=S)
         out["before"] = sum(BEACON in ln for ln in summary_of(rec.last["messages"]).splitlines())
-        _rc, oid = queue(REPO, px.data, "add", "private", "--grep", "PRIVSEL", *(["--now"] if now else []))
+        _rc, oid = queue(REPO, px.data, "add", "private", "--grep", "PRIVSEL", *(["--now"] if now else later(REPO)))
         h = nxt(h, "2")
         tp.send(px.port, payload(h), session=S)
         out["r1"] = ([x for x in receipts(px.data) if x.get("op_id") == oid] or [{}])[0]
@@ -1709,7 +1714,7 @@ try:
                 cu = curate(px, h, S)
                 landed = tp.wait_until(lambda: log_count(name, "Compression ready") > ready0, timeout=30)
                 if k < 3:
-                    queue(tree, data, "add", "private", "--grep", SELS[k])
+                    queue(tree, data, "add", "private", "--grep", SELS[k], *later(tree))   # (else: rewritten in place, nothing to discard)
                 h = nxt(h, f"s{k}")
                 tp.send(px.port, payload(h), session=S)        # consumes the op, then the promotion gate
                 tp.send(px.port, payload(nxt(h, f"t{k}")), session=S)   # a 200 does not clear it

@@ -126,6 +126,41 @@ class Recorder:
         return self.got[-1] if self.got else None
 
 
+def queued_id(out):
+    """The op id of ferry_tag.py's `queued <id>: ...` line, wherever it stands (a warning about tags comes first). Or None."""
+    return next((x.split()[1].rstrip(":") for x in out.splitlines() if x.startswith("queued op-")), None)
+
+
+def unasked(args, rc, out):
+    """For a suite with the module in process and NO proxy: ferry_tag.py rightly says that it could ask nobody whether tags are on (exit
+    6; tests/test_tags_off_said.py). Such a suite is about the op itself: the answer as it is when tags are on."""
+    at = out.find("queued op-")
+    return (1 if args and args[0] == "status" else 0, out[at:]) if rc == 6 and at >= 0 else (rc, out)
+
+
+def typed_in(tree, session, args):
+    """-> (args, env) for a ferry_tag.py call whose turn is meant in `session`, for a suite that is not about who asked: --session, or for a CLI
+    from before 2026-12-27 the variable Claude Code sets."""
+    ops = ("pin", "unpin", "name", "add", "rm", "yeet", "set", "ka-thunk", "re-thunk")
+    known = "--session" in (Path(tree) / "proxy" / "ferry_tag.py").read_text(encoding="utf-8")
+    if known and args and args[0] in ops and args[:2] != ("set", "show"):
+        return (*args, "--session", session), dict(os.environ)
+    return args, dict(os.environ, CLAUDE_CODE_SESSION_ID=session)
+
+
+_RAN = [0]
+
+
+def ran(out, args, tool="Bash", command=None):
+    """The two pages Claude Code adds when the one who speaks in a history has run `ferry_tag.py args`: the call, and its answer `out`. Ferry
+    finds out by the two together whose op it is (a helper has the mind's session id). `command`: another one that shows the same answer."""
+    command = command if command is not None else "python3 ferry_tag.py " + " ".join(str(a) for a in args)
+    _RAN[0] += 1
+    tid = f"toolu_ran_{_RAN[0]:04d}"
+    return [{"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": tool, "input": {"command": command}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": out}]}]
+
+
 def free_port():
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
@@ -286,6 +321,21 @@ def send(port, pl, path="/v1/messages?beta=true", session="sess-proxy", extra_he
                                           "X-Claude-Code-Session-Id": session, **(extra_headers or {})},
                                  method="POST")
     return urllib.request.urlopen(req, timeout=120).read()
+
+
+def curations(data, log):
+    """Curations so far, each one READY: its prefix can be used some ms AFTER its archive row, and a request in between rightly goes
+    out with the old one (test_tags_sets on a busy machine, 2026-12-28; test_tags_yeet before it). One that fails after its
+    archive row is never ready: 2 s, then it counts all the same."""
+    n, until = sum(r["event"] == "archive_write" for r in rows_of(data)), time.monotonic() + 2
+    while n and time.monotonic() < until:
+        try:
+            if Path(log).read_text(encoding="utf-8", errors="replace").count("[BG] Compression ready") >= n:
+                break
+        except OSError:
+            pass
+        time.sleep(0.02)
+    return n
 
 
 def rows_of(data):

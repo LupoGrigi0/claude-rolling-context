@@ -75,6 +75,7 @@ call site. With no block, `enabled: false`, the flag file present or the sidecar
 unusable this module decides NOTHING and the wire is master's (T1, T28, T30).
 """
 import base64
+import calendar
 import hashlib
 import json
 import os
@@ -146,7 +147,7 @@ APPLIED_OPS_MAX = 2000
 FP_MAX = 64                              # per-group fingerprints in one receipt (the rest counted)
 # Reversible, lossless ops only (§3.7). 2a: pin / unpin / add / rm. Stage 3: yeet, the
 # named-set verbs (set open / close as `set-open` / `set-close`), ka-thunk, re-thunk.
-OP_VERBS = ("pin", "unpin", "name", "add", "rm", "yeet", "set-open", "set-close", "ka-thunk", "re-thunk")
+OP_VERBS = ("pin", "unpin", "name", "withdraw", "add", "rm", "yeet", "set-open", "set-close", "ka-thunk", "re-thunk")
 # Set ops that MOVE content on or off the wire or write the archive: queued while a
 # curation thread is alive or its result has not landed, and applied after that (design §4 H8, §8; card T18).
 SET_MOVE_VERBS = ("yeet", "set-open", "set-close", "ka-thunk", "re-thunk")
@@ -173,6 +174,23 @@ STARVATION_ALARM = "pin_starvation"      # design §6.4: the alarm's name
 STARVATION_KIND = "pin-starvation"       # its kind (server.py keeps it until the condition clears)
 STARVATION_SUSPENDED = "pin-starvation-suspended"   # the same alarm while the kill switch is on (review S1)
 SPOOL_UNTRUSTED = "spool-untrusted"
+SPOOL_ALARM_KIND = "tags-spool"
+# WHO ASKED (2026-12-27). A subagent's Bash has the very environment of the mind's, session id included (measured, Claude Code 2.1.285
+# and 2.1.353). But the command prints a random op id, and that answer comes to Ferry in the next request of whoever ran it: a
+# subagent's carries its agent id. So a request decides an op only if its own history holds the command's answer (_asker).
+# A PRIVATE MARK THAT WAS NOT PUT (`tags-private-undone`): the alarm stands until that is not so any more (_undone_check). What it is about
+# stands in tags.json `private_undone`, {op id: when, why, whose, page keys if known}: no words. At most so many, the oldest go.
+UNDONE_KIND, UNDONE_MAX = "tags-private-undone", 50
+UNDONE_DAYS, UNDONE_HELPER_DAYS = 7.0, 1.0   # after so long without its conversation (or, no page known, at all) it is about nobody any more
+ASKER_WAIT = 900.0                        # s; the longest foreground command of Claude Code is 600 s. Then the op fails, and says so
+ASKER_UNKNOWN = ("failed:asker-unknown (15 minutes, and the answer of this command is in no request of the conversation it was typed in: was its "
+                 "output hidden, or cut away? Run it again and let it print; or say whose turn is meant with --session ID)")
+COMMAND_TOOLS = ("Bash", "PowerShell")
+BANG_IN = re.compile(r"\s*<bash-input>(.*?)</bash-input>\s*", re.S)
+BANG_OUT = re.compile(r"\s*<bash-stdout>(.*)</bash-stdout>\s*(?:<bash-stderr>.*</bash-stderr>\s*)?", re.S)
+OWN_TURN = "the words are in the turn this was asked in: applied when that turn is over, at the next message to the mind"
+SUBAGENT_WHY = ("a helper (subagent) asked for this. A helper cannot mark a page: its own conversation is one turn that is not finished, and "
+                "Ferry does not take the mind's turn for it. What the helper was told and said gets an index line like any other")
 REJECTED_NAME = "tags.ops.rejected"      # spool lines that are not ops, kept verbatim (review S2)
 # Opening the spool never follows a symlink (a link to any same-uid 0600 file had its
 # target read and, in v1, truncated) and never blocks on a FIFO. 0 where unsupported.
@@ -439,6 +457,15 @@ def _archive_lock():
         return None
 
 
+def _ledger_run():
+    """{"run": this process} for a ledger entry, as curation writes it; {} without that module."""
+    try:
+        import curation as _cur
+        return {"run": _cur.RUN_ID}
+    except Exception:
+        return {}
+
+
 def is_private(group, private_keys):
     """A set group holds a private page: any of its page keys is bound `private` (stage
     2b, Tags._private_here()). Stage 3 counts it in a ka-thunk / yeet receipt's
@@ -570,18 +597,21 @@ def volatile_page(msg):
     Two ways a key can stand for another text. By construction: another conversation holds the same words with
     another reminder. A PRECAUTION: Claude Code drops or changes a reminder in an old message; that is
     UNOBSERVED (as of 2026-12-25: 10 sessions, about 640 request pairs, 2.1.353 and 2.1.285)."""
-    def has(c):
-        if isinstance(c, str):
-            return VOLATILE_OPEN_RE.search(c) is not None
-        if not isinstance(c, list):
-            return False
-        for b in c:
-            if isinstance(b, dict):
-                t = b.get("text")
-                if (isinstance(t, str) and VOLATILE_OPEN_RE.search(t)) or has(b.get("content")):
-                    return True
+    return _volatile(msg.get("content", ""))
+
+
+def _volatile(c):
+    """(Not inside volatile_page: a function in a function that calls itself is a cycle, one more for each page.)"""
+    if isinstance(c, str):
+        return VOLATILE_OPEN_RE.search(c) is not None
+    if not isinstance(c, list):
         return False
-    return has(msg.get("content", ""))
+    for b in c:
+        if isinstance(b, dict):
+            t = b.get("text")
+            if (isinstance(t, str) and VOLATILE_OPEN_RE.search(t)) or _volatile(b.get("content")):
+                return True
+    return False
 
 
 def _raw_blocks(msg):
@@ -1150,23 +1180,26 @@ class Pos(dict):
 
     A key is a text and how often it came before. Claude Code repeats its notes (`system` pages) word for word, so when
     one EARLIER copy is gone every later one has another number: a pinned turn with such a note was not found any more,
-    and nothing said so (review of 8963768)."""
-    __slots__ = ("d", "ends", "notes")
+    and nothing said so (review of 8963768).
 
-    def __init__(self, d):
-        super().__init__((k, i) for i, k in enumerate(d.keys or []))
-        self.d, self.ends, self.notes = d, None, None
+    It holds the lists it needs, NEVER the decision, which holds it: that was a cycle, and every request's whole history (some MB)
+    stayed until Python's collector came by. Several stood at once: +290 to +345 MB under load, now as before it (2026-12-27, card T26)."""
+    __slots__ = ("raw", "own", "segs", "ends", "notes")
+
+    def __init__(self, messages, keys, segs):
+        super().__init__((k, i) for i, k in enumerate(keys))
+        self.raw, self.own, self.segs, self.ends, self.notes = messages, keys, segs, None, None
 
     def find(self, keys, notes=None):
         """-> (start, end) of the turn here whose user and assistant pages are exactly those of `keys`, or None. `notes`:
         which of `keys` were system pages when recorded (a pin's `sys`): then any system pages may stand in it now, for
         the pages of this request are what is put back. None (a set: pointers go by position): the same texts in the
         same places, only their numbers may differ."""
-        raw, own = self.d.messages or [], self.d.keys or []
+        raw, own = self.raw, self.own
         if len(raw) != len(own):
             return None
         if self.ends is None:
-            self.ends = dict(Tags._segs(self.d))
+            self.ends = dict(self.segs)
             self.notes = {k.partition(".")[0] for k, m in zip(own, raw) if m.get("role") == "system"}
         want = [k for k in keys if k not in (notes or ()) and k.partition(".")[0] not in self.notes]
         s = self.get(want[0]) if want else None
@@ -1228,6 +1261,14 @@ class Decision:
 # the module
 # ---------------------------------------------------------------------------
 
+def _days_since(ts):
+    """Days since a time as _now() writes it; 0 when it cannot be read."""
+    try:
+        return (time.time() - calendar.timegm(time.strptime(str(ts), "%Y-%m-%dT%H:%M:%SZ"))) / 86400
+    except ValueError:
+        return 0.0
+
+
 class _NoMetrics:
     def row(self, *a, **k):
         pass
@@ -1236,7 +1277,7 @@ class _NoMetrics:
 class Tags:
     def __init__(self, block, data_dir, *, log=None, metrics=None, tag_row=None, raise_alarm=None,
                  is_turn_path=None, api_form=None, chassis=None, flush_seconds=None,
-                 trigger=None, target=None, clear_alarm=None, alarm_kind=None,
+                 trigger=None, target=None, end_alarm=None, alarm_stands=None,
                  curation_busy=None, prefix_text=None, scrub_prefixes=None, upstream=None,
                  curation_in_flight=None, is_main=None, stored_acks=None, window=None,
                  recurate_prune=None):
@@ -1308,8 +1349,9 @@ class Tags:
         else:
             self.pin_budget, self.pin_set_by = None, "unknown: no trigger (every pin is refused)"
         self.margin = self.block.get("capacity_margin_tokens", DEFAULT_CAPACITY_MARGIN)
-        self._clear_alarm = clear_alarm or (lambda: None)
-        self._alarm_kind = alarm_kind or (lambda: None)
+        # by kind, wherever it stands: a worse one may have the slot (server.py _ALARM_RANKS)
+        self._end_alarm = end_alarm or (lambda kind: None)
+        self._stands = alarm_stands or (lambda kind: False)
         self._terminal = None                             # op ids with a refused/failed receipt (lazy)
         self._starve_at = 0.0
         self._starve_detail = {}
@@ -1377,6 +1419,8 @@ class Tags:
         self.state = self._load()
         self._load_views()
         self._start_pin_states()
+        self._undone_said = None
+        self._undone_alarm()                              # a restart does not end it
 
     @property
     def _discards(self):
@@ -1605,7 +1649,7 @@ class Tags:
     def _store_alarm(self, bad):
         try:
             why = TAG_STORE_MISSING if bad[0] == "missing" else TAG_STORE_UNREADABLE
-            held = self._alarm_kind() == STORE_ALARM_KIND
+            held = self._stands(STORE_ALARM_KIND)
             if not held or not self._store_alarm_at or time.monotonic() - self._store_alarm_at >= self.alarm_rearm:
                 self._alarm(why, kind=STORE_ALARM_KIND, reason=bad[1], sidecar=self.path,
                             step=("tags are OFF and no gist is written while this holds: restore the newest "
@@ -1716,7 +1760,7 @@ class Tags:
         mine.pop("unkeyed", None)
         if wait:
             mine["unkeyed"] = {"from": frm or 1, "keys": sorted(wait)}
-        for kind in ("pins", "sets", "priority", "kinds", "bindings"):
+        for kind in ("pins", "sets", "priority", "kinds", "bindings", "private_undone"):
             b0, here, there, out = base.get(kind) or {}, mine.get(kind) or {}, st.get(kind) or {}, {}
             for k in dict.fromkeys([*here, *there]):
                 b, m, t = (x.get(k, ABSENT) for x in (b0, here, there))
@@ -1948,7 +1992,7 @@ class Tags:
             try:                                          # ledger AFTER the bytes are durable (curation's order)
                 with open(path + ".batches", "a", encoding="utf-8") as f:
                     f.write(json.dumps({"sha256": self.batch_digest(records), "first": first, "last": last,
-                                        "batch_chars": batch_chars, "ts": _now(),
+                                        "batch_chars": batch_chars, "ts": _now(), **_ledger_run(),
                                         "by": f"tags-example:{kind or '-'}"}) + "\n")
                     f.flush()
                     os.fsync(f.fileno())
@@ -3036,11 +3080,12 @@ class Tags:
         write of tags.json that is owed (alarmed), another owner's op. Caller holds the lock."""
         if self._save_owed:
             return []
-        out = [f"op {h.get('op_id')}" for h in self.state.get("held_ops") or [] if self._owner_matches(d, h)]
+        out = [f"op {h.get('op_id')}" for h in self.state.get("held_ops") or [] if self._owner_matches(d, h) and not h.get("own_turn")]
+        elsewhere = self._not_ours(d, self._spool_ops(self.spool_path))
         for p in (self.spool_path, self.spool_path + ".consuming"):
             try:
                 st = os.lstat(p)
-                if self._untrusted(st) is None:
+                if self._untrusted(st) is None and not (elsewhere and p == self.spool_path):
                     out.append(f"spool {st.st_ino}:{st.st_size}")
             except OSError:
                 continue
@@ -3555,11 +3600,14 @@ class Tags:
         full-history request (§3.7's guard; there is no --owner in 2a). Under the kill
         switch or `disabled` the decision is null and this is never called: the spool
         is not read (T30). Never raises; -> the number of ops decided, or None."""
+        if d is not None and d.live and d.agent and d.shape != "PROBE":
+            self._refuse_for_agent(d)
         if d is None or not d.live or d.shape != "FULL" or d.agent:
             return None
         self._warm_records(d)
         try:
             out = self._consume(d, payload)
+            self._undone_check(d)
         except Exception as e:
             self._log("error", f"[TAGS] spool consume failed: {type(e).__name__}: {e}")
             self._row("error", f"tags: spool consume failed: {type(e).__name__}", session=d.session)
@@ -3788,7 +3836,7 @@ class Tags:
     def _merged_binding(a, b):
         out = {**b, **{k: v for k, v in a.items() if v is not None}}
         out["private"] = bool(a.get("private") or b.get("private"))
-        for k in ("tags", "pointers", "tool_use_ids"):
+        for k in ("tags", "pointers", "tool_use_ids", "private_ops"):
             if a.get(k) or b.get(k):
                 out[k] = list(dict.fromkeys((a.get(k) or []) + (b.get(k) or [])))
         return out
@@ -3861,12 +3909,154 @@ class Tags:
         stamped pages, or if it is the main stream (so a /compact there still fails closed as
         history-changed). Any other session, or a side call of this one with another
         history, leaves it queued."""
+        sess = op.get("session")
+        if isinstance(sess, str) and sess and (d.agent or d.session and d.session != sess):
+            return False
         so = Tags._stamped_owner(op)
         if not so or so == d.owner:
             return True
         if not d.session or not so.startswith(f"{d.session}|{d.agent or '-'}|"):
             return False
         return bool(d.main) or Tags._history_changed(d, op) is None
+
+    @staticmethod
+    def _answer_at(d, op):
+        """The index of the page in this request's history that holds the answer of the very command that queued `op`, or None.
+
+        ONLY from where that command stands beside it (review of 958b048): the result of a Bash call, paired by its id, whose own command
+        runs ferry_tag with this verb; or what a human's own `!` command printed (Claude Code 2.1.285 and 2.1.353 send that as two text
+        blocks, the input and then the output). A helper's answer can come to the mind by any other tool (TaskOutput, SendMessage, a
+        transcript it reads, a web page), and it is not the mind's. Nor is the answer to a command that named the id itself (`status`)."""
+        oid, verb = op["op_id"], str(op.get("op") or "")
+        said, need = (f"queued {oid}:", f"status {oid}"), ["ferry_tag", *(verb.split("-") if verb.startswith("set-") else [verb])]
+
+        def runs(command):
+            return isinstance(command, str) and oid not in command and all(
+                re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])" if w != "ferry_tag" else w, command) for w in need)
+        uses = None
+        for i in range(len(d.messages or []) - 1, -1, -1):
+            m = d.messages[i]
+            if m.get("role") != "user":
+                continue
+            blocks = _blocks(m)
+            for k, b in enumerate(blocks):
+                if b.get("type") == "tool_result":
+                    if not any(x in _search_text({"content": [b]}) for x in said):
+                        continue
+                    if uses is None:
+                        uses = {u.get("id"): u for p in d.messages if p.get("role") == "assistant" for u in _blocks(p) if u.get("type") == "tool_use"}
+                    u = uses.get(b.get("tool_use_id")) or {}
+                    if u.get("name") in COMMAND_TOOLS and isinstance(u.get("input"), dict) and runs(u["input"].get("command")):
+                        return i
+                elif b.get("type") == "text" and k and blocks[k - 1].get("type") == "text":
+                    out, inp = BANG_OUT.fullmatch(str(b.get("text"))), BANG_IN.fullmatch(str(blocks[k - 1].get("text")))
+                    if out and inp and runs(inp[1]) and any(x in out[1] for x in said):
+                        return i
+        return None
+
+    def _own_turn(self, d, op):
+        """The start of the turn in which `op` was typed, when its --grep words stand in THAT turn beside the command itself; or None. A mind
+        that marks "this page" while it is still writing it means that one, and a --grep never looks at a turn that ran ferry_tag."""
+        at, text = self._answer_at(d, op), (op.get("selector") or {}).get("grep")
+        turn = next(((s, e) for (s, e) in self._segs(d) if at is not None and s <= at < e), None)
+        if turn is None or not isinstance(text, str) or not text:
+            return None
+        tag_calls = set()
+        for i in range(*turn):
+            rest = []
+            for b in _blocks(d.messages[i]):
+                if b.get("type") == "tool_use" and "ferry_tag" in json.dumps(b.get("input"), ensure_ascii=False):
+                    tag_calls.add(b.get("id"))
+                elif not (b.get("type") == "tool_result" and b.get("tool_use_id") in tag_calls
+                          or b.get("type") == "text" and str(b.get("text")).startswith(("<bash-input>", "<bash-stdout>"))):
+                    rest.append(b)
+            if text in _search_text({"content": rest}):
+                return turn[0]
+        return None
+
+    def _asker(self, d, op):
+        """May this request decide `op`? None: yes. "wait": another conversation's, or not proven yet. "unknown": nobody can be found who
+        asked. An op without `session` (an older CLI) has only the owner's stamp to go by. `named`: the command said whose turn it means."""
+        sess = op.get("session")
+        if not isinstance(sess, str) or not sess or op.get("proven") is True:
+            return None if self._owner_matches(d, op) or not sess else "wait"
+        if d.agent or d.session and d.session != sess:
+            return "wait"
+        if op.get("named") is True:
+            return None if d.main else "wait"
+        if self._answer_at(d, op) is not None:
+            return None
+        return "unknown" if _days_since(op.get("ts")) * 86400 > ASKER_WAIT else "wait"
+
+    def _spool_ops(self, path):
+        """The ops in the spool as it stands, read only: [] when it is not there, None when it cannot be read or holds a line that is no op."""
+        try:
+            fd = os.open(path, os.O_RDONLY | _O_SAFE)
+        except FileNotFoundError:
+            return []
+        except OSError:
+            return None
+        try:
+            if self._untrusted(os.fstat(fd)):
+                return None
+            with os.fdopen(os.dup(fd), "rb") as f:
+                ops = [json.loads(ln) for ln in f.read().split(b"\n") if ln.strip()]
+            return ops if all(isinstance(o, dict) and isinstance(o.get("op_id"), str) for o in ops) else None
+        except (OSError, ValueError):
+            return None
+        finally:
+            os.close(fd)
+
+    def _not_ours(self, d, ops):
+        """Is there nothing in `ops` that this request can decide or clear away?"""
+        done = set(self.state.get("applied_ops") or [])
+        if self._terminal is None:
+            self._terminal = self._load_terminal()
+        return bool(ops) and all(o["op_id"] not in done and o["op_id"] not in self._terminal and self._asker(d, o) == "wait" for o in ops)
+
+    def _spool_again(self, ops):
+        """Ops of other conversations go back into the spool, where they came from: their --grep words may stand in no other file."""
+        have = {o["op_id"] for o in self._spool_ops(self.spool_path) or []}
+        data = "".join(json_text(o) + "\n" for o in ops if o["op_id"] not in have).encode("utf-8")
+        if not data:
+            return
+        fd = os.open(self.spool_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | _O_SAFE, 0o600)
+        try:
+            _flock(fd, True)
+            os.write(fd, data)
+            os.fsync(fd)
+        finally:
+            _flock(fd, False)
+            os.close(fd)
+
+    def _refuse_for_agent(self, d):
+        """A subagent's request: an op that ITS command queued is refused, at once, so that its next `status` says so. The line stays
+        in the spool; the mind's next request finds the op decided and clears it away. Never raises."""
+        try:
+            with self.lock:
+                if not os.path.lexists(self.spool_path):
+                    return
+                ops = [o for o in self._spool_ops(self.spool_path) or [] if o.get("session") and o.get("named") is not True
+                       and (not d.session or o["session"] == d.session)]
+                if self._terminal is None:
+                    self._terminal = self._load_terminal()
+                results = [{"ts": _now(), "op_id": o["op_id"], "op": o.get("op"), "tag": o.get("tag"), "by": "declared:subagent", "agreed": None,
+                            "via": "cli", "provenance": "declared:cli:subagent", "owner": d.owner, "target": self._target_str(o.get("selector")),
+                            "outcome": "refused:subagent", "why": SUBAGENT_WHY}
+                           for o in ops if o["op_id"] not in self._terminal and self._answer_at(d, o) is not None]
+                if not results or not self._append_receipts(results):
+                    return
+                self._terminal.update(r["op_id"] for r in results)
+                self._say_undone(results)
+                by_id = {o["op_id"]: o for o in ops}
+                if any([self._note_undone(d, by_id[r["op_id"]], r, None) for r in results]):
+                    self._dirty = True
+                    self.persist(force=True)
+                    self._undone_alarm()
+                for r in results:
+                    self.tag(d.session, op=r["op"], op_id=r["op_id"], owner=d.owner, outcome=r["outcome"], provenance=r["provenance"])
+        except Exception as e:
+            self._log("error", f"[TAGS] a subagent's op was not refused: {type(e).__name__}: {e}")
 
     def _untrusted(self, st):
         """-> why the spool must not be read, or None. Not a regular file (a symlink, a
@@ -3901,10 +4091,14 @@ class Tags:
         return out
 
     def _untrusted_alarm(self, why, path):
-        if time.monotonic() - self._untrusted_at >= self.alarm_rearm or not self._untrusted_at:
-            self._alarm(SPOOL_UNTRUSTED, kind="tags-spool", spool=path, reason=why,
+        if time.monotonic() - self._untrusted_at >= self.alarm_rearm or not self._untrusted_at or not self._stands(SPOOL_ALARM_KIND):
+            self._alarm(SPOOL_UNTRUSTED, kind=SPOOL_ALARM_KIND, spool=path, reason=why,
                         step="the spool is ignored whole: chmod 600 it as the mind's user, or remove it")
             self._untrusted_at = time.monotonic()
+
+    def _spool_fine(self):
+        """The alarm about the queue stands until it can be read again (server.py keeps it over good turns)."""
+        self._end_alarm(SPOOL_ALARM_KIND)
 
     def _consume(self, d, payload):
         """Consume by RENAME (review M2). Under the sidecar lock the spool is renamed to
@@ -3935,7 +4129,11 @@ class Tags:
             if os.path.lexists(consuming):                # a previous consume did not finish
                 return self._consume_path(d, payload, consuming)
             if not os.path.lexists(self.spool_path):
+                self._spool_fine()
                 return 0
+            if self._not_ours(d, self._spool_ops(self.spool_path)):
+                self._spool_fine()
+                return 0                                  # it waits where it is, for the conversation that asked
             if _fcntl is not None:
                 try:
                     fd = os.open(self.spool_path, os.O_RDWR | _O_SAFE)
@@ -4012,6 +4210,8 @@ class Tags:
                 rejected.append(ln)
                 continue
             op.pop("holds", None)                         # ours to count (_re_thunk), never the spool's
+            for k in ("proven", "own_turn", "asked"):     # ours too
+                op.pop(k, None)
             ops.append(op)
         # Lines that are not ops are MOVED to tags.ops.rejected (0600, verbatim), never
         # cut away with the spool (review S2): before any op is applied, so a failure
@@ -4020,6 +4220,14 @@ class Tags:
             return None
         if self._terminal is None:
             self._terminal = self._load_terminal()
+        later = [o for o in ops if self._not_ours(d, [o])]
+        if later:                                         # first: a crash after it leaves them twice, and decided once
+            try:
+                self._spool_again(later)
+            except OSError as e:
+                self._log("error", f"[TAGS] ops of another conversation not put back, nothing decided: {type(e).__name__}: {e}")
+                return None
+            ops = [o for o in ops if o not in later]
         # ALL OR NOTHING: whatever stops this before tags.json is on disk (a write that fails, an exception
         # anywhere below) puts the state back as it was, so `.consuming` is decided again at the next
         # request. Without that an op stayed "applied" in memory only: its replay read as done, the spool
@@ -4049,8 +4257,10 @@ class Tags:
             if oid in held_ids:
                 continue                                  # already held for a curation (a replay)
             done.add(oid)
+            asked = self._asked(d, op)
             r = self._apply_op(d, op, payload)
             results.append(r)
+            changed = self._note_undone(d, op, r, asked) or changed
             if r["outcome"] == "applied":
                 applied_ops.append(oid)
                 self.state["last_op_at"] = r.get("applied_ts")
@@ -4061,6 +4271,8 @@ class Tags:
                 changed = True
             elif r["outcome"] == "queued":                # held for a live curation (§8): kept in the sidecar
                 held = self.state.setdefault("held_ops", [])
+                if op.get("own_turn") and asked:
+                    op["asked"] = asked
                 held.append(op)
                 del held[:-HELD_OPS_MAX]
                 changed = True
@@ -4098,6 +4310,7 @@ class Tags:
             # and their receipts are in the sidecar's ring, which `status` also reads.
             return None
         os.unlink(consuming)                              # ONLY after persist + receipts
+        self._spool_fine()
         if results:
             self._log("info", f"[TAGS] spool: {len(results)} op(s) decided: "
                               + ", ".join(f"{r['op_id']}={r['outcome']}" for r in results))
@@ -4122,12 +4335,105 @@ class Tags:
         bad = [(w, r) for w, r in bad if w]
         if not bad:
             return
-        said = " ".join(w for w, _r in bad)
-        self._alarm("tags: a page is NOT private: `add private` was not applied" if "add private" in said else
-                    "tags: a page is NOT pinned: the pin was not applied" if "pin" in said else "tags: an op was NOT applied",
-                    kind="tags-op-undone",
-                    ops="; ".join(f"{r['op_id']} {w}: {str(r['outcome']).split(' ')[0]}" for w, r in bad)[:400],
-                    step="`ferry_tag.py status <op id>` says why; ask for it again")
+        # A kind of its own for private, and it stands (_undone_alarm): a pin that is refused later must not take its place.
+        these = [(w, r) for w, r in bad if not w.startswith("add private")]
+        if these:
+            self._alarm("tags: a page is NOT pinned: the pin was not applied" if any("pin" in w for w, _r in these) else "tags: an op was NOT applied",
+                        kind="tags-op-undone",
+                        ops="; ".join(f"{r['op_id']} {w}: {str(r['outcome']).split(' ')[0]}" for w, r in these)[:400],
+                        step="`ferry_tag.py status <op id>` says why; ask for it again")
+
+    # -- a private mark that was not put stands as an alarm until that is not so any more --------------------------------
+    @staticmethod
+    def _asked(d, op):
+        """What an `add private` was asked for, as a fingerprint: the same words in the same conversation. Not for a place (--last, --ord):
+        the next time that is another page."""
+        sel = op.get("selector") if isinstance(op.get("selector"), dict) else {}
+        if not isinstance(sel.get("grep"), str):
+            return op.get("asked")                        # (held: _own_turn)
+        return hashlib.sha256(utf8(f"{op.get('session') or d.session}\0{sel['grep']}")).hexdigest()[:16]
+
+    def _note_undone(self, d, op, r, asked):
+        """After each decided op: an `add private` that failed is written down, one that was applied ends those that asked for the same.
+        Caller holds the lock and saves. -> was anything changed."""
+        tag, out = r.get("tag") if isinstance(r.get("tag"), str) else "", str(r.get("outcome"))
+        if r.get("op") != "add" or "private" not in (tag, tagnames.meant(tag)):
+            return False
+        und = self.state.setdefault("private_undone", {})
+        if out == "applied":
+            ended = [o for o, x in und.items() if asked and x.get("asked") == asked]
+            for o in ended:
+                del und[o]
+            return bool(ended)
+        if not out.startswith(("failed", "refused")) or op["op_id"] in und:
+            return False
+        keys, sel = [], op.get("selector") if isinstance(op.get("selector"), dict) else {}
+        if not d.agent and ("grep" in sel or op.get("own_turn")) and not out.startswith("failed:asker-unknown"):
+            idxs, why = self._select(d, sel)              # a turn that is not finished, say: which pages it was about is known
+            keys = [] if why else [d.keys[i] for i in idxs][:200]
+        und[op["op_id"]] = {"ts": _now(), "seen": _now(), "why": out.split(" ")[0], "session": op.get("session") or d.session or None,
+                            "helper": bool(d.agent), "asked": asked, "keys": keys}
+        for o in list(und)[:-UNDONE_MAX]:
+            del und[o]
+        return True
+
+    def _undone_check(self, d):
+        """At every request of the mind's own: is what the alarm says still so? It ends when the pages it was about are private; when they are
+        gone from their conversation (a /compact, a rewind); when the conversation, or for want of a known page the op, is
+        UNDONE_DAYS old (a helper's: UNDONE_HELPER_DAYS); and by a repeated mark or a `withdraw` (_note_undone, _op_withdraw)."""
+        with self.lock:
+            und = self.state.get("private_undone") or {}
+            if und:
+                priv, here, end = None, None, []
+                for o, x in und.items():
+                    keys = x.get("keys") or []
+                    if keys and d.main and d.session and x.get("session") == d.session:
+                        if priv is None:
+                            priv = {k.partition(".")[0] for k in self._private_here(d)}
+                            here = {k.partition(".")[0] for ks in d.key_lists() for k in ks}
+                        left = {k.partition(".")[0] for k in keys} & here
+                        if left <= priv:                  # (none left: gone from the history)
+                            end.append(o)
+                            continue
+                        if _days_since(x.get("seen")) > 0.01:
+                            x["seen"], self._dirty = _now(), True
+                    if _days_since(x.get("seen")) > (UNDONE_HELPER_DAYS if x.get("helper") else UNDONE_DAYS):
+                        end.append(o)
+                for o in end:
+                    del und[o]
+                if end:
+                    self._dirty = True
+                    self.persist(force=True)
+                    self._log("info", f"[TAGS] a private mark that was not put is no longer open: {', '.join(end)}")
+            self._undone_alarm()
+
+    def _undone_alarm(self):
+        """The alarm says what `private_undone` holds: raised when that changes, ended when it is empty. Never raises."""
+        try:
+            und = self.state.get("private_undone") or {}
+            if not und:
+                self._undone_said = None
+                self._end_alarm(UNDONE_KIND)
+                return
+            newest = list(und.items())[::-1]
+            said = "; ".join(f"{o} {'(a helper) ' if x.get('helper') else ''}add private: {x.get('why')}" for o, x in newest[:5])
+            said += f"; and {len(newest) - 5} more" if len(newest) > 5 else ""
+            if said != self._undone_said or not self._stands(UNDONE_KIND):
+                self._undone_said = said
+                self._alarm("tags: a page is NOT private: `add private` was not applied", kind=UNDONE_KIND, ops=said, since=newest[-1][1].get("ts"),
+                            step="`ferry_tag.py status <op id>` says why. Ask for it again; or, if it is not needed any more, `ferry_tag.py withdraw <op id>`")
+        except Exception as e:
+            self._log("error", f"[TAGS] the alarm about private marks was not brought up to date: {type(e).__name__}: {e}")
+
+    def _op_withdraw(self, d, r, op):
+        """`withdraw <op id>`: the mind, or a human for it, says that a private mark that was not put is not needed any more."""
+        und, which = self.state.get("private_undone") or {}, op.get("which")
+        if not isinstance(which, str) or which not in und:
+            r["outcome"] = "failed:nothing-to-withdraw (no private mark that failed is open under that id: it was put meanwhile, it has ended, or it still waits)"
+            return r
+        del und[which]
+        r.update(outcome="applied", applied_ts=d.ts, note=f"withdrawn: {which}. The page is NOT private", target=f"op:{which}")
+        return r
 
     def _reject_lines(self, lines, d):
         """Append unparseable spool lines to tags.ops.rejected (0600, O_APPEND, never
@@ -4342,6 +4648,11 @@ class Tags:
              "agreed": f"declared:{via}:{agreed_with}" if agreed_with else None, "via": via,
              "provenance": f"declared:{via}:{who or 'mind'}", "owner": d.owner,
              "target": target}
+        if self._asker(d, op) == "unknown":
+            r["outcome"] = ASKER_UNKNOWN
+            return r
+        if op.get("session"):
+            op["proven"] = True                           # (if it is held now, the proof may be gone when it is decided)
         if verb not in OP_VERBS:
             r["outcome"] = f"failed:unknown-op ({verb!r}; this stage knows {', '.join(OP_VERBS)})"
             return r
@@ -4396,11 +4707,23 @@ class Tags:
             return r
         if verb == "name":
             return self._op_name(d, r, op)
+        if verb == "withdraw":
+            return self._op_withdraw(d, r, op)
         why = self._history_changed(d, op)
         if why:
             r["outcome"] = f"failed:history-changed ({self._no_position(why) if quiet else why})"
             return r
         idxs, why = self._select(d, op.get("selector"))
+        if why == "no-match" and verb in ("pin", "private"):
+            s = self._own_turn(d, op)
+            if s is not None:                             # by its key: the words may stand in no other file than the spool
+                op.update(selector={"page_keys": [d.keys[s]]}, own_turn=True)
+                idxs, why = self._select(d, op["selector"])
+        if op.get("own_turn"):
+            r["own_turn"] = True
+            if not why and idxs[0] >= self._segs(d)[-1][0]:
+                r.update(outcome="queued", note=OWN_TURN)
+                return r
         if why:
             r["outcome"] = f"failed:{why}"
             return r
@@ -4718,6 +5041,7 @@ class Tags:
                     n_new += 1
                     b["private_op"] = r["op_id"]          # whose receipt a later rewrite completes
                 b["private"] = True
+                b["private_ops"] = [*(b.get("private_ops") or []), r["op_id"]][-20:]      # each op's pages (ferry_tag.py status)
                 if "private" not in b["tags"]:
                     b["tags"].append("private")
                 b["tokens_est"] = page_chars(raw[i]) // 4
@@ -4731,9 +5055,9 @@ class Tags:
                 b["match"] = PRIVATE_MATCH
                 gisted.extend(ptrs)
             self._alias_private(d, range(s, e))
-        r.update(outcome="applied", groups=len(groups), n=sum(e - s for (s, e) in groups), private_n=n_new,
+        r.update(outcome="applied", groups=len(groups), n=sum(e - s for (s, e) in groups), private_n=n_new, pages_known=True,
                  applied_ts=d.ts, applied_at_ord=d.n, gist_lines=len(gisted), pinned_kept=len(kept),
-                 transcript_note=TRANSCRIPT_NOTE, files=GIST_FILES)
+                 transcript_note=TRANSCRIPT_NOTE, files=GIST_FILES, already_sent=self.upstream or "the provider")
         if kept:
             r.update(pinned_est=self._pinned_est(), sent_to=self._sent_to())
         self._recurate_on_op(d, r, op_tids)
@@ -5216,7 +5540,7 @@ class Tags:
         self._log("warning", f"[TAGS] {why}: never stored, never sent; the next cycle curates again "
                              f"(ack_blocks={ack_blocks} lines={lines}; consecutive discards {n})")
         self._row("gate", f"{DISCARD_NOTE}; consecutive={n}; ack_blocks={ack_blocks}; gist_lines={lines}")
-        if n >= DISCARD_STRIKES and self._alarm_kind() != DISCARD_ALARM_KIND:
+        if n >= DISCARD_STRIKES and not self._stands(DISCARD_ALARM_KIND):
             self._alarm(f"tags: {n} consecutive curations discarded (private while in flight): curation is starving",
                         kind=DISCARD_ALARM_KIND, consecutive=n, strikes=DISCARD_STRIKES,
                         step="pages are being tagged private while every curation runs; tag them before the "
@@ -5238,8 +5562,7 @@ class Tags:
             n, self._discards = self._discards, 0
             self.persist(force=True)                      # the counter is durable (F6)
             self._log("info", f"[TAGS] a curation was promoted after {n} consecutive discard(s)")
-            if self._alarm_kind() == DISCARD_ALARM_KIND:
-                self._clear_alarm()
+            self._end_alarm(DISCARD_ALARM_KIND)
         return None
 
     # -- private-recurate: a late private after promotion (see RECURATE_* above) ----------------
@@ -5278,10 +5601,10 @@ class Tags:
         system, tools and messages) exceeds the ruler (recurate_ruler: the provider window when
         known, review F2)."""
         try:
-            kind = self._alarm_kind()
+            up = self._stands("raw-size")
         except Exception:
-            kind = None
-        if kind == "raw-size":
+            up = False
+        if up:
             return "the raw-size alarm is up"
         tok, how = self.recurate_ruler()
         if tok and isinstance(raw_bytes, int) and raw_bytes // 4 > tok:
@@ -5410,7 +5733,7 @@ class Tags:
                              f"private turn a stored ack carries: message {before}; attempt "
                              f"{st.get('attempts')}; consecutive {n})")
         self._row("gate", f"private-recurate: forced re-curation; consecutive={n}")
-        if n >= DISCARD_STRIKES and self._alarm_kind() != DISCARD_ALARM_KIND:
+        if n >= DISCARD_STRIKES and not self._stands(DISCARD_ALARM_KIND):
             self._alarm(f"tags: {n} consecutive curations discarded or forced (late private): curation is starving",
                         kind=DISCARD_ALARM_KIND, consecutive=n, strikes=DISCARD_STRIKES,
                         step="pages are being tagged private after their curation landed; no further "
@@ -5459,8 +5782,7 @@ class Tags:
             self._log("info", f"[TAGS] private-recurate: landed; {removed} stored prefix(es) carrying a private "
                               f"tool_use removed")
             self._row("gate", f"private-recurate: landed; removed={removed}")
-            if self._alarm_kind() == RECURATE_IMPOSSIBLE_KIND:
-                self._clear_alarm()
+            self._end_alarm(RECURATE_IMPOSSIBLE_KIND)
         return bool(st)
 
     def _recurate_health(self):
@@ -5484,7 +5806,7 @@ class Tags:
         try:
             if d is None or d.live or d.reason != "off:kill-switch":
                 return False
-            if self._alarm_kind() != STARVATION_KIND:
+            if not self._stands(STARVATION_KIND):
                 return False
             self._alarm(f"{STARVATION_ALARM} (suspended: kill switch)", kind=STARVATION_SUSPENDED,
                         suspended="kill switch", switch_path=self.kill_switch, **self._starve_detail,
@@ -5631,18 +5953,17 @@ class Tags:
             keys = d.keys if (d is not None and getattr(d, "live", False) and d.keys) else None
             with self.lock:
                 pinned = self._pinned_est(keys)           # the pins resolving in THIS history (fix 2)
-            kind = self._alarm_kind()
-            held = kind in (STARVATION_KIND, STARVATION_SUSPENDED)
+            stands = self._stands(STARVATION_KIND)
             if not pinned or not self.target:
-                if held:
-                    self._clear_alarm()
+                self._end_alarm(STARVATION_KIND)
+                self._end_alarm(STARVATION_SUSPENDED)
                 return False
             floor = frame_est(payload)
             line = self.target - self.margin
             if pinned + floor >= line:
                 # A suspended alarm (the kill switch was on) is RESTORED here, at the first
                 # live check after the switch lifts, if the condition still holds (review S1).
-                if kind != STARVATION_KIND or time.monotonic() - self._starve_at >= self.alarm_rearm:
+                if not stands or time.monotonic() - self._starve_at >= self.alarm_rearm:
                     self._starve_detail = dict(pinned_est=pinned, floor_est=floor, target=self.target,
                                                margin=self.margin, pin_budget=self.pin_budget)
                     self._alarm(STARVATION_ALARM, kind=STARVATION_KIND, where=where, **self._starve_detail,
@@ -5650,8 +5971,8 @@ class Tags:
                                      "curation cannot land below target")
                     self._starve_at = time.monotonic()
                 return True
-            if held:
-                self._clear_alarm()
+            self._end_alarm(STARVATION_KIND)
+            self._end_alarm(STARVATION_SUSPENDED)
             return False
         except Exception as e:
             self._log("error", f"[TAGS] starvation check failed: {type(e).__name__}: {e}")
@@ -5704,7 +6025,7 @@ class Tags:
         for p in (self.state.get("pins") or {}).values():
             keys, notes = p.get("keys") or [], p.get("sys") or []
             loc = self._locate(pos, keys, notes) if pos is not None else None
-            out.update(pos.d.keys[loc[0]:loc[1]] if loc else set(keys) - set(notes))
+            out.update(pos.own[loc[0]:loc[1]] if loc else set(keys) - set(notes))
         return out
 
     def _quota(self):
@@ -5763,7 +6084,7 @@ class Tags:
     def _pos(d):
         """{page key: index} of this request's raw history: one per request, read only."""
         if d.pos is None:
-            d.pos = Pos(d)
+            d.pos = Pos(d.messages or [], d.keys or [], Tags._segs(d))
         return d.pos
 
     @staticmethod
@@ -6142,14 +6463,17 @@ class Tags:
         changed = self._autotag(d)
         results = []
         held = list(self.state.get("held_ops") or [])
-        if held and not self._busy():
+        busy = self._busy() if held else False
+        if held and (not busy or any(op.get("own_turn") for op in held)):
             self.state["held_ops"] = []
             applied_ops = self.state.setdefault("applied_ops", [])
             for op in held:
-                if not self._owner_matches(d, op):
-                    self.state["held_ops"].append(op)     # another owner's: not decided here
+                if not self._owner_matches(d, op) or busy and not op.get("own_turn"):
+                    self.state["held_ops"].append(op)     # another owner's, or for after the curation: not decided here
                     continue
+                asked = self._asked(d, op)
                 r = self._apply_op(d, op, payload)
+                changed = self._note_undone(d, op, r, asked) or changed
                 results.append(r)
                 if r["outcome"] == "applied":
                     applied_ops.append(op["op_id"])

@@ -421,9 +421,11 @@ try:
         do(t, data, h, *ops)
         return alarms.raised, receipts(data), data
     al, rr, data = undone(NOW, op("add", "private", grep=BEACON), op("pin", grep=BEACON))
-    check("an `add private` that failed: ONE alarm that says NOT private, names both ops and why, and none of the words", len(al) == 1
-          and al[0][0].startswith("tags: a page is NOT private") and all(r["op_id"] in al[0][1]["ops"] for r in rr) and "failed:no-match" in al[0][1]["ops"]
-          and BEACON not in json.dumps(al, default=str), al)
+    said_ = {a[1]["kind"]: a for a in al}
+    check("an `add private` and a pin that failed: an alarm each, of kinds of their own, NOT private and NOT pinned, with the op and why, and none of the words",
+          len(al) == 2 and sorted(said_) == ["tags-op-undone", "tags-private-undone"] and said_["tags-private-undone"][0].startswith("tags: a page is NOT private")
+          and said_["tags-op-undone"][0].startswith("tags: a page is NOT pinned") and all("failed:no-match" in a[1]["ops"] for a in al)
+          and all(sum(r["op_id"] in a[1]["ops"] for a in al) == 1 for r in rr) and BEACON not in json.dumps(al, default=str), al)
     al2, _rr, _d = undone(NOW, op("pin", grep=BEACON))
     check("a pin alone: NOT pinned", len(al2) == 1 and al2[0][0].startswith("tags: a page is NOT pinned"), al2)
     al3, _rr, _d = undone(NOW, op("add", "private", grep="MARKSEL ask"), op("pin", grep="MARKSEL ask"))
@@ -435,7 +437,7 @@ try:
 
     def cli(tree, *args, d=data):
         r = subprocess.run([sys.executable, str(Path(tree) / "proxy" / "ferry_tag.py"), "--data", str(d), *args], capture_output=True, text=True, timeout=60)
-        return r.returncode, r.stdout
+        return tp.unasked(args, r.returncode, r.stdout)
     rc, out = cli(REPO, "add", "private", "--grep", "MARKSEL ask")
     lines = out.splitlines()
     oid = out.split()[1].rstrip(":")
@@ -444,10 +446,10 @@ try:
     r = subprocess.run([sys.executable, *lines[1].split()[1:]], capture_output=True, text=True, timeout=60)
     rcs = {x: cli(REPO, *x) for x in (("add", "Private", "--grep", "x"), ("add", "privat", "--grep", "x"), ("set", "open", "pinnde"))}
     check("the CLI refuses a name much like a reserved word before it queues anything (exit 2)", all(rc_ == 2 for rc_, _o in rcs.values()), rcs)
-    check("... and that command works as printed", r.returncode == 1 and "queued" in r.stdout, r.stdout + r.stderr)
+    check("... and that command works as printed", r.returncode == 6 and "queued" in r.stdout, r.stdout + r.stderr)
     check("a pin's answer does not speak of private", "NOT private" not in cli(REPO, "pin", "--grep", "MARKSEL ask")[1])
     rc, out = cli(REPO, "status", rr[0]["op_id"])
-    check("`status` of a failed one: exit 2, the receipt, and in plain words that the page is NOT private", rc == 2 and json.loads(out.splitlines()[1])["op_id"] == rr[0]["op_id"]
+    check("`status` of a failed one: exit 2, the receipt, and in plain words that the page is NOT private", rc == 2 and json.loads(next(x for x in out.splitlines() if x.startswith("{")))["op_id"] == rr[0]["op_id"]
           and out.startswith("NOT applied: the page is NOT private. The reason: failed:no-match."), out)
     oc = cli(before, "add", "private", "--grep", "MARKSEL ask")
     check("CONTROL (must FAIL it): before, one line that says it applies", "NOT" not in oc[1], oc)
@@ -514,7 +516,7 @@ try:
         return o
     o = recipe("recipe", REPO)
     check("the recipe: applied; the size is the file's and a little more", o["status"] == [0, 0] and len(FILE) < (o["chars"] or 0) < len(FILE) + 900, (o, len(FILE)))
-    check("`status` says it in one plain line first", o["plain"] == [f"applied: 1 turn, {o['chars']:,} characters, private", f"applied: 1 turn, {o['chars']:,} characters, private and pinned"], o["plain"])
+    check("`status` says it in one plain line first", o["plain"] == [f"applied: 1 turn, {o['chars']:,} characters, private; no index line has a word of them", f"applied: 1 turn, {o['chars']:,} characters, private and pinned"], o["plain"])
     check("over two curations, a restart and a refused request the page is there, whole and once, and every body is one the API takes",
           o["curated"] == [True, True] and o["on"] == [True] * 3 and not o["faults"] and o["more"] == 1, o)
     check("its words, the hook's quote of them in the system page included, are in no file but private archive records", not o["leaks"], o["leaks"])

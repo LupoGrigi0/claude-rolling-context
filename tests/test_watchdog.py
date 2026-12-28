@@ -89,7 +89,7 @@ fake.write_text(f'#!/bin/sh\n[ "$1" = whoami ] && echo Test-0000 && exit 0\n'
 fake.chmod(0o755)
 env = {k: v for k, v in os.environ.items()
        if not k.startswith(("ROLLING_CONTEXT_", "FERRY_", "ANTHROPIC_")) and k != "CLAUDE_CONFIG_DIR"}
-env.update(home_env(home), CLAUDE_CONFIG_DIR=str(cfg), FERRY_HACS=str(fake))
+env.update(home_env(home), CLAUDE_CONFIG_DIR=str(cfg), FERRY_HACS=str(fake), FERRY_SECOND_LOOK="1")
 seen = set()
 
 
@@ -348,6 +348,61 @@ try:
     alerts.unlink(missing_ok=True)
     before = holder()
     check("T43 cleanup: this repo's proxy serves again for the sections below", before is not None)
+
+    # --- TWO LOOKS (2026-12-27): a proxy that is slow, but answers, is left alone. It stands still for 35 s, longer than the
+    # question about raw-size (10 s) and one look (15 s) wait together, as on a machine that gives it no time.
+    def frozen(tree, seconds=35):
+        """-> (the pid afterwards, what the watchdog wrote)."""
+        pid = holder()
+        was = LOG.read_text() if LOG.exists() else ""
+        os.kill(pid, signal.SIGSTOP)
+        t = threading.Timer(seconds, lambda: os.kill(pid, signal.SIGCONT))
+        t.start()
+        try:
+            subprocess.run(["bash", str(tree / "tools" / "ferry-watchdog")], env=env, capture_output=True, text=True, timeout=300)
+        finally:
+            t.join()
+        return pid, holder(), LOG.read_text()[len(was):]
+    pid, now, out = frozen(REPO)
+    check("a proxy that answers after 35 s: the first look fails, the second passes; the same pid serves, nobody is alerted",
+          now == pid and "looking a second time" in out and "restarting" not in out and not alerts.exists(), (pid, now, out[-300:]))
+    (home / "ferry-data" / "slow-count").write_text("1\n")
+    frozen(REPO)
+    quiet = not alerts.exists()
+    pid, now, out = frozen(REPO)
+    a = alerts.read_text() if alerts.exists() else ""
+    frozen(REPO)
+    a2 = alerts.read_text() if alerts.exists() else ""
+    check("... slow three runs in a row: a human is told, once, that it was not restarted", quiet and a.count("Ferry is very slow") >= 1 and "NOT restarted" in a
+          and a2 == a and now == pid, (quiet, a[:300], a2 == a))
+    wd()
+    check("... and quick again: the count starts anew", not (home / "ferry-data" / "slow-count").exists())
+    alerts.unlink(missing_ok=True)
+    htree, hsha, _i = history_tree(root, "before-two-looks", "FERRY_SECOND_LOOK", "tools/ferry-watchdog", dirs=TREE_DIRS + ("tools", "docs"))
+    check("control setup: the watchdog before the second look, from history", htree is not None, hsha)
+    if htree is not None:
+        pid, now, out = frozen(htree)
+        alerts.unlink(missing_ok=True)
+        check(f"CONTROL (must FAIL it): {hsha[:10]}'s watchdog goes for that proxy", "restarting because the canary said" in out and now != pid, (pid, now, out[-300:]))
+    # ferry-restart: a canary that fails once (the new proxy was slow) is no reason to roll back or to leave the mind without Ferry
+    for name, tree in (("two", REPO), ("one", htree)):
+        t2 = root / f"blink-{name}"
+        for d_ in ("proxy", "hooks", "core", "bin", "tools", "docs"):
+            shutil.copytree(tree / d_, t2 / d_, ignore=shutil.ignore_patterns("__pycache__"))
+        os.rename(t2 / "tools" / "ferry-canary", t2 / "tools" / "ferry-canary-real")
+        (t2 / "tools" / "ferry-canary").write_text(
+            "import os, sys\nf = __file__ + '.once'\nif not os.path.exists(f):\n    open(f, 'w').close()\n    print('PLANTED: one bad look')\n    sys.exit(1)\n"
+            "os.execv(sys.executable, [sys.executable, __file__ + '-real', *sys.argv[1:]])\n", encoding="utf-8")
+        r_ = subprocess.run(["bash", str(t2 / "bin" / "ferry-restart")], env=env, capture_output=True, text=True, timeout=180)
+        good = r_.returncode == 0 and "OK -- Ferry is serving" in r_.stdout and holder() is not None
+        if name == "two":
+            check("ferry-restart: one bad look at the new proxy, the second is good: it serves", good, (r_.returncode, (r_.stdout + r_.stderr)[-300:]))
+        else:
+            check("CONTROL (must FAIL it): before, one bad look and the mind was without it", not good, (r_.returncode, (r_.stdout + r_.stderr)[-300:]))
+    subprocess.run(["bash", str(REPO / "bin" / "ferry-restart")], env=env, capture_output=True, text=True, timeout=180)
+    alerts.unlink(missing_ok=True)
+    before = holder()
+    check("cleanup: this repo's proxy serves again for the sections below", before is not None)
     stub.shutdown(); stub.server_close()
     _c = subprocess.run([sys.executable, str(REPO / "tools" / "ferry-canary")], env=env,
                         capture_output=True, text=True, timeout=120)

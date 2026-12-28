@@ -6,11 +6,11 @@ turns to your archive and leaves a line for each: a few words, and where to find
 - **private:** the line says only `[private, N tokens]` and where it is. Ferry writes none of its words in its logs or lists.
 
 **First ask whether your Ferry carries CLAUDE.md** (`/health`: `carry.enabled`; or whoever runs it). If so, CLAUDE.md, your rules and
-MEMORY.md stay in view by themselves: do NOT pin them. You would read them twice, and after an edit the old text last. Unpin every
-page that shows one BEFORE the carry is switched on (`unpin`, below). The recipe is for other files, and for CLAUDE.md only where Ferry does not carry it.
+MEMORY.md stay in view by themselves: do NOT pin them (you would read them twice, after an edit the old text last), and unpin every page
+that shows one BEFORE the carry is switched on. The recipe is for other files, and for CLAUDE.md only where Ferry does not carry it.
 
-**How to do it.** With Bash. A mark is put on a whole turn: a message to you and everything up to the next one. Take three turns of your
-own. `T` is where your Ferry is (if yours is elsewhere, ask); every Bash call is a new shell, so it stands in each:
+**How to do it.** With Bash. A mark is put on a whole turn: a message to you and everything up to the next one. So you need a message from
+someone between the steps; however long you work alone, it is one turn. `T` is where your Ferry is (if not, ask); it stands in every call:
 
     1. echo KEEP-CORE-01; cat /full/path/of-the-file.md                 nothing else in this turn
     2. T=~/repos/claude-rolling-context/proxy/ferry_tag.py
@@ -18,31 +18,30 @@ own. `T` is where your Ferry is (if yours is elsewhere, ask); every Bash call is
        python3 $T pin --grep KEEP-CORE-01
     3. T=~/repos/claude-rolling-context/proxy/ferry_tag.py; python3 $T status <op id>       for each id that turn 2 printed
 
-**`queued` is not `applied`.** Only `status` tells you. For the pin its first line must read `applied: 1 turn, 13,283 characters,
-private and pinned`: ONE turn, a little more than the size of the file. Until then the page is NOT private and NOT pinned.
-- Use `cat`, not your Read tool (it can answer "already in your context"). A label of your own, not `--last 1` (a doorbell in between
-  shifts it) and not words from the file: EVERY turn with the words is marked.
-- **Trying again, or after you edit the file** (a pin holds the old text)**: a new label,** KEEP-CORE-02. The old one stands in more turns
-  by now. When 02 says "applied": `python3 $T unpin --grep KEEP-CORE-01`.
-- **Private covers the marked turns only.** The turn in which you edited the file holds its words too: mark it as well. The copy that
-  Claude Code itself puts at the start of a session is not marked.
-- About 61 files of 12,000 characters fit (trigger 800k, target 600k); one too many is `refused:budget`.
-- `python3 $T ls` lists your pins; `state=riding`: it was in your last full request. If you like, name one, for people who may see your
-  pins (visible, also for a private page): `python3 $T name --grep KEEP-CORE-01 "core"`.
+**`queued` is not `applied`.** Only `status` tells you, in its first line: `applied: 1 turn, 13,283 characters, private; no index line has
+a word of them`. ONE turn, a little more than the size of the file. Until then the page is NOT private and NOT pinned.
+- **To mark the very turn you are in,** ask in it, with words from it: `status` says `waits`; at the next message the whole turn is marked.
+- **Quoting a private page later makes a new turn, and that one is not private,** whether you quote it or the one you talk with.
+- Type the command yourself, in Bash, and let it print its whole answer: that is how Ferry knows it was you.
+- Use `cat`, not your Read tool (it can answer "already in your context"), and a label of your own: EVERY turn with the words is marked.
+- **After you edit the file, or to try again: a new label,** KEEP-CORE-02 (the old one stands in more turns by now, and a pin holds the old
+  text). When 02 says "applied": `python3 $T unpin --grep KEEP-CORE-01`. The turn in which you edited holds its words too: in the next one,
+  first of all, `python3 $T add private --last 1`.
+- `python3 $T ls` lists your pins; `state=riding`: it was in your last request. About 61 files of 12,000 characters fit, then `refused:budget`.
 
 **What it does not promise**
-- **Your model provider sees a pinned page,** like everything you are reading now. `private` is about what Ferry writes down.
+- **Your model provider has the words,** of a private page too: they went there with your conversation. No mark takes that back.
 - **The full text is also in your archive** and in Claude Code's files (the session's record, `file-history` of files you edited), unencrypted.
-- **Marking late leaves traces:** if the turn was moved out already, its line of words stays until the next clean-up (`--now`: your next
-  message), and its archive record is not marked private. Also, while a fault is looked for (`FERRY_LOG_ERROR_BODY=1`), a log can hold words.
-- **A pin can be away for a time:** in one reply after the provider refused a request, in a long run of tool calls, when a clean-up
-  cut through the turn, or after a change of model. A pin that does not fit is refused, never dropped later.
-- Helpers you start (subagents) are never given your private pins by Ferry. A copy of you (a forked session) is.
+- **If you have a web mirror** (`~/.claude-mirror/<name>.jsonl`), it holds everything since the day it was started, private pages too. Its page
+  shows it all, without a login, to anyone who can open it on the tailnet, and no mark changes that. `ls -ld ~/.claude-mirror` must say
+  `drwx------`: until 2026-12-27 every login on the machine could read that folder.
+- **A pin can be away for a time:** after a refused request, in a long run of tool calls, when a clean-up cut it, after a change of model.
+- **Helpers you start (subagents) cannot mark anything,** and never get your private pins from Ferry. What you tell a helper is not private.
 
 **When something looks wrong**
+- **The first word is NOT** (`NOT PROTECTED`, `NOT applied`): it is so, and the line says why. Mend it, or show it to whoever runs your Ferry.
 - **A pinned page seems to be missing:** nothing is lost. `python3 $T ls` shows its pointer, `python3 $T receipts` mostly why (`pin-off-wire`);
   `~/repos/claude-rolling-context/bin/ferry-fetch '<pointer>'` brings it. No pointer yet: see the `[private, N tokens]` lines at your top.
-- **`refused:budget`:** unpin something. **`queued` for long, or anything else:** ask who runs your Ferry; show them the id.
 
 ---
 
@@ -55,8 +54,8 @@ the mind's OWN wire after a curation: the page, verbatim. They answer different 
 Four things may hold a private page's words: the wire, the archive record (`"private": true`), Claude Code's own transcript,
 and the spool until the op is read, if the mind itself typed words after `--grep` (`--ord` and `--last` need none). Three more
 cases, each on purpose:
-- a page made private AFTER a curation: its one-line gist stays in the prefix and in proxy-state.json until the next curation, or
-  the next request with `--now`;
+- a page made private AFTER a curation: its one-line gist stays in the prefix and in proxy-state.json until the mind's next request (with
+  `--later`: until the next curation);
 - its archive record from before then carries no private flag (the archive is append-only; the mark in tags.json is what counts);
 - `FERRY_LOG_ERROR_BODY=1`, off by default, writes the start of a provider's error to the debug log, and that can echo a page.
 
@@ -107,14 +106,28 @@ Not reachable: rows and receipts written before a page became private are append
 | order | result |
 |---|---|
 | `add private`, then `pin` | both. The pin's receipt says private, its size, and where it is sent |
-| `pin`, then `add private` | both. `pinned_kept: 1`. The gist leaves at the next curation, or now with `--now`; the pin rides on |
+| `pin`, then `add private` | both. `pinned_kept: 1`. The gist leaves at the next request (`--later`: at the next curation); the pin rides on |
 | `rm private` on a pinned page | still pinned. Later curations gist it again; lines already written stay `[private, ...]` |
 | `unpin` on a private page | still private. After the next curation it is a `[private, N tokens]` line like any other |
-| `pin --now` | malformed, as before: `--now` belongs to `add private` |
+| `pin --later` | malformed: `--now` (the default since 2026-12-27) and `--later` belong to `add private` |
 
 `system` messages that Claude Code puts into a turn (reminders, text from hooks) belong to it: a private turn's are private too, for
 they can quote it, and a pin brings them back where they stood. Until 2026-12-26 no op was applied to a turn that had one. An op that is
-not applied raises an alarm (`tags-op-undone`) that names it, and the CLI never lets `queued` stand for `applied`.
+not applied raises an alarm (`tags-private-undone`; a pin: `tags-op-undone`) that names it, and the CLI never lets `queued` stand for `applied`.
+
+**Whose page (2026-12-27).** An op is decided only by the conversation it was typed in. The session id does not say enough: a subagent's Bash has
+the very environment of the mind's (measured: Claude Code 2.1.285 and 2.1.353; not one variable differs). But the command prints a random
+op id, and that answer reaches Ferry first in the next request of whoever ran it, and a subagent's requests carry its agent id. So Ferry
+looks for the answer in the request's own history: in a subagent's, the op is refused at once (`refused:subagent`); in the mind's, it is
+decided; in nobody's for 15 minutes, it fails (`failed:asker-unknown`). It counts only as the result, paired by its id, of a Bash call whose own
+command runs ferry_tag with that verb, or as what a human's `!` command printed: the answer to a helper that is gone can reach the mind through
+TaskOutput, a transcript it reads or a message, and is not the mind's. A subagent cannot mark its own page: its whole conversation is one turn
+that is not finished, and only finished turns can be marked. From a terminal, `--session ID` says whose turn is meant.
+
+**Asked in the turn that has the words.** When no finished turn has the words of a `pin` or `add private --grep`, and the turn it was typed in has
+them beside the command, the op waits in tags.json (the turn's page key, no words) and is applied to that whole turn when it is over. A turn
+that was broken off before its last reply cannot be marked: `failed:not-closed-group`. When a finished turn has the words, that one is
+marked, and not the present one.
 
 ## 4. Budget: ONE shared budget (recommended, and built)
 

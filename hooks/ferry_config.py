@@ -189,24 +189,59 @@ def _regex_error(field, pattern):
     # The timing probe runs in a CHILD process with a hard timeout: a pathological
     # pattern ((a+)+$ on 100k a's) never returns, holds the GIL while it does not,
     # and would hang the installer or the proxy's start-up here.
+    # Once per process: the proxy asks twice at its start, and both must hear the same.
+    if pattern not in _REGEX_WHY:
+        _REGEX_WHY[pattern] = _time_regex(pattern)
+    why = _REGEX_WHY[pattern]
+    return (field, why) if why else None
+
+
+_REGEX_WHY = {}
+_regex_spent = [0.0]                           # seconds by the clock, of the block that is being checked
+
+
+def _time_regex(pattern):
+    """-> why this regex is refused, or None. It is judged by the CPU TIME it takes, not by the clock:
+    on a busy machine (many minds restarted at once) a good regex took 226 ms by the clock, was called
+    invalid, and the mind ran without its tags until the next restart (2026-12-27). The hard limit is CPU
+    time too, set by the child on itself, so a catastrophic pattern dies after 2 s of work wherever it
+    runs. By the clock there is only a backstop, one for ALL regexes of a block together: each for itself
+    could hold the start past the time the hook waits for the port. A regex that got no time within it is
+    not called bad, but it is not used either: one that hangs would hang the proxy. Without RLIMIT_CPU
+    (Windows) the clock is the limit for each, as it was."""
     try:
-        r = subprocess.run([sys.executable, "-c", _REGEX_PROBE], input=pattern, capture_output=True,
-                           text=True, timeout=TAGS_REGEX_PROBE_TIMEOUT_S)
+        from resource import RLIMIT_CPU  # noqa: F401
+        by_cpu = True
+    except ImportError:
+        by_cpu = False
+    wall = max(0.05, TAGS_REGEX_WALL_S - _regex_spent[0]) if by_cpu else TAGS_REGEX_PROBE_TIMEOUT_S
+    began = time.monotonic()
+    endless = (f"did not finish within {TAGS_REGEX_PROBE_TIMEOUT_S:g} s on a 100k-char string "
+               f"(budget {TAGS_REGEX_BUDGET_S * 1000:.0f} ms): catastrophic backtracking")
+    try:
+        r = subprocess.run([sys.executable, "-c", _REGEX_PROBE, str(int(TAGS_REGEX_PROBE_TIMEOUT_S))], input=pattern,
+                           capture_output=True, text=True, timeout=wall)
     except subprocess.TimeoutExpired:
-        return (field, f"did not finish within {TAGS_REGEX_PROBE_TIMEOUT_S:g} s on a 100k-char string "
-                       f"(budget {TAGS_REGEX_BUDGET_S * 1000:.0f} ms): catastrophic backtracking")
+        return endless if not by_cpu else (
+            f"could not be timed: the machine gave the probes no time within {TAGS_REGEX_WALL_S:g} s. The regex may be "
+            f"fine: restart Ferry when the machine is calmer")
     except OSError as e:
-        return (field, f"could not be timed ({type(e).__name__}): refusing an unmeasured regex")
+        return f"could not be timed ({type(e).__name__}): refusing an unmeasured regex"
+    finally:
+        _regex_spent[0] += time.monotonic() - began
+    if r.returncode < 0:                       # SIGXCPU: the limit it set itself
+        return endless
     try:
         spent = float(r.stdout.strip())
     except ValueError:
-        return (field, f"timing probe failed: {(r.stderr or r.stdout).strip()[:120]}")
-    if spent > TAGS_REGEX_BUDGET_S * 4:        # x4: a loaded box, not a slower regex, may be late
-        return (field, f"took {spent * 1000:.0f} ms on a 100k-char string (budget {TAGS_REGEX_BUDGET_S * 1000:.0f} ms)")
+        return f"timing probe failed: {(r.stderr or r.stdout).strip()[:120]}"
+    if spent > TAGS_REGEX_BUDGET_S * 4:        # x4: a slower machine, not a slower regex
+        return f"took {spent * 1000:.0f} ms on a 100k-char string (budget {TAGS_REGEX_BUDGET_S * 1000:.0f} ms)"
     return None
 
 
-TAGS_REGEX_PROBE_TIMEOUT_S = 2.0
+TAGS_REGEX_PROBE_TIMEOUT_S = 2.0               # of CPU time
+TAGS_REGEX_WALL_S = 6.0                        # by the clock, all of a block's together: the hook waits some 15 s for the port
 
 # --- stage-4 review M3: a minimal loop's command predicate must not admit a second command ---
 # `command_regex: [^;&|]*` admitted a newline, $( ), backticks and redirection, so `hacs read`
@@ -310,11 +345,17 @@ def command_regex_probe(pattern, exacts=()):
     return None
 _REGEX_PROBE = (
     "import re, sys, time\n"
+    "try:\n"
+    "    import resource\n"
+    "    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))\n"
+    "    resource.setrlimit(resource.RLIMIT_CPU, (int(sys.argv[1]), int(sys.argv[1]) + 1))\n"
+    "except (ImportError, AttributeError, ValueError, OSError):\n"
+    "    pass\n"
     "rx = re.compile(sys.stdin.read())\n"
     "a = 'a' * 100000\n"
-    "t0 = time.monotonic()\n"
+    "t0 = time.process_time()\n"
     "rx.search(a); rx.search(a + chr(10) + a[:1000]); rx.search('[keepalive check] ' + a)\n"
-    "print(time.monotonic() - t0)\n"
+    "print(time.process_time() - t0)\n"
 )
 
 
@@ -329,6 +370,13 @@ def _known_tail_versions():
         return []
 
 
+def near_builtin(name):
+    """-> the built-in kind that `name` is but for case, blanks, `_` and `-`, or None (it is one exactly, or a name of its own)."""
+    def bare(x):
+        return re.sub(r"[\s_-]+", "", x).casefold()
+    return next((k for k in TAGS_BUILTIN_KINDS if bare(k) == bare(name) and k != name), None) if isinstance(name, str) else None
+
+
 def _rule_error(i, r):
     """Validate rules[i] (design §3.5, §9). -> (field, why) or None."""
     f = f"tags.rules[{i}]"
@@ -338,6 +386,9 @@ def _rule_error(i, r):
     if not isinstance(name, str) or not name.strip():
         return (f + ".name", f"must be a non-empty string, not {name!r}")
     f = f"tags.rules[{name}]"
+    if near_builtin(name):
+        return (f + ".name", f"{name!r} is not the built-in kind {near_builtin(name)!r}, only much like it: write it exactly so, or give "
+                             f"your rule a name of its own")
     kind = r.get("kind")
     if kind not in (None, "builtin"):
         return (f + ".kind", f'must be "builtin" or absent, not {kind!r}')
@@ -488,6 +539,7 @@ def tags_error(raw, trigger=None, target=None):
     captured version). Unknown keys are not refused."""
     if raw in (None, ""):
         return None
+    _regex_spent[0] = 0.0
     try:
         block = json.loads(raw)
     except ValueError as e:
@@ -538,6 +590,42 @@ def tags_error(raw, trigger=None, target=None):
                 return (f"tags.rules[{r['name']}]", "named twice")
             seen.add(r["name"])
     return None
+
+
+def tags_usable(raw, trigger=None, target=None):
+    """What a RUNNING proxy makes of the block. -> (the block to run with, serialised; [(rule, field, why)]
+    of the rules left out of it; the error of the rest, or None).
+
+    One bad rule used to take the whole layer down: no pins, no sets, no new private mark, because a
+    heartbeat's regex was slow. A rule that only ADDS something (a minimal rule, the mind's
+    keepalive-check, an unknown one) is left out alone: what it would have answered cheaply or removed
+    then stays as it is, which is the safe side. NOT a rule that overrides a built-in kind, or was meant to
+    (near_builtin: `Doorbell_Ring`): without it the built-in kind would act by its defaults, and might
+    discard what this mind's rule keeps. That is an
+    error of the whole block, as every other one is. Install and hook registration still refuse any bad
+    rule (tags_install_error)."""
+    try:
+        block = json.loads(raw) if raw not in (None, "") else None
+    except ValueError:
+        block = None
+    rules = block.get("rules") if isinstance(block, dict) else None
+    if not isinstance(rules, list):
+        return raw, [], tags_error(raw, trigger, target)
+    good, bad, seen = [], [], set()
+    _regex_spent[0] = 0.0
+    for i, r in enumerate(rules):
+        name = r.get("name") if isinstance(r, dict) and isinstance(r.get("name"), str) else None
+        e = _rule_error(i, r) or ((f"tags.rules[{name}]", "named twice") if name in seen else None)
+        if e and ((near_builtin(name) or name) in TAGS_BUILTIN_KINDS and (near_builtin(name) or name) != "keepalive-check" or isinstance(r, dict) and r.get("kind") == "builtin"
+                  and name != "keepalive-check"):
+            return raw, [], e
+        if e:
+            bad.append((name or f"#{i}", *e))
+        else:
+            good.append(r)
+            seen.add(name)
+    left = json.dumps(dict(block, rules=good)) if bad else raw
+    return left, bad, tags_error(left, trigger, target)
 
 
 def tags_view(raw, trigger=None, target=None, data_dir=None):
@@ -1176,7 +1264,9 @@ def proxy_matches(port):
     req = urllib.request.Request(f"http://127.0.0.1:{port}/health",
                                  headers={"X-Ferry-Canary": "hookreuse"})
     try:
-        with urllib.request.urlopen(req, timeout=3) as r:
+        # 10 s, not 3: whoever does not answer is not reused, and the hook then points the mind AWAY from Ferry.
+        # A proxy on a busy machine is slow, not wrong (Claude Code gives the hook 30 s).
+        with urllib.request.urlopen(req, timeout=10) as r:
             up = json.load(r).get("upstream_url", "")
             data = r.headers.get("X-Ferry-Data", "")
     except Exception as e:

@@ -136,8 +136,8 @@ def settle(m):                                             # (and what the carry
     time.sleep(0.15)
 
     def done():
-        t = log_of(m)
-        return t.count("[BG] Starting compression") <= (t.count("[BG] Compression ready")
+        t = log_of(m)                                      # (announced before its thread says that it starts)
+        return t.count("Compressing in background...") <= t.count("[BG] Starting compression") <= (t.count("[BG] Compression ready")
                                                         + t.count("Not enough old messages")
                                                         + t.count("[BG] Compression failed"))
     return tp.wait_until(done, timeout=30)
@@ -928,8 +928,10 @@ try:
         ("            _ckw[\"lead\"] = _lead\n", "            pass   # PLANTED: the plan is not told\n")]})
     m = mind("plan-ctl", tree=blind)
     L = landings(m, bodies(drive(m, [first("BEACON-A", pad=BIG)], 30, 3000)))
-    check(f"CONTROL: the plan not told of the block lands over target x 1.25 and locks itself out (thrash) {L}",
-          not prob and L and all(a > TARGET * 1.25 for _p, a in L) and alarm(m) == "thrash", (prob, alarm(m)))
+    # (No lockout any more, rightly: a landing is judged without the turn that came after its curation started, and one of
+    # these is then just under the ceiling. The strike is what the block costs; the plan that knows of it gets none.)
+    check(f"CONTROL: the plan not told of the block lands over target x 1.25, and that is a strike {L}",
+          not prob and L and all(a > TARGET * 1.25 for _p, a in L) and "-- strike " in log_of(m), (prob, alarm(m)))
     m.stop()
     # (landing timeout 0: here the first prefix is larger than the two small turns it replaces, so it is
     # dropped as no help and never lands; the default would wait 90 s before the next cycle)

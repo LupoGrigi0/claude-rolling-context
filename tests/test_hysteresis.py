@@ -8,7 +8,7 @@ nothing. Observed on a live fairy, back to back: 851 / 1,182 / 1,291 / 2,320
 tokens evicted, and later the degenerate form -- 21 cycles in two minutes,
 turns=2 each, context pinned, 12.1 MILLION tokens spent moving nothing.
 
-THE FIX is an observation, not a timer: `_convergence["awaiting"]` is set when a
+THE FIX is an observation, not a timer: `_hysteresis["awaiting"]` is set when a
 cycle starts and cleared only when a request is seen CARRYING the curated
 prefix. That is "has it landed", measured rather than guessed.
 
@@ -48,8 +48,8 @@ def reset(trigger=150000, interval=10.0, maxcycles=4, window=300.0):
     srv.MIN_CYCLE_INTERVAL = interval
     srv.MAX_CYCLES_PER_WINDOW = maxcycles
     srv.CYCLE_WINDOW_SECONDS = window
-    srv._hysteresis.update(last_cycle_at=0.0, recent=[], last_trigger_ctx=None)
-    srv._convergence.update(awaiting=False, strikes=0, locked_out=False,
+    srv._hysteresis.update(awaiting=False, last_cycle_at=0.0, recent=[], last_trigger_ctx=None)
+    srv._convergence.update(strikes=0, locked_out=False,
                             last_landing=None, floor_at_lockout=None)
 
 def gate(ctx, t): return srv._hysteresis_gate(ctx, t, log)[0]
@@ -60,7 +60,7 @@ def why(ctx, t):  return srv._hysteresis_gate(ctx, t, log)[1]
 reset()
 check("first cycle is allowed", gate(160000, 100.0), True)
 srv._hysteresis_note_cycle(160000, 100.0)
-srv._convergence["awaiting"] = True
+srv._hysteresis["awaiting"] = True
 # NOTE: the landing check must TIME OUT. `awaiting` is cleared only when a
 # request is seen carrying the curated prefix — so a compression that FAILS, or
 # a client that stops talking, would pin it True forever and Ferry would never
@@ -74,17 +74,17 @@ check("and it says why", "has not landed" in why(160500, 101.0), True)
 srv.LANDING_TIMEOUT = 90.0
 check("still refused just under the landing timeout",
       gate(160500, 100.0 + 89.0), False)
-srv._convergence["awaiting"] = True   # gate may have cleared it; re-arm
+srv._hysteresis["awaiting"] = True   # gate may have cleared it; re-arm
 check("past the landing timeout it PROCEEDS rather than stalling forever",
       gate(160500, 100.0 + 91.0), True)
-srv._convergence["awaiting"] = True
+srv._hysteresis["awaiting"] = True
 check("and it says the cycle was never observed",
       "never observed" in why(160500, 100.0 + 91.0), True)
 
-srv._convergence["awaiting"] = True
+srv._hysteresis["awaiting"] = True
 
 # the landing arrives (a request carried the curated prefix)
-srv._convergence["awaiting"] = False
+srv._hysteresis["awaiting"] = False
 check("once it lands, a later cycle is allowed again", gate(160500, 200.0), True)
 
 # ---- THE OBSERVED THRASH, replayed ---------------------------------------
@@ -98,7 +98,7 @@ for i, (ctx, t) in enumerate([(86306,0.0),(83840,2.0),(84684,5.0),
     allowed.append(ok)
     if ok:
         srv._hysteresis_note_cycle(ctx, t)
-        srv._convergence["awaiting"] = True     # a real cycle would be in flight
+        srv._hysteresis["awaiting"] = True     # a real cycle would be in flight
 check("the real thrash sequence fires ONCE, not six times",
       sum(allowed), 1)
 
@@ -155,7 +155,7 @@ check("falling but BELOW trigger -> ordinary work, limits apply",
 # and recovery never suspends the landing check
 reset(interval=30.0)
 srv._hysteresis_note_cycle(400000, 100.0)
-srv._convergence["awaiting"] = True
+srv._hysteresis["awaiting"] = True
 check("recovery does NOT override the landing check",
       gate(300000, 101.0), False)
 

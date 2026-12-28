@@ -141,7 +141,7 @@ class Run:
             return s.returncode, {"raw": s.stdout + s.stderr}
 
     def curations(self):
-        return len([r for r in tp.rows_of(self.data) if r["event"] == "archive_write"])
+        return tp.curations(self.data, Path(self.data).parent / "debug.log")
 
     def curate(self, hist):
         before = self.curations()

@@ -248,6 +248,14 @@ def wait_for(data, event, n, timeout=60):
         time.sleep(0.1)
     return False
 
+def settled(data, n):
+    """Request n has written all its rows (a gate row comes after its own request row), so that the next one's cannot come
+    between them: under load two rows of different requests changed places, 1 run in 12."""
+    wait_for(data, "request", n, timeout=15)
+    was, end = None, time.time() + 15
+    while was != (was := events(data)) and time.time() < end:
+        time.sleep(0.3)
+
 def send(port, side, payload):
     req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/messages", data=json.dumps(payload).encode(),
                                  headers={"Content-Type": "application/json", "X-T1-Side": side, "x-api-key": "t1",
@@ -271,15 +279,17 @@ def replay(side, src, block=None, between=None, only=None):
             curated += 1; time.sleep(0.5)
         if between: between(data)
         send(port, side, {**payload, "messages": hist + slab(1, 9000)})
+        settled(data, 2)
         send(port, side, {**payload, "messages": hist[-1:]})
-        wait_for(data, "request", 3, timeout=15)     # the row lands AFTER the client has the last byte
+        settled(data, 3)                             # the row lands AFTER the client has the last byte
         p.terminate(); p.wait(timeout=10)
     return curated, dirs
 
 # The two marks as one segment of the note: at its end, or before metrics.py's own
 # "; interleaved" suffix (metrics.py:464 joins `note + "; " + "interleaved"`, so on a
 # row master wrote as "interleaved" the branch writes "cache_read=, raw_chars=8; interleaved").
-MARKS_RE = re.compile(r"(^|, )cache_read=\d*, raw_chars=\d+(?=$|;)")
+# A landing's own marks (landing=, late=, late_from=; the thrash detector's, not the tags layer's) stand before them.
+MARKS_RE = re.compile(r"(^|, )(?:landing=\w+, late=\d+, late_from=[\w()-]+, )?cache_read=\d*, raw_chars=\d+(?=$|;)")
 def strip_marks(note):
     return re.sub(r"^; ", "", MARKS_RE.sub("", note, count=1))
 def rows(d):

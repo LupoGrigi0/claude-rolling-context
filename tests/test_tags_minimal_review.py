@@ -20,12 +20,12 @@ synthetic; Claude Code's injected blocks are their literal tag names, as data.
   M3  a minimal loop's Bash predicate: `command_exact` (the kind's reply_command verbatim, which
       legitimately carries $(( $(date) - $(stat ...) ))) stays minimal; ferry_config REFUSES a
       command_regex that fullmatches a probe (a string it accepts with a newline, $(hacs, a
-      backtick, < > or ; & | inserted), so `[^;&|]*` no longer loads (the proxy runs tags
-      config-error); at run time a command with any of those that is not an exact form breaks
+      backtick, < > or ; & | inserted), so `[^;&|]*` no longer loads (the proxy leaves the
+      rule out: bad_rules); at run time a command with any of those that is not an exact form breaks
       out. Probes: P1 a newline-joined `hacs read`, P2 $(hacs read), P3 backtick + redirect.
   S5  minimal is restricted to text_prefix (over a known fixed body): ferry_config refuses a minimal
       rule's text_regex, so `(?s)\[keepalive check\].*` no longer answers the prompt + "\n" + a
-      human's line on minimal context (the proxy runs tags config-error). Chosen over probing the
+      human's line on minimal context (the proxy leaves the rule out). Chosen over probing the
       regex with fixed body + "\n" + text: a regex rule has no fixed body to probe with.
   S7  a tool that reads (Read, Grep, WebFetch, WebSearch) is never a bare name in a minimal loop:
       ferry_config refuses bare `Read` / `WebFetch`; with a path predicate a Read of the keepalive
@@ -323,8 +323,13 @@ def m3():
     mp = Mind(root, "m3-permissive", T.block(KS, rules=[T.KEEP, dict(T.HB, loop_tools=[
         {"tool": "Bash", "command_regex": STAT_RE}])]), rec, PROCS)
     h = tp.health(mp.px.port).get("tags") or {}
-    check("M3: a proxy configured with the permissive regex runs tags config-error (refused at start-up, naming "
-          "the field)", h.get("state") == "config-error" and "command_regex" in json.dumps(h), h)
+    check("M3: a proxy configured with the permissive regex leaves that rule out, naming the field; the rest is on",
+          h.get("state") == "on" and "heartbeat" not in h.get("minimal_rules", {"heartbeat": 1})
+          and "command_regex" in "".join(h.get("bad_rules") or []), h)
+    T.setup(mp)
+    res = m3_run(mp)
+    check("M3: ... and it answers nothing on minimal context: P1, P2, P3 go out FULL, as without the rule",
+          res and all(not mini and not leak for (_ev, mini, leak) in res.values()), res)
     mp.stop()
     htree, hsha = T.before(root, "before-m3", "def command_regex_probe(pattern, exacts=()):", "hooks/ferry_config.py")
     check("M3 control setup: the tree before the fix, from history", htree is not None, hsha)
@@ -355,7 +360,8 @@ def s5():
     check("S5: the text_prefix heartbeat rule is accepted", e is None, e)
     m = Mind(root, "s5", T.block(KS, rules=[T.KEEP, HB_RX]), rec, PROCS)
     h = tp.health(m.px.port).get("tags") or {}
-    check("S5: a proxy given the regex rule runs tags config-error", h.get("state") == "config-error", h)
+    check("S5: a proxy given the regex rule leaves it out, naming the field; the rest is on", h.get("state") == "on"
+          and "heartbeat" not in h.get("minimal_rules", {"heartbeat": 1}) and "match.text_regex" in "".join(h.get("bad_rules") or []), h)
     T.setup(m)
     m.hist += [u(KA + "\n" + HUMAN)]
     g = T.send(m)

@@ -10,6 +10,11 @@ On POSIX this returns exactly {"HOME": home}: behaviour there is unchanged.
 """
 import os
 
+# A suite run from a mind's own Bash: which conversation that is, and where its Ferry listens, is none of the test's business
+# (ferry_tag.py stamps ops with the one and asks the other). A suite that needs them sets its own.
+for _k in ("CLAUDE_CODE_SESSION_ID", "ANTHROPIC_BASE_URL"):
+    os.environ.pop(_k, None)
+
 
 def home_env(home):
     """-> the env entries that make `home` the home directory on this platform."""

@@ -123,8 +123,10 @@ import logging as _lg
 # thread finish before touching the convergence state.
 waitfor(lambda: not [t for t in threading.enumerate()
                      if t is not threading.current_thread() and getattr(t, "_target", None) is not None and getattr(t._target, "__name__", "") == "process_request_thread"], 10)
-srv._convergence.update(awaiting=True, strikes=srv.THRASH_STRIKES - 1, locked_out=False)
-srv._thrash_note_landing(srv.TARGET_TOKENS * 10, _lg.getLogger("t"), None)
+WHO = ("", "")                                  # the requests below carry no session id
+srv._watch_landing({}, [], WHO)
+srv._conv(WHO).update(strikes=srv.THRASH_STRIKES - 1, locked_out=False)
+srv._thrash_note_landing(srv.TARGET_TOKENS * 10, _lg.getLogger("t"), None, who=WHO)
 a = get("/health").get("alarm") or {}
 check("thrash lockout raises an alarm of kind 'thrash'", a.get("kind") == "thrash", a)
 st = json.load(open(os.path.join(data, "status.json")))
@@ -152,7 +154,7 @@ for _ in range(50):
         break
     time.sleep(0.05)
 check("...only the lockout ending clears it (context fell below target)",
-      get("/health").get("alarm") is None and not srv._convergence["locked_out"])
+      get("/health").get("alarm") is None and not srv._conv(WHO)["locked_out"])
 px.shutdown()
 up.shutdown()
 print(f"\n{passed} passed, {failed} failed")

@@ -99,9 +99,12 @@ def resolve_config():
     return int(env["ROLLING_CONTEXT_PORT"]), env["FERRY_DATA"]
 
 
-def ask(port, method, path, nonce, timeout=15):
+PATIENCE = [15]         # seconds one answer may take (--patience)
+
+
+def ask(port, method, path, nonce, timeout=None):
     """-> (status, headers {lower: [values]}, body bytes). Raises OSError."""
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout or PATIENCE[0])
     try:
         conn.request(method, path, headers={"X-Ferry-Canary": nonce})
         resp = conn.getresponse()
@@ -125,7 +128,9 @@ def main():
     ap.add_argument("--data", help="this mind's FERRY_DATA")
     ap.add_argument("--wait", type=float, default=0,
                     help="seconds to keep retrying a refused connection")
+    ap.add_argument("--patience", type=float, default=15, help="seconds one answer of the proxy may take (default 15)")
     a = ap.parse_args()
+    PATIENCE[0] = a.patience
     if a.port is None or a.data is None:
         port, data = resolve_config()
         port = a.port if a.port is not None else port
@@ -169,7 +174,13 @@ def main():
     # must unpin or raise the target. A WARNING with the numbers, never a FAIL: the exit
     # code drives restarts and a tags problem must not restart a healthy proxy (card T43).
     _al = health.get("alarm")
-    if isinstance(_al, dict) and _al.get("kind") == "pin-starvation":
+    _slot = _al if isinstance(_al, dict) else {}
+    _all = {str(x.get("kind")): x for x in reversed([_slot, *(_slot.get("others") or [])]) if isinstance(x, dict)}      # the worst first in the slot
+    for _k in ("None", "key-file", "off-over-trigger", "curation-failing", "private-discard-starvation", "private-recurate-impossible"):
+        if _k in _all and _all[_k].get("alarm"):
+            print(f"ferry-canary: WARNING {'' if _k == 'None' else _k + ': '}{_all[_k]['alarm']} -- see docs/ALARMS.md")
+    if "pin-starvation" in _all:
+        _al = _all["pin-starvation"]
         warn("pin-starvation", f"pinned ~{_al.get('pinned_est')} + frame "
                    f"~{_al.get('floor_est')} >= target {_al.get('target')} - margin {_al.get('margin')} "
                    f"(est) -- unpin (ferry_tag.py ls / unpin) or raise the target")
@@ -182,10 +193,13 @@ def main():
     if _tst in TAGS_FAIL_STATES:
         _store = _tg.get("store")
         _why = "; ".join(x for x in ((f"store {_store}" if _store not in (None, "ok") else ""),
-                                     str(_tg.get("reason") or (_al or {}).get("reason") or "")) if x)
+                                     str(_tg.get("reason") or _slot.get("reason") or "")) if x)
         warn(_tst, f"{_why or 'no reason given'}")
+    for _br in _tg.get("bad_rules") or []:
+        warn("rule-off", f"this rule is left out, the rest of the tags layer is on: {_br}")
     if _tst == "off:kill-switch":
-        print(f"ferry-canary: tags off: kill switch ({_tg.get('switch_path') or 'path not reported'})")
+        print(f"ferry-canary: tags off: kill switch ({_tg.get('switch_path') or 'path not reported'}): what is private stays private, "
+              f"but a page marked private NOW is not protected")
     # The kill switch must be armable BEFORE it is needed (pin-rollout fix 3). The default is
     # <data dir>/tags-kill-switch and Ferry creates its data dir, so this only fires for a
     # `tags.kill_switch` override pointing into a missing directory: `touch` there fails and the
@@ -196,19 +210,20 @@ def main():
         warn("kill-switch-unarmed", f"the kill-switch directory {_sd} does not exist: `touch {_sp}` would "
                                     f"fail and the switch would do nothing. Create that directory, or point "
                                     f"ferry.tags.kill_switch in preferences.json at a writable path")
-    elif isinstance(_al, dict) and str(_al.get("kind") or "").startswith("tags-"):
-        warn(str(_al.get("kind")), f"{_al.get('alarm') or _al.get('kind')}"
-                              f"{'; ' + str(_al['reason']) if _al.get('reason') else ''}")
+    for _k, _al in _all.items():
+        if _k.startswith("tags-") and _k not in ("tags-rule", "tags-kill-switch"):
+            warn(_k, f"{_al.get('alarm') or _k}{'; ' + str(_al['reason']) if _al.get('reason') else ''}")
     # model-leak (Crossing's guard): a claude-* model going through a non-Anthropic upstream
     # costs money but breaks nothing; a human pins the aliases. A WARNING, never a FAIL.
-    if isinstance(_al, dict) and _al.get("kind") == "model-leak":
+    if "model-leak" in _all:
+        _al = _all["model-leak"]
         warn("model-leak", f"{_al.get('model')} on the {_al.get('stream')} stream through a "
                            f"non-Anthropic upstream -- pin the model aliases or declare "
                            f"ferry.allow_claude_models (RUNBOOK section 6)")
     # An instruction file (CLAUDE.md) that is missing after a curation. A WARNING, never a FAIL.
-    if isinstance(_al, dict) and _al.get("kind") in ("carry", "carry-agent"):
-        warn(_al["kind"], f"{_al.get('alarm')}: {'; '.join(_al.get('files') or [])} "
-                               f"(RUNBOOK section 4b)")
+    for _k in ("carry", "carry-agent"):
+        if _k in _all:
+            warn(_k, f"{_all[_k].get('alarm')}: {'; '.join(_all[_k].get('files') or [])} (RUNBOOK section 4b)")
     _cy = health.get("carry") if isinstance(health.get("carry"), dict) else {}
     if _cy.get("not_carried"):
         warn("carry-not-carried", f"left the wire with the last curation and the mind is without: {', '.join(_cy['not_carried'])} "
@@ -217,6 +232,18 @@ def main():
     frame = (f"; system + tools + instruction files ~{_fr.get('tokens')} tokens = {_fr.get('share')} of target "
              f"{_fr.get('target')} (carry {'on' if _cy.get('enabled') else 'off'}; safe up to {_fr.get('limit')})"
              ) if isinstance(_fr, dict) else ""
+    # A helper that does not converge is locked out alone: the mind itself is still curated.
+    for _lc in health.get("locked_conversations") or []:
+        if isinstance(_lc, dict) and _lc.get("agent"):
+            print(f"ferry-canary: WARNING a subagent is locked out (thrash lockout): session {_lc.get('session')} "
+                  f"agent {_lc['agent']}, floor ~{_lc.get('floor')} -- see RUNBOOK §4")
+    # curation-not-landing: the mind is served, but raw, and curated again and again. A restart cannot
+    # make a stored prefix fit. It may stand beside another alarm (`also`). A WARNING, never a FAIL.
+    if "curation-not-landing" in (_slot.get("kind"), _slot.get("also")):
+        _nl = _slot.get("also_detail") if _slot.get("also") else _slot
+        print(f"ferry-canary: WARNING curation-not-landing: session {_nl.get('session')}: "
+              f"{_nl.get('messages')} messages, ~{_nl.get('tokens')} tokens go out raw; "
+              f"{_nl.get('curation_1')}; {_nl.get('curation_2')} -- see RUNBOOK §4")
     # Up and forwarding is not enough: a proxy NOT in ferry mode SUMMARISES the
     # mind's oldest turns -- a paraphrase. First production install, 2026-11-16:
     # nothing could tell which mode a live proxy was in.
@@ -230,7 +257,7 @@ def main():
     # 2. A REAL request through the forwarding path. 502 is the proxy saying it
     # could not reach upstream; any other 5xx is upstream unable to serve.
     try:
-        status, headers, _ = ask(port, "GET", "/v1/models", nonce, timeout=30)
+        status, headers, _ = ask(port, "GET", "/v1/models", nonce, timeout=max(30, a.patience))
     except OSError as e:
         # /health already answered: the proxy is alive. A timeout or reset on
         # the FORWARDED probe means the upstream is slow or gone -- not Ferry.

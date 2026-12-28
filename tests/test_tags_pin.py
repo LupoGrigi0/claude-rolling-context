@@ -532,7 +532,7 @@ try:
     check("S5c: starved under a 45,000-est frame; the frame drops to 250 est with the pin STILL there -> cleared",
           r5c["starved"] == "pin-starvation" and r5c["after"] is None and r5c["pinned_est"] == est(PIN6), r5c)
     tree_5c, prob = tp.plant_tree(root, "plant-s5c", {"proxy/ferry_tags.py": [(
-        "            if held:\n                self._clear_alarm()\n            return False\n        except",
+        "            self._end_alarm(STARVATION_KIND)\n            self._end_alarm(STARVATION_SUSPENDED)\n            return False\n        except",
         "            return False  # PLANTED: never cleared while pins exist\n        except")]})
     r5cp = s5c_run("s5c-plant", tree_5c)
     check("CONTROL (must FAIL S5c): with the clear planted out the alarm stays though the condition is gone",

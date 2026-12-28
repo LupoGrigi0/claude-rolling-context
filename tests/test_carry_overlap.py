@@ -12,7 +12,7 @@ on the wire, in the store of either layer or in the log; the turn has its two li
 message 0 byte for byte as before.
 Control: c113981, from history, where a curation read the other one's results.
 
-(A tree with pauses planted, nothing else.) Synthetic text. Private temp root, removed unless a check failed. Hark.
+(A tree with pauses planted, and the lane open: with_pauses.) Synthetic text. Private temp root, removed unless a check failed. Hark.
 """
 import json
 import secrets
@@ -56,6 +56,15 @@ def with_pauses(tree):
         s = p.read_text(encoding="utf-8")
         assert s.count(needle) == 1, (rel, place, s.count(needle))
         p.write_text(s.replace(needle, " " * ind + PAUSE.format(i=" " * ind, place=place) + needle), encoding="utf-8")
+    # Since the two lanes (2026-12-26) an emergency curation fills its lane and an ordinary one waits for it. They can still
+    # overlap, across the lanes and after F13's 60 s; here the second is let through, so that the claim keeps its test.
+    p = Path(tree) / "proxy" / "server.py"
+    s = p.read_text(encoding="utf-8")
+    lane = '                    entry["thread"] = threading.current_thread()\n'
+    assert s.count(lane) == ("_new_lane" in s)
+    s, reserve = s.replace(lane, ""), "if not _reserve_if_free(_gate, EMERGENCY):"
+    assert s.count(reserve) == ("def _reserve_if_free" in s)
+    p.write_text(s.replace(reserve, "if store.any_alive(_gate['name']) and not _reserve_if_free(_gate, EMERGENCY):"), encoding="utf-8")
     return tree
 
 
@@ -132,7 +141,7 @@ def overlap(name, tree, how):
     o["setup"].append(reached("after", "A"))
     ops = []
     for c in (a, b):                                       # the window: a page of each is private from here on
-        ops.append(m.queue("add", "private", "--grep", f"PRIV{c.who}")[0])
+        ops.append(m.queue(*tp.typed_in(m.tree, c.t.sid, ("add", "private", "--grep", f"PRIV{c.who}"))[0])[0])
         c.more("w").send()
     o["ops"] = [m.status(x)[0] for x in ops]
     if how == "first":

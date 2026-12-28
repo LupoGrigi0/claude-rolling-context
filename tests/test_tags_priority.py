@@ -424,7 +424,9 @@ try:
         o["cur"] = tp.wait_until(lambda: m.curations() >= 1, timeout=60)
         KS6.touch()
         m.hist += [asst("r"), user("landed under the switch")]
+        n = len(m.rows("request"))
         w = m.send()                                      # the landing: the set back on the wire
+        tp.wait_until(lambda: len(m.rows("request")) > n, timeout=10)     # (it is judged after it is answered)
         KS6.unlink()
         o["landing"] = honest(w)
         o["set_back"] = all(find_run(w, g) is not None for g in BIG[:3])
@@ -443,8 +445,8 @@ try:
           "strike was recorded", any(g.startswith("landing deferred: overlay changed +") and g.endswith("(off path)")
                                      for g in o["gates"]) and not o["strike"], (o["gates"], o["strike"]))
     tree, prob = tp.plant_tree(root, "plant-h6", {"proxy/server.py": [(
-        "                    if total_input and not _tags_landing_deferred(_tdec, total_input, model):",
-        "                    if total_input:  # PLANTED: no deferral")]})
+        "    if _tags_landing_deferred(tdec, total_input, model, w):",
+        "    if False:  # PLANTED: no deferral")]})
     oc = h6_run("h6-plant", tree)
     check("CONTROL (must FAIL H6): with the deferral planted out the off-path landing is judged: a strike is "
           "recorded against a curation that did its job", not prob and oc["strike"]

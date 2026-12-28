@@ -207,6 +207,83 @@ changes enough. Not an emergency. `grep -n "CURATION DISABLED" <debug log>`
 names the floor. Fix: raise `target` in the `ferry` block above it, then
 `ferry-restart`.
 
+**Small windows:** before the version whose request rows carry `landing=` marks (2026-12-25), large
+turns arriving during a curation could lead to a FALSE lockout on a mind that converged. Upgrade
+before raising `target`.
+
+**Whose lockout.** Every conversation (session and agent) has its own strikes and its own lockout: a
+subagent that thrashes does not stop the mind's curation, nor the reverse, and a healthy one does
+not wipe the other's strikes. Only a conversation's own turns count, not its side calls (titles and
+the like, which share its session): a small side call ends no lockout. `/health` `locked_conversations` lists them. `curation_locked_out`,
+and with it `ferry-canary`'s FAIL, is about main loops; for a subagent it prints a WARNING. An hour
+after a conversation was last seen its lockout is no longer reported; if it comes back, so does the
+lockout.
+
+**Two lanes.** The mind's main loop has its own lane for curations and all its subagents share a second
+one. Each lane: one curation at a time, one landing awaited, 300 s of cooldown after a failure, and as a
+rule at most 4 in 300 s, 10 s apart. That last rule is not a hard limit: while a request over the trigger
+is smaller than the one that started the lane's last curation, Ferry takes it that curation is working
+and holds neither to the 4 nor to the 10 s (`recovery mode` in the debug log; master with its one lane
+does the same). Up to 9 in 300 s in one lane and 12 in both were seen. So a subagent that uses up its slots or keeps failing never delays the
+mind's own curation, and at most two curations run at once. Two main sessions on one proxy (a fork)
+share the main lane. Gate rows of the helpers' lane end in `[subagents]`. An error row
+`lane reservation: ... taken away` should never be seen: a request that was about to start a curation
+kept its lane for 120 s or ended without giving it back. Curation goes on by itself; file it.
+`curation not started: ...`: a fault in the plan; the next request tries again. `after the answer was begun: ...`: the client had its
+answer, or the provider broke off in the middle of it; Ferry closed the connection. `held: a side call`: a call
+without the tools is over the trigger; the conversation's next own turn starts the curation, or the
+fourth such call in a row.
+
+What was judged: the request row a curation landed on has `landing=<net>, late=<tokens>` in its
+note, and `context_tokens` is the whole request; the debug log gives the same two sizes. `late`
+is what arrived after the curation started and is not held against it. `landing=unused` is a
+strike of the other kind: the curation finished, and the same history still goes out with an
+older prefix.
+
+**`curation-not-landing`** (an alarm, not a lockout): two curations in a row were not used by their
+own conversation, which goes out raw. Ferry keeps curating, since the next one may land. Look at
+the reason in `curation_1` / `curation_2`. `no match`: the old messages change between requests
+(the model was changed: §3 "Changing models"; or something rewrites them). `match refused`: the
+stored turns are too few or too repetitive to say which conversation they are from. Watch the raw
+size meanwhile; if it nears the window, a boundary (`tools/ferry-boundary`). It clears at the first
+turn that carries a prefix, when that conversation starts anew (a `/compact`), or an hour after it
+was last seen. `the first message ... is another one`: something rewrites the first message with
+every request, so no stored prefix can fit. `prefix ... no smaller than what it replaces`: with the carry on (4b) the
+instruction files count in it: they are too large for this history.
+
+What no curation can evict counts in `landing` as ever: system, tools, the carried instruction
+files (4b) and the pinned pages. If those are over the target, the lockout is right. A page pinned
+WHILE a curation runs counts too, though that curation could not know it: one false strike at most.
+
+Where `late` is from, the row says too. `late_from=count`: the provider's own counts, from the request
+that started the curation to the last one before the landing, thinking and images included; only the
+last turn is estimated. `late_from=estimate(<why>)`: characters. An image is then 1,500 tokens, text
+at most one token per 2.5 bytes, and **thinking is not taken off**: near the ceiling (target x 1.25) a
+good landing can get a strike for it. Why: `no-count-at-the-start`, `no-count-between` (nothing was
+sent while the curation ran), `no-count-at-the-landing` (OpenRouter and converters give none to go
+by; nor does a retry after a 400), `model`, `tools`, `frame` (system prompt or carried files), `wire`
+(a pin, a hidden page), `history` (a rewind), `smaller`, `too-large`.
+
+**Small targets.** The plan aims the turns it keeps at `target`; the index it writes comes on top. A line
+is about 29 tokens: 200 older ones in detail (the default, `FERRY_INDEX_DETAIL_LINES`), roughly 6,000
+tokens, and one for every message this curation moves out. The ceiling is target x 1.25, so below a target of about 35,000 the index alone can use up the
+margin, and a mind with nothing wrong can be locked out. Set `target` higher than that. The row of the
+plan has the index as `index_est`.
+
+**Known limits** (review of 04fa75e, 2026-12-27; written down, not built):
+- **A conversation that lives for one or two curations is never locked out:** it takes three landings.
+  Many short subagents, each over the ceiling, are each curated once or twice for nothing. No count
+  runs across conversations. An idea: an alarm after about 6 bad landings in a row in one lane.
+- **Recovery compares with the lane's last curation, whosever it was.** Two conversations of different
+  size in one lane can make each other look as if they were shrinking, and so pass the cap. It should
+  compare within one conversation.
+- **After a crash the archive can hold some turns twice**: when the curation is made again it may cut the history at
+  another place, or after midnight in another file, and then it is another batch. Nothing is lost. A copy no index
+  line points to is not found by a later `add private`: its record carries no mark (the mark in `tags.json` is what counts).
+- **A page made private after it was archived keeps its first record without the mark**, also when a crash makes Ferry archive that
+  batch again: the turns are found there and not written a second time. As it always was (docs/PRIVATE-PINS.md).
+- **The plan does not count the index** (above). It should take it off before it decides what to keep.
+
 ## 4b. Instruction files (CLAUDE.md) after a curation
 
 Claude Code sends CLAUDE.md, rules, imports and MEMORY.md at the head of user turns, which a
@@ -339,6 +416,17 @@ hour, or `alarm_rearm_seconds` when longer; stamp `<data dir>/raw-size-alerted`;
 minutes, and a stamp in the future is ignored). The watchdog
 never restarts on it: a restart cannot shrink a transcript.
 
+**How to end `tags-private-undone`** (a mind asked for a page to be private, and it is NOT). `ops` in the alarm has the op ids.
+1. `ferry_tag.py status <op id>` says why it failed. Let the mind mend that and ask again. The same words in the same conversation, put this time: it ends.
+2. If the mind does not need it any more (a slip in the label, say, and the page was marked under the right one since): `ferry_tag.py withdraw <op id>`, from
+   any conversation of the mind or from a terminal; it takes effect at the mind's next request. It ends the alarm, it does not make the page private.
+3. By itself: when the pages it was about are private or no longer in their conversation (a /compact, a rewind); when that conversation has been
+   silent for 7 days; when no page is known (no turn had the words), 7 days after it was asked; and one of a helper after a day.
+What went into an index meanwhile leaves it with the mark, at the mind's next message; what went to the provider cannot be called back.
+
+**Two Ferries on one data dir** (`ferry_tag.py` prints a note): both write its stores, and `proxy-live.json` names whichever started last.
+`ANTHROPIC_BASE_URL` in the mind's environment says which one it uses. Stop the other (find it: `ferry-canary --port P` for each port of the note).
+
 **Turning tags off in a hurry (the kill switch).** The switch is a flag file in the
 mind's own data dir, and it stops tags for THAT mind's Ferry only, at the next request,
 no restart, no sudo. To stop several minds, run the command once per mind.
@@ -392,7 +480,7 @@ went from a list to a string. Precaution: a reminder in it changed (see below).
 **Two curations at the same moment (before 2026-12-26).** If a page was made private while its conversation was being curated, and
 another conversation's curation ran in that very moment (an emergency one after a 400), its line in the index could keep its words although
 `status` said that it was done; and a line of the other conversation could show as `[private, N tokens]`. Not seen in life, only made in a test.
-**Whoever marked pages private on such a version: run `ferry_tag.py add private --grep "..." --now` once more after the upgrade;** it takes the
+**Whoever marked pages private on such a version: run `ferry_tag.py add private --grep "..."` once more after the upgrade;** it takes the
 words out if any were left. In the same versions the index line of a ka-thunked set
 could go into a subagent's index and be missing from the mind's: `ferry_tag.py set show <set>` has the pointers. In every version, an emergency
 curation after a 400 builds the index anew from the raw history: the set's own line is gone from it then, but its turns have
@@ -429,10 +517,24 @@ field in the `"ferry"."tags"` block of `~/preferences.json` (`enabled` true or
 false; `raw_size_alarm_chars` a positive whole number; `kill_switch` an
 absolute path), then `ferry-restart`. The state is read at start, so a 200 turn
 clears the alarm slot but the state stays `config-error` until the restart.
-A rule the module does not act on (a non-builtin `text_prefix` / `text_regex`
-discard rule, any `policy: yeet` kind) is refused the same way, with the
-reason `not implemented in this Ferry: <rule> (would be silently ignored)`:
-remove the rule.
+The alarm stands until tags are on again; a good turn does not end it. A worse one can have the alarm slot (docs/ALARMS.md, "Who has the slot"):
+then this one is in its `others`, and its sentence in `tags_off`.
+
+While tags are off, this way or by the kill switch (alarm `tags-kill-switch`): pages that WERE private stay private in
+every curation (the store is read, nothing is written). **A page marked private meanwhile is NOT**: the op waits, and a curation puts the
+page's first words into the index. `ferry_tag.py` asks the running Ferry and says so first, `NOT PROTECTED: tags are off
+in the running Ferry (...)`, exit 5; `status` too. The same for `pin`, `yeet` and `ka-thunk`; exit 6 when no Ferry answers. Pins are
+not on the wire, and hidden sets are back on it. All of it returns at the next start with a good block; words that got into
+the index leave it at the mind's next request (with `--later`: at the next curation).
+
+**`tags: N rule(s) left out, the rest of the tags layer is on`** [tags-rule]: a rule that only adds
+something (a minimal rule, `keepalive-check`) is bad; it is off, everything else works.
+`/health.tags.bad_rules` names it and says why, `ferry-canary` too. Fix the rule, then `ferry-restart`.
+A rule that overrides a built-in kind still turns the whole layer off: without it the built-in kind
+would act by its defaults and might discard what the rule keeps. `ferry-install` refuses either.
+A rule the module does not act on (a non-builtin `text_prefix` / `text_regex` discard rule, a
+`policy: yeet` kind) is left out with the reason `not implemented in this Ferry: <rule> (would be
+silently ignored)`: remove the rule.
 
 **The other tags alarm strings** (each is `/health.alarm.alarm`, status.json `ok:false`
 and an `alarm` row unless the row says otherwise; `/health.alarm.kind` is in brackets;
@@ -452,17 +554,17 @@ stays UP in every case.
 | `tags: overlay refused: <why>` (also `...: pin re-insertion: <why>`, `...: withhold: <why>`) [tags-overlay] | The tag overlay for THIS request would have broken the body (`<why>`: `orphaned tool_result`, `roles would not alternate`, `the final turn would change`, `N messages would remain`, `a tool_use id would appear twice`). The overlay is dropped for this request only: the un-overlaid body ships, never a truncated one. | Nothing breaks; capture the request shape (the debug log line, the session) and file it: the fixture that reproduces it is the fix. |
 | `tags: overlay dropped on retry` | The provider refused (400/413) a body Ferry had put tags on (pins, hidden sets, a minimal heartbeat), and it was sent once more without them; `cause` says which. Pins that were not on that one retry are named in a receipt (`pin-off-wire`). If the retry fails too, F13's own alarm follows (`upstream 400 and curation could not shrink...` or `upstream 400 TWICE...`). | Once: nothing, the next request has the tags again. Again and again: the debug log's line about the refusal says what the provider objected to (§0); a second 400 needs a human. |
 | `ring-tail-unrecognised` [tags-ring-tail] | Three or more doorbell / chassis rings within `alarm_rearm_seconds` matched the wrapper but NOT a captured harness tail (`doorbell-ring-unrecognised-tail`, `chassis-kind-unrecognised`): each is KEPT on the wire with a `kept` tag row. Usually a Claude Code update changed the tail. | Re-capture a forwarded ring body (`tools/ring-tee.py`) and bump `harness_tail`. |
-| `spool-untrusted` [tags-spool] | `tags.ops.jsonl` is not the proxy's to read: a symlink or not a regular file, owned by a uid other than this proxy's, or with any group / other permission bit set (not 0600). The spool is ignored whole (no op applied, none forgotten). | `chmod 600` it as the mind's user, or remove it. |
+| `spool-untrusted` [tags-spool] | `tags.ops.jsonl` is not the proxy's to read: a symlink or not a regular file, owned by a uid other than this proxy's, or with any group / other permission bit set (not 0600). The spool is ignored whole (no op applied, none forgotten). | The alarm stands until the queue can be read; meanwhile ferry_tag.py queues nothing (exit 4) and says `NOT PROTECTED` of what waits in it. Look whether every line is the mind's, then `chmod 600` it as the mind's user, or remove it. |
 | `pin_starvation` [pin-starvation] | `pinned_est + frame_est >= target - margin` (at a consume step and at every curation plan): with these pins curation cannot land below target. Held until the condition clears; under the kill switch it is relabelled `pin_starvation (suspended: kill switch)` [pin-starvation-suspended] and restored when the switch lifts. `ferry-canary` prints a `TAGS pin-starvation` WARNING line and exits 0 (no line while suspended); the alarm is in `/health.alarm` and `status.json` for a human. | Unpin (`ferry_tag.py ls`, then `unpin`) or raise `target`. |
 | `tags: pin refused: budget` [tags-pin-budget] | A pin op would take `pinned_est + new_est` over the pin cap (`pin_budget_tokens`, default 25% of trigger). `pinned_est` counts only the pins whose pages RESOLVE in that request's history (a pin from another conversation cannot be re-inserted there, so it spends nothing); pins persist across sessions, and `/health.tags` shows `pinned_est` (the live session's), `pinned_total` (every pin in the store) and `pins` / `pins_live`; `ferry_tag.py quota` prints both. The op's receipt is `refused:budget` (`ferry_tag.py status` exit 3); nothing pinned. | Unpin something (`ferry_tag.py ls`; `ferry_tag.py unpin --ord A-B`) or pin less. |
 | `set_thrash` [tags-set-thrash] | More than `set_op_max_per_window` (default 6) moving set ops (yeet, ka-thunk, re-thunk) in `set_op_window_seconds` (default 600). The op is `refused:set-thrash`; nothing written. | Wait for the window to pass, then re-issue the op. |
 | `refused:capacity` (a receipt, not an alarm) | A ka-thunk whose set could not come back whole: `est(set) + frame + pinned + synopsis > target - margin`. Refused BEFORE any archive write or hide; the receipt names the four numbers; `ferry_tag.py status <op>` exits 3. | Unpin something, shrink the set, or raise `target`; then re-issue. |
-| `queued ... pending-owner` (a receipt, not an alarm) | An `--ord` / `--last` op is counted in ONE owner's history (tags.view.json `views`: one recorded view per owner, session\|agent\|model...) and applies only at a request of that owner (or of the same session and agent after its model or tool count changed); another stream's request leaves it queued (`status` exit 1). The CLI picks the owner from `CLAUDE_CODE_SESSION_ID`; when that is unset, or Ferry has no history for that session yet, it falls back to the most recent main owner and says so (stdout `note:` and the receipt's `stamped_from`). | Nothing, if the owner is live: its next request applies it. If the session it names has ended, re-issue the op from the live session (or `--owner <key>` from `tags.view.json` `views`). |
+| `queued ... pending-owner` (a receipt, not an alarm) | An `--ord` / `--last` op is counted in ONE owner's history (tags.view.json `views`: one recorded view per owner, session\|agent\|model...) and applies only at a request of that owner (or of the same session and agent after its model or tool count changed); another stream's request leaves it queued (`status` exit 1). The CLI picks the owner from `CLAUDE_CODE_SESSION_ID`; when that is unset (a terminal) and Ferry knows one conversation, that one is meant, and it says so (stdout `note:` and the receipt's `stamped_from`); with several, `--session ID` is required; a session Ferry has no history for yet is refused (exit 2). | Nothing, if the owner is live: its next request applies it. If the session it names has ended, re-issue the op from the live session (or `--owner <key>` from `tags.view.json` `views`). Since 2026-12-27 every op also has the conversation it was typed in, and one of another conversation waits in the queue file itself, with no receipt. |
 | `tags: receipts not written` [tags-receipts] | Appending to `tags.receipts.jsonl` failed (an OSError: disk full, mode, a read-only mount). The decided ops stay queued and are decided again at each request. | Make `tags.receipts.jsonl` (and the data dir) writable by the mind's user; the ops then complete on their own. |
 | `tags: private pins go to another provider` [tags-private-provider] | A page that is private AND pinned is re-sent verbatim to the provider this mind uses, as any pin (docs/PRIVATE-PINS.md). The proxy's upstream is now another host (`provider`) than the one the mind was told of when it pinned; `groups` pins are concerned. They ride as before. `tags: a private pin now rides to <host>` is the same where NO host was recorded for the pin (a synopsis page, or a store from before private pins): the host may never have changed. Said once per host, with a receipt `private-pin-provider`. | The mind decides: `ferry_tag.py unpin <selector>` for what this provider must not see. Nothing Ferry writes has changed. |
 | `tags: a reset forgot private pages` [tags-reset-private] | `ferry_tag.py reset --confirm` was run and this proxy took it: the `private` marks it held (`private`: how many pages) are gone, and those pages get gists again at the next curation. Only said when the proxy was running at the reset; one started after it has nothing to compare with. | Meant: nothing. Not meant: `add private` them again before the next curation; the old file is `tags.json.reset.<ts>`. |
 | `tags: an op is still waiting` [tags-op-waiting] | A tag op was asked for, and while it waited 3 heartbeats were sent FULL instead of minimal, which is what usually lets it be decided. It still waits, so something else holds it (`waiting`: its id, or `spool <file>:<size>`). Heartbeats are minimal again. Said once per op; for all ops together at most 9 heartbeats an hour go FULL. | `ferry_tag.py status <op_id>`. Then: another tags alarm; `tags.ops.jsonl` or `tags.receipts.jsonl` not 0600 or not this mind's; a curation that never ends (debug log). The op is not lost: it is decided when that is fixed. |
-| `tags: a page is NOT private: ...` / `tags: a page is NOT pinned: ...` [tags-op-undone] | An `add private` or a pin was decided and NOT applied (`ops`: the op ids and why, no text). The mind saw only `queued` when it asked, and may believe that it worked. (A pin refused for its size has `tags: pin refused: budget` instead.) Also raised as `tags: an op was NOT applied`: a synopsis of an unknown set, an op this Ferry does not know, a tag that only looks like a reserved word (`Private`, `privat`). The alarm lives about one turn, and only in `/health`, status.json and ferry-canary: the mind itself is not told, so its page (docs/PRIVATE-PINS.md) relies on `status`. That is on purpose; its row in metrics.csv stays. | Tell the mind; `ferry_tag.py status <op id>` has the reason: `no-match` (no turn has those words), `history-changed` (ask again), `not-closed-group` (the turn is not finished, or is not one), `near-reserved-tag` (type the word exactly). |
+| `tags: a page is NOT private: ...` [tags-private-undone] / `tags: a page is NOT pinned: ...` [tags-op-undone] | An `add private` or a pin was decided and NOT applied (`ops`: the op ids and why, no text). The mind saw only `queued` when it asked, and may believe that it worked. (A pin refused for its size has `tags: pin refused: budget` instead.) Also raised as `tags: an op was NOT applied`: a synopsis of an unknown set, an op this Ferry does not know, a tag that only looks like a reserved word (`Private`, `privat`). The one about a pin or another op lives about one turn. **The one about a private mark stands**, over good turns and restarts (tags.json `private_undone`: op ids, times, page keys, no words; at most 50); how it ends: below, "How to end `tags-private-undone`". Both are only in `/health`, status.json and ferry-canary: the mind itself is not told, so its page (docs/PRIVATE-PINS.md) relies on `status`. | Tell the mind; `ferry_tag.py status <op id>` has the reason: `no-match` (no finished turn has those words, nor the one it was asked in; a turn in which ferry_tag.py ran is not searched, `--last` finds it), `history-changed` (ask again), `not-closed-group` (the turn is not finished, or is not one), `near-reserved-tag` (type the word exactly), `refused:subagent` (a helper asked; it cannot mark a page), `asker-unknown` (the command's output was hidden or cut: Ferry knows by it who asked; run it again in plain Bash, or add `--session ID`). |
 | `tags: two writers` [tags-two-writers] | Another process wrote `tags.json` since this proxy last did. What it added (`taken_in`: private marks, decided ops, pins, sets) or changed was taken in before writing; where both changed one thing, this proxy's stays. A private mark the other one REMOVED comes back. The same alarm says `N private page(s) the file lacked were kept` when a whole file was taken over between two requests (an older Ferry wrote its memory over it, or a backup was restored) and it lacked marks this proxy holds; only `ferry_tag.py reset --confirm` forgets those. | Right after a restart: nothing, it is the old proxy finishing its last request. If it comes back, two proxies share one data dir: find the second (`lsof <data dir>/tags.json.tmp*`, `ps`) and stop it, or give it a data dir of its own. |
 | `tags: hidden pages are back on the wire` [tags-set-returned] | Pages of a ka-thunked set (`sets`: name, groups, size) do not say any more what their archived records say: another `<system-reminder>` or command output in the same words. Raised only for the session that hid the set (another conversation or a subagent with the same words changes nothing), so it means Claude Code changed an old message, which is UNOBSERVED (as of 2026-12-25: 10 sessions, about 640 request pairs, 2.1.353 and 2.1.285): tell Hark or Crossing, with the version. The archive does not hold that text, so those groups ride the wire and are not hidden any longer; `ferry_tag.py set show <set>` says how many, and one receipt `returned` per set does. Said once. | `ferry_tag.py ka-thunk <set>` archives them as they are now and hides them. Watch the context: the pages count again. |
 | `tags: state not written` [tags-persist] | A write of `tags.json` or `tags.view.json` (`file`) failed: a full disk, a permission, a read-only mount (`reason`). What the tags layer decided since the last good write is only in this proxy's memory and is lost if it stops now; an op whose decision could not be saved stays queued (`status` exit 1), and no op is decided until a write succeeds. Tried again at every request; raised at most once per `alarm_rearm_seconds`. | Free space, or fix the data dir's owner and mode, BEFORE any restart. The next request writes everything; then check that `ferry_tag.py status <op>` of any op queued meanwhile exits 0. |

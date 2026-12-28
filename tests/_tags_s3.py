@@ -151,11 +151,13 @@ class Mind:
     def cli(self, *args):
         r = subprocess.run([sys.executable, str(self.tree / "proxy" / "ferry_tag.py"), "--data", str(self.data), *args],
                            capture_output=True, text=True, timeout=60)
+        if os.environ.get("CLAUDE_CODE_SESSION_ID") and args[0] != "status" and "\nqueued op-" in "\n" + r.stdout:
+            self.hist += tp.ran(r.stdout, args)                 # a suite that says which conversation it is in: the answer stands in it
         return r.returncode, r.stdout + r.stderr
 
     def queue(self, *args):
         rc, out = self.cli(*args)
-        oid = out.split()[1].rstrip(":") if rc == 0 and out.startswith("queued ") else None
+        oid = tp.queued_id(out) if rc in (0, 5, 6) else None      # (5, 6: queued, with a warning about tags ahead)
         return oid, (rc, out)
 
     def status(self, oid):
@@ -200,7 +202,7 @@ class Mind:
             return None
 
     def curations(self):
-        return len(self.rows("archive_write"))
+        return tp.curations(self.data, self.root / self.name / "debug.log")
 
     def reconcile(self):
         r = subprocess.run([sys.executable, str(REPO / "tools" / "reconcile-archive.py"), "--data",

@@ -334,8 +334,8 @@ try:
           t.lost == 0 and t.after400 < 4 and len(t.bodies) == 2 and t.bodies[1] < t.bodies[0] and t.longest < 14 and t.line and t.at_once and "Compression failed" not in t.log and t.threads < 90
           and any("does the disk answer" in x for x in t.alarm.get("files") or []), (t.lost, getattr(t, "why", ""), t.after400, t.bodies, t.longest, t.threads, t.line, t.at_once, t.alarm))
 
-    full, prob = tp.plant_tree(root, "full", {"proxy/server.py": [("def _raise_alarm(why, **detail):\n    global _alarm\n",
-                                                                  "def _raise_alarm(why, **detail):\n    global _alarm\n    raise OSError(28, 'No space left on device')\n")]})
+    full, prob = tp.plant_tree(root, "full", {"proxy/server.py": [("def _raise_alarm(why, **detail):\n",
+                                                                  "def _raise_alarm(why, **detail):\n    raise OSError(28, 'No space left on device')\n")]})
     plant(full)
     for name in ("Heads.check", "Heads.head", "Heads.why"):
         fault(name)

@@ -6,7 +6,7 @@ curation while another runs, but the emergency curation after a provider's 400 (
 and the first read the second's results, or none.
 
   OVERLAP  a real proxy, two conversations. B's request is refused (400) and its emergency curation runs while A's ordinary one is between its
-           own work and the reading of its results. In that window a page of A is made private. (A tree with PAUSES planted, nothing else.)
+           own work and the reading of its results. In that window a page of A is made private. (A tree with PAUSES planted, and the lane open: with_pauses.)
              other's   B finishes in the window: A used to read B's archive batch;
              none      B has only begun: A used to read "no batch".
            Then: is the page's line in A's prefix, on the wire, in proxy-state.json; what does `status` say; does a line of B lose its words; does
@@ -66,6 +66,15 @@ def with_pauses(tree):
         s = p.read_text(encoding="utf-8")
         assert s.count(needle) == 1, (rel, place, s.count(needle))
         p.write_text(s.replace(needle, " " * ind + PAUSE.format(i=" " * ind, place=place) + needle), encoding="utf-8")
+    # Since the two lanes (2026-12-26) an emergency curation fills its lane and an ordinary one waits for it. They can still
+    # overlap, across the lanes and after F13's 60 s; here the second is let through, so that the claim keeps its test.
+    p = Path(tree) / "proxy" / "server.py"
+    s = p.read_text(encoding="utf-8")
+    lane = '                    entry["thread"] = threading.current_thread()\n'
+    assert s.count(lane) == ("_new_lane" in s)
+    s, reserve = s.replace(lane, ""), "if not _reserve_if_free(_gate, EMERGENCY):"
+    assert s.count(reserve) == ("def _reserve_if_free" in s)
+    p.write_text(s.replace(reserve, "if store.any_alive(_gate['name']) and not _reserve_if_free(_gate, EMERGENCY):"), encoding="utf-8")
     return tree
 
 
@@ -97,6 +106,17 @@ class Two:
         finally:
             FLAG["over"] = False
         return [g["messages"] for g in rec.got[n:] if "count_tokens" not in g["path"]][-1]
+
+    def ask(self, who, hist, *args):
+        """ferry_tag.py, run in that conversation. -> (the op, its history with the answer)."""
+        if "--later" not in (self.m.tree / "proxy" / "ferry_tag.py").read_text(encoding="utf-8"):
+            args = [a for a in args if a != "--later"]     # (the default then)
+        os.environ["CLAUDE_CODE_SESSION_ID"], self.m.hist = self.sess[who], []
+        try:
+            oid, (_rc, out) = self.m.queue(*args)
+        finally:
+            del os.environ["CLAUDE_CODE_SESSION_ID"]
+        return oid, hist + tp.ran(out, args)
 
     def ready(self):
         return (root / self.m.name / "debug.log").read_text(encoding="utf-8", errors="replace").count("Compression ready")
@@ -154,7 +174,7 @@ def overlap(name, tree, how):
     n = t.ready()
     t.send("A", A, over=True)                             # A's ordinary curation, on its own trigger
     o["setup"].append(t.reached("after", "A"))
-    op = t.m.queue("add", "private", "--grep", "PRIVSEL")[0]
+    op, A = t.ask("A", A, "add", "private", "--grep", "PRIVSEL", "--later")
     A = more(A, "CONVA-3")
     t.send("A", A)                                        # in the window: the page is private from here on
     o["op"] = t.m.status(op)[0]
@@ -190,7 +210,7 @@ def overlap(name, tree, how):
         o["curated again"].append(ok)
     o["wire later"], o["state later"] = sum(beacon in ln for ln in index_of(w)), t.state().count(beacon)
     o["set lines"] = sum("[set:lore]" in ln for ln in index_of(w))
-    again = t.m.queue("add", "private", "--grep", "PRIVSEL", "--now")[0]     # the way out for one whom it has hit
+    again, A = t.ask("A", A, "add", "private", "--grep", "PRIVSEL", "--now")     # the way out for one whom it has hit
     A = more(A, "CONVA-7")
     w = t.send("A", A)
     o["asked again, --now"] = (t.m.status(again)[0], sum(beacon in ln for ln in index_of(w)), t.state().count(beacon))

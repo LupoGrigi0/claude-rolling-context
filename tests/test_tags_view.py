@@ -74,7 +74,7 @@ def old_cli(tree, data, *args, session="sess-s3"):
     r = subprocess.run([sys.executable, str(Path(tree) / "proxy" / "ferry_tag.py"), "--data", str(data), *args],
                        capture_output=True, text=True, encoding="utf-8", timeout=60,
                        env=dict(os.environ, CLAUDE_CODE_SESSION_ID=session))
-    return r.returncode, r.stdout + r.stderr
+    return tp.unasked(args, r.returncode, r.stdout + r.stderr)
 
 
 def spool(data):
@@ -291,6 +291,7 @@ try:
               and not (mo.data / "tags.view.json").exists(), (rc, out[:200], line.get("expect")))
         mo.tree = REPO
         mo.restart()
+        mo.hist += tp.ran(out, ("pin", "--last", "1"))
         mo.send()
         st, vs = load(mo.data / "tags.json"), tp.views_of(mo.data)
         check("R: the update: this proxy on that data dir applies the op at its first request (status 0, one pin); the views "
