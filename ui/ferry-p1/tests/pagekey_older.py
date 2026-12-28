@@ -4,7 +4,7 @@ THE SINGLE IMPLEMENTATION. server.py imports these functions under its old
 private names (`_strip_volatile_tags`, `_normalize_content`, `_hash_message`,
 `_hash_messages`); it does not keep a copy. `server._hash_message is
 pagekey.hash_message` is asserted by tests/test_pagekey.py, so an outside
-consumer (Zara's Observatory, ship card U1) that imports this module computes
+consumer (the Observatory, ship card U1) that imports this module computes
 exactly what the proxy computes for the same bytes -- a join, not a guess.
 Stdlib only. Importing it has no side effects.
 
@@ -53,7 +53,7 @@ where:
 * `n` is the 1-based ordinal of that `hash16` within the ONE message list the
   keys were computed over -- the raw full history Claude Code sent -- so
   byte-identical repeats (three keepalive prompts) get `.1`, `.2`, `.3` and
-  never collide (DESIGN §2 "page key", Zara F8). `n` is a property of the list,
+  never collide (DESIGN §2 "page key", F8). `n` is a property of the list,
   not of the message: compute keys over the whole history, not over a slice.
 
 The hash is truncated to 16 hex characters (64 bits).
@@ -78,7 +78,7 @@ legacy_page_keys(messages). All are positional: index i of each list is message 
 `"page_keys": 3` in tags.json does not mean every key is version 3: a history not
 seen since an upgrade keeps its older keys, listed under `unkeyed`.
 
-OTHER MODELS (measured 2026-12-25; not handled, a decision for Crossing). To
+OTHER MODELS (measured 2026-12-25; not handled, a decision for Ferry's steward). To
 sonnet-5 the `system` message at index 1 is reworded. To haiku-4-5, sonnet-4-6
 and opus-4-6 every `system` message is folded away and messages[0] goes from 3
 blocks to 9. A hash of a CANONICAL form (system messages skipped, a str as one
