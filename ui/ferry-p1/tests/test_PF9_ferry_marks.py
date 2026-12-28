@@ -36,8 +36,8 @@ TAGS_OFF = {"ferry": {"tags": {"enabled": False}}}
 
 
 def world(d, prefs, private=True, ferry=True, extra=(), store=True, view_none=False, repo=K.REPO, extra_pins=(), tags=None,
-          view=True):
-    mk = M.make(private=private, store=store, extra_pins=extra_pins, tags=tags, view=view)
+          view=True, alarm=None, status=None):
+    mk = M.make(private=private, store=store, extra_pins=extra_pins, tags=tags, view=view, alarm=alarm, status=status)
     if view_none:
         mk0 = mk
         mk = lambda x: dict(mk0(x), view=None)

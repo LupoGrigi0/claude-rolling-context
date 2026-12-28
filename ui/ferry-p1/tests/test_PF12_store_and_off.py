@@ -46,6 +46,14 @@ class PF12StoreAndOff(unittest.TestCase):
         cls.beside["declared, on, no store"] = world("on", False, "show", dom=False, declared=True)
         cls.beside["declared, health says off"] = world("off", True, "show", dom=False, declared=True)
 
+        un = {"kind": "tags-private-unknown", "alarm": "synthetic", "since": "2026-11-30T00:04:00Z"}
+        slot = {"kind": None, "alarm": "upstream 400: synthetic", "others": [un]}
+        cls.unknown = {m: world("on", True, m, declared=True, alarm=un) for m in MODES}
+        cls.unknown["in others"] = world("on", True, "show", dom=False, declared=True, alarm=slot)
+        cls.unknown["a kind not heard of yet"] = world("on", True, "show", dom=False, declared=True, alarm=dict(un, kind="tags-private-newer"))
+        cls.known = {k: world("on", True, "show", dom=False, declared=True, alarm=dict(un, kind=k)) for k in ("tags-private-undone", "tags-private-provider")}
+        cls.unknown["Ferry down, status.json"] = world("off", True, "show", dom=False, declared=False, down=True, status=dict(slot, ok=False))
+
     def check(self, cell, w, why=""):
         evs = [e for e in w["events"]["events"] if e.get("seq") is not None]
         hits = M.hits(w["api"], EVERY)
@@ -87,6 +95,17 @@ class PF12StoreAndOff(unittest.TestCase):
         bad = []
         for k, w in self.beside.items():
             bad += self.check(k, w)
+        self.assertEqual(bad, [])
+
+    def test_f_ferry_cannot_tell_what_is_private(self):
+        """Tags on, the store readable, and Ferry's alarm says it cannot tell what is private: any event could be."""
+        bad = []
+        for k, w in self.unknown.items():
+            bad += self.check("cannot tell, %s" % k, w, "cannot tell right now which pages are private")
+        for k, w in self.known.items():                      # these two say something else: not a reason to blank the page
+            evs = [e for e in w["events"]["events"] if e.get("seq") is not None]
+            if all(e["private"] for e in evs) or (w["events"].get("ferry_marks") or {}).get("state") != "ok":
+                bad.append("%s: everything withheld" % k)
         self.assertEqual(bad, [])
 
     def test_e_never_had_tags_and_the_leaking_half(self):

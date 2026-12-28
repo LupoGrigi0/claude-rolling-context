@@ -5328,6 +5328,7 @@ def tag_views(data_dir, st):
 class FerryMarks:
     """Ferry's private marks for this mind. get() -> {state: off | ok | closed, why, enabled_by, via, groups:
     [{key, pages, state}], pages: [keys], store_groups: {gid: [keys]}, sig}. Asked again every FERRY_MARKS_TTL s.
+    A standing alarm that Ferry cannot tell what is private closes it too (private_unknown).
     Keys only: what a key holds is looked up in the transcript by the overlay (TranscriptEvents._overlay)."""
 
     def __init__(self, cfg):
@@ -5357,6 +5358,8 @@ class FerryMarks:
         prefs = "the mind's preferences"
         h = fetch_ferry(port, "/health", limit=1 << 20, timeout=2) if port else {"state": "not_configured"}
         hd = h.get("data") if h.get("state") == "ok" and isinstance(h.get("data"), dict) else None
+        if any(private_unknown(x.get("kind")) for x in standing_alarms(cfg, h)):
+            return closed("Ferry says it cannot tell right now which pages are private, so any event could be one", "Ferry's alarm")
         if hd is None:
             how = ("Ferry is not answering on :%d" % port if h.get("state") == "unreachable" else
                    "no Ferry port is configured" if not port else
@@ -5503,10 +5506,17 @@ def tags_receipts(rows, rules, mode):
     return pub, [agg[k] for k in sorted(agg)]
 
 
-def ferry_alarms(cfg, h, rules):
-    """Every alarm that stands: /health "alarm" and the `others` inside it (Ferry keeps ONE slot, the worst; the rest are
-    a list in it). When Ferry does not answer: the same object from its status.json. -> [{kind, text, since, ops, step}],
-    `tags-private-undone` first; tags kinds only (the Ferry tab has the rest). An older Ferry has no `others`."""
+def private_unknown(kind):
+    """An alarm that means: which pages are private is not known (`tags-private-unknown`). One of this family that this
+    page has never heard of counts too: hiding too much for a while is the safe mistake. The two it knows say something
+    else: one page is not private as asked; private pins go to another provider."""
+    return isinstance(kind, str) and kind.startswith("tags-private-") and kind not in ("tags-private-undone", "tags-private-provider")
+
+
+def standing_alarms(cfg, h):
+    """Every alarm that stands, as Ferry wrote it: /health "alarm" and the `others` inside it (Ferry keeps ONE slot, the
+    worst; the rest are a list in it). When Ferry does not answer: the same object from its status.json. An older Ferry
+    has no `others`."""
     hd = h.get("data") if h.get("state") == "ok" and isinstance(h.get("data"), dict) else None
     a = hd.get("alarm") if hd is not None else None
     if hd is None and getattr(cfg, "data_dir", None):
@@ -5517,8 +5527,14 @@ def ferry_alarms(cfg, h, rules):
             a = None
     if not isinstance(a, dict):
         return []
+    return [a] + [y for y in (a.get("others") if isinstance(a.get("others"), list) else ()) if isinstance(y, dict)]
+
+
+def ferry_alarms(cfg, h, rules):
+    """The standing alarms about tags -> [{kind, text, since, ops, step}], `tags-private-undone` first (the Ferry tab has
+    the rest)."""
     out = []
-    for x in [a] + [y for y in (a.get("others") if isinstance(a.get("others"), list) else ()) if isinstance(y, dict)]:
+    for x in standing_alarms(cfg, h):
         k = x.get("kind")
         if isinstance(k, str) and k.startswith("tags-"):
             out.append({"kind": _short(k, 48), "text": _safe_text(x.get("alarm"), rules), "since": _ts_iso(x.get("since") or x.get("at")),
