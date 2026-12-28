@@ -105,6 +105,7 @@ c = ctypes.CDLL("libc.so.6"); c.malloc.restype = ctypes.c_void_p; c.malloc.argty
 class MI(ctypes.Structure): _fields_ = [(n, ctypes.c_size_t) for n in "arena ordblks smblks hblks hblkhd usmblks fsmblks uordblks fordblks keepcost".split()]
 c.mallinfo2.restype = MI
 c.free(c.malloc(8 << 20))
+[c.malloc(1 << 20) for _ in range(8)]                     # what loading server.py left free in the heap is used up first
 was = c.mallinfo2().hblks
 got = [c.malloc(1 << 20) for _ in range(8)]
 print(c.mallinfo2().hblks - was)
