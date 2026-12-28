@@ -45,6 +45,12 @@ the wrong session (Hark, 2026-12-11).
 **Undo:** copy the backup back over the transcript.
 
 ## Limits
+- **Pins survive a curation, not a boundary.** A pin holds only while its turn is in Claude Code's own history, and the boundary drops every turn up to the
+  archive point (a `/compact` does the same). Before: `proxy/ferry_tag.py ls`. Afterwards: `bin/ferry-fetch` each one and pin the turn that shows it. Better: the
+  boundary first, then choose pins. The dry run says how many there are.
+- **Whose index:** the tool takes the newest stored prefix whose last archived turns stand in THIS transcript, and says how many newer ones it passed over (the
+  mind's subagents'). Before 2026-12-28 it took the newest one, whoever's: after an older boundary look once whether the first archived turns in the summary
+  are the mind's own.
 - Claude Code 2.1.285 and 2.1.358 only (the tool refuses other versions until re-verified; it goes by the version
   in the transcript). 2.1.358 was rehearsed on lab sessions, not yet on a mind.
 - On 2.1.358 set `ENABLE_TOOL_SEARCH=false` before the relaunch (RUNBOOK.md, "Tool search").

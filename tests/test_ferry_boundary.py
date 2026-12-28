@@ -29,6 +29,9 @@ def check(desc, cond, ctx=None):
         print(f"  FAIL {desc}" + (f"  ({ctx})" if ctx else ""))
 
 
+INDEX = "CARRY+INDEX\n- [user] turn 0 \u2192 archive_20261201.jsonl#L1\n- [assistant] turn 3 \u2192 {}\n[/ROLLING_CONTEXT_SUMMARY]"
+
+
 def make(root, version="2.1.285"):
     root.mkdir(parents=True, exist_ok=True)
     data = root / "ferry-data"; (data / "archive").mkdir(parents=True)
@@ -49,7 +52,7 @@ def make(root, version="2.1.285"):
         for i in range(4):
             f.write(json.dumps({"role": recs[i]["message"]["role"], "content": recs[i]["message"]["content"]}) + "\n")
     (data / "proxy-state.json").write_text(json.dumps(
-        [{"original_hashes": ["h"], "prefix": [{"role": "user", "content": "CARRY+INDEX"},
+        [{"original_hashes": ["h"], "prefix": [{"role": "user", "content": INDEX.format("archive_20261201.jsonl#L4")},
                                                {"role": "assistant", "content": "ack"}]}]))
     return j, data, len(j.read_bytes())
 
@@ -132,6 +135,69 @@ for n, (v, ok) in enumerate((("2.1.358", True), ("2.1.353", False))):      # reh
     check(f"{v} is {'accepted' if ok else 'refused'} with nothing named by the steward",
           (r.returncode == 0 and "matches found: 1" in r.stdout) if ok else (r.returncode == 2 and v in r.stderr),
           r.stdout + r.stderr)
+
+# A subagent's curations stand in the same files (Hark, 2026-12-28).
+def helpers(root, own_text=None, state_order=("own", "helper")):
+    """The helper is curated AFTER the mind: its records end the archive, its prefix is the newest. -> jsonl, data"""
+    j, d, _ = make(root)
+    with open(d / "archive" / "archive_20261201.jsonl", "a") as f:
+        for i in range(4):
+            f.write(json.dumps({"role": "user" if i % 2 == 0 else "assistant", "content": f"raven {i}: " + "y" * 300}) + "\n")
+    st = json.loads((d / "proxy-state.json").read_text())
+    st += [{"original_hashes": ["r"], "prefix": [{"role": "user", "content": "RAVEN" + INDEX.format("archive_20261201.jsonl#L8")}]}]
+    (d / "proxy-state.json").write_text(json.dumps(st))
+    return j, d
+
+
+jh, dh = helpers(root / "h")
+r = run("--jsonl", str(jh), "--ferry-data", str(dh), "--write")
+last = json.loads(jh.read_text().splitlines()[-1])
+check("a subagent was curated last: the summary is still the mind's own, and the cut is right",
+      r.returncode == 0 and "RAVEN" not in json.dumps(last) and "CARRY+INDEX" in json.dumps(last) and "drop (already archived): 4" in r.stdout and "passed over: 1" in r.stdout,
+      r.stdout + r.stderr)
+jo, do, _ = make(root / "o")                             # only the subagent's prefix is stored; the mind's own record ends the archive
+st = json.loads((do / "proxy-state.json").read_text())
+with open(do / "archive" / "archive_20261130.jsonl", "w") as f:
+    f.write("".join(json.dumps({"role": q, "content": f"raven {q}: " + "y" * 300}) + "\n" for q in ("user", "assistant")))
+st[0]["prefix"][0]["content"] = "RAVEN\n- [assistant] raven \u2192 archive_20261130.jsonl#L2"
+(do / "proxy-state.json").write_text(json.dumps(st))
+r = run("--jsonl", str(jo), "--ferry-data", str(do), "--write")
+check("only a subagent's prefix is stored: refused, nothing written", r.returncode == 2 and "belongs to this conversation" in r.stderr and len(jo.read_text().splitlines()) == 10, r.stdout + r.stderr)
+
+# Parallel tool calls: the archive has all of them, the live chain (parentUuid) only the last; the others are side branches.
+jp, dp, _ = make(root / "p")
+L = [json.loads(x) for x in jp.read_text().splitlines()]
+use = lambda n: {"type": "tool_use", "id": f"t{n}", "name": "Bash", "input": {"c": n}}
+res = lambda n: {"type": "tool_result", "tool_use_id": f"t{n}", "content": f"r{n}"}
+side = [dict(L[1], uuid="side-1", message={"role": "assistant", "content": [use(1)]}), dict(L[2], uuid="side-2", parentUuid="side-1", message={"role": "user", "content": [res(1)]})]
+L[1]["message"]["content"], L[2]["message"]["content"] = [use(2)], [res(2)]
+jp.write_text("".join(json.dumps(x) + "\n" for x in L[:1] + side + L[1:]))
+arch = [json.loads(x) for x in (dp / "archive" / "archive_20261201.jsonl").read_text().splitlines()]
+arch[1]["content"], arch[2]["content"] = [use(1), use(2)], [res(1), res(2)]
+(dp / "archive" / "archive_20261201.jsonl").write_text("".join(json.dumps(x) + "\n" for x in arch))
+r = run("--jsonl", str(jp), "--ferry-data", str(dp))
+check("parallel tool calls before the archive point: still recognised as the mind's own", "drop (already archived): 4" in r.stdout, r.stdout + r.stderr)
+
+# Words that repeat: turn 9 says what turn 3, the last archived one, said.
+jr, dr, _ = make(root / "r")
+L = [json.loads(x) for x in jr.read_text().splitlines()]
+L[9]["message"]["content"] = L[3]["message"]["content"]
+jr.write_text("".join(json.dumps(x) + "\n" for x in L))
+r = run("--jsonl", str(jr), "--ferry-data", str(dr))
+check("the last archived turn's words come again later: cut at the archived one, nothing unarchived is dropped", "drop (already archived): 4" in r.stdout, r.stdout + r.stderr)
+(dr / "tags.json").write_text(json.dumps({"pins": {"g1": {}, "g2": {}}}))
+r = run("--jsonl", str(jr), "--ferry-data", str(dr))
+check("pins: it says how many, and what becomes of them", "NOTE: 2 pin(s)" in r.stdout and "ferry-fetch" in r.stdout, r.stdout)
+
+# CONTROL: the tool of 176fc48 on the same two.
+old = subprocess.run(["git", "-C", str(REPO), "show", "176fc48:tools/ferry-boundary"], capture_output=True, text=True)
+if old.returncode == 0:
+    t = root / "old" / "tools"; t.mkdir(parents=True); (root / "old" / "proxy").mkdir()
+    (t / "ferry-boundary").write_text(old.stdout); (root / "old" / "proxy" / "tmpfiles.py").write_text((REPO / "proxy" / "tmpfiles.py").read_text())
+    r1 = subprocess.run([sys.executable, str(t / "ferry-boundary"), "--jsonl", str(jo), "--ferry-data", str(do), "--write"], capture_output=True, text=True, timeout=60)
+    check("CONTROL (must FAIL it): before, the subagent's index was written into the mind's history", "RAVEN" in jo.read_text().splitlines()[-1], r1.stdout + r1.stderr)
+    r2 = subprocess.run([sys.executable, str(t / "ferry-boundary"), "--jsonl", str(jr), "--ferry-data", str(dr)], capture_output=True, text=True, timeout=60)
+    check("CONTROL (must FAIL it): before, five unarchived turns would have been dropped, or it refused", "drop (already archived): 4" not in r2.stdout, r2.stdout + r2.stderr)
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
