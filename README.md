@@ -106,7 +106,9 @@ instead of it, and it deletes transcripts after 30 days:
 **And something that watches Ferry.** On Linux and macOS a line in your crontab restarts it if it dies, and does nothing otherwise:
 `*/5 * * * * ~/claude-rolling-context/tools/ferry-watchdog`
 
-A 200k window cannot use the defaults. Check with `/context` that the session has the window you think it has.
+**Choosing `trigger` and `target`.** Check with `/context` which window your session really has. For 1M, the defaults are what we live with. For a smaller
+one, the trigger must stay well below the window, and the target far enough below the trigger that a curation is worth its cost. We have no tested
+numbers for 200k; if you find good ones, tell us. After a change: `bin/ferry-restart`.
 
 ### Taking it out
 
@@ -122,7 +124,8 @@ upstream); it applies at the next request.
 ## Limitations
 
 - **Claude Code only.** Other clients are not supported. Tested with Claude Code 2.1.285, 2.1.353 and 2.1.358.
-- **Mostly used with Anthropic's API and a 1M window.** Other providers can be set as `upstream`, but have seen little use.
+- **Used every day with Anthropic's API and a 1M window.** It also works with OpenRouter and other providers that Claude Code can be pointed at
+  (set `upstream`), but we have tested that far less.
 - **If Ferry isn't running, Claude Code gets no answer,** and the mind cannot mend that itself. The next session start brings Ferry
   back; or run `bin/ferry-restart` from another terminal.
 - **Claude Code's own history still grows.** Ferry shortens what is sent, not what Claude Code keeps. Cut it with
@@ -150,7 +153,8 @@ Ideas, not promises, and in no order. Version 1.0 gets fixes; these are for afte
 - **"Yeet soon":** a tag for turns that may go first at the next curation.
 - **Trigger and target that follow the model's window.**
 - **Older history:** bring turns from before Ferry into the archive, so that they can be fetched and pinned too.
-- **More clients and providers** than Claude Code and Anthropic.
+- **Setting trigger and target from the Observatory,** instead of in a file.
+- **Other agents than Claude Code.** See below: help wanted.
 
 ## More
 
@@ -167,7 +171,11 @@ folder outside `~/.claude`.
 
 ## Taking part
 
-Bugs and fixes are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) says how.
+Bugs and fixes are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) says how, and *Issues* is the place to ask.
+
+**Help wanted: other agents.** OpenCode, Codex, Grok, Hermes Agent, OpenClaw, or whichever you live with. The idea fits every agent that sends its whole
+history with each request; the code so far knows only Anthropic's `/v1/messages` and Claude Code's habits. If you know one of them well and would like
+its sessions to go on for months, open an issue and let's look at it together.
 
 ## Who made it
 

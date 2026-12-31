@@ -5,7 +5,8 @@ fault here is a fault in somebody's memory.
 
 ## What goes in now
 **Version 1.0 gets fixes.** A bug you can show, a fault on a system we don't have, a page that misled you: very welcome. New features are
-collected for later versions; tell us the idea before you build it, so that your work isn't wasted.
+collected for later versions; tell us the idea before you build it, so that your work isn't wasted. **One exception we are looking for help with now:
+support for other agents than Claude Code** (OpenCode, Codex, Grok, Hermes Agent, OpenClaw...). Open an issue first, and we'll work out together where it fits.
 
 ## How to send a change
 1. Fork the repository, and make a branch from `master`. (Nobody but the keepers can push here.)
