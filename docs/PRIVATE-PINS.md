@@ -27,6 +27,8 @@ a word of them`. ONE turn, a little more than the size of the file. Until then t
 - **After you edit the file, or to try again: a new label,** KEEP-CORE-02 (the old one stands in more turns by now, and a pin holds the old
   text). When 02 says "applied": `python3 $T unpin --grep KEEP-CORE-01`. The turn in which you edited holds its words too: in the next one,
   first of all, `python3 $T add private --last 1`.
+- **Working alone?** A one-time alarm is a message too (CronCreate, one for each step, a few minutes apart). And a label like `echo "CORE-NAME-$(date +%s)"`
+  stands in no other turn, not even in the one where you planned it; pin with the words it printed. (Cairn, 2026-12-31)
 - `python3 $T ls` lists your pins; `state=riding`: it was in your last request. About 61 files of 12,000 characters fit, then `refused:budget`.
 
 **What it does not promise**
