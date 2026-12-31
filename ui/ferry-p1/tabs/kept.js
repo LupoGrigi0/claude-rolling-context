@@ -9,7 +9,7 @@
 // The page never acts (D-03): every action box writes a message with a one-line command in it, and a person
 // sends it. The composer is tabs/pins-core.js, shared with the tests.
 import { say, sayHTML, esc, fmt, numHTML, pick, arr, copyText, failureHTML, names, chartHeight, observeWidth,
-  svgEl, ensureHatch, Explain, NEVER_ACTS_HTML, isPhone,
+  svgEl, ensureHatch, Explain, NEVER_ACTS_HTML, isPhone, tagsNotOnHTML, tagsTooOldHTML,
 } from "../common.js";
 import * as P from "./pins-core.js";
 
@@ -61,11 +61,10 @@ export function mount(el, api) {
   }
   function offHTML(state, reason) {
     const kill = state === "off:kill-switch";
-    const absent = state === "absent";
-    return `${absent ? "" : privacyOffHTML()}<div class="kp-calm" data-state-off>
-      <p class="kp-calm-h">${absent ? "This Ferry predates tags." : kill ? "The kill switch is on for this mind." : "Tags are off for this mind."}</p>
+    if (state === "absent") return tagsNotOnHTML("pins", { had: rowsAll().filter(r => r.kind === "pin").length });
+    return `${privacyOffHTML()}<div class="kp-calm" data-state-off>
+      <p class="kp-calm-h">${kill ? "The kill switch is on for this mind." : "Tags are off for this mind."}</p>
       ${kill ? `<p class="co-small co-muted">Somebody switched Ferry's tags off${reason ? `: ${esc(reason)}` : ""}. Nothing is pinned, hidden or made private while it is on; what is asked for waits in the queue.</p>`
-        : absent ? `<p class="co-small co-muted">Nothing here can be pinned until this mind's Ferry is upgraded.</p>`
         : `<p class="co-small co-muted">A tag tells Ferry how to treat a piece of ${sayHTML("{pos}")} conversation when it curates: pinned (kept always), priority (kept longer), private (size only, everywhere Ferry writes). <code>ferry.tags.enabled</code> is false for ${sayHTML("{name}")}.</p>
            <p class="co-small co-muted">For the steward: set <code>"ferry": {"tags": {"enabled": true}}</code> in ${sayHTML("{pos}")} own <code>~/preferences.json</code> by hand, then restart ${sayHTML("{pos}")} Ferry as the user that owns it. Restart after a curation, not mid-conversation, and don't combine it with a model switch. Nothing is drawn: blank is not zero.</p>`}
     </div>`;
@@ -95,7 +94,7 @@ export function mount(el, api) {
   const BIDI = /[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/g;     // the server strips them too
   const ferryUp = () => pick(S.r, "data.ferry.answering", true) !== false;
   // when Ferry saw the request every state describes; "now" is never earlier than the server's clock says it is
-  const stateCtx = own => ({ at: own || pick(S.r, "data.tags_view.state_ts", null), pos: say("{pos}"), ferryUp: ferryUp(),
+  const stateCtx = own => ({ at: own || pick(S.r, "data.tags_view.state_ts", null), pos: say("{pos}"), name: say("{Name}"), ferryUp: ferryUp(),
     now: Math.max(S.now, num(pick(S.r, "data.generated_at", null)) || 0) });
   function roomShare(t) {
     const W = num(pick(S.meta, "declared.window", null));
@@ -114,9 +113,10 @@ export function mount(el, api) {
     return t === null ? `<span class="kp-since co-muted" data-since>since: Ferry did not say</span>`
       : `<span class="kp-since num" data-since title="${esc(r.pinned_ts)}">${r.kind === "pin" ? "kept since" : "added"} ${esc(String(r.pinned_ts).slice(0, 10))} (${esc(P.ageText(S.now - t))} ago)</span>`;
   }
+  const ptrBtn = r => `<button type="button" class="kp-ptr" data-copy="${esc("ferry-fetch '" + r.pointer + "'")}" title="archived: ${esc(r.pointer)}"><code>ferry-fetch '${esc(r.pointer)}'</code><span class="kp-cp">Copy</span></button>`;
   function stateHTML(r) {
     const s = P.stateLine(r, stateCtx(r.private ? null : r.state_ts));
-    return `<div class="kp-state ${s.off ? "off" : s.now ? "riding" : "not"}"${s.off ? ' role="alert"' : ""} data-pin-state="${esc(s.state || "none")}">${esc(s.line)}</div>`;
+    return `<div class="kp-state ${s.off ? "off" : s.now ? "riding" : "not"}"${s.off ? ' role="alert"' : ""} data-pin-state="${esc(s.state || "none")}">${esc(s.line)}</div>${s.gone && r.pointer ? `<div class="co-row kp-acts" data-gone-fetch>${ptrBtn(r)}</div>` : ""}`;
   }
   function actBtn(r) {
     if (S.selectMode) {
@@ -137,7 +137,7 @@ export function mount(el, api) {
     if (r.join_state === "joined" && num(r.seq) !== null) where = `transcript line ${esc(r.seq)} (by ${basis})`;
     else if (r.join_state === "not-found") where = `<span data-notfound>not found in this session's transcript (no page-key match)</span>`;
     else where = "transcript line: could not look";
-    const ptr = r.pointer ? `<button type="button" class="kp-ptr" data-copy="${esc("ferry-fetch '" + r.pointer + "'")}" title="archived: ${esc(r.pointer)}"><code>ferry-fetch '${esc(r.pointer)}'</code><span class="kp-cp">Copy</span></button>` : "";
+    const ptr = r.pointer && r.state !== "not-in-this-history" ? ptrBtn(r) : "";      // that state shows it above
     return `<details class="kp-more"><summary>details</summary><div class="kp-meta co-small">${g ? `ord ${g[0]}${g[1] > g[0] ? "–" + g[1] : ""}` : "Ferry gives no ord"} · ${esc(r.role || "role not given")} · ${where}${r.reason === "synopsis" ? " · synopsis pin" : ""}${r.state_ts ? ` · state as of ${esc(r.state_ts)}` : ""}</div>${ptr ? `<div class="co-row kp-acts">${ptr}</div>` : ""}</details>`;
   }
   function rowHTML(r) {
@@ -366,8 +366,11 @@ export function mount(el, api) {
     if (stopW) { stopW(); stopW = null; }
     if (!r.ok) { root.dataset.state = "failed"; root.innerHTML = `<div class="co-placeholder" style="min-height:120px">${failureHTML(r, "api/v1/tags")}</div>`; return; }
     const D = r.data;
+    if (D.view === "no-tags-feature") { root.dataset.state = "no-tags-feature"; root.innerHTML = ferryAlarmsHTML(D) + tagsTooOldHTML("pins"); return; }
+    // nothing is listed while pins were never switched on: the line about "every pin by its size only" would only confuse
+    const none = pick(D, "tags_view.state", null) === "absent" || pick(D, "health_tags.state", null) === "absent";
     const banner = ferryAlarmsHTML(D) + (D.privacy_mode_source === "fail-closed" ? `<div class="banner kp-privbanner" data-failclosed>${sayHTML("{Pos}")} privacy setting couldn't be read, so everything on this tab is shown as private.</div>`
-      : D.privacy_mode_source === "undeclared" ? `<div class="banner kp-privbanner" data-undeclared>${sayHTML("{Name}")} has no privacy setting, so this tab shows every pin by its size only.</div>` : "");
+      : D.privacy_mode_source === "undeclared" && !none ? `<div class="banner kp-privbanner" data-undeclared>${sayHTML("{Name}")} has no privacy setting, so this tab shows every pin by its size only.</div>` : "");
     if (D.view === "could-not-look") {
       if (pick(D, "tags_view.state") === "unreadable") { root.dataset.state = "unreadable"; root.innerHTML = banner + couldNot("Ferry's tag store is unreadable.", " Every size is unknown; no rows are shown."); return; }
       root.dataset.state = "could-not-look"; root.innerHTML = banner + couldNot(D.reason); return;
@@ -440,7 +443,7 @@ export function mount(el, api) {
   /** no ferry-tags-view/1 anywhere: the /health numbers and the reason; never zeros for what it does not say */
   function renderSummary(D, banner) {
     const h = D.health_tags || {};
-    if (isOff(h.state, h.enabled)) { root.dataset.state = "off"; root.innerHTML = banner + offHTML(h.state, null) + `<p class="co-small co-muted" data-reason>${esc(D.reason || "")}</p>`; return; }
+    if (isOff(h.state, h.enabled)) { root.dataset.state = "off"; root.innerHTML = banner + offHTML(h.state, null) + (D.reason ? `<p class="co-small co-muted" data-reason>${esc(D.reason)}${h.state === "absent" ? "." : ""}</p>` : ""); return; }
     root.dataset.state = "unavailable";
     const v = x => (num(x) === null ? "—" : fmt(x));
     root.innerHTML = `${banner}<p class="kp-reason" data-reason>${esc(D.reason || "")}. Needs a newer Ferry for the pins themselves; the numbers below are Ferry's <code>/health</code> summary, detail unavailable.</p>

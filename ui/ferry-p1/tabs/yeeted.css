@@ -86,6 +86,7 @@
 .yt-search{flex:1 1 180px;min-width:0;min-height:44px;border-radius:10px;border:1px solid var(--rule);background:var(--surface);color:var(--ink);font:inherit;font-size:14px;padding:0 12px}
 .yt-list{border-top:1px solid var(--rule)}
 .yt-row{display:grid;grid-template-columns:44px minmax(0,1fr);gap:8px;padding:8px 0;border-bottom:1px solid var(--rule)}
+.yt-row.yt-apart{grid-template-columns:minmax(0,1fr)}
 .yt-row.on{background:var(--surface-2)}
 .yt-row.flash{animation:yt-flash 1.6s ease-out}
 @keyframes yt-flash{0%,40%{background:var(--surface-2);box-shadow:inset 3px 0 0 var(--fam-ferry)}100%{background:transparent;box-shadow:none}}

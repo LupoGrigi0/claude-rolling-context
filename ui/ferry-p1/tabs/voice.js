@@ -26,7 +26,7 @@ import { say, sayHTML, sayEl,
   svgEl, createSVG, scaleLinear, axisEvents, createTooltip, zoomPan, createLabelPlacer, chartHeight, observeWidth,
   swatchHTML, pick, arr, eventTipHTML, kvHTML, eventFactRows, eventSizeRows, loadContent, failureHTML,
   VOICE_METRICS, VOICE_REGISTERS, voiceValue,
-  names, onNames, weights, WEIGHTS, textW, rememberTwisties,
+  names, onNames, weights, WEIGHTS, textW, rememberTwisties, curationNo,
 } from "../common.js";
 
 export const id = "voice";
@@ -269,7 +269,7 @@ export function mount(el, api) {
     const opts = [["all", `All ${fmt(Math.round(n))} events`]];
     for (const m of [400, 120]) if (n > m * 1.5) opts.push(["last" + m, `Last ${m}`]);
     S.V.seams.forEach((s, k) => {
-      if (s.kind === "curation") opts.push(["seam" + k, `Ferry curation${s.cycle !== null && s.cycle !== undefined ? " " + s.cycle : ""}`]);
+      if (s.kind === "curation") opts.push(["seam" + k, `Ferry curation${s.curation_n ? " " + curationNo(s.curation_n) : ""}`]);
       else if (s.kind === "model-change") opts.push(["seam" + k, `Model → ${shortModel(s.to)}`]);
     });
     ranges.innerHTML = `<span class="vo-lbl">range</span>` + opts.map(([k, t]) => `<button type="button" class="co-chip" data-range="${esc(k)}" aria-pressed="${S.range === k}">${esc(t)}</button>`).join("");
@@ -411,7 +411,7 @@ export function mount(el, api) {
     }
     // seams follow the seam token (normal 1.25 → v0.3's 2 / 1.75 / 1.25; chunky 2.25 → 3.6 / 3.15 / 2.25)
     const sw = w.seam;
-    const seamStyle = s => s.kind === "curation" ? { c: FERRY_COLOR, w: sw * 1.6, dash: null, t: `Ferry curation${s.cycle !== null && s.cycle !== undefined ? " " + s.cycle : ""}` }
+    const seamStyle = s => s.kind === "curation" ? { c: FERRY_COLOR, w: sw * 1.6, dash: null, t: `Ferry curation${s.curation_n ? " " + curationNo(s.curation_n) : ""}` }
       : s.kind === "model-change" ? { c: "var(--model)", w: sw * 1.4, dash: null, t: `model → ${shortModel(s.to)}` }
       : { c: NOT_FERRY_DROP_COLOR, w: sw, dash: "4 3", t: NOT_FERRY_DROP_LABEL };
     const order = { curation: 0, "model-change": 1 };

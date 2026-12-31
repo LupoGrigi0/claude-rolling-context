@@ -81,6 +81,26 @@ No authentication: per-mind tools rely on the fleet-wide HACS authentication pla
   does not serve `common.js` or `tabs/*.js`; the page then shows "The page shell did not start" rather
   than going blank. Restart the server with the same flags.
 
+### Whose curation is it? (server 0.8.2)
+
+Ferry stores the curations of every conversation that goes through it: the mind's own, and each helper (subagent) it starts.
+The newest is nearly always a helper's. The Observatory shows the mind's own, by content:
+
+- **Own** = the messages a stored chain took out run through this transcript in order, up to the last one (page keys, the
+  mind's own Ferry clone's `proxy/pagekey.py`). At least 50% of the messages that can decide; measured: 98-100% for a mind's own,
+  0% for a helper's. A helper forked from the conversation shares its beginning and fails at its end.
+- **The active chain** is the own chain that ends furthest in the history as it is now (Ferry's own rule). Its last message is
+  **the cut**, plain text included.
+- **Words are served only from the mind's own archive lines.** A helper's lines are one row: how many, how much; no pointer. When
+  nobody can tell, no notes are shown, and the page says so. No page keys (no clone found) = nobody can tell.
+- **"Curated N times" is one number**, from `curation_table` in server.py, the same on Tide, Yeeted, Events and Ferry: the
+  mind's own curations that LANDED (a later main request carries the prefix and is clearly smaller, or the main chain shrank by
+  it), called 1, 2, 3 ... on the page. Planned ones that never took effect, helpers' and unclear ones are named apart and never
+  drawn; one planned a moment ago is "just now, not felt yet" until the next request. The groups add up to Ferry's rows. Ferry's
+  own cycle number counts every conversation's: it stands under the details, because Ferry's logs use it.
+- **The first reading takes seconds** (every page of the transcript and the archive is hashed once), so the server starts it by
+  itself; a request meanwhile waits for that same reading.
+
 ### Pinned, and Ferry's private marks (server 0.8.0)
 
 - **The Pinned tab needs Ferry 751c742 or later.** Before it, a page made private while an emergency curation was

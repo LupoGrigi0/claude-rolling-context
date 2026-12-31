@@ -4,7 +4,8 @@
 // ESTIMATED from raw_chars, never a saving) · THE CHANNELS (the hero: the main chain's body size against one
 // lane per minimal rule, in bins at least 44 px wide) · dropped at the door (the discard family: each ring is
 // still answered by the whole mind) · rule cards · propose a filter (consent first) · what this can't show.
-import { say, sayHTML, esc, fmt, arr, failureHTML, chartHeight, observeWidth, svgEl, ensureHatch, copyText } from "../common.js";
+import { say, sayHTML, esc, fmt, arr, failureHTML, chartHeight, observeWidth, svgEl, ensureHatch, copyText, tagsNotOnHTML, tagsTooOldHTML,
+} from "../common.js";
 import * as P from "./pins-core.js";
 
 export const id = "filters";
@@ -160,10 +161,11 @@ export function mount(el, api) {
     if (stopW) { stopW(); stopW = null; }
     if (!r.ok) { root.dataset.state = "failed"; root.innerHTML = `<div class="co-placeholder" style="min-height:120px">${failureHTML(r, "api/v1/filters")}</div>`; return; }
     const D = r.data;
+    if (D.view === "no-tags-feature") { root.dataset.state = "no-tags-feature"; root.innerHTML = tagsTooOldHTML("filters"); return; }
     const banner = D.privacy_mode_source === "fail-closed" ? `<div class="banner kp-privbanner" data-failclosed>${sayHTML("{Pos}")} privacy setting couldn't be read, so everything on this tab is shown as private.</div>`
-      : D.privacy_mode_source === "undeclared" ? `<div class="banner kp-privbanner" data-undeclared>${sayHTML("{Name}")} has no privacy setting, so this tab withholds what could be private.</div>` : "";
+      : D.privacy_mode_source === "undeclared" && D.state !== "absent" ? `<div class="banner kp-privbanner" data-undeclared>${sayHTML("{Name}")} has no privacy setting, so this tab withholds what could be private.</div>` : "";
     if (D.view === "could-not-look") { root.dataset.state = "could-not-look"; root.innerHTML = `${banner}<div class="co-placeholder" style="min-height:120px" data-could-not-look><b>Could not look.</b><span>${esc(D.reason || "")}</span><span class="co-small">Nothing is drawn rather than drawing a blank as zero.</span></div>`; return; }
-    if (D.state === "absent") { root.dataset.state = "absent"; root.innerHTML = `${banner}<div class="kp-calm"><p class="kp-calm-h">This Ferry predates tags.</p></div>`; return; }
+    if (D.state === "absent") { root.dataset.state = "absent"; root.innerHTML = banner + tagsNotOnHTML("filters"); return; }
     if (D.state === "off" || D.state === "off:kill-switch") {
       root.dataset.state = "off";
       root.innerHTML = `${banner}<div class="kp-calm" data-state-off><p class="kp-calm-h">${D.state === "off" ? "Tags are off for this mind." : "Kill switch present for this mind."}</p><p class="co-small co-muted">${D.state === "off" ? `No filter runs: every message gets ${sayHTML("{pos}")} whole mind. <code>ferry.tags.enabled</code> is false.` : "The spool is not read and no rule runs while it is present."}</p></div>`;

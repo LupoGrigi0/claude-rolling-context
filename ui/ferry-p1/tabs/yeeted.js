@@ -21,7 +21,7 @@ import { say, sayHTML, sayEl,
   typeInfo, FERRY_COLOR, PRIVATE_COLOR,
   svgEl, createSVG, scaleLinear, createTooltip, observeWidth, createLabelPlacer, zoomPan, textW,
   createSelection, swatchHTML, copyText, pick, arr, Explain, eventTipHTML, weights,
-  composeArchiveYoink, NEVER_ACTS_HTML, failureHTML, privDefHTML, privCountHTML,
+  composeArchiveYoink, NEVER_ACTS_HTML, failureHTML, privDefHTML, privCountHTML, curationSplitHTML,
 } from "../common.js";
 
 export const id = "yeeted";
@@ -81,14 +81,9 @@ function prepStrip(evRes, cut, wRes) {
   return { evs, days, total: x, cutX, witness, source: pick(d, "source.state", null) };
 }
 
-function curationTimes(A) {
-  const out = [];
-  for (const f of arr(A && A.files)) for (const b of arr(f.batches)) {
-    const t = Date.parse(b.ts) / 1000;
-    if (isFinite(t)) out.push({ t, file: f.name, first: b.first, last: b.last });
-  }
-  return out.sort((a, b) => a.t - b.t);
-}
+// Whose Ferry's curations are is the server's to say (curation_counts, ownership): one count, the same on every tab.
+const lastLanded = A => num(pick(A, "curation_counts.last_landed_t", null));
+const ownerUnknown = A => pick(A, "ownership.state", null) === "could-not-tell";
 
 /** Merge API entries and Ferry's collapsed ranges into one ordered list of rows. */
 function buildRows(A) {
@@ -215,7 +210,8 @@ export function mount(el, api) {
         <input type="search" class="yt-search" placeholder="Find in gists" aria-label="Find in Ferry's gists" data-q>
       </div>
       <div data-list class="yt-list"></div>
-      <div data-more></div>`;
+      <div data-more></div>
+      <div data-apart></div>`;
   tw.check.body.innerHTML = `<div data-witness class="yt-witness"></div>`;
 
   const stripBox = $("[data-strip]");
@@ -249,14 +245,20 @@ export function mount(el, api) {
     }
     const A = r.data, T = A.transcript || {};
     const ar = T.archived || null, iw = T.in_window || null, Wc = T.window || null;
-    const cur = curationTimes(A), idx = A.index || {};
+    const cc = A.curation_counts || null, idx = A.index || {}, own = A.ownership || {};
     let sub = "";
     if (A.state === "not-yet-created") sub = `<b>Ferry has not yeeted anything yet.</b> Nothing is in the archive; ${sayHTML("everything is still in {pos} window.")}`;
     else if (A.state === "unreadable") sub = `<span class="yt-warn">Ferry's archive directory exists but could not be read.</span>`;
     else {
-      const n = cur.length;
-      sub = `Ferry has yeeted ${n === 1 ? "once" : numHTML(fmt(n)) + " times"}${n ? ` (last ${esc(tUTC(cur[n - 1].t, true))})` : ""}. `;
-      if (idx.state === "ok") sub += `${sayHTML("In its place {sub} {keeps|keep}")} ${numHTML(fmt(idx.original_hashes))} one-line notes, ≈${numHTML(fmtK(idx.prefix_tokens_estimate))} tokens, ${sayHTML("carried in {pos} window by Ferry.")}`;
+      const n = cc && cc.state === "ok" ? cc.landed : null, t = lastLanded(A);
+      sub = n === null ? "How often Ferry has yeeted could not be counted (metrics.csv could not be read). "
+        : `Ferry has yeeted ${sayHTML("from {pos} window")} <span data-yeeted-n="${esc(n)}">${n === 1 ? "once" : numHTML(fmt(n)) + " times"}</span>${t !== null ? ` (last ${esc(tUTC(t, true))})` : ""}. `;
+      if (cc && (cc.helpers || cc.unclear || cc.never_landed)) sub += `<span class="co-muted" data-cursplit>Ferry's curations: ${curationSplitHTML(cc)}.</span> `;
+      if (ownerUnknown(A)) sub += `<b class="yt-warn" data-owner-unknown>${sayHTML("Could not tell which of Ferry's curations is {pos} own")}, so no notes are shown.</b> <span class="co-muted">${esc(own.why || "")}</span>`;
+      else if (idx.state === "ok" && own.notes_in_window === false) sub += own.notes_of === null || own.notes_of === undefined ? "" : cc && cc.waiting
+        ? sayHTML("Ferry has just prepared the notes below; they reach {pos} window with the next request, and until then it holds the pages themselves.")
+        : sayHTML("The notes below are not in {pos} window now (a compaction, or a curation that never took effect); what they point to is still in the archive.");
+      else if (idx.state === "ok") sub += `${sayHTML("In its place {sub} {keeps|keep}")} <span data-notes-n="${esc(S.rows.length)}">${numHTML(fmt(S.rows.length))}</span> one-line notes, ≈${numHTML(fmtK(idx.prefix_tokens_estimate))} tokens, ${sayHTML("carried in {pos} window by Ferry.")}`;
       else sub += `Ferry's index is ${esc(idx.state || "unknown")}: ${sayHTML("the notes {sub} {keeps|keep} cannot be read here.")}`;
     }
     const measured = Wc && Wc.latest_reading !== null && Wc.latest_reading !== undefined
@@ -385,11 +387,11 @@ export function mount(el, api) {
     }
     // Ferry's cut, and the top row's words
     const place = createLabelPlacer({ x0: PL, x1: Wd - PR, rows: 1, gap: 10 });
-    const cur = S.A ? curationTimes(S.A) : [];
+    const curT = lastLanded(S.A);
     if (st.cutX !== null && st.cutX >= d0 && st.cutX <= d1) {
       const cx = sx(st.cutX);
       svgEl("line", { x1: cx, x2: cx, y1: y0 - 8, y2: y1 + 6, "stroke-width": w.seam, style: { stroke: "var(--ink)" } }, svg);
-      const txt = `Ferry's cut${cur.length ? " · " + dayLabel(cur[cur.length - 1].t) + " " + tUTC(cur[cur.length - 1].t).slice(0, 5) + "Z" : ""}`;
+      const txt = `Ferry's cut${curT !== null ? " · " + dayLabel(curT) + " " + tUTC(curT).slice(0, 5) + "Z" : ""}`;
       const p = place(cx, txt);
       if (p) svgEl("text", { x: p.x, y: y0 - 11, "text-anchor": p.anchor, class: "co-marklabel yt-cutlabel", text: txt }, svg);
     }
@@ -556,6 +558,7 @@ export function mount(el, api) {
     if (cut === null || cut === undefined) return say("Measured totals, split by characters, from {pos} transcript.") + " There is no archive cut yet: Ferry has archived nothing.";
     const files = arr(S.A && S.A.files);
     let t = `${say("Measured totals, split by characters, from {pos} transcript")}, split at the archive cut (line ${esc(String(cut))}). The window side uses Now's sizes: events kept across the curation count as shares of the first reading after it.`;
+    if (T.cut_from === "tool-ids") t += ` ${say("No own curation could be told, so the cut is the newest of {pos} calls found in the archive: plain text after it may be yeeted too.")}`;
     if (files.length) t += ` Ferry's archive file weighs the same span differently: ${files.map(f => `${esc(f.name)} ${numHTML(fmt(f.lines))} lines, ≈${numHTML(fmtK(f.tokens_estimate))} (characters ÷ 2.7)`).join("; ")}.`;
     if (T.check_tool_events_before_cut !== undefined) t += ` Tool events before the cut missing from Ferry's archive: ${numHTML(fmt(T.check_tool_events_before_cut_missing_from_archive))} of ${numHTML(fmt(T.check_tool_events_before_cut))}.`;
     return t;
@@ -637,13 +640,26 @@ export function mount(el, api) {
         ${ptrHTML(r.fetch, "Copy")}
       </div></div>`;
   }
+  /** Lines that are not this mind's, or that nobody can place: one row each, how many and how much. No words, no pointer. */
+  function renderApart() {
+    const h = pick(S.A, "helpers", null) || {}, u = pick(S.A, "undecided", null) || {}, x = pick(S.A, "elsewhere", null) || {};
+    const row = (k, n, tok, text) => (n ? `<div class="yt-row yt-apart" data-apart-row="${k}"><div class="yt-main"><div class="yt-gist co-muted"><b class="num">${fmt(n)}</b> ${text}, ≈${numHTML(fmtK(tok))} tokens</div></div></div>` : "");
+    $("[data-apart]").innerHTML = row("helpers", h.lines, h.tokens_estimate, `${h.lines === 1 ? "line" : "lines"} from helpers`)
+      + row("elsewhere", x.lines, x.tokens_estimate, `${x.lines === 1 ? "line" : "lines"} from another conversation of ${sayHTML("{pos} own")}, not in this transcript`)
+      + row("undecided", u.lines, u.tokens_estimate, `${u.lines === 1 ? "line" : "lines"} nobody can place: a helper's or ${sayHTML("{pos} own")}`);
+  }
   function renderList(resetPage = false) {
+    renderApart();
     const list = $("[data-list]"), more = $("[data-more]"), lnote = $("[data-listnote]");
     const r = S.aRes;
     if (!r || !r.ok) { list.innerHTML = `<div class="co-placeholder" style="min-height:120px">Archive lines: ${r ? failText(r) : "loading"}.</div>`; more.innerHTML = ""; aside("list", ""); return; }
     if (r.data.state === "not-yet-created") { list.innerHTML = `<div class="co-placeholder" style="min-height:120px">Ferry has not yeeted anything yet: there is nothing to fetch back.</div>`; more.innerHTML = ""; lnote.textContent = ""; aside("list", "empty"); return; }
     if (resetPage) { S.shown = PAGE; S.gShown = GROUP_PAGE; }
     const priv = S.rows.filter(x => x.private).length, tot = S.rows.reduce((s, x) => s + (x.tokens || 0), 0);
+    if (!S.rows.length) {
+      list.innerHTML = `<div class="co-placeholder" style="min-height:90px">${ownerUnknown(S.A) ? sayHTML("Could not tell which of Ferry's curations is {pos} own: no notes are shown.") : sayHTML("Ferry holds no notes of {pos} own.")}</div>`;
+      more.innerHTML = ""; lnote.textContent = ""; aside("list", ownerUnknown(S.A) ? "not told" : "empty"); return;
+    }
     aside("list", `${numHTML(fmt(S.rows.length))} lines${S.groups.length ? ` · ${numHTML(fmt(S.groups.length))} groups` : ""}`);
     if (S.order === "line" && !S.q && S.role === "all" && S.groups.length) { renderGroups(list, more, lnote, priv, tot); return; }
     const rows = filtered();
@@ -767,7 +783,7 @@ export function mount(el, api) {
     const evSig = eRes.ok ? `${pick(eRes.data, "source.mtime", "")}|${pick(eRes.data, "source.bytes", "")}|${cut}|${wRes.ok ? pick(wRes.data, "latest_reading.seq", "") : "x"}` : "x" + eRes.kind;
     const changedE = evSig !== S.evSig;
     if (changedE) { S.strip = prepStrip(eRes, cut, wRes); S.evSig = evSig; }
-    const sig = S.A ? JSON.stringify(arr(S.A.files).map(f => [f.name, f.mtime, f.lines])) + "|" + pick(S.A, "index.mtime", "") : "x" + aRes.kind;
+    const sig = S.A ? JSON.stringify(arr(S.A.files).map(f => [f.name, f.mtime, f.lines])) + "|" + pick(S.A, "index.mtime", "") + JSON.stringify([S.A.ownership, S.A.helpers, S.A.undecided, S.A.elsewhere]) : "x" + aRes.kind;
     const changedA = sig !== S.sig;
     if (changedA) {
       S.sig = sig;

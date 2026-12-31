@@ -27,7 +27,7 @@ import { say, sayHTML, sayEl,
   createSelection, mountProposal, chartHeight, observeWidth, swatchHTML, estimateSwatchHTML, pick, arr,
   isEstimate, eventShrinks, eventColor, eventLabel, eventSwatchHTML, eventTipHTML, kvHTML, eventFactRows, eventSizeRows,
   loadContent, failureHTML, VOICE_METRICS, VOICE_REGISTERS, voiceValue,
-  names, weights, privDefHTML, privCountHTML,
+  names, weights, privDefHTML, privCountHTML, curationSplitHTML, curationNo,
 } from "../common.js";
 
 export const id = "events";
@@ -92,6 +92,7 @@ function prep(d, win) {
     evs, pos, gaps, modelSeams, curByCycle, maxCtx, win,
     boundary: d.boundary || null, latest: d.latest_reading || null, counts: d.counts || {},
     source: d.source || {}, curations: arr(d.curations), generated: num(d.generated_at),
+    curationCounts: d.curation_counts || null,
     metricsState: d.metrics_state ?? "ok",   // O9: an older server has no field; then curations were read
   };
 }
@@ -274,7 +275,7 @@ export function mount(el, api) {
       <div class="ev-now"><span class="co-big num">${fmt(n)}</span><span>events${lr ? ` · now <b class="num">${fmt(lr.ctx)}</b> <span class="num">(${fmtPct(lr.ctx / S.win)} of ${fmtK(S.win)})</span>` : " · no main-chain reading yet"}</span></div>
       <div class="ev-sub num">since the last compaction${D.boundary && D.boundary.ts ? ` (${esc(tUTC(D.boundary.ts, true))})` : ""}${lr ? ` · now = exact reading at ${esc(tUTC(lr.t))}` : ""}
         · ${D.metricsState === "ok"
-          ? `${fmt(fer)} Ferry ${fer === 1 ? "curation" : "curations"}${oth ? ` · ${fmt(oth)} unexplained ${oth === 1 ? "drop" : "drops"} (grey)` : ""}`
+          ? `${fmt(fer)} Ferry ${fer === 1 ? "curation" : "curations"} here${D.curationCounts && (D.curationCounts.helpers || D.curationCounts.unclear || D.curationCounts.never_landed) ? ` <span data-cursplit>(in all: ${curationSplitHTML(D.curationCounts)})</span>` : ""}${oth ? ` · ${fmt(oth)} unexplained ${oth === 1 ? "drop" : "drops"} (grey)` : ""}`
           : `Ferry curations: could not look (metrics.csv ${esc(D.metricsState)})${oth ? ` · ${fmt(oth)} ${oth === 1 ? "drop" : "drops"}, cause unknown (grey)` : ""}`}
         · ${fmt(D.gaps.length)} ${D.gaps.length === 1 ? "gap" : "gaps"} over 10 min · ${fmt(est)} of ${fmt(n)} sized by estimate · ${privCountHTML(fmt(priv))}</div>`;
   }
@@ -283,8 +284,11 @@ export function mount(el, api) {
     const n = S.D.evs.length;
     const opts = [["all", `All ${fmt(n)}`]];
     for (const m of [400, 120, 30, 12]) if (n > m * 1.5) opts.push(["last" + m, `Last ${m}`]);
-    for (const e of S.D.evs) if (e.type === "ferry-index" && e.cycle !== null) opts.push(["cur" + e.cycle, `Ferry curation ${e.cycle}`]);
-    ranges.innerHTML = opts.map(([k, t]) => `<button type="button" class="co-chip" data-range="${esc(k)}" aria-pressed="${S.range === k}">${esc(t)}</button>`).join("");
+    // as on Tide: buttons for the last three curations, one picker for the earlier ones
+    const curs = S.D.evs.filter(e => e.type === "ferry-index" && e.cycle !== null), early = curs.slice(0, -3).reverse();
+    for (const e of curs.slice(-3)) opts.push(["cur" + e.cycle, `Ferry curation ${curationNo(e.curation_n)}`]);
+    ranges.innerHTML = opts.map(([k, t]) => `<button type="button" class="co-chip" data-range="${esc(k)}" aria-pressed="${S.range === k}">${esc(t)}</button>`).join("")
+      + (early.length ? `<select class="co-chip ev-earlier" data-earlier aria-label="Earlier curations"><option value="">Earlier curations (${fmt(early.length)})</option>${early.map(e => `<option value="cur${esc(e.cycle)}"${S.range === "cur" + e.cycle ? " selected" : ""}>${esc(curationNo(e.curation_n))}</option>`).join("")}</select>` : "");
   }
   function paintLegend() {
     if (!S.D) { legendEl.innerHTML = ""; return; }
@@ -580,7 +584,7 @@ export function mount(el, api) {
     const size = kvHTML([...eventSizeRows(e), e._wick !== null ? ["Max reading during it (wick)", fmt(e._wick)] : null]);
     let curHTML = "";
     if (cur) {
-      curHTML = `<h4>Ferry curation ${esc(cur.cycle)}</h4>` + kvHTML([
+      curHTML = `<h4>Ferry curation ${esc(curationNo(cur.n))}</h4>` + kvHTML([
         ["Curated at", esc(tUTC(cur.t, true))],
         ["Context at the trigger", fmt(cur.trigger_ctx)],
         ["High / low water", `${fmt(cur.trigger)} / ${fmt(cur.target)}`],
@@ -589,6 +593,7 @@ export function mount(el, api) {
         ["Growth while waiting", fmtSigned(cur.growth_while_waiting)],
         ["Landed at", fmt(pick(cur, "relief.ctx", null))],
         ["Undershoot below low water", `<span class="co-warntext">${fmt(cur.undershoot)}</span>`],
+        ["Ferry's cycle", `${esc(cur.cycle)} <span class="co-muted">(the number in its logs)</span>`],
         ["Planned landing", cur.planned_landing !== null && cur.planned_landing !== undefined ? fmt(cur.planned_landing) : tagReq("F2 CSV column")],
       ]) + `<p class="co-note">The index Ferry injected is not shown here: it carries one-line notes for private lines too. The Yeeted tab shows the notes, with private-by-name ones withheld.</p>`;
     } else if (synthetic && e.note) {
@@ -644,6 +649,7 @@ export function mount(el, api) {
   }
 
   /* ---------- controls ---------- */
+  ranges.addEventListener("change", ev => { const s = ev.target.closest("[data-earlier]"); if (s && s.value) applyRange(s.value); });
   el.addEventListener("click", (ev) => {
     const b = ev.target.closest("button"); if (!b || !el.contains(b)) return;
     if (b.dataset.range) { applyRange(b.dataset.range); }

@@ -53,7 +53,8 @@ def build(root, readings, curations=(), target=600000, trigger=800000, metrics=T
                          "model": model, "note": "", "stream": "main", "session": "s-tide"})
         for dt, cyc in curations:
             rows.append({"ts_iso": F.iso(T0 + dt), "event": "curation", "cycle": str(cyc),
-                         "context_tokens": str(trigger + 10000), "tokens_evicted": "200000", "note": "turns=4"})
+                         "context_tokens": str(trigger + 10000), "tokens_evicted": "200000", "note": "turns=4",
+                         "stream": "main"})          # a newer Ferry says whose it is
         rows.sort(key=lambda r: r["ts_iso"])
         for i, r in enumerate(rows, 1):
             r["seq"] = str(i)

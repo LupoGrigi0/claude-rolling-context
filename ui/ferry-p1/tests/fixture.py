@@ -33,6 +33,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 UI = os.path.dirname(HERE)
+REPO = os.path.dirname(os.path.dirname(UI))          # this checkout: a Ferry clone with proxy/pagekey.py
 SERVER = os.path.join(UI, "server.py")
 CONTROL_SERVER = os.path.join(HERE, "_control_server.py")
 sys.path.insert(0, UI)
@@ -71,6 +72,23 @@ def control():
 
 
 # ------------------------------------------------------------------ fixture
+
+def chain_hashes(lines):
+    """The page hashes Ferry stores for these archived messages (this checkout's proxy/pagekey.py, v3): what makes a chain
+    this conversation's, and its notes servable."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("fixture_pagekey", os.path.join(REPO, "proxy", "pagekey.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.hash_messages([{"role": a["role"], "content": a["content"]} for a in lines])
+
+
+def write_ledger(path, spans):
+    """Ferry's batch ledger beside an archive file: which lines it wrote in one go."""
+    with open(path + ".batches", "w") as f:
+        for a, b in spans:
+            f.write(json.dumps({"sha256": "synthetic", "first": a, "last": b, "batch_chars": 1, "ts": iso(T0)}) + "\n")
+
 
 # Turn k: which tool the mind calls. Turns 1-3 are private by name (D-01), incl. the two near-miss shapes.
 TOOLS = {
@@ -236,6 +254,7 @@ def build(root, relief_shift=0.0, blank_usage=False, extras=False, with_stream=T
     with open(os.path.join(data, "archive", ARCHIVE_NAME), "w") as f:
         for a in alines:
             f.write(json.dumps(a) + "\n")
+    write_ledger(os.path.join(data, "archive", ARCHIVE_NAME), [(1, len(alines))])
     idx = ["Synthetic framing. Run /opt/synthetic/bin/ferry-fetch to read archived turns.",
            "=== ARCHIVED TURNS (synthetic) ==="]
     idx += ["- [%s] %s → %s#L%d" % (role, gist, ARCHIVE_NAME, line) for role, line, gist in entries]
@@ -243,7 +262,7 @@ def build(root, relief_shift=0.0, blank_usage=False, extras=False, with_stream=T
     with open(os.path.join(data, "proxy-state.json"), "w") as f:
         json.dump([{"prefix": [{"role": "user", "content": "\n".join(idx)},
                                {"role": "assistant", "content": "ok"}],
-                    "original_hashes": ["h%d" % i for i in range(8)]}], f)
+                    "original_hashes": chain_hashes(alines)}], f)
     with open(os.path.join(root, "profile.json"), "w") as f:
         json.dump(profile if profile is not None else {"glyph": "◇", "color": "#2d6a4f"}, f)
     relief_t = turn_t(RELIEF_TURN, relief_shift) + 2
@@ -263,12 +282,15 @@ def build(root, relief_shift=0.0, blank_usage=False, extras=False, with_stream=T
 class Server:
     """server.py on 127.0.0.1:ephemeral with a temp HOME. Under OBS_CONTROL the control launcher is used."""
 
-    def __init__(self, data=None, transcript=None, args=(), quiet=True, profile="", env_extra=None, use_control=True):
+    def __init__(self, data=None, transcript=None, args=(), quiet=True, profile="", env_extra=None, use_control=True,
+                 ferry_repo=REPO):
         self.home = tempfile.mkdtemp(prefix="obs-proof-home-")
         env = {k: v for k, v in os.environ.items() if not k.startswith("FERRY_UI_")}
         env["HOME"] = self.home
         env.update(env_extra or {})
         argv = ["--bind", "127.0.0.1", "--port", "0", "--profile", profile or ""]
+        if ferry_repo and "--ferry-repo" not in args:      # whose page keys (this checkout's): without them nothing says whose a curation is
+            argv += ["--ferry-repo", ferry_repo]
         if data is not None:
             argv += ["--data-dir", data]
         if transcript is not None:

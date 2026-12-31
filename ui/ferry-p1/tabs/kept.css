@@ -62,6 +62,7 @@
 
 /* calm and could-not-look states */
 .kp-calm{border:1px solid var(--rule);border-radius:16px;padding:16px 18px;background:var(--surface);max-width:72ch}
+.kp-calm-t{margin:0 0 8px;font-size:15px;line-height:1.45}
 .kp-calm-h{margin:0 0 6px;font-size:18px;font-weight:650}
 .kp-reason{margin:0 0 10px;padding:8px 10px;border-left:3px solid var(--warn);background:var(--warn-bg);border-radius:0 10px 10px 0;font-size:14px}
 .kp-sum{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 14px;font-size:14px;margin:10px 0 0}

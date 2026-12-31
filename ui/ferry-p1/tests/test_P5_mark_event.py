@@ -87,7 +87,10 @@ class P5ArchiveGists(unittest.TestCase):
             S.write_archive(x, [(n1, {"role": "user", "archived_ts": F.iso(P.T0), "content": "human text ZQXAH0B"}),
                                 (n1, {"role": "assistant", "archived_ts": F.iso(P.T0),
                                       "content": [{"type": "text", "text": "reply ZQXAR0B"}]}),
-                                (n1, {"role": "user", "archived_ts": F.iso(P.T0), "content": "public text ZQXAP0B"})],
+                                (n1, {"role": "user", "archived_ts": F.iso(P.T0), "content": "public text ZQXAP0B"})]
+                            # the calls of the turns after them, as the transcript has them: the batch is this mind's own
+                            + [(n1, f("toolu_priv_%02d" % k, *a)) for k in (1, 2, 3) for f, a in (
+                                (S.use, ("Read", {"file_path": "~/notes/today.md"})), (S.res, ("body ZQXAX%dB" % k,)))],
                             [("user", "human said ZQXGH0G", n1, 1), ("assistant", "mind said ZQXGR0G", n1, 2),
                              ("user", "public ZQXGP0G", n1, 3)])
             return {"gh": "ZQXGH0G", "gr": "ZQXGR0G", "gp": "ZQXGP0G"}
@@ -95,7 +98,7 @@ class P5ArchiveGists(unittest.TestCase):
         def mark(x):
             s0 = x["seqs"][0]
             P.write_prefs(x["home"], {"observatory": {"default": "show", "private_events": [s0["human"], s0["reply"]]}})
-        crawl, ev, x, extra = S.run([{"human": "a private thought"}, S.tool("Read", {"file_path": "~/notes/today.md"})],
+        crawl, ev, x, extra = S.run([{"human": "a private thought"}] + [S.tool("Read", {"file_path": "~/notes/today.md"})] * 3,
                                     None, archive=arch, mutate=mark)
         bad, nh, ns = S.judge(crawl, [("gist of a marked human line", "gh", True),
                                       ("gist of a marked mind reply", "gr", True),

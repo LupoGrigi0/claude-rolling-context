@@ -1325,6 +1325,38 @@ export function say(tpl, opts = {}) {
 export const sayEl = (tpl, tag = "span", cls = "") => `<${tag}${cls ? ` class="${cls}"` : ""} data-say="${esc(tpl)}">${esc(say(tpl))}</${tag}>`;
 /** sayHTML(template): say() with the names escaped, for innerHTML. */
 export const sayHTML = tpl => say(tpl, { html: true });
+
+/** tagsNotOnHTML(what, {had}): "pins" or "filters" for a mind whose Ferry knows tags and whose preferences have no tags block:
+ *  /health tags.state "absent". That is most minds, on the newest Ferry: nothing is wrong and nothing is old. The steps are
+ *  folded away. `had`: pins made before, when it was on. */
+export const tagsNotOnHTML = (what, { had = 0 } = {}) => `<div class="kp-calm" data-not-on>
+      <p class="kp-calm-h">${had ? sayHTML(`{Name} has ${what} switched off.`) : sayHTML(`{Name} hasn't switched ${what} on yet.`)}</p>
+      <p class="kp-calm-t">Ferry can do it; it takes a few lines in ${sayHTML("{Name}")}'s settings.${had ? ` ${fmt(had)} made before ${had === 1 ? "is" : "are"} still listed by Ferry, and not kept in the window while this is off.` : ""}</p>
+      <p class="co-small co-muted">${what === "pins" ? `A pin keeps a piece of ${sayHTML("{pos}")} conversation when Ferry makes room: always, or longer. A piece can also be marked private: Ferry then writes only its size.`
+        : `A filter lets a doorbell or a heartbeat be answered from a small context, or keeps only its newest copy. Without one, every message gets ${sayHTML("{pos}")} whole mind.`}</p>
+      ${tagsStewardHTML(what)}
+    </div>`;
+/** the steward's steps, folded: the same for every "off" */
+export const tagsStewardHTML = what => `<details class="kp-more" data-steward-how><summary>For the steward: how to switch ${what} on</summary>
+        <p class="co-small co-muted">Set <code>"ferry": {"tags": {"enabled": true}}</code> in ${sayHTML("{pos}")} own <code>~/preferences.json</code> by hand, then restart ${sayHTML("{pos}")} Ferry as the user that owns it.${what === "filters" ? " The filters themselves are listed in <code>ferry.tags.rules</code>, in the same file." : ""} Restart after a curation, not mid-conversation, and don't combine it with a model switch.</p></details>`;
+/** /health answers and has no "tags" at all: only then is the Ferry itself too old */
+export const tagsTooOldHTML = what => `<div class="kp-calm" data-too-old><p class="kp-calm-h">This Ferry is from before ${what}.</p>
+      <p class="kp-calm-t">${what === "pins" ? "Nothing can be pinned" : "No filter can run"} until it is upgraded.</p></div>`;
+
+/** curationNo(n): what a curation is CALLED: the mind's own landed ones are 1, 2, 3 ... (the server's `n`). One that has not
+ *  landed has no number. Ferry's own cycle number counts every helper's too: it is shown under the details only. */
+export const curationNo = n => (n === null || n === undefined ? "(not felt yet)" : `#${n}`);
+
+/** curationSplitHTML(counts): the ONE wording for how many times Ferry curated, from the server's one count (curation_counts:
+ *  Tide, Yeeted, Events and the Ferry tab all print this). "Curated" is this mind's own and landed; planned ones that never
+ *  took effect, helpers' and undecided ones are named apart. "" when the count could not be made. */
+export function curationSplitHTML(c) {
+  if (!c || c.state !== "ok") return "";
+  const n = (k, one, many) => (c[k] ? [`<b class="num">${fmt(c[k])}</b> ${c[k] === 1 ? one : many}`] : []);
+  return [`<b class="num">${fmt(c.landed)}</b> ${sayHTML("of {pos} own")}`,
+    ...n("waiting", "just now, not felt yet", "just now, not felt yet"), ...n("never_landed", "attempt that never took effect", "attempts that never took effect"),
+    ...n("helpers", "was a helper's", "were helpers'"), ...n("unclear", "unclear", "unclear")].join(" · ");
+}
 /**
  * Identity colours (spec 43 B): the mind's family colour is a BRIGHT variant of its own profile colour (same
  * hue, lifted: dark hsl(h,100%,62%), light hsl(h,87%,55%)). Guard: if that variant sits closer than OKLab

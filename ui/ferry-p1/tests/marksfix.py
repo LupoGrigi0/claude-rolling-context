@@ -208,6 +208,12 @@ def archive_late_mark(x):
         f.write(json.dumps({"role": "system", "archived_ts": F.iso(F.T0 + 900), "private": True, "content": "flagged by Ferry"}) + "\n")
         f.write(json.dumps({"role": "system", "archived_ts": F.iso(F.T0 + 900), "content": "of another session"}) + "\n")
         f.write(json.dumps({"role": "system", "archived_ts": F.iso(F.T0 + 900), "content": LEFT}) + "\n")
+        # and a last page of this conversation: the reminders before it are then this mind's own lines too
+        f.write(json.dumps({"role": "user", "archived_ts": F.iso(F.T0 + 900), "content": [
+            {"type": "tool_result", "tool_use_id": TOOL_ID2, "content": "KEEP-CORE-01 again " + CANARY_PIN}]}) + "\n")
+    F.write_ledger(a, [(1, n), (n + 1, n + 6)])
+    with open(a) as f:
+        added = [json.loads(l) for l in f][n:]
     ps = os.path.join(x["data"], "proxy-state.json")
     with open(ps) as f:
         st = json.load(f)
@@ -219,17 +225,18 @@ def archive_late_mark(x):
                     "- [system] pointed at %s → %s#L%d" % (CANARY_GIST, F.ARCHIVE_NAME, n + 4),
                     "- [system] left before %s → %s#L%d" % (CANARY_LEFT, F.ARCHIVE_NAME, n + 5)]
     st[-1]["prefix"][0]["content"] = "\n".join(idx)
+    st[-1]["original_hashes"] += F.chain_hashes(added)
     with open(ps, "w") as f:
         json.dump(st, f)
     return "%s#L%d" % (F.ARCHIVE_NAME, n + 4)
 
 
-def make(private=True, store=True, extra_pins=(), tags=None, view=True):
+def make(private=True, store=True, extra_pins=(), tags=None, view=True, alarm=None, status=None):
     """A K.World make(): the turns appended, the archive's late mark, Ferry's view (one public pin, the private
     group pin), Ferry's tag store and its record of the conversation. private=False: Ferry marks NOTHING private (the
     control that leaks).
     store: True | False (no file, nothing beside it) | "empty" (a store that holds no marks: the pin record alone) | "torn" | "schema" | "receipts" / "spool" / "backup" (tags.json gone,
-    that file beside it says there was one)."""
+    that file beside it says there was one). alarm / status: what Ferry's /health and its status.json say stands."""
     def mk(x):
         s = append_private_turns(x)
         ptr = archive_late_mark(x)
@@ -268,7 +275,9 @@ def make(private=True, store=True, extra_pins=(), tags=None, view=True):
             w("tags.view.json", json.dumps({"schema": "ferry-tags-view/1", "gen": 0, "views": {
                 "s-syn|-|%s/9t/s" % F.MODEL: {"session": "s-syn", "main": True, "n": len(wk), "keys": [k for _, k in wk], "page_keys": 3}}}))
         x["marks"] = dict(s, gkeys=gkeys, bind_key=bind)
-        return {"view": K.view(pins), "health": K.health(tags)}
+        if status:
+            w("status.json", json.dumps(status))
+        return {"view": K.view(pins), "health": dict(K.health(tags), **({"alarm": alarm} if alarm else {}))}
     return mk
 
 

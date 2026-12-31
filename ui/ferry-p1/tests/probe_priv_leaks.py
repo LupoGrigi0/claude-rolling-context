@@ -157,7 +157,7 @@ def archive_probes():
         idx += ["- [%s] %s → %s#L%d" % (r, g, fn, n) for r, g, fn, n in gists]
         idx += ["=== END ==="]
         with open(os.path.join(x["data"], "proxy-state.json"), "w") as f:
-            json.dump([{"prefix": [{"role": "user", "content": "\n".join(idx)}], "original_hashes": []}], f)
+            json.dump([{"prefix": [{"role": "user", "content": "\n".join(idx)}], "original_hashes": F.chain_hashes([ln for _, ln in lines])}], f)
         return name, name2
 
     # A1: call in one archive file, its result in the next (not in the transcript chain)

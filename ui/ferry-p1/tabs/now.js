@@ -284,7 +284,8 @@ export function mount(el, api) {
       <p class="nw-sub">${sayHTML("Measured on {pos} main chain at")} <b class="num">${tUTC(lr && lr.t, wide)}</b>${age != null ? ` <span class="num">(${fmtDur(age)} ago)</span>` : ""}${tot.now_estimate != null ? ` · now ≈ <b class="num">${fmt(Math.round(tot.now_estimate))}</b>${wide ? " (reading + chars ÷ 2.7 since: the bar's striped end)" : " (striped)"}` : ""}${toTrig != null ? ` · <span class="num" style="color:var(--trigger)">${toTrig >= 0 ? fmtK(toTrig) + " to Ferry's trigger" : fmtK(-toTrig) + " past Ferry's trigger"}</span>` : ""}.
         ${d.ferry_injection_reached_main_chain === false ? (d.metrics_state && d.metrics_state !== "ok"
           ? `<br>Could not look at Ferry's curations (metrics.csv ${esc(d.metrics_state)}), so there is no index band: the vessel starts at the last compaction.`
-          : `<br>Ferry has not curated into this window yet, so there is no index band: the vessel starts at the last compaction.`) : ""}</p>`;
+          : `<br>Ferry has not curated into this window yet, so there is no index band: the vessel starts at the last compaction.`) : ""}${pick(d, "ownership.state", null) === "could-not-tell"
+          ? `<br><span class="co-warntext" data-owner-unknown>${sayHTML("Could not tell which of Ferry's curations is {pos} own")}: Ferry's notes are not shown${d.cut_from === "tool-ids" ? `, and the cut is an older rule's guess` : ""}.</span>` : ""}</p>`;
     const res = tot.residual, cr = d.curation_rewrite;
     if (cr && cr.removed_beyond_archive != null && Math.abs(cr.removed_beyond_archive) >= 1000) {
       const rm = cr.removed_beyond_archive;

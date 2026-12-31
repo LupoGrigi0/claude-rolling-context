@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The proof pass: one command, every MUST row a machine can judge (v1 card O1..O16, v2 card P1..P6, Pinned/Filters PF1..PF13).
+"""The proof pass: one command, every MUST row a machine can judge (v1 card O1..O16, v2 card P1..P6, Pinned/Filters PF1..PF15, whose curation OC1..OC3).
 
     python3 ui/ferry-p1/tests/run_all.py                 # rows + the three earlier suites + every control
     python3 ui/ferry-p1/tests/run_all.py --only O4,O9    # some rows (and their controls)
@@ -79,6 +79,12 @@ ROWS = [
     # the re-test on a real Ferry (2026-12-27): rows PF11-PF13
     ("PF11", "test_PF11_private_turns", "A private turn is private whole: parallel calls, a filled-in Edit, a page known only by its place"),
     ("PF12", "test_PF12_store_and_off", "A torn or missing tag store, and tags declared but off, withhold everything, in every mode"),
+    ("PF14", "test_PF14_not_on_yet", "Pins not switched on, a Ferry from before pins, no answer: three states, three texts, both tabs"),
+    ("PF15", "test_PF15_left_history", "A pin that left the history: what it means; a compaction is named only when the transcript shows it"),
+    # whose curation is it (2026-12-28): Ferry stores helpers' curations beside the mind's own
+    ("OC1", "test_OC1_own_curation", "Notes, lines and cut are the mind's own; a helper's or a fork's words are served nowhere"),
+    ("OC2", "test_OC2_one_count", "Curated N times: one number, what landed in this mind's window (18 + 10 + 58 = 86 rows)"),
+    ("OC3", "test_OC3_pages", "Tide, Yeeted, Events, Ferry print that number; three buttons and five cards, however many there are"),
     ("PF13", "test_PF13_warnings", "Pinned warns first: a page NOT private, privacy off since; the provider line once; plain words"),
 ]
 SUITES = [("identity", "test_identity"), ("main chain", "test_main_chain"),
@@ -138,7 +144,7 @@ def main():
     out = {"row": {}, "suite": {}, "control": {}}
     for (kind, rid, mod, _), r in res.items():
         out[kind][rid] = r
-    print("Context Observatory proof pass (v1 rows O1..O16, v2 privacy rows P1..P6, shrink rows T1..T4 + TA, Kept rows K1..K6, Pinned/Filters rows PF1..PF13); %s" % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    print("Context Observatory proof pass (v1 rows O1..O16, v2 privacy rows P1..P6, shrink rows T1..T4 + TA, Kept rows K1..K6, Pinned/Filters rows PF1..PF15, own-curation rows OC1..OC3); %s" % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     print()
     for rid, mod, claim in rows:
         r = out["row"][rid]

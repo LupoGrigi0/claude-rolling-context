@@ -602,14 +602,17 @@ absent, unreadable or invalid is `withhold`, `fail-closed`. Under withhold every
 mind's own `<clone>/proxy/ferry_tag.py [--data DIR] ls --json` (READ-ONLY, this server's uid, the ONLY process the
 server ever starts; exit 4 = the store is unreadable -> `view: could-not-look`, `tags_view.state: unreadable`; its
 stderr is dropped, never served); else `view: unavailable` with the `/health.tags` summary and "needs a newer
-Ferry". `via` names the source used. The `ls --json` body is the Ferry contract's `{"schema", "at", "pins": [...]}`; `at` is the
+Ferry". Tags not declared (`/health` tags.state `absent`: this Ferry knows them, the mind's preferences have no tags block) is
+not an old Ferry: `health_tags.state` or `tags_view.state` says `absent`, `reason` is null, or one line when `older_cli` (its
+ferry_tag.py has no `ls --json`). `/health` answering with no `tags` at all is the old Ferry: `view: no-tags-feature`, here and on
+`/filters`. `via` names the source used. The `ls --json` body is the Ferry contract's `{"schema", "at", "pins": [...]}`; `at` is the
 snapshot time (`tags_view.generated_ts`). The quota numbers it lacks come from `/health.tags`.
 
 Each **public** row: `kind (pin|priority), private: false, key, ord, pages, tokens_est, pinned_ts, pointer,
 sent_to, sent_to_changed, state, state_ts, role, gist, tags, reason, owner, name?` and the join fields (`join`,
 `join_basis`, `join_state`, `seq`, `preview`, `preview_state`, as v0.6.3). Each **private** row: `kind,
 private: true, ferry_private, pages, tokens_est, state, state_day (YYYY-MM-DD only), sent_to, sent_to_changed,
-name?`, and nothing else (no key, ord, pointer, time, role, gist, tag, join). Private rows come last, ordered by
+compacted_day, name?`, and nothing else (no key, ord, pointer, time, role, gist, tag, join). Private rows come last, ordered by
 size. A row is private when Ferry's flag is anything but `false` ("unknown" and a missing flag count), OR its
 joined line is private by the declared rules, OR the rules failed closed and it could not be joined, OR the mode
 is withhold.
@@ -617,6 +620,8 @@ is withhold.
 - `state`: `riding | cut-inside-group | waiting-for-place | reworded | retry-without-pins | overlay-refused |
   not-in-this-history | kill-switch | tags-off | unknown`; any other word is served as `unknown`. "riding" means
   seen on the wire at the last full request, not a guarantee: the page always says "as of <state_ts>".
+- `compacted_day` (public and private rows): for a pin that is `not-in-this-history`, the day of the first compaction after it
+  was made that this conversation's history goes back through; null when there is none: then nobody knows why it left.
 - `name`: the mind's own label, ABSENT when unset, one line, <= 40 chars, control characters removed, withheld
   when it names a declared-private path. The page escapes it and renders it only as "<Name> calls this: <name>".
 - `receipts`: public receipts `{id, ts, op, outcome, reason, tokens_est, by, set}` (`set` only for `yeet-<8 hex>`:
@@ -647,6 +652,27 @@ null, privacy_mode, privacy_mode_source}`.
   median_est, points: [[ts, tokens_est|null]]}, minimal: {<rule>: {...}}}`. Main is `stream == "main"`
   EXACTLY; a lane is `stream == "main:minimal:<rule>"` exactly. `tokens_est = raw_chars / 4`, stamped in `basis`.
   No saving, relief or "instead of" field exists: whether a minimal answer paid off is not measured (v2 #36).
+
+## Whose curation is it (server 0.8.2)
+
+Ferry's store, archive and `metrics.csv` hold the curations of the mind AND of every helper it starts. These fields say whose:
+
+| where | field | meaning |
+|---|---|---|
+| `/witness`, `/events`, `/archive`, `/series` | `curation_counts` | `{state, rows, own, landed, never_landed, waiting, helpers, unclear, last_landed_t, last: {t, n, cycle, status}}`. One function (`curation_table`), the same object on all four. "Curated N times" = `landed` |
+| `/witness` `curations_relief[]`, `/events` `curations[]` | `status` | only the mind's OWN curations are listed. `landed`, `never_landed` (planned; something else came first: not an ebb, no waiting band) or `waiting` (just now: no main request since). `landed + never_landed + waiting + helpers + unclear = rows` |
+| same, `/series` `curations[]`; `/events` drops and `/voice` seams as `curation_n` | `n` | what a person reads: the mind's own landed curations, 1, 2, 3 ... null when it has not landed or is not its own. `cycle` is Ferry's own count, helpers' too: shown under the details only |
+| same | `landing`, `owner_by` | where it was seen to land (`{t, ctx, by}`), and how it is known to be its own |
+| `/series` `curations[]` | `owner` (`own`, `helper`, `unclear`), `owner_by`, `status` | every row of Ferry's, whoever's. A helper's `archive_write` row carries no pointer |
+| `/window`, `/archive` | `ownership` | `{state: ok, none, could-not-tell; why, chains, own, others, undecided, active, active_turns, active_share, notes_of, notes_in_window, rule, message}`; `active` counts from 1 in Ferry's stored list |
+| `/window` `archive_cut_seq`, `/archive` `transcript.archive_cut_seq` | `cut_from` | `own-chain`: the line of the last message of the active own chain. `tool-ids`: the older rule, only when no own chain can be told. null: nothing is cut |
+| `/archive` | `files[].lines`, `roles`, `by_kind`, `batches`, `tokens_estimate`, `entries`, `ranges` | the mind's own lines only (`lines_in_file` = all). `archived_ts_*` is null for a file shared with others |
+| `/archive` | `helpers`, `undecided`, `elsewhere` | `{lines, tokens_estimate}`: a helper's; nobody can place; another conversation of the mind's own. No words, role or pointer |
+
+A curation row's owner, in order: its own `stream`, matched whole (`main` or `side`: own; `agent:<id>:main` or `agent:<id>:side`: a
+helper's); for an older row without one: a main request, or a transcript reading, of exactly its size within 120 s = own; an
+agent's request of its size = a helper's; its archive lines or stored chain are this conversation's = own; the only row that
+can explain a drop of the main chain = own; else `unclear`.
 
 ## Ferry's private marks (server 0.8.0)
 

@@ -94,14 +94,18 @@ class P3FixRound(unittest.TestCase):
 
         def arch(x):
             n1, n2 = "archive_20261130.jsonl", "archive_20261201.jsonl"
+            # (the calls of turns 0 and 1 are in the transcript: they make both batches this mind's own)
             S.write_archive(x, [(n1, S.use("toolu_old_1", "Read", {"file_path": x["home"] + "/client-a/scan.txt"})),
+                                (n1, S.use("toolu_priv_00", "Read", {"file_path": "~/notes/today.md"})),
+                                (n1, S.res("toolu_priv_00", "body ZQXAX0B")),
                                 (n2, S.res("toolu_old_1", "body ZQXAX1B")),
-                                (n2, S.use("toolu_old_2", "Read", {"file_path": "/srv/public/readme.txt"})),
-                                (n2, S.res("toolu_old_2", "body ZQXAX2B"))],
+                                (n2, S.use("toolu_priv_01", "Read", {"file_path": "/srv/public/readme.txt"})),
+                                (n2, S.res("toolu_priv_01", "body ZQXAX2B"))],
                             [("assistant", "read scan ZQXGA1G", n1, 1), ("user", "diagnosis ZQXGA2G", n2, 1),
                              ("assistant", "read readme ZQXGA3G", n2, 2), ("user", "readme says ZQXGA4G", n2, 3)])
             return {"call": "ZQXGA1G", "result": "ZQXGA2G", "pub": "ZQXGA4G"}
-        crawl, ev, x, extra = S.run([S.tool("Read", {"file_path": "~/notes/today.md"})], S.SHOW, archive=arch)
+        crawl, ev, x, extra = S.run([S.tool("Read", {"file_path": "~/notes/today.md"}),
+                                     S.tool("Read", {"file_path": "/srv/public/readme.txt"})], S.SHOW, archive=arch)
         bad, nh, ns = S.judge(crawl, [("private call gist", "call", True),
                                       ("its RESULT gist, in the NEXT archive file", "result", True),
                                       ("a public result gist", "pub", False)], extra)

@@ -11,7 +11,7 @@
 //      raw row is kept in the list (muted), with its raw note.
 // Reads /api/v1/series, /api/v1/meta, /api/v1/witness and degrades field by field: missing is shown
 // as missing, never as 0.
-import { say, sayHTML, sayEl,
+import { say, sayHTML, sayEl, curationSplitHTML, curationNo,
   esc, fmt, fmtK, fmtSigned, fmtDur, tUTC, shortModel, pick, arr, numHTML,
   TAG_OK, tagReq, FERRY_COLOR, ALARM_COLOR,
   createSVG, svgEl, scaleLinear, axisX, createTooltip, zoomPan, observeWidth,
@@ -262,8 +262,8 @@ export function mount(el, api) {
     }
     // v0.5 (spec 43 C): where Ferry's own main-chain label and the transcript disagree, say so here
     const curs = arr(pick(S.series, "curations", []));
-    const dis = curs.filter(c => arr(c.witness_disagreements).length);
-    if (dis.length) b.push(`Ferry and the transcript disagree about the main chain for ${dis.length} of ${curs.length} curation${curs.length === 1 ? "" : "s"} (cycle ${dis.map(c => c.cycle).join(", ")}). Open a curation receipt to see which row. Relief on this page comes from the transcript alone.`);
+    const dis = curs.filter(c => c.owner !== "helper" && arr(c.witness_disagreements).length);
+    if (dis.length) b.push(`Ferry and the transcript disagree about the main chain for ${dis.length} of ${curs.length} curation${curs.length === 1 ? "" : "s"} (${dis.map(c => (c.n ? curationNo(c.n) : `at ${tUTC(c.t, true)}`)).join(", ")}). Open a curation receipt to see which row. Relief on this page comes from the transcript alone.`);
     $("[data-banners]").innerHTML = b.map(x => `<p class="banner">${esc(x)}</p>`).join("");
   }
 
@@ -301,7 +301,10 @@ export function mount(el, api) {
     const ff = pick(s, "ferry_format");
     if (ff) t.push(tile("Data format", ff.matches ? "header matches" : "header differs", `${arr(ff.unknown_columns).length} unknown · ${arr(ff.missing_columns).length} missing column(s)`, ff.matches ? "" : "warn"));
     const cs = arr(pick(s, "curations", []));
-    t.push(tile("Curations", fmt(cs.length), cs.length ? `last ${tUTC(cs[cs.length - 1].t, true)}` : "none in this file"));
+    // one count, the server's (the same on Tide, Yeeted and Events); the receipts below list every row, whoever's it is
+    const cc = pick(s, "curation_counts", null);
+    t.push(cc && cc.state === "ok" ? tile("Curations", fmt(cc.landed), cs.length ? `${curationSplitHTML(cc)}${cc.last_landed_t ? `<br>last ${tUTC(cc.last_landed_t, true)}` : ""}` : "none in this file")
+      : tile("Curations", "—", "whose they are could not be read"));
     $("[data-tiles]").innerHTML = t.join("");
     const flagged = t.filter(x => /fy-tile (warn|alarm)/.test(x)).length;
     $("[data-numbers-aside]").textContent = `${fmt(flagged)} of ${fmt(t.length)} to look at`;
@@ -501,7 +504,7 @@ export function mount(el, api) {
   function summary(r) {
     const n = v => numHTML(fmt(v));
     switch (r.k) {
-      case "curation": return `cycle ${n(r.cycle)} · at ${n(r.context_tokens)} · evicted ~${n(r.tokens_evicted)} <span class="co-muted">(ESTIMATE chars/4)</span>`;
+      case "curation": return `${calledIt(curationOf(r))} · at ${n(r.context_tokens)} · evicted ~${n(r.tokens_evicted)} <span class="co-muted">(ESTIMATE chars/4)</span>`;
       case "archive_write": return `${n(r.archive_lines)} lines · ${n(r.archive_bytes)} B`;
       case "request:injected-nonmain": return `${n(r.ctx)} tokens · ${esc(shortModel(r.model))} · ${esc(r.stream)} · <b>injected into a non-main call</b>, not relief`;
       case "request:injected": return `${n(r.ctx)} tokens · ${esc(shortModel(r.model))} · ${esc(r.stream)}${r.estimate ? " · ESTIMATE" : ""}`;
@@ -545,13 +548,20 @@ export function mount(el, api) {
       : k === "outside_witness_span" ? "outside the transcript's span: no second witness"
       : k === "no_witness" ? "no transcript configured: no second witness" : "second witness: not checked by this server";
   }
+  const curationOf = r => arr(pick(S.series, "curations", [])).find(x => x.cycle === r.cycle && x.t === r.t) || {};
+  // what a curation row is called: the mind's own landed ones by number; the rest by what they are
+  const calledIt = c => (c.n ? `curation ${esc(curationNo(c.n))}` : c.owner === "helper" ? "a helper's" : c.status === "never_landed" ? "never took effect" : c.status === "waiting" ? "not felt yet" : "unclear whose");
   function detail(r) {
     const n = v => numHTML(fmt(v));
     let h = "";
     if (r.k === "curation") {
-      const c = arr(pick(S.series, "curations", [])).find(x => x.cycle === r.cycle && x.t === r.t) || {};
+      const c = curationOf(r);
       const halo = r.evicted_halo || c.evicted_halo;
+      const whose = c.owner === "helper" ? "A helper's curation: it took nothing from {pos} window." : c.owner === "unclear" ? "Nobody can say whose curation this is: {pos} own, or a helper's."
+        : c.status === "never_landed" ? "Planned, and never took effect: something else came first. It took nothing from {pos} window." : null;
+      if (whose) h += `<p class="co-small" data-owner="${esc(c.owner)}"><b>${sayHTML(whose)}</b></p>`;
       h += `<dl class="co-kv">
+        <dt>Ferry's cycle <span class="co-muted">(the number in its logs)</span></dt><dd>${n(r.cycle)}</dd>
         <dt>context at trigger <span class="co-muted">(measured)</span></dt><dd>${n(r.context_tokens)}</dd>
         <dt>evicted — ESTIMATE chars/4</dt><dd>${n(r.tokens_evicted)}${halo ? `<br><span class="co-muted">likely ${fmt(halo[0])}–${fmt(halo[1])} (tool results here ran 2.6–2.8 chars/token)</span>` : ""}</dd>
         <dt>turns archived</dt><dd>${n(c.turns)}</dd>
@@ -561,10 +571,11 @@ export function mount(el, api) {
         ${c.injected_non_main ? `<dt>injected into a non-main call</dt><dd>${n(c.injected_non_main)} <span class="co-muted">(first: ${esc(pick(c, "first_injected_non_main.stream", "?"))}, ${fmt(pick(c, "first_injected_non_main.ctx", null))} at ${tUTC(pick(c, "first_injected_non_main.t", null))}). Not relief.</span></dd>` : ""}
         ${c.next_main ? `<dt>next main-chain row (Ferry)</dt><dd>${fmt(c.next_main.ctx)} at ${tUTC(c.next_main.t)}<br><span class="co-muted">${witnessWord(pick(c, "witness.next_main", null))}</span></dd>` : ""}
       </dl>`;
-      const dis = arr(c.witness_disagreements);
+      const dis = c.owner === "helper" ? [] : arr(c.witness_disagreements);
       if (dis.length) h += `<div class="fy-disagree" role="note"><b>Ferry and the transcript disagree</b> ${dis.map(d => `<div>${esc(d.ferry)}; the transcript: ${esc(d.transcript)}.</div>`).join("")}<div class="co-muted co-small">The page does not pick a winner. Relief and "reached the main loop" below come from the transcript alone.</div></div>`;
-      const rl = relief(r);
-      if (rl === null) h += `<p class="co-small co-muted">${sayHTML("Did it reach {pos} main loop?")} Needs the transcript witness: ${esc(S.witnessErr || "loading")}.</p>`;
+      const rl = whose ? undefined : relief(r);
+      if (rl === undefined) { /* not this mind's, or it never landed: no relief to look for */ }
+      else if (rl === null) h += `<p class="co-small co-muted">${sayHTML("Did it reach {pos} main loop?")} Needs the transcript witness: ${esc(S.witnessErr || "loading")}.</p>`;
       else if (rl.target == null) h += `<p class="co-small co-muted">${sayHTML("Did it reach {pos} main loop?")} No target set-point read, so "relief" is undefined here.</p>`;
       else if (rl.first) h += `<p class="co-small"><b>${sayHTML("Reached {pos} main loop")}: YES</b> · first main-loop reading below target ${fmt(rl.target)}: ${numHTML(fmt(rl.first[1]))} at ${tUTC(rl.first[0])}, <b>${fmtDur(rl.first[0] - r.t)}</b> after the curation${rl.before ? ` (the reading just before: ${fmt(rl.before[1])} at ${tUTC(rl.before[0])}; ${fmtSigned(rl.first[1] - rl.before[1])})` : ""}. <span class="co-muted">Source: the transcript's own usage numbers.</span></p>`;
       else h += `<p class="co-small"><b>${sayHTML("Reached {pos} main loop")}: NOT YET</b> · no main-loop reading below target ${fmt(rl.target)} since ${tUTC(r.t)}. <span class="co-muted">That is a duration, not a fault: Ferry can only rewrite a full-history request.</span></p>`;
