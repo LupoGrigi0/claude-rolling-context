@@ -160,14 +160,14 @@ ferry_data = os.path.expanduser(a.ferry_data)
 POINTER = re.compile(r"^- \[.*(archive_\d+\.jsonl)#L(\d+)(?:-L(\d+))?[ \t]*$", re.M)
 
 
-def archived(name, line, n=5):
+def archived(name, line, n=40):
     """The last `n` messages of an archive file up to record `line`, the newest first. Records with role `system` (Claude Code's own notes) are no messages in
     the transcript: left out, and what stood on both sides of one is one message, as in `groups` (Cairn, 2026-12-28: two of his own prefixes were passed over)."""
     out = []
     try:
         with open(os.path.join(ferry_data, "archive", name), encoding="utf-8") as f:
             for k, ln in enumerate(f, 1):
-                if k > line - 40:
+                if k > line - 3 * n:
                     r = json.loads(ln)
                     if r.get("role") in ("user", "assistant"):
                         if out and out[-1]["role"] == r["role"]:
@@ -196,22 +196,21 @@ def same(rec, g):
 
 
 def ends_at(recs_):
-    """-> (the message of this transcript that is recs_[0], how many like it), or (None, 0). Words can repeat ("ok"): the messages before it
-    decide, and if they repeat as well, the FIRST such place: that keeps too much, never too little."""
-    best, hits = (0, None), 0
+    """-> (the message of this transcript that is recs_[0], how many like it), or (None, 0). Words can repeat (an idle mind: the same keepalive, the
+    same "ok"), so the messages before it decide, as many as there are in `recs_`; one that was reworded does not end the comparison (until
+    2026-12-31 it did, and a later repeat, never archived, then looked better). Of places nearly as good as the best, the FIRST: that keeps
+    too much, never too little."""
+    hits, places = 0, []
     for i in range(len(groups)):
         if not recs_ or not same(recs_[0], groups[i]):
             continue
         hits += 1
-        n = 1
-        for k in range(1, min(len(recs_), i + 1)):
-            t = same(recs_[k], groups[i - k])
-            if t is False:
-                break
-            n += t is True
-        if n > best[0]:
-            best = (n, i)
-    return (best[1], hits) if best[0] >= min(2, len(recs_)) else (None, hits)
+        told = [same(recs_[k], groups[i - k]) for k in range(min(len(recs_), i + 1))]
+        run = told.index(False) if False in told else len(told)
+        if sum(t is True for t in told[:run]) >= min(2, len(recs_)):       # the very last ones, without a gap: it is this conversation's
+            places.append((sum(t is True for t in told), i))
+    best = max(places, default=(0, None))[0]
+    return next((i for n, i in places if n >= 0.75 * best), None), hits
 
 
 if not glob.glob(os.path.join(ferry_data, "archive", "archive_*.jsonl")):

@@ -7,6 +7,7 @@ appended. Refuses a half-written last line (session still running) and an
 untested Claude Code version unless the steward names it.
 """
 import json
+import re
 import os
 import subprocess
 import sys
@@ -207,6 +208,38 @@ L[9]["message"]["content"] = L[3]["message"]["content"]
 jr.write_text("".join(json.dumps(x) + "\n" for x in L))
 r = run("--jsonl", str(jr), "--ferry-data", str(dr))
 check("the last archived turn's words come again later: cut at the archived one, nothing unarchived is dropped", "drop (already archived): 4" in r.stdout, r.stdout + r.stderr)
+
+# An idle mind: the same keepalive and the same "ok", again and again. One old answer was reworded since it was archived; later repeats never were archived
+# (Crossing, 2026-12-31: b19f130 cut 4 turns too late).
+def idle(root, reworded=True):
+    j, d, _ = make(root)
+    L = [json.loads(x) for x in j.read_text().splitlines()]
+    says = ["start", "hello"] + ["keepalive", "ok"] * 3 + ["IMPORTANT", "noted"] + ["keepalive", "ok"] * 6
+    told = list(says)
+    if reworded:
+        told[5] = "ok, fine"
+    recs = [dict(L[i % 2], uuid=f"idle-{i}", parentUuid=f"idle-{i - 1}" if i else None, message={"role": "user" if i % 2 == 0 else "assistant", "content": x}) for i, x in enumerate(told)]
+    j.write_text("".join(json.dumps(x) + "\n" for x in recs))
+    (d / "archive" / "archive_20261201.jsonl").write_text("".join(json.dumps({"role": "user" if i % 2 == 0 else "assistant", "content": x}) + "\n" for i, x in enumerate(says[:8])))
+    p = d / "proxy-state.json"
+    p.write_text(p.read_text().replace("archive_20261201.jsonl#L4", "archive_20261201.jsonl#L8"))
+    return j, d
+
+
+for how in (True, False):
+    ji, di = idle(root / f"idle-{how}", how)
+    r = run("--jsonl", str(ji), "--ferry-data", str(di))
+    m = re.search(r"drop \(already archived\): (\d+)", r.stdout)
+    check(f"an idle mind's keepalives repeat{', one answer reworded' if how else ''}: never more dropped than was archived, and nearly all of that",
+          m and 6 <= int(m[1]) <= 8, r.stdout + r.stderr)
+before = subprocess.run(["git", "-C", str(REPO), "show", "b19f130:tools/ferry-boundary"], capture_output=True, text=True)
+if before.returncode == 0:
+    b = root / "b19"; (b / "tools").mkdir(parents=True); (b / "proxy").mkdir()
+    (b / "tools" / "ferry-boundary").write_text(before.stdout); (b / "proxy" / "tmpfiles.py").write_text((REPO / "proxy" / "tmpfiles.py").read_text())
+    ji, di = idle(root / "idle-before")
+    r4 = subprocess.run([sys.executable, str(b / "tools" / "ferry-boundary"), "--jsonl", str(ji), "--ferry-data", str(di)], capture_output=True, text=True, timeout=60)
+    m = re.search(r"drop \(already archived\): (\d+)", r4.stdout)
+    check("CONTROL (must FAIL it): b19f130 drops turns that were never archived", m and int(m[1]) > 8, r4.stdout + r4.stderr)
 (dr / "tags.json").write_text(json.dumps({"pins": {"g1": {}, "g2": {}}}))
 r = run("--jsonl", str(jr), "--ferry-data", str(dr))
 check("pins: it says how many, and what becomes of them", "NOTE: 2 pin(s)" in r.stdout and "ferry-fetch" in r.stdout, r.stdout)
