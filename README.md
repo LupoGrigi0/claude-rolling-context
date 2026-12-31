@@ -53,7 +53,7 @@ python3 ui/ferry-p1/server.py --data-dir ~/ferry-data --transcript ~/.claude/pro
 You need Python 3.8 or newer (nothing else) and Claude Code. Every mind has its own Ferry, on **its own port**, run as that
 mind's own user. No root, no service.
 
-**First, one block in `~/preferences.json`.** It is Ferry's only configuration:
+**First, one block in `~/preferences.json`** (create the file if you don't have one). It is Ferry's only configuration:
 
 ```json
 {"ferry": {"port": 5701, "trigger": "800000", "target": "600000"}}
@@ -76,6 +76,14 @@ cd $HOME\claude-rolling-context
 powershell -ExecutionPolicy Bypass -File install.ps1      # then run the canary command it prints
 ```
 
+**Claude Code does not have to be restarted.** A running session reads the new address at its next request.
+
+**Which version?** `master` is always the current release; 1.0 also has the tag `v1.0`. To update: `git pull`, then
+`bin/ferry-restart`. A `git pull` alone changes nothing until the next restart of Ferry, and then it does, so do both together.
+
+**Your login or API key** goes through Ferry to the `upstream` you set, and to nobody else. Ferry does not store it or log it. (If a
+key stands in a file of its own, for another provider, Ferry reads it from there at each request.)
+
 | Field | Default | Meaning |
 |---|---|---|
 | `port` | none, required | Ferry's port on this machine, one per mind |
@@ -88,7 +96,12 @@ powershell -ExecutionPolicy Bypass -File install.ps1      # then run the canary 
 
 A 200k window cannot use the defaults. Check with `/context` that the session has the window you think it has.
 
-**To take Ferry out,** run `uninstall.sh` or `uninstall.ps1`. **Never delete `ANTHROPIC_BASE_URL` from the settings by hand:** a
+### Taking it out
+
+Run `uninstall.sh` or `uninstall.ps1`. **In a long session, cut the history first** ([docs/RUNBOOK-boundary-fix.md](docs/RUNBOOK-boundary-fix.md)), or
+start a new session: without Ferry, Claude Code sends the whole history again, and that may no longer fit.
+
+**Never delete `ANTHROPIC_BASE_URL` from the settings by hand:** a
 running session goes on sending to the old address. In an emergency, *set* it to `https://api.anthropic.com` (or your own
 upstream); it applies at the next request.
 
@@ -98,9 +111,11 @@ upstream); it applies at the next request.
 
 - **Claude Code only.** Other clients are not supported. Tested with Claude Code 2.1.285, 2.1.353 and 2.1.358.
 - **Mostly used with Anthropic's API and a 1M window.** Other providers can be set as `upstream`, but have seen little use.
-- **Claude Code's own history still grows.** Ferry shortens what is sent, not what Claude Code keeps. When the raw history nears
-  the model's window, it has to be cut once with `tools/ferry-boundary`, with the session stopped:
-  [docs/RUNBOOK-boundary-fix.md](docs/RUNBOOK-boundary-fix.md). Until then it matters whenever Ferry is off.
+- **If Ferry isn't running, Claude Code gets no answer,** and the mind cannot mend that itself. The next session start brings Ferry
+  back; or run `bin/ferry-restart` from another terminal.
+- **Claude Code's own history still grows.** Ferry shortens what is sent, not what Claude Code keeps. Cut it with
+  `tools/ferry-boundary`, with the session stopped, before it no longer fits the model's window: from then on the session cannot
+  survive Ferry being off, or losing its place. [docs/RUNBOOK-boundary-fix.md](docs/RUNBOOK-boundary-fix.md)
 - **Pins survive curations, but not a boundary or a `/compact`.** Fetch the page afterwards and pin it again.
 - **Changing the model in a long session is only measured for Opus 5.5 ↔ 5.6,** with conditions. Read
   [RUNBOOK 3](docs/RUNBOOK.md) first; a wrong change can send the whole raw history.
