@@ -13,6 +13,7 @@ The session MUST be stopped: nothing else may be writing the transcript.
 Measured on Claude Code 2.1.285 and 2.1.358 only; refuses any other version.
 """
 import argparse
+import csv
 import datetime
 import glob
 import json
@@ -69,6 +70,7 @@ ap.add_argument("--jsonl", required=True)
 ap.add_argument("--ferry-data", required=True)
 ap.add_argument("--write", action="store_true")
 ap.add_argument("--repeats-are-fine", action="store_true", help="write although the last archived turn's words stand in several places: only after reading the dry run")
+ap.add_argument("--much-is-fine", action="store_true", help="write although more than 3 million characters are kept: only after reading the dry run")
 a = ap.parse_args()
 
 def holders(jsonl):
@@ -301,16 +303,32 @@ except (OSError, ValueError, AttributeError):
 if pins:
     print(f"NOTE: {len(pins)} pin(s). A pin holds only while its turn is in this history: those on dropped turns leave the context. List them first "
           "(proxy/ferry_tag.py ls), and afterwards fetch each one (bin/ferry-fetch) and pin the turn that shows it.")
-MOST = 3_000_000                          # characters. Measured: 1.4 to 3.2 of them per token of the first request
+MOST = 3_000_000                          # characters. A poor measure (1.4 to 4.8 of them were one token, on three minds), so it only asks a human to look
+
+
+def last_request():
+    """(tokens, when) of this mind's last main request, by Ferry's metrics.csv; None: not known. Ferry sends the same history today that is kept here, so
+    the first request after the boundary is about as large (Crossing: 743,711 before, 749,120 after)."""
+    try:
+        with open(os.path.join(ferry_data, "metrics.csv"), encoding="utf-8", newline="") as f:
+            rows = [r for r in csv.DictReader(f) if r.get("event") == "request" and r.get("stream") == "main" and (r.get("context_tokens") or "").isdigit()]
+        return (int(rows[-1]["context_tokens"]), rows[-1].get("ts_iso")) if rows else None
+    except (OSError, ValueError, csv.Error):
+        return None
+
+
+now_sent = last_request()
+print("the first request will be about as large as the last one: " + (f"{now_sent[0]:,} tokens ({now_sent[1]})" if now_sent else "not known, look at /context"))
 if kept_chars + len(summary_text) > MOST:
-    print(f"NOTE: far too much would be kept. --write refuses this")
+    print(f"NOTE: much is kept. Is the archive point of the day of this mind's latest curation, and is the last request under 850,000 tokens? Then it is "
+          "right, and --write needs --much-is-fine. If not: ring whoever looks after Ferry")
 if hits != 1:
     print(f"NOTE: the last archived turn's words stand in {hits} places here. The cut was chosen by the turns before it; check that `drop` is about what you expect")
 if not a.write:
     print("dry run: nothing written (add --write)")
     sys.exit(0)
-if kept_chars + len(summary_text) > MOST:
-    die(f"it would keep {kept_chars:,} characters, more than any model's window holds: this is not the newest curation of this mind. Nothing written")
+if kept_chars + len(summary_text) > MOST and not a.much_is_fine:
+    die(f"it would keep {kept_chars:,} characters. Have the numbers above looked at first (see NOTE); then --write --much-is-fine")
 if doubtful:
     die("a newer index of this mind's own was passed over (see NOTE): more would be kept than need be, or too much. Ring whoever looks after Ferry")
 if hits != 1 and not a.repeats_are_fine:

@@ -304,7 +304,11 @@ check("a helper's index that was passed over is counted, and not said to be the 
 jl, dl = drifting(root / "toolong", long=260_000)
 size = jl.stat().st_size
 r = run("--jsonl", str(jl), "--ferry-data", str(dl), "--write", "--repeats-are-fine")
-check("more would be kept than any window holds: --write refuses, whatever else is said", r.returncode == 2 and "window" in r.stderr and jl.stat().st_size == size, (r.stdout + r.stderr)[-600:])
+check("very much is kept: --write asks for a human's look first", r.returncode == 2 and "--much-is-fine" in r.stderr and jl.stat().st_size == size, (r.stdout + r.stderr)[-600:])
+(dl / "metrics.csv").write_text("ts_iso,event,cycle,context_tokens,stream\n2026-12-31T21:58:00Z,request,,696458,main\n2026-12-31T21:59:00Z,request,,1200,side\n")
+r = run("--jsonl", str(jl), "--ferry-data", str(dl), "--write", "--much-is-fine")
+check("... which the mind's last main request helps with; then it is written (Axiom: 3.3M characters, 696k tokens)",
+      r.returncode == 0 and "696,458 tokens (2026-12-31T21:58:00Z)" in r.stdout and jl.stat().st_size > size, (r.stdout + r.stderr)[-600:])
 before = subprocess.run(["git", "-C", str(REPO), "show", "b19f130:tools/ferry-boundary"], capture_output=True, text=True)
 if before.returncode == 0:
     b = root / "b19"; (b / "tools").mkdir(parents=True); (b / "proxy").mkdir()
