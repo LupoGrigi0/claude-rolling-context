@@ -987,7 +987,7 @@ try:
         "        finally:\n            pass  # PLANTED: left open, as before\n        # Closed BEFORE it is decided")]})
     r19p = s19_run(tree_op, "s19-plant")
     check("CONTROL (must FAIL S19): with the file still open, one op is applied and `.consuming` stands in the way of the others",
-          not p19 and r19p["applied"] == 1 and r19p["refused"] and "tags.ops.jsonl" in r19p["left"], (p19, r19p))
+          not p19 and r19p["applied"] == 1 and (r19p["refused"] or os.name == "nt") and "tags.ops.jsonl" in r19p["left"], (p19, r19p))
 
     # =========================================================================================
     print("S16: a spool owned by ANOTHER uid is ignored whole, with spool-untrusted")

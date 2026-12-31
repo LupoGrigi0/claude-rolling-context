@@ -4445,7 +4445,8 @@ class Tags:
         through a symlink, fsync). -> True when they are durable. Caller holds the lock."""
         path = os.path.join(self.data_dir, REJECTED_NAME)
         try:
-            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            # O_BINARY: "verbatim" on Windows too, where a write is given CR LF otherwise (Lantern, 2026-12-31)
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0), 0o600)
             try:
                 if not stat.S_ISREG(os.fstat(fd).st_mode):
                     raise OSError(f"{path} is not a regular file")
