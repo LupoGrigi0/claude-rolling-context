@@ -161,15 +161,21 @@ POINTER = re.compile(r"^- \[.*(archive_\d+\.jsonl)#L(\d+)(?:-L(\d+))?[ \t]*$", r
 
 
 def archived(name, line, n=5):
-    """The records `line`, `line` - 1, ... (n at most) of an archive file."""
+    """The last `n` messages of an archive file up to record `line`, the newest first. Records with role `system` (Claude Code's own notes) are no messages in
+    the transcript: left out, and what stood on both sides of one is one message, as in `groups` (Cairn, 2026-12-28: two of his own prefixes were passed over)."""
     out = []
     try:
         with open(os.path.join(ferry_data, "archive", name), encoding="utf-8") as f:
             for k, ln in enumerate(f, 1):
-                if line - n < k <= line:
-                    out.append(json.loads(ln))
+                if k > line - 40:
+                    r = json.loads(ln)
+                    if r.get("role") in ("user", "assistant"):
+                        if out and out[-1]["role"] == r["role"]:
+                            out[-1] = {"role": r["role"], "content": as_blocks(out[-1]["content"]) + as_blocks(r.get("content"))}
+                        else:
+                            out.append({"role": r["role"], "content": r.get("content")})
                 if k == line:
-                    return out[::-1]
+                    return out[::-1][:n]
     except (OSError, ValueError):
         pass
     return []

@@ -178,6 +178,28 @@ arch[1]["content"], arch[2]["content"] = [use(1), use(2)], [res(1), res(2)]
 r = run("--jsonl", str(jp), "--ferry-data", str(dp))
 check("parallel tool calls before the archive point: still recognised as the mind's own", "drop (already archived): 4" in r.stdout, r.stdout + r.stderr)
 
+# Claude Code's own notes are records with role `system` in the archive and no messages in the transcript (Cairn, 2026-12-28).
+def noted(root):
+    j, d, _ = make(root)
+    f = d / "archive" / "archive_20261201.jsonl"
+    A = f.read_text().splitlines()
+    note = json.dumps({"role": "system", "content": "a note of Claude Code's"})
+    f.write_text("\n".join(A[:2] + [note] + A[2:3] + [note, note] + A[3:]) + "\n")
+    p = d / "proxy-state.json"
+    p.write_text(p.read_text().replace("archive_20261201.jsonl#L4", "archive_20261201.jsonl#L7"))
+    return j, d
+
+
+jn, dn = noted(root / "n")
+r = run("--jsonl", str(jn), "--ferry-data", str(dn))
+check("notes of Claude Code's stand between the last archived turns: still recognised as the mind's own", "drop (already archived): 4" in r.stdout and "passed over" not in r.stdout, r.stdout + r.stderr)
+before = subprocess.run(["git", "-C", str(REPO), "show", "59852d4:tools/ferry-boundary"], capture_output=True, text=True)
+if before.returncode == 0:
+    t = root / "before" / "tools"; t.mkdir(parents=True); (root / "before" / "proxy").mkdir()
+    (t / "ferry-boundary").write_text(before.stdout); (root / "before" / "proxy" / "tmpfiles.py").write_text((REPO / "proxy" / "tmpfiles.py").read_text())
+    r3 = subprocess.run([sys.executable, str(t / "ferry-boundary"), "--jsonl", str(jn), "--ferry-data", str(dn)], capture_output=True, text=True, timeout=60)
+    check("CONTROL (must FAIL it): before, the mind's own prefix was not recognised", "drop (already archived): 4" not in r3.stdout, r3.stdout + r3.stderr)
+
 # Words that repeat: turn 9 says what turn 3, the last archived one, said.
 jr, dr, _ = make(root / "r")
 L = [json.loads(x) for x in jr.read_text().splitlines()]
