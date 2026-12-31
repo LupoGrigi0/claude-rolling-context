@@ -845,7 +845,7 @@ try:
     # =========================================================================================
     # Card T22: "consume ... in a locked write step"; the curation side (reconcile_curation, the
     # end of a curation thread) takes the same sidecar lock. Instrumented IN-PROCESS on the
-    # instance only (the module is not edited): the consume step's decide (_consume_fd) and the
+    # instance only (the module is not edited): the consume step's decide (_consume_data) and the
     # curation's `land` callback each bump one shared in-section counter, sleep, and drop it;
     # the maximum the counter ever reached is the claim (never > 1).
     import threading as _th
@@ -866,16 +866,16 @@ try:
             with guard:
                 inside[0] -= 1
 
-        real_fd = t._consume_fd
+        real_data = t._consume_data
 
-        def counted_fd(*a, **k):
+        def counted_data(*a, **k):
             enter("consume")
             try:
                 _time.sleep(0.004)
-                return real_fd(*a, **k)
+                return real_data(*a, **k)
             finally:
                 leave()
-        t._consume_fd = counted_fd                       # an instance attribute: the class is untouched
+        t._consume_data = counted_data                       # an instance attribute: the class is untouched
 
         def land(ptrs):
             enter("land")
@@ -914,6 +914,54 @@ try:
     check("CONTROL (must FAIL S15): with the consume step's `with self.lock` planted out, the counter reaches 2 "
           "(consume and the curation's reconcile inside together)",
           not p15 and r15p["peak"] >= 2, (p15, r15p))
+
+    # =========================================================================================
+    print("S19: Windows removes no file that is open: ops one after the other are all read, and no `.consuming` stays")
+    # =========================================================================================
+    # Lodestone, 2026-12-31: on Windows only the first op was ever decided. The module's `os` is a wrapper which refuses
+    # as Windows does (WinError 32), and there is no fcntl.
+    class _WindowsOs:
+        def __init__(self, real):
+            self._real, self.refused = real, 0
+
+        def _free(self, *ps):                             # what this process really holds open (on Windows itself: Windows refuses)
+            fds = "/proc/self/fd"
+            held = {self._real.path.realpath(f"{fds}/{f}") for f in self._real.listdir(fds)} if self._real.path.isdir(fds) else ()
+            if any(self._real.path.realpath(str(p)) in held for p in ps):
+                self.refused += 1
+                raise PermissionError(13, "the file is used by another process", str(ps[0]))
+
+        def unlink(self, p):
+            self._free(p)
+            self._real.unlink(p)
+
+        def replace(self, a, b):
+            self._free(a, b)
+            self._real.replace(a, b)
+
+        def __getattr__(self, k):
+            return getattr(self._real, k)
+
+    def s19_run(tree, name):
+        mod = load_ft(tree)
+        mod._fcntl, mod.os = None, _WindowsOs(os)
+        d = new_dir(name)
+        t, _alarms, _r = tags(mod, d)
+        for i in range(3):
+            queue(REPO, d, "add", f"w{i}", "--grep", "G1 a turn")
+            request(t)
+        return {"applied": sum(r["outcome"] == "applied" for r in receipts(d)), "refused": mod.os.refused,
+                "left": sorted(f for f in os.listdir(d) if f.startswith("tags.ops"))}
+
+    r19 = s19_run(REPO, "s19")
+    check("S19: three ops, three requests: all three are applied and the spool is gone",
+          r19 == {"applied": 3, "refused": 0, "left": []}, r19)
+    tree_op, p19 = tp.plant_tree(root, "plant-consume-open", {"proxy/ferry_tags.py": [(
+        "        finally:\n            os.close(fd)\n        # Closed BEFORE it is decided",
+        "        finally:\n            pass  # PLANTED: left open, as before\n        # Closed BEFORE it is decided")]})
+    r19p = s19_run(tree_op, "s19-plant")
+    check("CONTROL (must FAIL S19): with the file still open, one op is applied and `.consuming` stands in the way of the others",
+          not p19 and r19p["applied"] == 1 and r19p["refused"] and "tags.ops.jsonl" in r19p["left"], (p19, r19p))
 
     # =========================================================================================
     print("S16: a spool owned by ANOTHER uid is ignored whole, with spool-untrusted")

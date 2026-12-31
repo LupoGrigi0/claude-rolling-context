@@ -288,6 +288,15 @@ def _flock(fd, on):
         pass
 
 
+def _read_all(fd):
+    chunks = []
+    while True:
+        b = os.read(fd, 65536)
+        if not b:
+            return b"".join(chunks)
+        chunks.append(b)
+
+
 def frame_est(payload):
     """system + tools, chars/4: the frame no curation can evict (floor_est, §6.4). With the carry on, the latest
     copy of each CLAUDE.md file in the messages too: evicted, then put back on every request
@@ -4150,7 +4159,7 @@ class Tags:
                         return None
                     _flock(fd, True)                      # a CLI mid-append finishes first
                     os.replace(self.spool_path, consuming)
-                    return self._consume_fd(d, payload, fd, consuming)
+                    return self._consume_data(d, payload, _read_all(fd), consuming)
                 finally:
                     _flock(fd, False)
                     os.close(fd)
@@ -4181,20 +4190,16 @@ class Tags:
             if why:
                 self._untrusted_alarm(why, path)
                 return None
-            return self._consume_fd(d, payload, fd, path)
+            data = _read_all(fd)
         finally:
             os.close(fd)
+        # Closed BEFORE it is decided: the end of that removes the file, and Windows removes none that is open. It failed after
+        # the first op; `.consuming` then stood before the spool for ever, and no later op was read (Lodestone, 2026-12-31).
+        return self._consume_data(d, payload, data, path)
 
-    def _consume_fd(self, d, payload, fd, consuming):
-        """Read the renamed spool from `fd`, decide each op once, persist, receipts,
+    def _consume_data(self, d, payload, data, consuming):
+        """`data` is what the renamed spool holds: decide each op once, persist, receipts,
         THEN remove `consuming`. Caller holds the lock."""
-        chunks = []
-        while True:
-            b = os.read(fd, 65536)
-            if not b:
-                break
-            chunks.append(b)
-        data = b"".join(chunks)
         if not data.strip():
             os.unlink(consuming)
             return 0
@@ -6431,7 +6436,7 @@ class Tags:
                 snapshot = json.dumps(self.state)
                 try:
                     results = self._decide_held(d, payload)
-                except BaseException:                     # all or nothing, as in _consume_fd
+                except BaseException:                     # all or nothing, as in _consume_data
                     self._restore(snapshot)
                     raise
                 if results is None:
