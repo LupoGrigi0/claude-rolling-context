@@ -68,6 +68,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--jsonl", required=True)
 ap.add_argument("--ferry-data", required=True)
 ap.add_argument("--write", action="store_true")
+ap.add_argument("--repeats-are-fine", action="store_true", help="write although the last archived turn's words stand in several places: only after reading the dry run")
 a = ap.parse_args()
 
 def holders(jsonl):
@@ -210,6 +211,8 @@ def ends_at(recs_):
         if sum(t is True for t in told[:run]) >= min(2, len(recs_)):       # the very last ones, without a gap: it is this conversation's
             places.append((sum(t is True for t in told), i))
     best = max(places, default=(0, None))[0]
+    if best < len(recs_) / 2:             # two common turns in a row are no proof whose index it is (Cairn, 2026-12-31: a helper's was taken)
+        return None, hits
     return next((i for n, i in places if n >= 0.75 * best), None), hits
 
 
@@ -253,9 +256,13 @@ except (OSError, ValueError, AttributeError):
 if pins:
     print(f"NOTE: {len(pins)} pin(s). A pin holds only while its turn is in this history: those on dropped turns leave the context. List them first "
           "(proxy/ferry_tag.py ls), and afterwards fetch each one (bin/ferry-fetch) and pin the turn that shows it.")
+if hits != 1:
+    print(f"NOTE: the last archived turn's words stand in {hits} places here. The cut was chosen by the turns before it; check that `drop` is about what you expect")
 if not a.write:
     print("dry run: nothing written (add --write)")
     sys.exit(0)
+if hits != 1 and not a.repeats_are_fine:
+    die(f"matches found: {hits}, not 1. Have the numbers above looked at first; then --write --repeats-are-fine")
 
 head_rec = groups[head_i]["recs"][0]
 base = {k: last.get(k) for k in ("isSidechain", "sessionKind", "userType", "entrypoint", "cwd",

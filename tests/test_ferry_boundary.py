@@ -232,6 +232,32 @@ for how in (True, False):
     m = re.search(r"drop \(already archived\): (\d+)", r.stdout)
     check(f"an idle mind's keepalives repeat{', one answer reworded' if how else ''}: never more dropped than was archived, and nearly all of that",
           m and 6 <= int(m[1]) <= 8, r.stdout + r.stderr)
+ji, di = idle(root / "idle-write", False)
+size = ji.stat().st_size
+r = run("--jsonl", str(ji), "--ferry-data", str(di), "--write")
+check("the last archived words stand in several places: --write alone is refused, nothing written", r.returncode == 2 and "matches found" in r.stderr and ji.stat().st_size == size, r.stdout + r.stderr)
+r = run("--jsonl", str(ji), "--ferry-data", str(di), "--write", "--repeats-are-fine")
+check("... and done when a human has looked", r.returncode == 0 and ji.stat().st_size > size, r.stdout + r.stderr)
+
+# A helper's index whose last two turns are words that every idle mind says (Cairn's case).
+def common_words(root):
+    j, d = idle(root, False)
+    f = d / "archive" / "archive_20261201.jsonl"
+    other = [f"a helper's turn {i}, on something else" for i in range(38)] + ["keepalive", "ok"]
+    n0 = len(f.read_text().splitlines())
+    with open(f, "a") as h:
+        h.write("".join(json.dumps({"role": "user" if i % 2 == 0 else "assistant", "content": x}) + "\n" for i, x in enumerate(other)))
+    p = d / "proxy-state.json"
+    st = json.loads(p.read_text())
+    st.append({"original_hashes": ["r"], "prefix": [{"role": "user", "content": "RAVEN" + INDEX.format(f"archive_20261201.jsonl#L{n0 + 40}")}]})
+    p.write_text(json.dumps(st))
+    return j, d
+
+
+jc, dc = common_words(root / "common")
+r = run("--jsonl", str(jc), "--ferry-data", str(dc))
+check("a helper's index that ends in two common turns is not the mind's: passed over, the mind's own is taken",
+      "passed over: 1" in r.stdout and "drop (already archived): 8" in r.stdout, r.stdout + r.stderr)
 before = subprocess.run(["git", "-C", str(REPO), "show", "b19f130:tools/ferry-boundary"], capture_output=True, text=True)
 if before.returncode == 0:
     b = root / "b19"; (b / "tools").mkdir(parents=True); (b / "proxy").mkdir()
