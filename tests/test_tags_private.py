@@ -591,9 +591,10 @@ try:
                   private_lines(s) and not gist_lines(s) and PUBLIC not in json.dumps(rb["wire"])
                   and BEACON not in json.dumps(rb["wire"]), gist_lines(s)[:3])
             check(f"[{how}] the unreadable file is left as it is (never overwritten from memory)", rb["same"])
-            check(f"[{how}] a 200 turn clears the alarm and the next request re-raises it (the cause persists)",
-                  rb["hb"].get("alarm") is None and (rb["hc"].get("alarm") or {}).get("alarm") == "tag-store-unreadable",
+            check(f"[{how}] a 200 turn does not end the alarm: it stands as long as its cause (2c970ce)",
+                  all((rb[h].get("alarm") or {}).get("alarm") == "tag-store-unreadable" for h in ("hb", "hc")),
                   (rb["hb"].get("alarm"), rb["hc"].get("alarm")))
+            check(f"[{how}] ... and ends when the store reads again", rb["hd"].get("alarm") is None, rb["hd"].get("alarm"))
             check(f"[{how}] restored -> state on, store ok, the private binding still there (adopted from disk)",
                   rb["hd"]["tags"].get("state") == "on" and rb["hd"]["tags"].get("store") == "ok"
                   and rb["hd"]["tags"].get("private") == 2, rb["hd"]["tags"])
