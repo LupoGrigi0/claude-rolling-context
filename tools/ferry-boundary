@@ -161,14 +161,24 @@ ferry_data = os.path.expanduser(a.ferry_data)
 POINTER = re.compile(r"^- \[.*(archive_\d+\.jsonl)#L(\d+)(?:-L(\d+))?[ \t]*$", re.M)
 
 
+def batch_start(name, line):
+    """The first record of the curation that wrote record `line`: before it stand other conversations' turns, or this mind's own before a helper's. By
+    Ferry's ledger; without one, 1."""
+    try:
+        with open(os.path.join(ferry_data, "archive", name + ".batches"), encoding="utf-8") as f:
+            return max((b["first"] for b in map(json.loads, filter(str.strip, f)) if b["first"] <= line <= b["last"]), default=1)
+    except (OSError, ValueError, KeyError, TypeError):
+        return 1
+
+
 def archived(name, line, n=40):
     """The last `n` messages of an archive file up to record `line`, the newest first. Records with role `system` (Claude Code's own notes) are no messages in
     the transcript: left out, and what stood on both sides of one is one message, as in `groups` (Cairn, 2026-12-28: two of his own prefixes were passed over)."""
-    out = []
+    out, start = [], max(batch_start(name, line), line - 3 * n + 1)
     try:
         with open(os.path.join(ferry_data, "archive", name), encoding="utf-8") as f:
             for k, ln in enumerate(f, 1):
-                if k > line - 3 * n:
+                if k >= start:
                     r = json.loads(ln)
                     if r.get("role") in ("user", "assistant"):
                         if out and out[-1]["role"] == r["role"]:
@@ -196,8 +206,11 @@ def same(rec, g):
     return g["text"] == want or (min(len(g["text"]), len(want)) > 200 and (g["text"] in want or want in g["text"]))
 
 
-def ours(recs_, i, reach=8, share=0.3):
-    """Is it THIS conversation that ends with recs_ at message `i`? Its messages, newest first, looked for in order, each within `reach` of the last one
+SHARE = 0.3
+
+
+def in_order(recs_, i, reach=8):
+    """-> (found, looked for): how much of recs_, which ends at message `i`, stands in THIS conversation. Its messages, newest first, looked for in order, each within `reach` of the last one
     found: the archive keeps apart what the transcript holds together, so their numbers drift. (Counted by position, as 1.0 did, a mind's own index
     had 3 to 18 of 40, and was passed over for one a month old. In order: 22 to 40 of 40; a helper's, 2.)"""
     j, found, told = i, 1, 1
@@ -209,7 +222,7 @@ def ours(recs_, i, reach=8, share=0.3):
         q = next((q for q, x in t if x), None)
         if q is not None:
             j, found = q, found + 1
-    return found >= share * told
+    return found, told
 
 
 def ends_at(recs_):
@@ -229,7 +242,18 @@ def ends_at(recs_):
     best = max(places, default=(0, None))[0]
     place = next((i for n, i in places if n >= 0.75 * best), None)
     # Two common turns in a row are no proof whose index it is (Cairn, 2026-12-31: a helper's was taken).
-    return (place if place is not None and ours(recs_, place) else None), hits
+    if place is not None:
+        found, told = in_order(recs_, place)
+        if found < SHARE * told:
+            place = None
+    return place, hits
+
+
+def most_of(recs_):
+    """For an index that was passed over: the most of it that stands here, from any of its last turns. A helper's: next to nothing. Much: it IS this
+    mind's, and only its very last turns read differently here (Cairn's review, 2026-12-31)."""
+    seen = [(in_order(recs_[k:], i)[0], len(recs_)) for k in range(min(5, len(recs_))) for i in range(len(groups)) if same(recs_[k], groups[i])]
+    return max(seen, default=(0, len(recs_)))
 
 
 if not glob.glob(os.path.join(ferry_data, "archive", "archive_*.jsonl")):
@@ -244,12 +268,15 @@ for e in state if isinstance(state, list) else state.get("compressions", []):
             entries.append((max(ptrs), text))
 if not entries:
     die("no stored Ferry prefix with an index in proxy-state.json")
-others = 0
+others, doubtful = 0, []
 for (name, line), summary_text in sorted(entries, key=lambda x: x[0], reverse=True):       # the archive only grows: the first that fits is the newest
     last_i, hits = ends_at(archived(name, line))
     if last_i is not None:
         break
     others += 1
+    found, told = most_of(archived(name, line))
+    if found >= SHARE * told and found > 2:
+        doubtful.append(f"{name}#L{line}: {found} of its last {told} messages stand here")
 else:
     die("no stored Ferry prefix belongs to this conversation: the last turn of its index was not found in this transcript -- not lossless, refusing")
 head_i = last_i + 1
@@ -262,6 +289,8 @@ print(f"transcript: {len(recs)} records; live chain {len(groups)} messages")
 print(f"Ferry archive point: message {last_i} (of {len(groups)}), {name}#L{line}; matches found: {hits}")
 if others:
     print(f"newer stored prefixes that are not this conversation's (its subagents'), passed over: {others}")
+for d in doubtful:
+    print(f"NOTE: a NEWER index was passed over that looks like this mind's own: {d}")
 print(f"drop (already archived): {head_i} messages, ~{dropped_chars:,} chars")
 print(f"keep verbatim:           {len(groups) - head_i} messages, ~{kept_chars:,} chars")
 print(f"summary (Ferry prefix):  {len(summary_text):,} chars")
@@ -282,6 +311,8 @@ if not a.write:
     sys.exit(0)
 if kept_chars + len(summary_text) > MOST:
     die(f"it would keep {kept_chars:,} characters, more than any model's window holds: this is not the newest curation of this mind. Nothing written")
+if doubtful:
+    die("a newer index of this mind's own was passed over (see NOTE): more would be kept than need be, or too much. Ring whoever looks after Ferry")
 if hits != 1 and not a.repeats_are_fine:
     die(f"matches found: {hits}, not 1. Have the numbers above looked at first; then --write --repeats-are-fine")
 

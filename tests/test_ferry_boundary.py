@@ -144,6 +144,7 @@ def helpers(root, own_text=None, state_order=("own", "helper")):
     with open(d / "archive" / "archive_20261201.jsonl", "a") as f:
         for i in range(4):
             f.write(json.dumps({"role": "user" if i % 2 == 0 else "assistant", "content": f"raven {i}: " + "y" * 300}) + "\n")
+    (d / "archive" / "archive_20261201.jsonl.batches").write_text('{"first": 1, "last": 4}\n{"first": 5, "last": 8}\n')     # as Ferry keeps it
     st = json.loads((d / "proxy-state.json").read_text())
     st += [{"original_hashes": ["r"], "prefix": [{"role": "user", "content": "RAVEN" + INDEX.format("archive_20261201.jsonl#L8")}]}]
     (d / "proxy-state.json").write_text(json.dumps(st))
@@ -289,6 +290,17 @@ if one0.returncode == 0:
     (b / "tools" / "ferry-boundary").write_text(one0.stdout); (b / "proxy" / "tmpfiles.py").write_text((REPO / "proxy" / "tmpfiles.py").read_text())
     r5 = subprocess.run([sys.executable, str(b / "tools" / "ferry-boundary"), "--jsonl", str(jd), "--ferry-data", str(dd)], capture_output=True, text=True, timeout=60)
     check("CONTROL (must FAIL it): ferry-1.0 passes the newest over and takes an older one", "drop (already archived): 60" not in r5.stdout, r5.stdout + r5.stderr)
+js, ds = drifting(root / "second")                       # the second to last archived message reads differently in the transcript
+L = [json.loads(x) for x in js.read_text().splitlines()]
+L[58]["message"]["content"] = "reworded"
+js.write_text("".join(json.dumps(x) + "\n" for x in L))
+size = js.stat().st_size
+r = run("--jsonl", str(js), "--ferry-data", str(ds), "--write", "--repeats-are-fine")
+check("the mind's own newest index is passed over: it is SAID, with the numbers, and --write refuses",
+      r.returncode == 2 and "looks like this mind's own: archive_20261201.jsonl#L80" in r.stdout and js.stat().st_size == size, r.stdout + r.stderr)
+jh2, dh2 = helpers(root / "h2")
+r = run("--jsonl", str(jh2), "--ferry-data", str(dh2))
+check("a helper's index that was passed over is counted, and not said to be the mind's", "passed over: 1" in r.stdout and "looks like" not in r.stdout, r.stdout + r.stderr)
 jl, dl = drifting(root / "toolong", long=260_000)
 size = jl.stat().st_size
 r = run("--jsonl", str(jl), "--ferry-data", str(dl), "--write", "--repeats-are-fine")
