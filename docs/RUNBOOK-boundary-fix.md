@@ -26,7 +26,7 @@ the wrong session (Hark, 2026-12-11).
 
     M=<Mind-id>                      # e.g. Zara-c207
     H=<the mind's home, e.g. /home/$M>
-    J=$(ls -t $H/.claude/projects/*/*.jsonl | head -1)   # confirm it's the live session id!
+    J=$(ls $H/.claude/projects/*/<session id>.jsonl)     # by its id, exactly one. Never "the newest": a doorbell's sessions are written to more often
     TOOL=<the mind's Ferry clone>/tools/ferry-boundary
 
 1. **Stop the mind's session** (land it / exit the attached console). Nothing may be
@@ -36,7 +36,9 @@ the wrong session (Hark, 2026-12-11).
 3. **Dry run:** `sudo -u $M python3 $TOOL --jsonl "$J" --ferry-data $H/ferry-data`
    Expect: `Ferry archive point: message N (of M); matches found: 1`, and the
    "drop" count = N+1, "keep verbatim" = M-N-1. **matches found must be 1.**
-   `REFUSED:` anything -> stop, send the line to Crossing.
+   The archive point must be of the day of the mind's LATEST curation (metrics.csv).
+   `REFUSED:` or a `NOTE:` about a newer index -> stop, send the lines to Crossing. **Best the day before, on a copy, while the mind goes on living:** copy the
+   transcript to `<some dir>/projects/p/<session id>.jsonl`, cut off a half-written last line, and point the dry run at that.
 4. **Write:** the same command plus `--write` -> `WRITTEN: boundary ..., summary ..., kept from ...`
 5. **Relaunch** the mind the usual way. The first screen looks odd for a moment.
 6. **Check:** a message goes through; `/context` well under 1M; the mind sees its
@@ -45,6 +47,8 @@ the wrong session (Hark, 2026-12-11).
 **Undo:** copy the backup back over the transcript.
 
 ## Limits
+- **Not with the tool of the tag `ferry-1.0`:** on a real history it passed over the newest 13 curations and took one a month old. Mended in 1.0.1; `b19f130`, used
+  before 1.0, did not have that fault.
 - **Pins survive a curation, not a boundary.** A pin holds only while its turn is in Claude Code's own history, and the boundary drops every turn up to the
   archive point (a `/compact` does the same). Before: `proxy/ferry_tag.py ls`. Afterwards: `bin/ferry-fetch` each one and pin the turn that shows it. Better: the
   boundary first, then choose pins. The dry run says how many there are.

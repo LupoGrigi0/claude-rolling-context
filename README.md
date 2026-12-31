@@ -78,7 +78,8 @@ powershell -ExecutionPolicy Bypass -File install.ps1      # then run the canary 
 
 **Claude Code does not have to be restarted.** A running session reads the new address at its next request.
 
-**Which version?** `master` is always the current release; 1.0 also has the tag `ferry-1.0` (tags from `v1.8.0` to `v1.11.2` are the older project's). To update: `git pull`, then
+**Which version?** `master` is always the current release; this one also has the tag `ferry-1.0.1`. (Don't use the `tools/ferry-boundary` of
+`ferry-1.0`: it could choose too old a place. Tags from `v1.8.0` to `v1.11.2` are the older project's.) To update: `git pull`, then
 `bin/ferry-restart`. A `git pull` alone changes nothing until the next restart of Ferry, and then it does, so do both together.
 
 **Your login or API key** goes through Ferry to the `upstream` you set, and to nobody else. Ferry does not store it or log it. (If a
