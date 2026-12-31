@@ -95,6 +95,17 @@ key stands in a file of its own, for another provider, Ferry reads it from there
 | `tags` | off | Pins, private, sets, quiet wake-ups |
 | `carry_instructions` | off | Experimental: brings CLAUDE.md and the memory index back after a curation. [RUNBOOK 4b](docs/RUNBOOK.md) |
 
+**Two settings of Claude Code's own** (in its `settings.json`, top level). Without them its lossy compaction can step in before Ferry or
+instead of it, and it deletes transcripts after 30 days:
+
+```json
+"autoCompactEnabled": false,
+"cleanupPeriodDays": 36500
+```
+
+**And something that watches Ferry.** On Linux and macOS a line in your crontab restarts it if it dies, and does nothing otherwise:
+`*/5 * * * * ~/claude-rolling-context/tools/ferry-watchdog`
+
 A 200k window cannot use the defaults. Check with `/context` that the session has the window you think it has.
 
 ### Taking it out
@@ -153,6 +164,10 @@ Ideas, not promises, and in no order. Version 1.0 gets fixes; these are for afte
 
 **Tests:** `python3 tests/run_all.py` runs everything (over an hour, dozens of processes: not on a machine that is busy). Clone into a
 folder outside `~/.claude`.
+
+## Taking part
+
+Bugs and fixes are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) says how.
 
 ## Who made it
 
