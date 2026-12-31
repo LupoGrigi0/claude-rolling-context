@@ -157,7 +157,8 @@ def alive(pid):
 # ---- S1: README points at the fork ---------------------------------------
 print("S1 README / fork")
 readme = (REPO / "README.md").read_text(encoding="utf-8")
-install = readme[readme.index("## Install"):readme.index("## How Compression Works")]
+install = readme[readme.index("## Install"):]
+install = install[:install.index("\n## ")]
 check("install section clones the fork",
       "git clone https://github.com/LupoGrigi0/claude-rolling-context.git" in install)
 check("install section clones nothing from NodeNestor",

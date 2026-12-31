@@ -1,6 +1,11 @@
+> **This is the README of the project Ferry grew out of,** [NodeNestor's rolling-context plugin](https://github.com/NodeNestor/claude-rolling-context), as it stood
+> before Ferry 1.0, kept for its background: the cost of a long context, the on/off commands, third-party endpoints, proxy chaining.
+> **Ferry does not summarise.** What this page says about summaries, a 100K trigger and "stateless" is the older mode, not Ferry.
+> For Ferry, read the [README](../README.md).
+
 # Rolling Context for Claude Code
 
-[![MIT License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![MIT License](https://img.shields.io/badge/License-MIT-green.svg)](../LICENSE)
 [![Python 3.7+](https://img.shields.io/badge/python-3.7+-blue.svg)](https://www.python.org)
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-orange.svg)
 
@@ -101,7 +106,7 @@ never writes this file.
 | `trigger` | `800000` | Curate when context passes this many tokens (production minds run 1M windows) |
 | `target` | `600000` | ...down to about this. Must be below `trigger` |
 | `settings` | the user `settings.json` | Absolute path of the ONE settings file Ferry writes its route and hook into. On a single-user Windows box (one OS user running more than this mind) set it to the launch directory's `.claude/settings.local.json`, so only sessions launched there go through Ferry; install then moves Ferry's old entries out of the user file, and refuses if the user file still holds a non-Anthropic route or key and `upstream` is not declared |
-| `carry_instructions` | **off** | Only `true` switches it on: Ferry puts the mind's CLAUDE.md, rules and MEMORY.md back in front of the context after a curation has evicted them. Check first: [docs/RUNBOOK.md](docs/RUNBOOK.md), section 4b |
+| `carry_instructions` | **off** | Only `true` switches it on: Ferry puts the mind's CLAUDE.md, rules and MEMORY.md back in front of the context after a curation has evicted them. Check first: [docs/RUNBOOK.md](RUNBOOK.md), section 4b |
 
 Curation mode is always `ferry`. Env vars and `settings.json` are **not** config
 sources; the hook only uses env vars to hand these values to the proxy it starts.
@@ -368,7 +373,7 @@ Returns compression stats: how many compressions, tokens saved, etc.
 Ferry never blocks a mind over a problem; it raises an **alarm** you can check from a
 script: `~/ferry-data/status.json` (`"ok": false`, `"kind"`, `"alarm"`) or
 `curl 127.0.0.1:<port>/health` (field `"alarm"`, `null` when healthy). Every kind, what it
-means and what to do: [docs/ALARMS.md](docs/ALARMS.md).
+means and what to do: [docs/ALARMS.md](ALARMS.md).
 
 ## Debug
 
