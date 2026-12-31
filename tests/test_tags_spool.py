@@ -956,6 +956,32 @@ try:
     r19 = s19_run(REPO, "s19")
     check("S19: three ops, three requests: all three are applied and the spool is gone",
           r19 == {"applied": 3, "refused": 0, "left": []}, r19)
+    def s19_scanned(name):
+        """Another process (a virus scanner) holds `.consuming` at the moment of its removal, once."""
+        mod = load_ft(REPO)
+        mod._fcntl, mod.os = None, _WindowsOs(os)
+        d = new_dir(name)
+        t, _alarms, _r = tags(mod, d)
+        free, held = mod.os._free, [True]
+
+        def once(*ps):
+            if held[0] and str(ps[0]).endswith(".consuming"):
+                held[0] = False
+                raise PermissionError(13, "held by a scanner", str(ps[0]))
+            free(*ps)
+        mod.os._free = once
+        queue(REPO, d, "add", "w0", "--grep", "G1 a turn")
+        request(t)
+        first = sorted(f for f in os.listdir(d) if f.startswith("tags.ops"))
+        queue(REPO, d, "add", "w1", "--grep", "G1 a turn")
+        request(t)
+        request(t)
+        return {"first": first, "receipts": [r["outcome"] for r in receipts(d)],
+                "left": sorted(f for f in os.listdir(d) if f.startswith("tags.ops"))}
+
+    r19s = s19_scanned("s19-scan")
+    check("S19: held by another process just once: the op is not decided twice, and the next ones are read (Lodestone's question)",
+          r19s == {"first": ["tags.ops.jsonl.consuming"], "receipts": ["applied", "applied"], "left": []}, r19s)
     tree_op, p19 = tp.plant_tree(root, "plant-consume-open", {"proxy/ferry_tags.py": [(
         "        finally:\n            os.close(fd)\n        # Closed BEFORE it is decided",
         "        finally:\n            pass  # PLANTED: left open, as before\n        # Closed BEFORE it is decided")]})
