@@ -258,6 +258,41 @@ jc, dc = common_words(root / "common")
 r = run("--jsonl", str(jc), "--ferry-data", str(dc))
 check("a helper's index that ends in two common turns is not the mind's: passed over, the mind's own is taken",
       "passed over: 1" in r.stdout and "drop (already archived): 8" in r.stdout, r.stdout + r.stderr)
+# As a real history has it (Crossing's, 2026-12-31): messages typed while the mind works stand in the archive and not in the live chain, so that by
+# position hardly anything agrees after the first one of them.
+def drifting(root, turns=60, long=0):
+    j, d, _ = make(root)
+    L = [json.loads(x) for x in j.read_text().splitlines()]
+    says = [f"{'question' if i % 2 == 0 else 'answer'} {i} " + "z" * long for i in range(turns + 12)]
+    j.write_text("".join(json.dumps(dict(L[i % 2], uuid=f"dr-{i}", parentUuid=f"dr-{i - 1}" if i else None,
+                                         message={"role": "user" if i % 2 == 0 else "assistant", "content": x})) + "\n" for i, x in enumerate(says)))
+    A = []
+    for i, x in enumerate(says[:turns]):
+        A.append({"role": "user" if i % 2 == 0 else "assistant", "content": x})
+        if i % 6 == 3:
+            A += [{"role": "user", "content": f"typed meanwhile {i}"}, {"role": "assistant", "content": f"noted {i}"}]
+    (d / "archive" / "archive_20261201.jsonl").write_text("".join(json.dumps(x) + "\n" for x in A))
+    p = d / "proxy-state.json"
+    st = json.loads(p.read_text().replace("archive_20261201.jsonl#L4", f"archive_20261201.jsonl#L{len(A)}"))
+    st.insert(0, {"original_hashes": ["o"], "prefix": [{"role": "user", "content": "OLDER" + INDEX.format("archive_20261201.jsonl#L4")}]})
+    p.write_text(json.dumps(st))
+    return j, d
+
+
+jd, dd = drifting(root / "drift")
+r = run("--jsonl", str(jd), "--ferry-data", str(dd))
+check("the archive has messages that the transcript lacks: still the mind's own, and its NEWEST index",
+      "drop (already archived): 60" in r.stdout and "passed over" not in r.stdout, r.stdout + r.stderr)
+one0 = subprocess.run(["git", "-C", str(REPO), "show", "4329e2a:tools/ferry-boundary"], capture_output=True, text=True)
+if one0.returncode == 0:
+    b = root / "one0"; (b / "tools").mkdir(parents=True); (b / "proxy").mkdir()
+    (b / "tools" / "ferry-boundary").write_text(one0.stdout); (b / "proxy" / "tmpfiles.py").write_text((REPO / "proxy" / "tmpfiles.py").read_text())
+    r5 = subprocess.run([sys.executable, str(b / "tools" / "ferry-boundary"), "--jsonl", str(jd), "--ferry-data", str(dd)], capture_output=True, text=True, timeout=60)
+    check("CONTROL (must FAIL it): ferry-1.0 passes the newest over and takes an older one", "drop (already archived): 60" not in r5.stdout, r5.stdout + r5.stderr)
+jl, dl = drifting(root / "toolong", long=260_000)
+size = jl.stat().st_size
+r = run("--jsonl", str(jl), "--ferry-data", str(dl), "--write", "--repeats-are-fine")
+check("more would be kept than any window holds: --write refuses, whatever else is said", r.returncode == 2 and "window" in r.stderr and jl.stat().st_size == size, (r.stdout + r.stderr)[-600:])
 before = subprocess.run(["git", "-C", str(REPO), "show", "b19f130:tools/ferry-boundary"], capture_output=True, text=True)
 if before.returncode == 0:
     b = root / "b19"; (b / "tools").mkdir(parents=True); (b / "proxy").mkdir()

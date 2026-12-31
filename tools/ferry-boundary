@@ -196,6 +196,22 @@ def same(rec, g):
     return g["text"] == want or (min(len(g["text"]), len(want)) > 200 and (g["text"] in want or want in g["text"]))
 
 
+def ours(recs_, i, reach=8, share=0.3):
+    """Is it THIS conversation that ends with recs_ at message `i`? Its messages, newest first, looked for in order, each within `reach` of the last one
+    found: the archive keeps apart what the transcript holds together, so their numbers drift. (Counted by position, as 1.0 did, a mind's own index
+    had 3 to 18 of 40, and was passed over for one a month old. In order: 22 to 40 of 40; a helper's, 2.)"""
+    j, found, told = i, 1, 1
+    for r in recs_[1:]:
+        t = [(q, same(r, groups[q])) for q in range(j - 1, max(-1, j - 1 - reach), -1)]
+        if t and all(x is None for _q, x in t):
+            continue                      # (no text to compare: media only)
+        told += 1
+        q = next((q for q, x in t if x), None)
+        if q is not None:
+            j, found = q, found + 1
+    return found >= share * told
+
+
 def ends_at(recs_):
     """-> (the message of this transcript that is recs_[0], how many like it), or (None, 0). Words can repeat (an idle mind: the same keepalive, the
     same "ok"), so the messages before it decide, as many as there are in `recs_`; one that was reworded does not end the comparison (until
@@ -211,9 +227,9 @@ def ends_at(recs_):
         if sum(t is True for t in told[:run]) >= min(2, len(recs_)):       # the very last ones, without a gap: it is this conversation's
             places.append((sum(t is True for t in told), i))
     best = max(places, default=(0, None))[0]
-    if best < len(recs_) / 2:             # two common turns in a row are no proof whose index it is (Cairn, 2026-12-31: a helper's was taken)
-        return None, hits
-    return next((i for n, i in places if n >= 0.75 * best), None), hits
+    place = next((i for n, i in places if n >= 0.75 * best), None)
+    # Two common turns in a row are no proof whose index it is (Cairn, 2026-12-31: a helper's was taken).
+    return (place if place is not None and ours(recs_, place) else None), hits
 
 
 if not glob.glob(os.path.join(ferry_data, "archive", "archive_*.jsonl")):
@@ -256,11 +272,16 @@ except (OSError, ValueError, AttributeError):
 if pins:
     print(f"NOTE: {len(pins)} pin(s). A pin holds only while its turn is in this history: those on dropped turns leave the context. List them first "
           "(proxy/ferry_tag.py ls), and afterwards fetch each one (bin/ferry-fetch) and pin the turn that shows it.")
+MOST = 3_000_000                          # characters. Measured: 1.4 to 3.2 of them per token of the first request
+if kept_chars + len(summary_text) > MOST:
+    print(f"NOTE: far too much would be kept. --write refuses this")
 if hits != 1:
     print(f"NOTE: the last archived turn's words stand in {hits} places here. The cut was chosen by the turns before it; check that `drop` is about what you expect")
 if not a.write:
     print("dry run: nothing written (add --write)")
     sys.exit(0)
+if kept_chars + len(summary_text) > MOST:
+    die(f"it would keep {kept_chars:,} characters, more than any model's window holds: this is not the newest curation of this mind. Nothing written")
 if hits != 1 and not a.repeats_are_fine:
     die(f"matches found: {hits}, not 1. Have the numbers above looked at first; then --write --repeats-are-fine")
 
